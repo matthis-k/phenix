@@ -17,12 +17,21 @@ fn accelerated_quick_eraser_keeps_surviving_guides_visible() -> canvas_core::Res
     let file=CString::new(path.to_str().ok_or("invalid path")?)?;
     let line=c"phenix.geometry.construct.line";
     let erase=c"phenix.ink.eraser";
-    assert!(unsafe{canvas_open(file.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     assert!(canvas_screen_extent(400.,240.));
     assert!(canvas_set_quick_draw(true));
-    assert!(unsafe{canvas_activate_tool(line.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: `line` remains a live, NUL-terminated tool id through this call.
+        canvas_activate_tool(line.as_ptr())
+    });
     let commit=|tool:&CStr,samples:&[CanvasPointerSample]| {
-        assert!(unsafe{canvas_commit_samples(tool.as_ptr(),samples.as_ptr(),samples.len())});
+        assert!(unsafe {
+            // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
+            canvas_commit_samples(tool.as_ptr(),samples.as_ptr(),samples.len())
+        });
     };
     for y in [60.,140.] {
         commit(line,&[pen(50.,y,0.),pen(300.,y,20.)]);
@@ -38,9 +47,16 @@ fn accelerated_quick_eraser_keeps_surviving_guides_visible() -> canvas_core::Res
         assert!(canvas_contact_rendering(accelerated));
         // Erase is an invoked gesture, not a change to the selected Line
         // tool. Auto must continue to use its Construction context.
-        assert!(unsafe{canvas_gesture_invocation(erase.as_ptr(),c"null".as_ptr())});
+        assert!(unsafe {
+            // SAFETY: The eraser id and null JSON are terminated C strings that outlive the
+            // invocation.
+            canvas_gesture_invocation(erase.as_ptr(),c"null".as_ptr())
+        });
+        // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
         let packet=unsafe{canvas_preview_geometry(erase.as_ptr(),samples.as_ptr(),samples.len(),38,0)};
         assert!(!packet.is_null());
+        // SAFETY: The checked packet owns the metadata string. Parsing finishes before the sole
+        // packet release.
         let meta:Value=unsafe{
             let value=serde_json::from_slice(CStr::from_ptr(canvas_geometry_metadata(packet)).to_bytes());
             canvas_geometry_free(packet);value?

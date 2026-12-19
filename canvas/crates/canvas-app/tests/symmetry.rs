@@ -4,6 +4,7 @@ use std::ffi::{CStr,CString,c_char};
 
 fn read(ptr:*mut c_char)->Value{
     assert!(!ptr.is_null());
+    // SAFETY: Read the owned native JSON string before its sole release.
     unsafe {
         let value=serde_json::from_slice(CStr::from_ptr(ptr).to_bytes()).unwrap();
         canvas_free_string(ptr);
@@ -15,13 +16,22 @@ fn pen(x:f64,y:f64)->CanvasPointerSample{
 }
 fn action(tool:&CStr,value:Value){
     let value=CString::new(value.to_string()).unwrap();
-    assert!(unsafe{canvas_action(tool.as_ptr(),value.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(tool.as_ptr(),value.as_ptr())
+    });
 }
 fn stroke(tool:&CStr,points:&[CanvasPointerSample]){
-    assert!(unsafe{canvas_commit_samples(tool.as_ptr(),points.as_ptr(),points.len())},"commit {tool:?}");
+    assert!(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `points` slice.
+        canvas_commit_samples(tool.as_ptr(),points.as_ptr(),points.len())
+    },"commit {tool:?}");
 }
 fn preview(tool:&CStr,points:&[CanvasPointerSample],epoch:i64)->Value{
-    read(unsafe{canvas_preview_samples(tool.as_ptr(),points.as_ptr(),points.len(),epoch,0)})
+    read(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `points` slice.
+        canvas_preview_samples(tool.as_ptr(),points.as_ptr(),points.len(),epoch,0)
+    })
 }
 fn ink_groups(packet:&Value)->Vec<Value>{
     packet["groups"].as_array().unwrap().iter().filter(|g|
@@ -42,7 +52,10 @@ fn symmetry_is_page_local_live_and_one_undo_per_gesture()->canvas_core::Result<(
     let dir=Cleanup(dir);
     let path=dir.0.join("symmetric.canvas");
     let file=CString::new(path.to_str().unwrap())?;
-    assert!(unsafe{canvas_open(file.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     let guide=c"phenix.geometry.symmetry";
     let ink=c"phenix.ink.fineline";
     let highlight=c"phenix.ink.highlighter";
@@ -52,7 +65,10 @@ fn symmetry_is_page_local_live_and_one_undo_per_gesture()->canvas_core::Result<(
     let mirror=ink_groups(&preview(ink,&samples,6));
     assert_eq!(mirror.len(),2);
     stroke(ink,&samples);
-    let scene=read(unsafe{canvas_scene(ink.as_ptr())});
+    let scene=read(unsafe {
+        // SAFETY: `ink` remains a live, NUL-terminated tool id through this call.
+        canvas_scene(ink.as_ptr())
+    });
     assert_eq!(ink_groups(&scene),mirror);
     let stored=save(&path)?;
     assert_eq!(stored.objects().len(),3);
@@ -86,6 +102,8 @@ fn symmetry_is_page_local_live_and_one_undo_per_gesture()->canvas_core::Result<(
     assert_eq!(coverage["groups"].as_array().unwrap().iter().filter(|g|g["coverage_count"]==1).count(),12);
     assert!(canvas_contact_rendering(true));
     let contacts=|points:&[CanvasPointerSample],start|unsafe{
+        // SAFETY: The pencil id and full sample slice stay live. Metadata is parsed from the
+        // retained packet before its single release.
         let packet=canvas_preview_geometry(pencil.as_ptr(),points.as_ptr(),points.len(),11,start);
         assert!(!packet.is_null());
         let meta:Value=serde_json::from_slice(CStr::from_ptr(canvas_geometry_metadata(packet)).to_bytes()).unwrap();
@@ -94,7 +112,10 @@ fn symmetry_is_page_local_live_and_one_undo_per_gesture()->canvas_core::Result<(
     };
     assert_eq!(contacts(&samples,0),12);
     assert_eq!(contacts(&[pen(480.,355.)],samples.len()),12);
-    assert!(unsafe{canvas_open(saved_point.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `saved_point` CString holds the path until copied.
+        canvas_open(saved_point.as_ptr())
+    });
     assert_eq!(ink_groups(&preview(ink,&samples,12)).len(),2); // saved two-sector rotation
     action(guide,json!({"op":"add"}));
     action(guide,json!({"settings":{"mode":"radial","sectors":6,"radius":60.}}));
@@ -135,7 +156,10 @@ fn symmetry_is_page_local_live_and_one_undo_per_gesture()->canvas_core::Result<(
     assert_eq!(ink_groups(&preview(ink,&inside,18)).len(),1);
     let blank=dir.0.join("blank.canvas");
     let blank=CString::new(blank.to_str().unwrap())?;
-    assert!(unsafe{canvas_open(blank.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `blank` CString holds the path until copied.
+        canvas_open(blank.as_ptr())
+    });
     assert_eq!(ink_groups(&preview(ink,&samples,14)).len(),1);
     // A guide in one sector is repeated as a guide, not just used as
     // an independent local override. Six local rotations x six parent sites.
@@ -181,7 +205,10 @@ fn symmetry_is_page_local_live_and_one_undo_per_gesture()->canvas_core::Result<(
 
     action(guide,json!({"settings":{"guide":1}}));
     let attempt=CString::new(json!({"settings":{"repeat_with":child.id.to_string()}}).to_string())?;
-    assert!(!unsafe{canvas_action(guide.as_ptr(),attempt.as_ptr())});
+    assert!(!unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(guide.as_ptr(),attempt.as_ptr())
+    });
     assert_eq!(starts(preview(ink,&authored,21),p).len(),36);
     action(guide,json!({"settings":{"guide":2}}));
     action(guide,json!({"settings":{"angle":60.}}));

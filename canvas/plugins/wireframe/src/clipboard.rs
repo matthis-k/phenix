@@ -68,6 +68,8 @@ mod tests {
     use serde_json::json;
     use super::*;
     fn detect(source: &str) -> u8 {
+        // SAFETY: The input slice supplies its own byte length and remains readable throughout
+        // format detection.
         unsafe { phenix_wireframe_clipboard_format(source.as_ptr(), source.len()) }
     }
 

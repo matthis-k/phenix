@@ -440,6 +440,8 @@ impl phenix_plugin::PluginInstance for DiagramPlugin{
 fn clipboard_recognizes_only_supported_nonempty_mermaid() {
     fn accepts(source: &str) -> bool {
         // The string remains valid and readable through the complete call.
+        // SAFETY: The source supplies both pointer and byte length and remains live through the
+        // parser call.
         unsafe { phenix_diagram_accepts_mermaid(source.as_ptr(), source.len()) }
     }
     assert!(accepts("flowchart LR\nA[München] --> B[Berlin]"));

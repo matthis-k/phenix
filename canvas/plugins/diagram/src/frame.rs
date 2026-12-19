@@ -121,6 +121,8 @@ fn drawing(f:&Frame)->Result<(Vec<Primitive>,Vec<serde_json::Value>)>{
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phenix_diagram_targets(input:*const u8,len:usize,output:*mut u8,cap:usize)->usize{
     if input.is_null() || output.is_null() || len>512*1024 || cap>512*1024{return 0;}
+    // SAFETY: The size and null guards have passed. The host lends len stable input bytes until
+    // parsing completes.
     let bytes=unsafe{std::slice::from_raw_parts(input,len)};
     let result=(||->Result<Vec<u8>>{
         let v=serde_json::from_slice(bytes)?;
@@ -129,6 +131,8 @@ pub unsafe extern "C" fn phenix_diagram_targets(input:*const u8,len:usize,output
     })();
     let Ok(data)=result else{return 0;};
     if data.len()>cap{return 0;}
+    // SAFETY: The encoded vector fits cap and its bytes are copied into a separate caller-owned
+    // output buffer.
     unsafe{std::ptr::copy_nonoverlapping(data.as_ptr(),output,data.len());}
     data.len()
 }

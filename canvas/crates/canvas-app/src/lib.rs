@@ -308,7 +308,11 @@ fn log_error(message:&str){
     #[cfg(target_os="android")]
     {
         extern "C" {fn __android_log_write(priority:i32,tag:*const c_char,text:*const c_char)->i32;}
-        if let Ok(message)=CString::new(message){unsafe{__android_log_write(6,b"PhenixCanvas\0".as_ptr().cast(),message.as_ptr());}}
+        if let Ok(message)=CString::new(message){unsafe {
+            // SAFETY: The tag is a terminated literal and the message CString lives through the
+            // synchronous log call.
+            __android_log_write(6,b"PhenixCanvas\0".as_ptr().cast(),message.as_ptr());
+        }}
     }
     #[cfg(not(target_os="android"))]
     eprintln!("PhenixCanvas: {message}");
@@ -320,10 +324,15 @@ fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T>) -> T {
         Err(_)=>{log_error("panic across native boundary");fallback}
     }
 }
-/// SAFETY: the caller supplies a valid NUL-terminated string for this call.
+/// # Safety
+/// A non-null input must stay readable and unchanged through its terminating NUL for the call.
 unsafe fn string(ptr: *const c_char) -> Result<String> {
     if ptr.is_null() { return Err("null input".into()); }
-    Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?.to_owned())
+    Ok(unsafe {
+        // SAFETY: After the null check the caller guarantees readable bytes through the NUL.
+        // The result is copied.
+        CStr::from_ptr(ptr)
+    }.to_str()?.to_owned())
 }
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
@@ -360,8 +369,12 @@ pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
 #[no_mangle]
 pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,path:*const c_char)->bool{
     guard(false,||{
+        // SAFETY: The diagnostic tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(tool)}?;
-        let path=PathBuf::from(unsafe{string(path)}?);
+        let path=PathBuf::from(unsafe {
+            // SAFETY: The private notebook path stays NUL-terminated and readable until copied.
+            string(path)
+        }?);
         let composition=canvas_standard::contributions()?;
         let provider=composition.tools().find(|t|t.id()==id).ok_or("unknown scenario tool")?;
         let cases=gallery_cases(provider)?;
@@ -382,9 +395,15 @@ mod pdf_frame;
 mod media_frame;
 mod saved_views;
 mod notebook_resources;
+/// # Safety
+/// `path` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call. Use a private fixture path.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_benchmark_fixture(path:*const c_char,visible:usize,remote:usize,detail:usize,seed:u64,randomized:bool,mixed_remote:bool)->bool{
-    guard(false,||benchmark_fixture::write_fixture(PathBuf::from(unsafe{string(path)}?),visible,remote,detail,seed,randomized,mixed_remote).map(|_|true))
+    guard(false,||benchmark_fixture::write_fixture(PathBuf::from(unsafe {
+        // SAFETY: The fixture path stays NUL-terminated and readable until copied.
+        string(path)
+    }?),visible,remote,detail,seed,randomized,mixed_remote).map(|_|true))
 }
 // Keep composition policy out of geometry and object identity. The
 // ordinary and compact scene transports share the same group metadata.
@@ -549,13 +568,19 @@ fn primitive_wire(p:&Primitive,prior:Option<&Primitive>,buffer:&mut Option<Vec<f
 /// path must be a valid NUL-terminated UTF-8 string for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
-    guard(false,||open_notebook(PathBuf::from(unsafe{string(path)}?),None))
+    guard(false,||open_notebook(PathBuf::from(unsafe {
+        // SAFETY: The notebook path stays NUL-terminated and readable until copied.
+        string(path)
+    }?),None))
 }
 /// # Safety
 /// path must be a valid NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_open_with_paper(path:*const c_char,r:u8,g:u8,b:u8)->bool{
-    guard(false,||open_notebook(PathBuf::from(unsafe{string(path)}?),Some([r,g,b])))
+    guard(false,||open_notebook(PathBuf::from(unsafe {
+        // SAFETY: The notebook path stays NUL-terminated and readable until copied.
+        string(path)
+    }?),Some([r,g,b])))
 }
 /// Snapshot a committed notebook without touching the live editor.
 /// Run on a worker; save live edits first when they belong in the copy.
@@ -565,7 +590,9 @@ pub unsafe extern "C" fn canvas_open_with_paper(path:*const c_char,r:u8,g:u8,b:u
 #[no_mangle]
 pub unsafe extern "C" fn canvas_notebook_snapshot_to(source:*const c_char,destination:*const c_char)->bool {
     guard(false,||{
+        // SAFETY: The source path stays NUL-terminated and readable until copied.
         let source=unsafe{string(source)}?;
+        // SAFETY: The destination path stays NUL-terminated and readable until copied.
         let destination=unsafe{string(destination)}?;
         Notebook::open(source)?.snapshot_to(destination)?;
         Ok(true)
@@ -578,7 +605,10 @@ pub unsafe extern "C" fn canvas_notebook_snapshot_to(source:*const c_char,destin
 #[no_mangle]
 pub unsafe extern "C" fn canvas_notebook_check_open(path:*const c_char)->bool {
     guard(false,||{
-        Notebook::open(unsafe{string(path)}?)?.validate_pages()?;
+        Notebook::open(unsafe {
+            // SAFETY: The staged path stays NUL-terminated and readable until copied.
+            string(path)
+        }?)?.validate_pages()?;
         Ok(true)
     })
 }
@@ -649,7 +679,10 @@ pub extern "C" fn canvas_notebook_pages()->*mut c_char{
 #[no_mangle]
 pub unsafe extern "C" fn canvas_notebook_page_action(input:*const c_char)->bool{
     guard(false,||{
-        let input:Value=serde_json::from_str(&unsafe{string(input)}?)?;
+        let input:Value=serde_json::from_str(&unsafe {
+            // SAFETY: The page action JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
         session(|s|{
             let action=input["action"].as_str().ok_or("missing page action")?;
@@ -766,6 +799,7 @@ pub extern "C" fn canvas_tools() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
     result_string(|| {
+        // SAFETY: The scene tool id stays NUL-terminated and readable until copied.
         let id=unsafe { string(id) }?;
         session(|s| {
             let mut scene=s.editor.render()?;
@@ -783,18 +817,29 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_scene_update(id:*const c_char,reset:bool)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_update(&id,reset))})
+    result_string(||{let id=unsafe {
+        // SAFETY: The scene tool id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|s.scene_update(&id,reset))})
 }
 /// Compact scene packet: absent order/live_ids means unchanged, not empty.
+///
+/// # Safety
+/// `id` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the call.
+/// Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_scene_delta(id:*const c_char,reset:bool)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_delta(&id,reset,true))})
+    result_string(||{let id=unsafe {
+        // SAFETY: The delta tool id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|s.scene_delta(&id,reset,true))})
 }
 /// # Safety
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char{
     result_string(||{
+        // SAFETY: The hover tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
         session(|s|{
             let at=canvas_core::Point::new(x,y);
@@ -804,11 +849,13 @@ pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char
     })
 }
 /// # Safety
-/// id and sample must point to valid input for the duration of the call.
+/// Keep id readable and NUL-terminated and sample aligned and initialized throughout the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_hover_sample(id:*const c_char,sample:*const CanvasPointerSample)->*mut c_char{
     result_string(||{
+        // SAFETY: The hover tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
+        // SAFETY: The hover call holds one initialized sample record for this read.
         let raw=unsafe{sample.as_ref()}.ok_or("missing hover sample")?;
         let sample=PointerSample::try_from(*raw)?;
         session(|s|{
@@ -821,20 +868,25 @@ pub unsafe extern "C" fn canvas_hover_sample(id:*const c_char,sample:*const Canv
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
-    guard(false,||{let id=unsafe{string(id)}?;session(|s|s.editor.touch_target(&id,canvas_core::Point::new(x,y)))})
+    guard(false,||{let id=unsafe {
+        // SAFETY: The control tool id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|s.editor.touch_target(&id,canvas_core::Point::new(x,y)))})
 }
 /// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_preview(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
-    preview_packet(id,samples,epoch,start,false)
+    // SAFETY: Both strings are borrowed under this entry point’s contract for the call.
+    unsafe { preview_packet(id, samples, epoch, start, false) }
 }
 /// Same scene semantics as canvas_preview, with retained sequence prefixes.
 /// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_preview_delta(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
-    preview_packet(id,samples,epoch,start,true)
+    // SAFETY: Both strings are borrowed under this entry point’s contract for the call.
+    unsafe { preview_packet(id, samples, epoch, start, true) }
 }
 // Fixed-layout input records cross the same application boundary as JSON
 // commands. Optional sensor channels are explicit, never invented.
@@ -863,35 +915,53 @@ impl TryFrom<CanvasPointerSample> for PointerSample{
         sample.validate()?;Ok(sample)
     }
 }
+/// # Safety
+/// If the buffer passes the size, null and alignment guards, it must contain
+/// count initialized, readable sample records in one stable allocation.
 unsafe fn typed_samples(ptr:*const CanvasPointerSample,count:usize)->Result<Vec<PointerSample>>{
     if count==0{return Ok(vec![]);}
     if count>isize::MAX as usize/std::mem::size_of::<CanvasPointerSample>() || ptr.is_null() || !ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
     let mut samples=Vec::new();
     samples.try_reserve_exact(count)?;
-    for &record in unsafe{std::slice::from_raw_parts(ptr,count)}{samples.push(PointerSample::try_from(record)?);}
+    for &record in unsafe {
+        // SAFETY: Size, alignment and null were checked above. The caller keeps all count
+        // records initialized and stable.
+        std::slice::from_raw_parts(ptr,count)
+    }{samples.push(PointerSample::try_from(record)?);}
     Ok(samples)
 }
 /// # Safety
-/// id is a valid NUL-terminated UTF-8 string; samples contains count initialized
-/// records, readable for the duration of this call (or null when count is zero).
+/// A non-null id must be a NUL-terminated UTF-8 string. A nonempty sample buffer must
+/// contain count aligned, initialized records in one allocation. Hold both inputs
+/// readable and unchanged for the duration of the call. A null id is rejected.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut c_char{
     result_string(||{
+        // SAFETY: The preview tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
+        // SAFETY: The preview input covers count records and is borrowed only while converting
+        // them to owned samples.
         let samples=unsafe{typed_samples(samples,count)}?;
         preview_samples_packet(&id,samples,epoch,start,true)
     })
 }
 /// Latch the validated invocation at pointer-down, independent of preview
 /// availability. A null tool clears the invocation and retained history.
-/// Safety: non-null strings are valid NUL-terminated UTF-8.
+///
+/// # Safety
+/// If `id` is null, both inputs are ignored. Otherwise `id` and `input` must each point to a
+/// readable NUL-terminated UTF-8 string that stays unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_gesture_invocation(id:*const c_char,input:*const c_char)->bool{
     guard(false,||session(|s|{
         s.invocation=None;s.live=None;
         if id.is_null(){return Ok(true);}
+        // SAFETY: The non-null invocation id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
-        let input:Value=serde_json::from_str(&unsafe{string(input)}?)?;
+        let input:Value=serde_json::from_str(&unsafe {
+            // SAFETY: The invocation JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         let patch=if input.is_null(){Value::Null}else{
             let fields=input.as_object().ok_or("invalid invocation")?;
             if fields.len()!=1||!fields.contains_key("settings"){return Err("invalid gesture invocation".into());}
@@ -914,6 +984,7 @@ fn geometry_packet(value:Value,geometry:Option<Vec<f64>>)->Result<*mut CanvasGeo
 #[no_mangle]
 pub unsafe extern "C" fn canvas_scene_geometry(id:*const c_char,reset:bool,compact:bool)->*mut CanvasGeometryPacket{
     guard(std::ptr::null_mut(),||{
+        // SAFETY: The scene tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
         let mut geometry=Some(Vec::new());
         session(|s|{
@@ -929,7 +1000,10 @@ pub unsafe extern "C" fn canvas_scene_geometry(id:*const c_char,reset:bool,compa
 pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut CanvasGeometryPacket{
     clear_native_error();
     guard(std::ptr::null_mut(),||{
+        // SAFETY: The preview tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
+        // SAFETY: The geometry request keeps count initialized records live through this
+        // conversion.
         let samples=unsafe{typed_samples(samples,count)}?;
         let mut geometry=Some(Vec::new());
         let value=preview_samples_packet_with(&id,samples,epoch,start,true,&mut geometry)?;
@@ -940,25 +1014,32 @@ pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const
 /// packet is null or a live geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_metadata(packet:*const CanvasGeometryPacket)->*const c_char{
+    // SAFETY: A live packet owns its metadata CString. The caller ends the borrow before
+    // freeing the packet.
     unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.metadata.as_ptr())
 }
 /// # Safety
 /// packet is null or a live geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_data(packet:*const CanvasGeometryPacket)->*const f64{
+    // SAFETY: The packet owns the immutable geometry vector until the caller releases it.
     unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.geometry.as_ptr())
 }
 /// # Safety
 /// packet is null or a live geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_count(packet:*const CanvasGeometryPacket)->usize{
+    // SAFETY: The caller keeps the packet live while we read the geometry length.
     unsafe{packet.as_ref()}.map_or(0,|p|p.geometry.len())
 }
 /// # Safety
 /// packet is null or an unfreed geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
-    if !packet.is_null(){drop(unsafe{Box::from_raw(packet)});}
+    if !packet.is_null(){drop(unsafe {
+        // SAFETY: The original boxed packet is returned once after its borrowed views expire.
+        Box::from_raw(packet)
+    });}
 }
 /// # Safety
 /// Same buffer and string requirements as canvas_preview_samples.
@@ -966,15 +1047,24 @@ pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
 pub unsafe extern "C" fn canvas_commit_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize)->bool{
     clear_native_error();
     guard(false,||{
+        // SAFETY: The commit tool id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?;
+        // SAFETY: The commit supplies count readable records. Conversion copies them before the
+        // gesture is stored.
         let samples=unsafe{typed_samples(samples,count)}?;
         session(|s|{s.commit(&id,&samples)?;Ok(true)})
     })
 }
-fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,compact:bool)->*mut c_char{
+/// # Safety
+/// Keep both C strings readable and unchanged through their terminating NUL until return.
+unsafe fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,compact:bool)->*mut c_char{
     result_string(|| {
+        // SAFETY: The preview tool id stays NUL-terminated and readable until copied.
         let id = unsafe { string(id) }?;
-        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe {
+            // SAFETY: The sample JSON stays NUL-terminated and readable until copied.
+            string(samples)
+        }?)?;
         preview_samples_packet(&id,samples,epoch,start,compact)
     })
 }
@@ -1070,6 +1160,8 @@ mod preview_wire_tests{
     use canvas_core::{Point,Color,RibbonSection,Stroke};
     #[test]
     fn native_error_is_consumed_and_cleared_per_gesture_call(){
+        // SAFETY: Null input is rejected before use. The error is a fresh CString, read before
+        // its single reclamation.
         unsafe{
             assert!(!canvas_commit_samples(std::ptr::null(),std::ptr::null(),0));
             let error=canvas_take_error();
@@ -1082,13 +1174,18 @@ mod preview_wire_tests{
     #[test]
     fn long_pointer_stream_preserves_every_sample_and_rewrites_tail()->Result<()>{
         let records=(0..20001).map(|i|CanvasPointerSample{x:i as f64,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:i as f64,input_speed:42.,flags:15}).collect::<Vec<_>>();
+        // SAFETY: The pointer and count come from the same live, initialized record vector.
         let expected=unsafe{typed_samples(records.as_ptr(),records.len())}?;
         assert_eq!(expected.len(),20001);
         assert_eq!(expected.last().unwrap().position,Point::new(20000.,5.));
         let mut current=vec![];
         for chunk in records.chunks(1024){
             let start=current.len();
-            replace_sample_tail(&mut current,start,unsafe{typed_samples(chunk.as_ptr(),chunk.len())}?)?;
+            replace_sample_tail(&mut current,start,unsafe {
+                // SAFETY: This chunk remains borrowed and supplies both the start pointer and
+                // exact element count.
+                typed_samples(chunk.as_ptr(),chunk.len())
+            }?)?;
         }
         assert_eq!(current,expected);
         let start=19999;
@@ -1096,7 +1193,11 @@ mod preview_wire_tests{
         assert_eq!(current.len(),20000);
         assert_eq!(current[19999],expected[20000]);
         assert!(replace_sample_tail(&mut current,20001,vec![]).is_err());
-        assert!(unsafe{typed_samples(records.as_ptr(),usize::MAX)}.is_err());
+        assert!(unsafe {
+            // SAFETY: The impossible byte length is rejected before constructing a slice or
+            // reading any record.
+            typed_samples(records.as_ptr(),usize::MAX)
+        }.is_err());
         Ok(())
     }
     #[test]
@@ -1111,12 +1212,23 @@ mod preview_wire_tests{
             assert_eq!(sample.time_ms.is_some(),flags&SAMPLE_TIME!=0);
             assert_eq!(sample.input_speed.is_some(),flags&SAMPLE_SPEED!=0);
             let json:PointerSample=serde_json::from_value(serde_json::to_value(sample)?)?;
-            assert_eq!(unsafe{typed_samples(&record,1)}?,vec![json]);
+            assert_eq!(unsafe {
+                // SAFETY: The local record is initialized and remains borrowed for this
+                // single-element conversion.
+                typed_samples(&record,1)
+            }?,vec![json]);
         }
         assert!(PointerSample::try_from(CanvasPointerSample{flags:SAMPLE_AZIMUTH,..base}).is_err());
         assert!(PointerSample::try_from(CanvasPointerSample{pressure:2.,..base}).is_err());
-        assert!(unsafe{typed_samples(std::ptr::null(),0)}?.is_empty());
-        assert!(unsafe{typed_samples(std::ptr::null(),1)}.is_err());
+        assert!(unsafe {
+            // SAFETY: An empty input returns immediately without constructing a slice from
+            // null.
+            typed_samples(std::ptr::null(),0)
+        }?.is_empty());
+        assert!(unsafe {
+            // SAFETY: The null check rejects a nonempty null buffer before creating a slice.
+            typed_samples(std::ptr::null(),1)
+        }.is_err());
         Ok(())
     }
 
@@ -1260,8 +1372,12 @@ mod preview_wire_tests{
 #[no_mangle]
 pub unsafe extern "C" fn canvas_commit(id: *const c_char, samples: *const c_char) -> bool {
     guard(false, || {
+        // SAFETY: The commit tool id stays NUL-terminated and readable until copied.
         let id = unsafe { string(id) }?;
-        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe {
+            // SAFETY: The sample JSON stays NUL-terminated and readable until copied.
+            string(samples)
+        }?)?;
         session(|s| { s.commit(&id, &samples)?; Ok(true) })
     })
 }
@@ -1279,7 +1395,10 @@ pub extern "C" fn canvas_document_paint()->*mut c_char{
 #[no_mangle]
 pub unsafe extern "C" fn canvas_set_document_paint(input:*const c_char)->bool{
     guard(false,||{
-        let catalog=serde_json::from_str(&unsafe{string(input)}?)?;
+        let catalog=serde_json::from_str(&unsafe {
+            // SAFETY: The paint catalog JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         session(|s|{
             let changed=s.editor.set_paint_catalog(catalog)?;
             if changed{s.live=None;s.dirty=true;s.mark_recording_partial("document palette changed during recording");}
@@ -1292,7 +1411,9 @@ pub unsafe extern "C" fn canvas_set_document_paint(input:*const c_char)->bool{
 #[no_mangle]
 pub unsafe extern "C" fn canvas_select_named_brush_color(tool:*const c_char,key:*const c_char)->bool{
     guard(false,||{
+        // SAFETY: The tool id stays NUL-terminated and readable until copied.
         let tool=unsafe{string(tool)}?;
+        // SAFETY: The parameter key stays NUL-terminated and readable until copied.
         let key=unsafe{string(key)}?;
         session(|s|{
             let current=s.editor.parameter_panel(&tool)?.ok_or("tool has no paint settings")?;
@@ -1310,34 +1431,52 @@ pub extern "C" fn canvas_undo() -> bool { guard(false, || session(|s| { s.live=N
 #[no_mangle]
 pub extern "C" fn canvas_redo() -> bool { guard(false, || session(|s| { s.live=None;let command=s.recording().then_some(canvas_core::SemanticCommand::Redo);let changed=s.record(command,|e|Ok(e.redo()),|v|*v)?; s.dirty|=changed; Ok(changed) })) }
 /// Explicit opt-in; build identifies the compatible native/app revision.
-/// SAFETY: build is valid NUL-terminated UTF-8.
+///
+/// # Safety
+/// `build` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_diagnostic_start(build:*const c_char)->bool{
-    guard(false,||{let build=unsafe{string(build)}?;session(|s|{s.start_diagnostic(build)?;Ok(true)})})
+    guard(false,||{let build=unsafe {
+        // SAFETY: The diagnostic build id stays NUL-terminated and readable until copied.
+        string(build)
+    }?;session(|s|{s.start_diagnostic(build)?;Ok(true)})})
 }
 /// Stop and return an owned JSON trace. No disk writes or source notebook
 /// changes; serialization occurs outside the session mutex. The host
 /// must release the string using canvas_free_string.
-/// SAFETY: partial is null or points to a writable bool for this call.
+///
+/// # Safety
+/// A non-null `partial` must point to a bool slot exclusively writable for this call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_diagnostic_stop(partial:*mut bool)->*mut c_char{
     guard(std::ptr::null_mut(),||{
         let trace=session(Session::stop_diagnostic)?;
         let mut bytes=Vec::new();trace.write(&mut bytes)?;
         let data=CString::new(bytes)?.into_raw();
-        if !partial.is_null(){unsafe{*partial=trace.truncated();}}
+        if !partial.is_null(){unsafe {
+            // SAFETY: The non-null flag slot belongs exclusively to this call. Assignment
+            // initializes the bool.
+            *partial=trace.truncated();
+        }}
         Ok(data)
     })
 }
 /// Verify a diagnostic in an independent editor, never replacing or
 /// persisting the live native session.
-/// SAFETY: both pointers are valid NUL-terminated UTF-8.
+///
+/// # Safety
+/// `build` and `bundle` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_diagnostic_verify(build:*const c_char,bundle:*const c_char)->bool{
     clear_native_error();
     guard(false,||{
+        // SAFETY: The verification build id stays NUL-terminated and readable until copied.
         let build=unsafe{string(build)}?;
         if bundle.is_null(){return Err("missing diagnostic bundle".into());}
+        // SAFETY: The checked bundle points to caller-owned bytes through a NUL and is borrowed
+        // only for parsing.
         let bytes=unsafe{CStr::from_ptr(bundle)}.to_bytes();
         let recording=canvas_core::DiagnosticBundle::read(bytes)?;
         recording.semantic.replay(&build,canvas_standard::contributions()?)?;
@@ -1346,13 +1485,25 @@ pub unsafe extern "C" fn canvas_diagnostic_verify(build:*const c_char,bundle:*co
 }
 /// Native replay is only initialized in a fresh process. The path is a
 /// caller-created private scratch destination, never a path from the trace.
+///
+/// # Safety
+/// `build`, `bundle` and `scratch` must each point to a readable NUL-terminated UTF-8 string
+/// that stays unchanged for the call. Keep the scratch path private to the replay.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_diagnostic_native_start(build:*const c_char,bundle:*const c_char,scratch:*const c_char)->bool{
     guard(false,||{
+        // SAFETY: The replay build id stays NUL-terminated and readable until copied.
         let build=unsafe{string(build)}?;
-        let path=PathBuf::from(unsafe{string(scratch)}?);
+        let path=PathBuf::from(unsafe {
+            // SAFETY: The private scratch path stays NUL-terminated and readable until copied.
+            string(scratch)
+        }?);
         if bundle.is_null()||path.exists(){return Err("invalid native replay workspace".into());}
-        let recording=canvas_core::DiagnosticBundle::read(unsafe{CStr::from_ptr(bundle)}.to_bytes())?;
+        let recording=canvas_core::DiagnosticBundle::read(unsafe {
+            // SAFETY: The caller keeps the non-null diagnostic bundle terminated and immutable
+            // during decoding.
+            CStr::from_ptr(bundle)
+        }.to_bytes())?;
         if recording.native.truncated{return Err("native diagnostic is truncated".into());}
         let mut slot=SESSION.lock().map_err(|_|"session poisoned")?;
         if slot.is_some(){return Err("native replay requires a fresh process".into());}
@@ -1362,11 +1513,18 @@ pub unsafe extern "C" fn canvas_diagnostic_native_start(build:*const c_char,bund
         *slot=Some(s);Ok(true)
     })
 }
+/// # Safety
+/// `bundle` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_diagnostic_native_finish(bundle:*const c_char)->bool{
     guard(false,||{
         if bundle.is_null(){return Err("missing native diagnostic bundle".into());}
-        let recording=canvas_core::DiagnosticBundle::read(unsafe{CStr::from_ptr(bundle)}.to_bytes())?;
+        let recording=canvas_core::DiagnosticBundle::read(unsafe {
+            // SAFETY: The replay caller supplies a readable terminated bundle and null was
+            // rejected above.
+            CStr::from_ptr(bundle)
+        }.to_bytes())?;
         session(|s|{recording.semantic.verify_native_end(&s.editor)?;Ok(true)})
     })
 }
@@ -1408,7 +1566,11 @@ pub extern "C" fn canvas_save() -> bool {
 /// ptr must have been returned by one of the string functions above and not freed yet.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() { drop(unsafe { CString::from_raw(ptr) }); }
+    if !ptr.is_null() { drop(unsafe {
+        // SAFETY: The caller transfers the original, unmodified CString allocation back exactly
+        // once.
+        CString::from_raw(ptr)
+    }); }
 }
 
 #[cfg(test)]
@@ -1697,11 +1859,22 @@ mod tests {
 }
 
 /// Validate and apply a parameter using the contributing tool's contract.
+///
+/// # Safety
+/// `id`, `key` and `value` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call. Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_set_parameter(id:*const c_char,key:*const c_char,value:*const c_char)->*mut c_char{
     result_string(||{
-        let id=unsafe{string(id)}?;let key=unsafe{string(key)}?;
-        let value:Value=serde_json::from_str(&unsafe{string(value)}?)?;
+        // SAFETY: The tool id stays NUL-terminated and readable until copied.
+        let id=unsafe{string(id)}?;let key=unsafe {
+            // SAFETY: The parameter key stays NUL-terminated and readable until copied.
+            string(key)
+        }?;
+        let value:Value=serde_json::from_str(&unsafe {
+            // SAFETY: The parameter JSON stays NUL-terminated and readable until copied.
+            string(value)
+        }?)?;
         let result=session(|s|{
             let command=s.recording().then(||canvas_core::SemanticCommand::Parameter{tool:id.clone(),key:key.clone(),value:value.clone()});
             let outcome=s.record(command,|e|e.update_parameter(&id,&key,value),|v|v.changed)?;
@@ -1724,10 +1897,19 @@ fn perform_action(id:&str,input:Value)->Result<()>{
         s.dirty|=changed;Ok(())
     })
 }
+/// # Safety
+/// `id` and `input` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bool {
     guard(false,||{
-        perform_action(&unsafe{string(id)}?,serde_json::from_str(&unsafe{string(input)}?)?)?;
+        perform_action(&unsafe {
+            // SAFETY: The action id stays NUL-terminated and readable until copied.
+            string(id)
+        }?,serde_json::from_str(&unsafe {
+            // SAFETY: The action JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?)?;
         Ok(true)
     })
 }
@@ -1738,6 +1920,7 @@ pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bo
 #[no_mangle]
 pub unsafe extern "C" fn canvas_frame_rows(type_id: *const c_char) -> *mut c_char {
     result_string(||{
+        // SAFETY: The placement type id stays NUL-terminated and readable until copied.
         let kind=unsafe{string(type_id)}?;
         session(|s|Ok(json!(s.editor.visible_objects().enumerate()
             .filter(|(_,o)|o.type_id==kind).take(128)
@@ -1785,10 +1968,17 @@ pub extern "C" fn canvas_context_placement(x:f64,y:f64,selected:bool)->*mut c_ch
 
 /// Page-local placement index. Only metadata is published; not authored
 /// frame payloads, resource bytes, or runtime playback state.
+///
+/// # Safety
+/// `types` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call. Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_index_placements(types:*const c_char)->*mut c_char{
     result_string(||{
-        let types:Vec<String>=serde_json::from_str(&unsafe{string(types)}?)?;
+        let types:Vec<String>=serde_json::from_str(&unsafe {
+            // SAFETY: The type filter JSON stays NUL-terminated and readable until copied.
+            string(types)
+        }?)?;
         if types.len()>32||types.iter().any(|t|t.len()>96){return Err("invalid index filters".into());}
         session(|s|{
             let d=s.editor.document();
@@ -1803,11 +1993,17 @@ pub unsafe extern "C" fn canvas_index_placements(types:*const c_char)->*mut c_ch
     })
 }
 
+/// # Safety
+/// `id`, `op` and `label` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call. Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_manage_placement(id:*const c_char,op:*const c_char,label:*const c_char)->*mut c_char{
     result_string(||{
+        // SAFETY: The placement id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?.parse::<u64>()?;
+        // SAFETY: The placement operation stays NUL-terminated and readable until copied.
         let op=unsafe{string(op)}?;
+        // SAFETY: The placement label stays NUL-terminated and readable until copied.
         let name=unsafe{string(label)}?;
         session(|s|{
             let result=(||->Result<Option<u64>>{
@@ -1836,9 +2032,12 @@ pub unsafe extern "C" fn canvas_manage_placement(id:*const c_char,op:*const c_ch
     })
 }
 
+/// # Safety
+/// `id` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_reveal_placement(id:*const c_char,x:f64,y:f64,w:f64,h:f64)->bool{
     guard(false,||{
+        // SAFETY: The placement id stays NUL-terminated and readable until copied.
         let id=unsafe{string(id)}?.parse::<u64>()?;
         if ![x,y,w,h].iter().all(|v|v.is_finite())||w<=36.||h<=36.{return Err("viewport is too small".into());}
         session(|s|{
@@ -1862,33 +2061,63 @@ pub unsafe extern "C" fn canvas_reveal_placement(id:*const c_char,x:f64,y:f64,w:
 
 /// Structured errors for contextual editing, using the same transaction
 /// as every other action rather than a frontend-specific mutation path.
+///
+/// # Safety
+/// `id` and `input` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call. Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_action_result(id:*const c_char,input:*const c_char)->*mut c_char{
     result_string(||{
-        let result=perform_action(&unsafe{string(id)}?,serde_json::from_str(&unsafe{string(input)}?)?);
+        let result=perform_action(&unsafe {
+            // SAFETY: The action id stays NUL-terminated and readable until copied.
+            string(id)
+        }?,serde_json::from_str(&unsafe {
+            // SAFETY: The action JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?);
         Ok(match result{Ok(())=>json!({"ok":true}),Err(e)=>json!({"ok":false,"error":e.to_string()})})
     })
 }
+/// # Safety
+/// `tool` and `id` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call. Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_object_properties(tool:*const c_char,id:*const c_char)->*mut c_char{
     result_string(||{
-        let tool=unsafe{string(tool)}?;let id=unsafe{string(id)}?.parse::<u64>()?;
+        // SAFETY: The tool id stays NUL-terminated and readable until copied.
+        let tool=unsafe{string(tool)}?;let id=unsafe {
+            // SAFETY: The object id stays NUL-terminated and readable until copied.
+            string(id)
+        }?.parse::<u64>()?;
         session(|s|s.editor.read(&tool).object_property_panel(id))
     })
 }
+/// # Safety
+/// `input` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_view(input:*const c_char)->bool {
     guard(false,||{
-        let view=serde_json::from_str(&unsafe{string(input)}?)?;
+        let view=serde_json::from_str(&unsafe {
+            // SAFETY: The view JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         session(|s|{s.set_view(view)?; Ok(true)})
     })
 }
 /// Apply a normalized navigation gesture against an explicit starting view.
 /// The host owns contact tracking, not viewport math or scale limits.
+///
+/// # Safety
+/// `base` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f64,to_x:f64,to_y:f64,factor:f64,rotation:f64)->bool{
     guard(false,||{
-        let view:canvas_core::Viewport=serde_json::from_str(&unsafe{string(base)}?)?;
+        let view:canvas_core::Viewport=serde_json::from_str(&unsafe {
+            // SAFETY: The starting view JSON stays NUL-terminated and readable until copied.
+            string(base)
+        }?)?;
         let next=view.reanchor_rotated(canvas_core::Point::new(from_x,from_y),canvas_core::Point::new(to_x,to_y),factor,rotation)?;
         session(|s|{s.set_view(next)?;Ok(true)})
     })
@@ -1901,9 +2130,12 @@ pub extern "C" fn canvas_screen_extent(width:f64,height:f64)->bool{
         Ok(true)
     }))
 }
+/// # Safety
+/// `id` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_activate_tool(id:*const c_char)->bool{
     guard(false,||{
+        // SAFETY: The tool id stays NUL-terminated and readable until copied.
         let tool=unsafe{string(id)}?;
         session(|s|{s.activate_tool(&tool)?;Ok(true)})
     })
@@ -1963,10 +2195,17 @@ pub extern "C" fn canvas_input_precision(factor:f64)->bool{
     }))
 }
 /// Write pending work to an unused staging path without flushing the primary.
+///
+/// # Safety
+/// `path` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_recover_notebook(path:*const c_char)->bool {
     guard(false,||{
-        let path=PathBuf::from(unsafe{string(path)}?);
+        let path=PathBuf::from(unsafe {
+            // SAFETY: The recovery path stays NUL-terminated and readable until copied.
+            string(path)
+        }?);
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
         let (book,page,document)=session(|s|Ok((s.notebook.clone(),s.page.id,s.editor.document().clone())))?;
         if let Some(book)=book{book.recovery_copy(&path,page,&document)?;}else{canvas_core::save_new(&path,&document)?;}
@@ -1981,7 +2220,10 @@ pub unsafe extern "C" fn canvas_recover_notebook(path:*const c_char)->bool {
 #[no_mangle]
 pub unsafe extern "C" fn canvas_export_notebook(path: *const c_char) -> bool {
     guard(false, || {
-        let path = PathBuf::from(unsafe { string(path) }?);
+        let path = PathBuf::from(unsafe {
+            // SAFETY: The staging path stays NUL-terminated and readable until copied.
+            string(path)
+        }?);
         let _save = SAVE_LOCK.lock().map_err(|_| "save lock poisoned")?;
         flush_current_notebook()?.snapshot_to(&path)?;
         Ok(true)
@@ -1992,12 +2234,16 @@ pub unsafe extern "C" fn canvas_export_notebook(path: *const c_char) -> bool {
 pub extern "C" fn canvas_asset_len(id:u64)->usize{
     guard(0,||session(|s|Ok(s.editor.document().asset(id).ok_or("missing asset")?.bytes.len())))
 }
-/// Caller provides a writable buffer of exactly len bytes.
+/// # Safety
+/// A non-null `dst` must be exclusively writable for `len` bytes and disjoint from the document
+/// and its asset storage.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
     guard(false,||session(|s|{
         let bytes=&s.editor.document().asset(id).ok_or("missing asset")?.bytes;
         if dst.is_null()||bytes.len()!=len{return Ok(false);}
+        // SAFETY: The locked document owns len bytes. The caller supplies a separate writable
+        // buffer of that size.
         unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),dst,len);}
         Ok(true)
     }))
@@ -2007,26 +2253,38 @@ pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
 /// id must be valid NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_context_menu(id:*const c_char,x:f64,y:f64,global:bool)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.routed_context_menu(&id,canvas_core::Point::new(x,y),global)?)?))})
+    result_string(||{let id=unsafe {
+        // SAFETY: The context menu id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|Ok(serde_json::to_value(s.editor.routed_context_menu(&id,canvas_core::Point::new(x,y),global)?)?))})
 }
 /// # Safety
 /// id must be valid NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_pen_context_menu(id:*const c_char,x:f64,y:f64)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.pen_context_menu(&id,canvas_core::Point::new(x,y))?)?))})
+    result_string(||{let id=unsafe {
+        // SAFETY: The pen menu id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|Ok(serde_json::to_value(s.editor.pen_context_menu(&id,canvas_core::Point::new(x,y))?)?))})
 }
 /// # Safety
 /// tool must be a NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_hold_settings(tool:*const c_char,x:f64,y:f64)->*mut c_char{
-    result_string(||{let tool=unsafe{string(tool)}?;session(|s|Ok(serde_json::to_value(s.editor.hold_settings(&tool,canvas_core::Point::new(x,y))?)?))})
+    result_string(||{let tool=unsafe {
+        // SAFETY: The tool id stays NUL-terminated and readable until copied.
+        string(tool)
+    }?;session(|s|Ok(serde_json::to_value(s.editor.hold_settings(&tool,canvas_core::Point::new(x,y))?)?))})
 }
 
 /// # Safety
 /// id must be valid NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_touch_context_menu(id:*const c_char,x:f64,y:f64)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|{
+    result_string(||{let id=unsafe {
+        // SAFETY: The touch menu id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|{
         let (blocked,menu)=s.editor.touch_context_menu(&id,canvas_core::Point::new(x,y))?;
         Ok(json!({"blocked":blocked,"sections":menu.map(|m|m.sections).unwrap_or_default()}))
     })})
@@ -2035,13 +2293,22 @@ pub unsafe extern "C" fn canvas_touch_context_menu(id:*const c_char,x:f64,y:f64)
 /// id must be valid NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_keyboard_selection_context(id:*const c_char)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(
+    result_string(||{let id=unsafe {
+        // SAFETY: The menu tool id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|Ok(
         s.editor.keyboard_selection_context(&id)?.map_or(Value::Null,|(at,menu)|json!({"position":at,"sections":menu.sections}))
     ))})
 }
+/// # Safety
+/// `id` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the call.
+/// Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|{
+    result_string(||{let id=unsafe {
+        // SAFETY: The menu tool id stays NUL-terminated and readable until copied.
+        string(id)
+    }?;session(|s|{
         let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
         if let Some(rows)=s.editor.row_panel(&id)?{menu["rows_panel"]=serde_json::to_value(rows)?;}
         let panel=s.editor.parameter_panel(&id)?;
@@ -2058,7 +2325,10 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
 /// manifest must be NUL-terminated UTF-8. Only the trusted frontend supplies it.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_frontend_presenters(manifest: *const c_char) -> *mut c_char {
-    result_string(|| frontend::resolve(&unsafe { string(manifest) }?))
+    result_string(|| frontend::resolve(&unsafe {
+        // SAFETY: The manifest JSON stays NUL-terminated and readable until copied.
+        string(manifest)
+    }?))
 }
 
 /// Independent lifetime for parameter preview workers. Capturing the
@@ -2069,30 +2339,61 @@ pub extern "C" fn canvas_parameter_preview_snapshot()->*mut CanvasParameterPrevi
     guard(std::ptr::null_mut(),||session(|s|Ok(Box::into_raw(Box::new(
         CanvasParameterPreviewSnapshot(s.editor.parameter_preview_snapshot()))))))
 }
+/// # Safety
+/// `snapshot` must be null or the original live handle from
+/// `canvas_parameter_preview_snapshot`. End all borrows first and release the handle only once.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_parameter_preview_snapshot_free(snapshot:*mut CanvasParameterPreviewSnapshot){
-    if !snapshot.is_null(){drop(unsafe{Box::from_raw(snapshot)});}
+    if !snapshot.is_null(){drop(unsafe {
+        // SAFETY: This is the original preview Box, returned once after all preview readers
+        // finish.
+        Box::from_raw(snapshot)
+    });}
 }
+/// # Safety
+/// A non-null `snapshot` must be a live parameter preview snapshot, held read-only for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_parameter_preview_asset_len(snapshot:*const CanvasParameterPreviewSnapshot,id:u64)->usize{
-    guard(0,||Ok(unsafe{snapshot.as_ref()}.and_then(|s|s.0.asset_bytes(id)).map_or(0,|b|b.len())))
+    guard(0,||Ok(unsafe {
+        // SAFETY: The caller holds the immutable preview snapshot while the asset length is
+        // read.
+        snapshot.as_ref()
+    }.and_then(|s|s.0.asset_bytes(id)).map_or(0,|b|b.len())))
 }
+/// # Safety
+/// Keep the preview snapshot live and immutable during the copy. A non-null `dst` must be
+/// exclusively writable for `len` bytes and disjoint from all snapshot storage.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_parameter_preview_asset_copy(snapshot:*const CanvasParameterPreviewSnapshot,id:u64,dst:*mut u8,len:usize)->bool{
     guard(false,||{
+        // SAFETY: The caller keeps the preview snapshot live until its asset bytes have been
+        // copied.
         let bytes=unsafe{snapshot.as_ref()}.and_then(|s|s.0.asset_bytes(id)).ok_or("missing preview asset")?;
         if dst.is_null()||len!=bytes.len(){return Ok(false);}
+        // SAFETY: The lengths match and the caller owns a writable destination disjoint from
+        // the borrowed asset.
         unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),dst,len);}
         Ok(true)
     })
 }
 /// Read-only contextual preview using the ordinary render vocabulary.
 /// The caller retains the snapshot until all work completes.
+///
+/// # Safety
+/// Hold the preview snapshot live and immutable throughout the call. `requests` must point to a
+/// readable NUL-terminated UTF-8 string that stays unchanged for the call. Release a non-null
+/// result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_parameter_preview_sweeps(snapshot:*const CanvasParameterPreviewSnapshot,requests:*const c_char)->*mut c_char{
     result_string(||{
+        // SAFETY: The host retains the read-only preview snapshot until every sweep in this
+        // request completes.
         let snapshot=unsafe{snapshot.as_ref()}.ok_or("missing preview snapshot")?;
-        let requests:Vec<canvas_core::SweepRequest>=serde_json::from_str(&unsafe{string(requests)}?)?;
+        let requests:Vec<canvas_core::SweepRequest>=serde_json::from_str(&unsafe {
+            // SAFETY: The sweep request JSON stays NUL-terminated and readable until copied.
+            string(requests)
+        }?)?;
         if requests.len()>64{return Err("too many parameter previews".into());}
         let sweeps=snapshot.0.parameter_sweeps(&requests);
         let items:Vec<_>=sweeps.into_iter().map(|sweep|match sweep{
@@ -2119,7 +2420,10 @@ mod input_ffi {
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_new(profile:*const c_char)->*mut Router {
         guard(std::ptr::null_mut(),||{
-            let bindings:Vec<Binding>=serde_json::from_str(&unsafe{string(profile)}?)?;
+            let bindings:Vec<Binding>=serde_json::from_str(&unsafe {
+                // SAFETY: The profile JSON stays NUL-terminated and readable until copied.
+                string(profile)
+            }?)?;
             let router=Router::new(bindings)?;
             Ok(Box::into_raw(Box::new(router)))
         })
@@ -2129,8 +2433,12 @@ mod input_ffi {
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_update(router:*mut Router,frame:*const c_char)->*mut c_char {
         result_string(||{
+            // SAFETY: The host grants this update exclusive access to the live input router.
             let router=unsafe{router.as_mut()}.ok_or("missing input router")?;
-            let frame:Frame=serde_json::from_str(&unsafe{string(frame)}?)?;
+            let frame:Frame=serde_json::from_str(&unsafe {
+                // SAFETY: The frame JSON stays NUL-terminated and readable until copied.
+                string(frame)
+            }?)?;
             Ok(serde_json::to_value(router.update(&frame))?)
         })
     }
@@ -2139,8 +2447,13 @@ mod input_ffi {
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_touch_tap(router:*mut Router,phase:i32,time:u64,contacts:*const c_char)->i32{
         guard(0,||{
+            // SAFETY: Tap processing has exclusive access to the router until this call
+            // returns.
             let router=unsafe{router.as_mut()}.ok_or("missing input router")?;
-            let contacts:Vec<canvas_input::TapContact>=serde_json::from_str(&unsafe{string(contacts)}?)?;
+            let contacts:Vec<canvas_input::TapContact>=serde_json::from_str(&unsafe {
+                // SAFETY: The contact JSON stays NUL-terminated and readable until copied.
+                string(contacts)
+            }?)?;
             Ok(router.touch_tap(phase,time,&contacts))
         })
     }
@@ -2148,13 +2461,20 @@ mod input_ffi {
     /// Live, exclusive handle.
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_reset(router:*mut Router) {
-        if let Some(router)=unsafe{router.as_mut()} { router.reset(); }
+        if let Some(router)=unsafe {
+            // SAFETY: The live router is exclusively borrowed for the synchronous reset.
+            router.as_mut()
+        } { router.reset(); }
     }
     /// # Safety
     /// Non-null handle returned by canvas_input_new, freed exactly once.
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_free(router:*mut Router) {
-        if !router.is_null(){drop(unsafe{Box::from_raw(router)});}
+        if !router.is_null(){drop(unsafe {
+            // SAFETY: The pointer came from Box::into_raw in canvas_input_new and is returned
+            // once after use.
+            Box::from_raw(router)
+        });}
     }
 }
 

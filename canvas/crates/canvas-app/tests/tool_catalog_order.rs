@@ -11,9 +11,14 @@ fn shared_ui_catalog_publishes_simple_to_complex_families()->canvas_core::Result
     let dir=Cleanup(dir);
     let file=dir.0.join("catalog.canvas");
     let file=CString::new(file.to_str().unwrap())?;
-    assert!(unsafe{canvas_open(file.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     let catalog=canvas_tools();
     assert!(!catalog.is_null());
+    // SAFETY: The checked catalog is an owned native CString. Parsing precedes its single
+    // release.
     let json:Value=unsafe{
         let result=serde_json::from_slice(CStr::from_ptr(catalog).to_bytes());
         canvas_free_string(catalog);

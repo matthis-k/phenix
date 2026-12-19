@@ -126,7 +126,9 @@ fn stage_with(
 #[no_mangle]
 pub unsafe extern "C" fn canvas_stage_pdf_notebook(path: *const c_char, input: *const c_char) -> *mut c_char {
     result_string(|| {
+        // SAFETY: The staging path stays NUL-terminated and readable until copied.
         let path = unsafe { string(path) }?;
+        // SAFETY: The notebook request JSON stays NUL-terminated and readable until copied.
         let input = unsafe { string(input) }?;
         let result = serde_json::from_str(&input)
             .map_err(Into::into)

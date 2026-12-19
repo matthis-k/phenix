@@ -6,6 +6,7 @@ use canvas_core::{Document,Point};
 
 fn value(p:*mut std::ffi::c_char)->Value{
     assert!(!p.is_null());
+    // SAFETY: Read the owned native JSON string before its sole release.
     unsafe{
         let v=serde_json::from_slice(CStr::from_ptr(p).to_bytes());
         canvas_free_string(p);
@@ -31,21 +32,45 @@ fn construction_adjustment_consumes_one_gesture_unless_quick_draw()->canvas_core
     let dir=Cleanup(dir);
     let path=dir.0.join("exercise.canvas");
     let file=CString::new(path.to_str().ok_or("invalid path")?)?;
-    assert!(unsafe{canvas_open(file.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     let tool=c"phenix.geometry.construct.line";
-    assert!(unsafe{canvas_activate_tool(tool.as_ptr())});
-    let interaction=||value(unsafe{canvas_scene(tool.as_ptr())})["interaction"].clone();
-    let drag=|samples:&[CanvasPointerSample]|assert!(unsafe{canvas_commit_samples(tool.as_ptr(),samples.as_ptr(),samples.len())});
-    let preview=|samples:&[CanvasPointerSample],epoch|value(unsafe{canvas_preview_samples(tool.as_ptr(),samples.as_ptr(),samples.len(),epoch,0)});
+    assert!(unsafe {
+        // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+        canvas_activate_tool(tool.as_ptr())
+    });
+    let interaction=||value(unsafe {
+        // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+        canvas_scene(tool.as_ptr())
+    })["interaction"].clone();
+    let drag=|samples:&[CanvasPointerSample]|assert!(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
+        canvas_commit_samples(tool.as_ptr(),samples.as_ptr(),samples.len())
+    });
+    let preview=|samples:&[CanvasPointerSample],epoch|value(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
+        canvas_preview_samples(tool.as_ptr(),samples.as_ptr(),samples.len(),epoch,0)
+    });
     let save_lines=||{assert!(canvas_save());lines(&canvas_core::load(&path).unwrap())};
-    let patch=|p:Value|{let v=CString::new(json!({"settings":p}).to_string()).unwrap();assert!(unsafe{canvas_action(tool.as_ptr(),v.as_ptr())})};
+    let patch=|p:Value|{let v=CString::new(json!({"settings":p}).to_string()).unwrap();assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(tool.as_ptr(),v.as_ptr())
+    })};
     patch(json!({"geometry_snap_distance":0.,"snap_property":"off"}));
     drag(&[pen(120.,130.),pen(260.,130.)]);
     let first=save_lines();
     assert_eq!(first.len(),1);
     assert!(!interaction()["accept_adjustment"].is_null());
-    assert!(unsafe{canvas_control_hit(tool.as_ptr(),260.,130.)},"host sees the pending endpoint as a control");
-    let hover=value(unsafe{canvas_hover_sample(tool.as_ptr(),&pen(260.,130.))});
+    assert!(unsafe {
+        // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+        canvas_control_hit(tool.as_ptr(),260.,130.)
+    },"host sees the pending endpoint as a control");
+    let hover=value(unsafe {
+        // SAFETY: The tool id and initialized pen record both outlive this call.
+        canvas_hover_sample(tool.as_ptr(),&pen(260.,130.))
+    });
     assert!(hover["groups"][0]["paths"].as_array().is_some_and(|p|!p.is_empty()),"selected endpoint has hover feedback");
     let gesture=[pen(260.,130.),pen(285.,144.),pen(313.,171.)];
     let feedback=preview(&gesture,101);

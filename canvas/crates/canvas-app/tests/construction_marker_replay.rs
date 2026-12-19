@@ -5,6 +5,7 @@ use std::ffi::{CStr, CString};
 
 fn value(ptr: *mut std::ffi::c_char) -> Value {
     assert!(!ptr.is_null());
+    // SAFETY: Read the owned native JSON string before its sole release.
     unsafe {
         let v = serde_json::from_slice(CStr::from_ptr(ptr).to_bytes()).unwrap();
         canvas_free_string(ptr);
@@ -13,13 +14,20 @@ fn value(ptr: *mut std::ffi::c_char) -> Value {
 }
 fn action(tool: &CStr, input: Value) {
     let v = CString::new(input.to_string()).unwrap();
-    assert!(unsafe { canvas_action(tool.as_ptr(), v.as_ptr()) }, "{tool:?}: {input}");
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(tool.as_ptr(), v.as_ptr())
+    }, "{tool:?}: {input}");
 }
 fn pen(x: f64, y: f64) -> CanvasPointerSample {
     CanvasPointerSample { x, y, pressure:0.7, inclination:0., azimuth:0., time_ms:0., input_speed:0., flags:0 }
 }
 fn tap(tool: &CStr, x: f64, y: f64) {
-    assert!(unsafe { canvas_commit_samples(tool.as_ptr(), &pen(x,y), 1) });
+    assert!(unsafe {
+        // SAFETY: The tool id stays live and one initialized sample is borrowed for exactly one
+        // record.
+        canvas_commit_samples(tool.as_ptr(), &pen(x,y), 1)
+    });
 }
 fn paths(scene: &Value) -> impl Iterator<Item=&Value> {
     scene["groups"].as_array().unwrap().iter().flat_map(|group|group["paths"].as_array().unwrap())
@@ -39,14 +47,20 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
     let circle=c"phenix.geometry.construct.circle";
     let point=c"phenix.geometry.construct.point";
     let bezier=c"phenix.paths.construct.cubic";
-    let scene=|tool:&CStr|value(unsafe{canvas_scene(tool.as_ptr())});
+    let scene=|tool:&CStr|value(unsafe {
+        // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+        canvas_scene(tool.as_ptr())
+    });
     for (name,[r,g,b],accent,linked) in [
         ("light",[248,251,255],[28,73,165],[148,77,32]),
         ("dark",[22,34,56],[163,203,255],[255,202,117])
     ] {
         let path=scratch.0.join(format!("{name}.canvas"));
         let file=CString::new(path.to_str().ok_or("invalid path")?)?;
-        assert!(unsafe{canvas_open_with_paper(file.as_ptr(),r,g,b)});
+        assert!(unsafe {
+            // SAFETY: The local `file` CString holds the path until copied.
+            canvas_open_with_paper(file.as_ptr(),r,g,b)
+        });
         assert!(canvas_set_quick_draw(true));
         action(point,json!({"settings":{"lock_snaps":true}}));
         tap(point,48.,55.);
@@ -59,7 +73,10 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
         action(circle,json!({"center":{"x":172.,"y":122.},"radius":62.}));
         action(bezier,json!({"points":[{"x":53.,"y":218.},{"x":122.,"y":148.},{"x":218.,"y":246.},{"x":308.,"y":170.}]}));
         let unplaced=scene(point);
-        let intersects=value(unsafe{canvas_hover_sample(point.as_ptr(),&pen(180.,132.))});
+        let intersects=value(unsafe {
+            // SAFETY: The tool id and initialized pen record both outlive this call.
+            canvas_hover_sample(point.as_ptr(),&pen(180.,132.))
+        });
         if !baseline {
             let at_top=json!(["M",180.,127.]);
             assert!(!paths(&unplaced).any(|p|p["fill"]==json!(accent)&&p["commands"][0]==at_top));
@@ -75,7 +92,10 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
         let y=p["y"].as_f64().unwrap();
         assert!((x-180.).abs()<1e-6&&(y-132.).abs()<1e-6);
         let resting=scene(point);
-        let reuse=value(unsafe{canvas_hover_sample(point.as_ptr(),&pen(179.,131.))});
+        let reuse=value(unsafe {
+            // SAFETY: The tool id and initialized pen record both outlive this call.
+            canvas_hover_sample(point.as_ptr(),&pen(179.,131.))
+        });
         if !baseline {
             let at_top=json!(["M",180.,127.]);
             let strokes:Vec<_>=paths(&resting).collect();
@@ -134,7 +154,10 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
     if !baseline {
         let path=scratch.0.join("unstyled.canvas");
         let file=CString::new(path.to_str().ok_or("invalid path")?)?;
-        assert!(unsafe{canvas_open(file.as_ptr())});
+        assert!(unsafe {
+            // SAFETY: The local `file` CString holds the path until copied.
+            canvas_open(file.as_ptr())
+        });
         assert!(canvas_set_quick_draw(true));
         tap(point,48.,55.);
         assert!(paths(&scene(point)).any(|p|p["fill"]==json!([28,73,165])));

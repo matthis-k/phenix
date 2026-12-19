@@ -17,15 +17,24 @@ pub extern "C" fn canvas_notebook_resources_json() -> *mut c_char {
 }
 
 /// Source paths here are private staging files from the platform picker.
+///
+/// # Safety
+/// `expected`, `name`, `mime`, `url` and `source` must each point to a readable NUL-terminated
+/// UTF-8 string that stays unchanged for the call. Pass an empty string for absent metadata.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_notebook_resource_add(
     expected: *const c_char, name: *const c_char, mime: *const c_char,
     url: *const c_char, source: *const c_char,
 ) -> bool {
     guard(false, || {
+        // SAFETY: The expected notebook path stays NUL-terminated and readable until copied.
         let expected = unsafe { string(expected)? };
         let book = notebook(Some(Path::new(&expected)))?;
-        let (name, mime, url, source) = unsafe { (string(name)?, string(mime)?, string(url)?, string(source)?) };
+        let (name, mime, url, source) = unsafe {
+            // SAFETY: All four metadata strings remain terminated and readable until copied
+            // into Rust-owned strings.
+            (string(name)?, string(mime)?, string(url)?, string(source)?)
+        };
         let mut bytes = Vec::new();
         if !source.is_empty() {
             std::fs::File::open(source)?.take(MAX_RESOURCE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
@@ -36,12 +45,19 @@ pub unsafe extern "C" fn canvas_notebook_resource_add(
     })
 }
 
+/// # Safety
+/// `expected` and `target` must each point to a readable NUL-terminated UTF-8 string that stays
+/// unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_notebook_resource_materialize(
     expected: *const c_char, id: i64, target: *const c_char,
 ) -> bool {
     guard(false, || {
-        let (expected, target) = unsafe { (string(expected)?, string(target)?) };
+        let (expected, target) = unsafe {
+            // SAFETY: The caller keeps both path strings NUL-terminated and stable until the
+            // copies finish.
+            (string(expected)?, string(target)?)
+        };
         let bytes = notebook(Some(Path::new(&expected)))?.resource_bytes(id)?;
         std::fs::write(target, bytes)?;
         Ok(true)

@@ -14,6 +14,7 @@ fn pen(x: f64, y: f64) -> CanvasPointerSample {
 }
 fn value(ptr: *mut c_char) -> Value {
     assert!(!ptr.is_null());
+    // SAFETY: Read the owned native JSON string before its sole release.
     unsafe {
         let v = serde_json::from_slice(CStr::from_ptr(ptr).to_bytes());
         canvas_free_string(ptr);
@@ -22,10 +23,16 @@ fn value(ptr: *mut c_char) -> Value {
 }
 fn action(tool: &CStr, settings: Value) {
     let v = CString::new(json!({"settings":settings}).to_string()).unwrap();
-    assert!(unsafe { canvas_action(tool.as_ptr(), v.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(tool.as_ptr(), v.as_ptr())
+    });
 }
 fn gesture(tool: &CStr, s: &[CanvasPointerSample]) {
-    assert!(unsafe { canvas_commit_samples(tool.as_ptr(), s.as_ptr(), s.len()) });
+    assert!(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `s` slice.
+        canvas_commit_samples(tool.as_ptr(), s.as_ptr(), s.len())
+    });
 }
 fn near(p: Point, expected: (f64, f64)) {
     assert!((p - Point::new(expected.0, expected.1)).hypot() < 1e-8, "{p:?} ≠ {expected:?}");
@@ -57,7 +64,10 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     let dir=Cleanup(dir);
     let path=dir.0.join("lines.canvas");
     let file=CString::new(path.to_str().ok_or("invalid path")?)?;
-    assert!(unsafe { canvas_open(file.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     assert!(canvas_set_quick_draw(true));
 
     // The chosen straight guide is horizontal and 100 units long;
@@ -70,10 +80,16 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
 
     action(SEGMENT,json!({"line_method":"through_point","curve_angle":90.,"lock_snaps":true,"geometry_snap_distance":8.}));
     gesture(SEGMENT,&[pen(100.,70.)]);
-    let h=value(unsafe { canvas_hover(SEGMENT.as_ptr(),243.,138.) });
+    let h=value(unsafe {
+        // SAFETY: `SEGMENT` remains a live, NUL-terminated tool id through this call.
+        canvas_hover(SEGMENT.as_ptr(),243.,138.)
+    });
     expect_preview_line(&h,(240.,135.),(240.,235.));
     let tap=[pen(243.,138.)];
-    let preview=value(unsafe { canvas_preview_samples(SEGMENT.as_ptr(),tap.as_ptr(),tap.len(),1,0) });
+    let preview=value(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `tap` slice.
+        canvas_preview_samples(SEGMENT.as_ptr(),tap.as_ptr(),tap.len(),1,0)
+    });
     expect_preview_line(&preview,(240.,135.),(240.,235.));
     gesture(SEGMENT,&tap);
 
@@ -82,7 +98,10 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     action(RAY,json!({"line_method":"through_point","curve_angle":90.,"lock_snaps":false,"geometry_snap_distance":8.}));
     gesture(RAY,&[pen(115.,70.)]);
     let drag=[pen(357.,258.),pen(360.,181.)];
-    let preview=value(unsafe { canvas_preview_samples(RAY.as_ptr(),drag.as_ptr(),drag.len(),2,0) });
+    let preview=value(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `drag` slice.
+        canvas_preview_samples(RAY.as_ptr(),drag.as_ptr(),drag.len(),2,0)
+    });
     expect_preview_line(&preview,(355.,255.),(355.,178.));
     gesture(RAY,&drag);
 
@@ -125,7 +144,10 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     let attached=segments[1].id;
     let point_id=segments[1].geometry_bindings["start"].object_id;
     let select=CString::new(json!({"construction":{"kind":"select","id":point_id}}).to_string())?;
-    assert!(unsafe{canvas_action(POINT.as_ptr(),select.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(POINT.as_ptr(),select.as_ptr())
+    });
     gesture(POINT,&[pen(240.,135.),pen(280.,155.)]);
     assert!(canvas_save());
     let moved=canvas_core::load(&path)?;
@@ -139,9 +161,15 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     endpoints(canvas_core::load(&path)?.object(attached).unwrap(),(280.,155.),(280.,255.));
 
     let select=CString::new(json!({"construction":{"kind":"select","id":attached}}).to_string())?;
-    assert!(unsafe{canvas_action(SEGMENT.as_ptr(),select.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(SEGMENT.as_ptr(),select.as_ptr())
+    });
     let unlock=CString::new(json!({"construction":{"kind":"unlock","id":attached,"handle":"start"}}).to_string())?;
-    assert!(unsafe{canvas_action(SEGMENT.as_ptr(),unlock.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(SEGMENT.as_ptr(),unlock.as_ptr())
+    });
     assert!(canvas_save());
     let unlocked=canvas_core::load(&path)?;
     assert!(!unlocked.object(attached).unwrap().geometry_bindings.contains_key("start"));
@@ -153,7 +181,10 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     // Removing only the direction guide leaves the origin anchor active,
     // with the last direction frozen rather than treating the point as a guide.
     let remove=CString::new(json!({"construction":{"kind":"remove","id":source.id}}).to_string())?;
-    assert!(unsafe{canvas_action(SEGMENT.as_ptr(),remove.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+        canvas_action(SEGMENT.as_ptr(),remove.as_ptr())
+    });
     assert!(canvas_save());
     let detached=canvas_core::load(&path)?;
     let detached=detached.object(attached).unwrap();

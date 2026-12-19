@@ -6,6 +6,7 @@ use std::ffi::{c_char, CStr, CString};
 fn value(ptr: *mut c_char) -> Value {
     assert!(!ptr.is_null());
     // Each native result is separately allocated and owned by the caller.
+    // SAFETY: Read the owned native JSON string before its sole release.
     unsafe {
         let parsed = serde_json::from_slice(CStr::from_ptr(ptr).to_bytes());
         canvas_free_string(ptr);
@@ -36,18 +37,33 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
     let dir = Cleanup(dir);
     let path = dir.0.join("feedback.canvas");
     let file = CString::new(path.to_str().ok_or("invalid test path")?)?;
-    assert!(unsafe { canvas_open(file.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
 
     let point = c"phenix.geometry.construct.point";
     let circle = c"phenix.geometry.construct.circle";
-    let scene = |tool: &CStr| value(unsafe { canvas_scene(tool.as_ptr()) });
-    let hover = |x, y| value(unsafe { canvas_hover_sample(point.as_ptr(), &pen(x, y)) });
+    let scene = |tool: &CStr| value(unsafe {
+        // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+        canvas_scene(tool.as_ptr())
+    });
+    let hover = |x, y| value(unsafe {
+        // SAFETY: The tool id and initialized pen record both outlive this call.
+        canvas_hover_sample(point.as_ptr(), &pen(x, y))
+    });
     let commit = |tool: &CStr, samples: &[CanvasPointerSample]| {
-        assert!(unsafe { canvas_commit_samples(tool.as_ptr(), samples.as_ptr(), samples.len()) });
+        assert!(unsafe {
+            // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
+            canvas_commit_samples(tool.as_ptr(), samples.as_ptr(), samples.len())
+        });
     };
     let action = |tool: &CStr, json: &Value| {
         let text = CString::new(json.to_string()).unwrap();
-        assert!(unsafe { canvas_action(tool.as_ptr(), text.as_ptr()) });
+        assert!(unsafe {
+            // SAFETY: The tool id and action stay NUL-terminated during dispatch.
+            canvas_action(tool.as_ptr(), text.as_ptr())
+        });
     };
 
     let status = scene(point)["interaction"].clone();
@@ -69,7 +85,11 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
 
     // At 25% zoom the committed dot remains ten logical pixels wide.
     let quarter = c"{\"offset\":{\"x\":0,\"y\":0},\"scale\":0.25,\"rotation\":0}";
-    assert!(unsafe { canvas_view(quarter.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The view JSON remains in a live, NUL-terminated CString throughout
+        // navigation.
+        canvas_view(quarter.as_ptr())
+    });
     let point_scene = scene(point);
     let dot = point_scene["groups"].as_array().unwrap().iter()
         .flat_map(|group| group["paths"].as_array().unwrap())
@@ -83,7 +103,11 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
     let snap = commands(&hover(near.x, near.y), [28, 73, 165]);
     assert_eq!(snap[0], json!(["M", 100., 88.]));
     assert_eq!(snap[1][0], "C");
-    let preview = value(unsafe { canvas_preview_samples(point.as_ptr(), &near, 1, 41, 0) });
+    let preview = value(unsafe {
+        // SAFETY: The tool id stays live and one initialized sample is borrowed for exactly one
+        // record.
+        canvas_preview_samples(point.as_ptr(), &near, 1, 41, 0)
+    });
     assert_eq!(commands(&preview, [28, 73, 165]), snap);
     commit(point, &[near]);
     assert!(canvas_save());
@@ -92,7 +116,11 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
     assert_eq!(*saved.objects()[0].payload, json!({"x":100.,"y":120.}));
 
     let normal = c"{\"offset\":{\"x\":0,\"y\":0},\"scale\":1,\"rotation\":0}";
-    assert!(unsafe { canvas_view(normal.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The view JSON remains in a live, NUL-terminated CString throughout
+        // navigation.
+        canvas_view(normal.as_ptr())
+    });
     action(circle, &json!({"settings":{"circle_method":"square_bounds","geometry_snap_distance":0}}));
     commit(circle, &[pen(160., 160.)]);
     let capturing = scene(circle)["interaction"].clone();

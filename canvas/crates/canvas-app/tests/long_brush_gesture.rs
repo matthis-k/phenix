@@ -9,6 +9,8 @@ fn error() -> String {
     if ptr.is_null() {
         return "no native error recorded".into();
     }
+    // SAFETY: The non-null error string came from canvas_take_error. Copy the text before
+    // returning ownership once.
     unsafe {
         let detail = CStr::from_ptr(ptr).to_string_lossy().into_owned();
         canvas_free_string(ptr);
@@ -18,6 +20,8 @@ fn error() -> String {
 
 fn packet(ptr: *mut CanvasGeometryPacket) -> (Value, usize) {
     assert!(!ptr.is_null(), "{}", error());
+    // SAFETY: The live scene packet owns its metadata and geometry until both reads finish and
+    // we release it once.
     unsafe {
         let metadata = serde_json::from_slice(CStr::from_ptr(canvas_geometry_metadata(ptr)).to_bytes());
         let count = canvas_geometry_count(ptr);
@@ -37,7 +41,10 @@ fn long_brush_preview_commit_and_undo_through_numeric_abi() -> Result<()> {
     let dir = Cleanup(dir);
     let path = dir.0.join("long.canvas");
     let path_c = CString::new(path.to_str().ok_or("invalid test path")?)?;
-    assert!(unsafe { canvas_open(path_c.as_ptr()) }, "{}", error());
+    assert!(unsafe {
+        // SAFETY: The local `path_c` CString holds the path until copied.
+        canvas_open(path_c.as_ptr())
+    }, "{}", error());
 
     // Distinct positions all the way to pen-up. Vary pressure and tilt so
     // this exercises real brush evaluation, not only transport retention.
@@ -57,18 +64,32 @@ fn long_brush_preview_commit_and_undo_through_numeric_abi() -> Result<()> {
         for len in [19_999, 20_000, 20_001] {
             let epoch = len as i64;
             let (prefix, prefix_data) = packet(unsafe {
+                // SAFETY: The brush CString stays live and the initialized sample vector
+                // contains at least 1024 records.
                 canvas_preview_geometry(tool.as_ptr(), samples.as_ptr(), 1024, epoch, 0)
             });
             assert!(prefix_data > 0);
             let start = 1024;
             let (preview, preview_data) = packet(unsafe {
+                // SAFETY: The brush id outlives the call and start..len is wholly within the
+                // initialized sample vector.
                 canvas_preview_geometry(tool.as_ptr(), samples[start..].as_ptr(), len - start, epoch, start)
             });
             assert!(preview_data > 0);
-            let scene_before = packet(unsafe { canvas_scene_geometry(tool.as_ptr(), true, false) }).0;
+            let scene_before = packet(unsafe {
+                // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+                canvas_scene_geometry(tool.as_ptr(), true, false)
+            }).0;
             assert_eq!(scene_before["order"], serde_json::json!([]), "preview must not commit");
-            assert!(unsafe { canvas_commit_samples(tool.as_ptr(), samples.as_ptr(), len) }, "{brush} at {len}: {}", error());
-            let (scene, scene_data) = packet(unsafe { canvas_scene_geometry(tool.as_ptr(), true, false) });
+            assert!(unsafe {
+                // SAFETY: The brush CString stays live and each tested len is within the
+                // initialized sample vector.
+                canvas_commit_samples(tool.as_ptr(), samples.as_ptr(), len)
+            }, "{brush} at {len}: {}", error());
+            let (scene, scene_data) = packet(unsafe {
+                // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+                canvas_scene_geometry(tool.as_ptr(), true, false)
+            });
             assert_eq!(scene["order"].as_array().unwrap().len(), 1);
             assert!(scene_data > 0);
             if analytic {
@@ -87,17 +108,28 @@ fn long_brush_preview_commit_and_undo_through_numeric_abi() -> Result<()> {
             assert_eq!(last.time_ms, Some(samples[len - 1].time_ms));
             assert_eq!(last.tilt.unwrap().inclination, samples[len - 1].inclination);
             assert!(canvas_undo());
-            let undone = packet(unsafe { canvas_scene_geometry(tool.as_ptr(), true, false) }).0;
+            let undone = packet(unsafe {
+                // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+                canvas_scene_geometry(tool.as_ptr(), true, false)
+            }).0;
             assert_eq!(undone["order"], serde_json::json!([]), "one undo removes the whole stroke");
         }
         let limit = samples.len();
+        // SAFETY: The brush CString and the entire vector stay live. The oversized gesture
+        // still supplies exactly limit records.
         let overeager = unsafe { canvas_preview_geometry(tool.as_ptr(), samples.as_ptr(), limit, 0, 0) };
         if !overeager.is_null() {
+            // SAFETY: A non-null preview returned an owned packet. No borrowed views exist and
+            // this is its only release.
             unsafe { canvas_geometry_free(overeager) };
             panic!("expected oversized freehand preview to fail");
         }
         assert_eq!(error(), "freehand stroke exceeds sample budget");
-        assert!(!unsafe { canvas_commit_samples(tool.as_ptr(), samples.as_ptr(), limit) });
+        assert!(!unsafe {
+            // SAFETY: The policy limit is exceeded with a real, fully initialized vector of
+            // exactly limit samples and a live brush id.
+            canvas_commit_samples(tool.as_ptr(), samples.as_ptr(), limit)
+        });
         assert_eq!(error(), "freehand stroke exceeds sample budget");
         assert!(!canvas_undo(), "rejected stroke must not add an undo entry");
     }

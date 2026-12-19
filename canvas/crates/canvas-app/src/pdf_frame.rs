@@ -59,8 +59,12 @@ pub unsafe extern "C" fn canvas_pdf_frame_create(
     source_path: *const c_char, input: *const c_char,
 ) -> *mut c_char {
     command(|s| {
+        // SAFETY: The PDF source path stays NUL-terminated and readable until copied.
         let path = unsafe { string(source_path) }?;
-        let request = serde_json::from_str(&unsafe { string(input) }?)?;
+        let request = serde_json::from_str(&unsafe {
+            // SAFETY: The placement JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         let id = create(&mut s.editor, path, request)?;
         s.mark_recording_partial("PDF frame creation");
         s.dirty = true;
@@ -74,7 +78,10 @@ pub unsafe extern "C" fn canvas_pdf_frame_create(
 #[no_mangle]
 pub unsafe extern "C" fn canvas_pdf_frame_update(id: u64, input: *const c_char) -> *mut c_char {
     command(|s| {
-        let mut request: Value = serde_json::from_str(&unsafe { string(input) }?)?;
+        let mut request: Value = serde_json::from_str(&unsafe {
+            // SAFETY: The PDF update JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         if let Some(page) = request.as_object_mut().and_then(|v| v.remove("notebook_page")) {
             if page.as_str() != Some(&s.page.id.get().to_string()) {
                 return Err("notebook page changed during the PDF gesture".into());

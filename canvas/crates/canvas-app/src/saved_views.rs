@@ -124,10 +124,17 @@ pub extern "C" fn canvas_capture_viewport(x:f64,y:f64,w:f64,h:f64)->*mut c_char{
     })
 }
 /// Prepare the camera before changing pages. A rejected camera is inert.
+///
+/// # Safety
+/// `target` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call. Release a non-null result once with `canvas_free_string`.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_fit_viewport_target(target:*const c_char,x:f64,y:f64,w:f64,h:f64)->*mut c_char{
     result_string(||{
-        let mut saved:SavedView=serde_json::from_str(&unsafe{string(target)}?)?;
+        let mut saved:SavedView=serde_json::from_str(&unsafe {
+            // SAFETY: The saved viewport JSON stays NUL-terminated and readable until copied.
+            string(target)
+        }?)?;
         // Viewport placements permit both endpoints; the editor keeps
         // rotations in [-pi, pi) and represents +pi as -pi.
         if saved.rotation==std::f64::consts::PI{saved.rotation=-std::f64::consts::PI;}
@@ -135,12 +142,15 @@ pub unsafe extern "C" fn canvas_fit_viewport_target(target:*const c_char,x:f64,y
     })
 }
 
-/// The caller supplies a valid NUL-terminated UTF-8 label.
+/// # Safety
+/// `label` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_save_viewport_destination(
     label: *const c_char, x: f64, y: f64, w: f64, h: f64,
 ) -> bool {
     guard(false, || {
+        // SAFETY: The destination label stays NUL-terminated and readable until copied.
         let label = unsafe { string(label) }?;
         let rect = ScreenRect::new(x, y, w, h)?;
         let _save = SAVE_LOCK.lock().map_err(|_| "save lock poisoned")?;
@@ -153,15 +163,21 @@ pub unsafe extern "C" fn canvas_save_viewport_destination(
     })
 }
 
-/// The caller supplies valid NUL-terminated UTF-8 strings. The payload is
-/// inert metadata here; opening it requires an explicitly supported provider.
+/// The payload stays inert until opened by a supported provider.
+///
+/// # Safety
+/// `label`, `provider` and `payload_json` must each point to a readable NUL-terminated UTF-8
+/// string that stays unchanged for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_add_saved_destination(
     label: *const c_char, provider: *const c_char, schema: u32, payload_json: *const c_char,
 ) -> bool {
     guard(false, || {
+        // SAFETY: The destination label stays NUL-terminated and readable until copied.
         let label = unsafe { string(label) }?;
+        // SAFETY: The provider id stays NUL-terminated and readable until copied.
         let provider = unsafe { string(provider) }?;
+        // SAFETY: The destination payload stays NUL-terminated and readable until copied.
         let payload = unsafe { string(payload_json) }?;
         if payload.len() > MAX_DESTINATION_PAYLOAD || !serde_json::from_str::<Value>(&payload)?.is_object() {
             return Err("destination payload must be a bounded JSON object".into());
@@ -204,10 +220,13 @@ pub extern "C" fn canvas_restore_viewport_destination(
     })
 }
 
-/// The caller supplies a valid NUL-terminated UTF-8 label.
+/// # Safety
+/// `label` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
+/// call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_rename_saved_destination(id: i64, label: *const c_char) -> bool {
     guard(false, || {
+        // SAFETY: The replacement label stays NUL-terminated and readable until copied.
         let label = unsafe { string(label) }?;
         let _save = SAVE_LOCK.lock().map_err(|_| "save lock poisoned")?;
         let book=session(|s|s.notebook.clone().ok_or_else(||"notebook has not been saved".into()))?;

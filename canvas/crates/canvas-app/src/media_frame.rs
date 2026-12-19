@@ -48,8 +48,12 @@ pub unsafe extern "C" fn canvas_media_frame_create(
     source_path: *const c_char, input: *const c_char,
 ) -> *mut c_char {
     command(|s| {
+        // SAFETY: The media source path stays NUL-terminated and readable until copied.
         let path = unsafe { string(source_path) }?;
-        let request = serde_json::from_str(&unsafe { string(input) }?)?;
+        let request = serde_json::from_str(&unsafe {
+            // SAFETY: The media descriptor JSON stays NUL-terminated and readable until copied.
+            string(input)
+        }?)?;
         let id = create(&mut s.editor, path, request)?;
         s.mark_recording_partial("media frame creation");
         s.dirty = true;

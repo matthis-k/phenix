@@ -13,11 +13,17 @@ extern "C" {
 }
 fn open(path: &Path) {
     let c = CString::new(path.to_str().unwrap()).unwrap();
-    assert!(unsafe { canvas_app::canvas_open(c.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The local `c` CString holds the path until copied.
+        canvas_app::canvas_open(c.as_ptr())
+    });
 }
 fn switch(id: &str) {
     let c = CString::new(json!({"action":"switch","id":id}).to_string()).unwrap();
-    assert!(unsafe { canvas_app::canvas_notebook_page_action(c.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The action CString holds the complete terminated JSON through this call.
+        canvas_app::canvas_notebook_page_action(c.as_ptr())
+    });
 }
 fn draw(y: f64) {
     let ink = CString::new("phenix.ink.pen").unwrap();
@@ -31,7 +37,10 @@ fn draw(y: f64) {
         input_speed: 0.,
         flags: 4,
     });
-    assert!(unsafe { canvas_app::canvas_commit_samples(ink.as_ptr(), p.as_ptr(), p.len()) });
+    assert!(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `p` slice.
+        canvas_app::canvas_commit_samples(ink.as_ptr(), p.as_ptr(), p.len())
+    });
 }
 fn write_in_peer(mode: &str, path: &Path) {
     let status = Command::new(std::env::current_exe().unwrap())
@@ -53,6 +62,8 @@ fn ink_doc() -> Result<Document> {
 }
 fn scene_objects(handle: *mut c_void) -> usize {
     assert!(!handle.is_null());
+    // SAFETY: Only live, exclusively owned page handles reach this helper. The scene owns the
+    // metadata until we parse it and free the packet once.
     unsafe {
         let packet = canvas_page_output_scene(handle).cast::<canvas_app::CanvasGeometryPacket>();
         assert!(!packet.is_null());
@@ -71,10 +82,15 @@ fn scene_objects(handle: *mut c_void) -> usize {
 
 fn recover(path: &Path) {
     let name = CString::new(path.to_str().unwrap()).unwrap();
-    assert!(unsafe { canvas_app::canvas_recover_notebook(name.as_ptr()) });
+    assert!(unsafe {
+        // SAFETY: The local `name` CString holds the path until copied.
+        canvas_app::canvas_recover_notebook(name.as_ptr())
+    });
 }
 
 fn export_counts() -> Option<(usize, usize)> {
+    // SAFETY: The page ids are C literals. The root stays live for sibling creation and each
+    // snapshot is read before its single release.
     unsafe {
         let root = canvas_page_output(c"1".as_ptr());
         if root.is_null() {
@@ -133,6 +149,8 @@ fn competing_edits_and_export_revision() -> Result<()> {
         .id;
     book.switch_page(second, None, first)?;
     open(&file);
+    // SAFETY: Both child snapshots borrow a live root during creation. We read them serially
+    // and free each handle once after use.
     unsafe {
         let root = canvas_page_output(c"1".as_ptr());
         let before = canvas_page_output_related(root, c"2".as_ptr());

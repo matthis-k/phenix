@@ -5,6 +5,7 @@ use std::ffi::{c_char,CStr,CString};
 
 fn value(ptr:*mut c_char)->Value{
     assert!(!ptr.is_null());
+    // SAFETY: Read the owned native JSON string before its sole release.
     unsafe{
         let data=serde_json::from_slice(CStr::from_ptr(ptr).to_bytes());
         canvas_free_string(ptr);
@@ -19,9 +20,13 @@ fn paths(scene:&Value)->impl Iterator<Item=&Value>{
 }
 fn action(tool:&CStr,command:Value)->bool{
     let command=CString::new(command.to_string()).unwrap();
+    // SAFETY: The tool id and action stay NUL-terminated during dispatch.
     unsafe{canvas_action(tool.as_ptr(),command.as_ptr())}
 }
-fn scene(tool:&CStr)->Value{value(unsafe{canvas_scene(tool.as_ptr())})}
+fn scene(tool:&CStr)->Value{value(unsafe {
+    // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+    canvas_scene(tool.as_ptr())
+})}
 
 #[test]
 fn start_and_end_arrowheads_preview_commit_and_follow_semantic_line()->canvas_core::Result<()>{
@@ -32,7 +37,10 @@ fn start_and_end_arrowheads_preview_commit_and_follow_semantic_line()->canvas_co
     let dir=Cleanup(dir);
     let path=dir.0.join("lines.canvas");
     let file=CString::new(path.to_str().ok_or("invalid path")?)?;
-    assert!(unsafe{canvas_open(file.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     assert!(canvas_set_quick_draw(true));
     let line=c"phenix.geometry.line-tool";
     let segment=c"phenix.geometry.construct.line";
@@ -41,18 +49,25 @@ fn start_and_end_arrowheads_preview_commit_and_follow_semantic_line()->canvas_co
     let color=[101,172,251];
     assert!(action(line,json!({"settings":{"arrow_start":true,"color":color,"stroke_distance":8.,"stroke_length":0.}})));
     assert!(action(line,json!({"settings":{"arrow_end":true}})));
-    let menu=value(unsafe{canvas_menu(line.as_ptr())});
+    let menu=value(unsafe {
+        // SAFETY: `line` remains a live, NUL-terminated tool id through this call.
+        canvas_menu(line.as_ptr())
+    });
     assert_eq!(menu["panel"]["values"]["arrow_start"],true);
     assert_eq!(menu["panel"]["values"]["arrow_end"],true);
     assert!(menu["panel"]["values"].get("arrowheads").is_none());
     let samples=[pen(240.,120.),pen(100.,120.)];
     let draw=|tool:&CStr,samples:&[CanvasPointerSample]|assert!(
+        // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
         unsafe{canvas_commit_samples(tool.as_ptr(),samples.as_ptr(),samples.len())}
     );
     let heads=|result:&Value| paths(result).filter(|p|
         p["stroke"]["color"]==json!(color) && p["commands"].as_array().is_some_and(|x|x.len()==3))
         .map(|p|p["commands"][1].clone()).collect::<Vec<_>>();
-    let preview=value(unsafe{canvas_preview_samples(line.as_ptr(),samples.as_ptr(),samples.len(),1,0)});
+    let preview=value(unsafe {
+        // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
+        canvas_preview_samples(line.as_ptr(),samples.as_ptr(),samples.len(),1,0)
+    });
     // Reversed drag still treats the pen-down point as Start.
     assert_eq!(heads(&preview),vec![json!(["L",240.,120.]),json!(["L",100.,120.])]);
     assert!(paths(&preview).any(|p|p["stroke"]["color"]==json!(color)
@@ -128,12 +143,18 @@ fn start_and_end_arrowheads_preview_commit_and_follow_semantic_line()->canvas_co
         &&p["commands"].as_array().is_some_and(|x|x.len()==3)));
     assert!(!action(ray,json!({"settings":{"arrow_end":true}})));
     assert!(!action(infinite,json!({"settings":{"arrow_start":true,"arrow_end":true}})));
-    let settings=|tool:&CStr|value(unsafe{canvas_menu(tool.as_ptr())})["panel"]["values"].clone();
+    let settings=|tool:&CStr|value(unsafe {
+        // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
+        canvas_menu(tool.as_ptr())
+    })["panel"]["values"].clone();
     assert!(settings(ray).get("arrow_start").is_some());
     assert!(settings(ray).get("arrow_end").is_none());
     assert!(settings(infinite).get("arrow_start").is_none());
     assert!(settings(infinite).get("arrow_end").is_none());
-    assert!(unsafe{canvas_open(file.as_ptr())});
+    assert!(unsafe {
+        // SAFETY: The local `file` CString holds the path until copied.
+        canvas_open(file.as_ptr())
+    });
     assert_eq!(heads(&scene(line)),heads(&preview));
     Ok(())
 }
