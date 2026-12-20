@@ -5,6 +5,7 @@
 - Answer questions directly. Before filing, search open and closed issues and PRs in the owning and affected repositories. Reuse the matching thread.
 - Report bugs and feature requests in issues with the expected outcome. For bugs, comment there with reproduction evidence and the cause or remaining uncertainty.
 - Branch from verified `dev`. Open a PR to `dev` for a concrete diff. Link issues with `Refs owner/repo#N`. Keep review fixes on that PR. Report checks and gaps.
+- After dev advances, refresh active topics at safe checkpoints. For manual checks, [test parallel changes together](CONTRIBUTING.md#test-parallel-changes-together) and give one pinned launch per app with a numbered checklist.
 - Local work can proceed offline. Follow the [shared guide](CONTRIBUTING.md#from-report-to-acceptance) when publishing. Merge only with delegated authority. Keep issues open until acceptance on `main`.
 - Before promotion, [reconcile documentation](CONTRIBUTING.md#reconcile-documentation). Squash topics into `dev` and releases into `main`. Merge `main` back into `dev` normally.
 

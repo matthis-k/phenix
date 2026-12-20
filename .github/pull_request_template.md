@@ -8,6 +8,10 @@
 
 <!-- What did you check, on which revision, and what remains unverified? -->
 
+<!-- For manual checks, list runtime prerequisites (including pending PRs),
+one action and its expected result. Record the combined preview SHA and result.
+https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#test-parallel-changes-together -->
+
 <!-- Release PRs only. Compare the candidate and final pins. Record evidence, decisions
 and follow-ups for affected IS, OUGHT and FUTURE claims.
 https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#reconcile-documentation -->
