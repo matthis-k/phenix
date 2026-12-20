@@ -266,15 +266,17 @@ DashboardRowCard {
 
             PlainTextField {
                 id: passwordField
-                implicitHeight: 32
                 Layout.fillWidth: true
                 visible: rowRoot.showPasswordInput
                 text: rowRoot.passwordText
                 placeholderText: qsTr("Wi-Fi password")
                 echoMode: TextInput.Password
                 onTextEdited: {
-                    if (rowRoot.interactionExpanded)
-                        rowRoot.interactionState.interactivePasswordText = text;
+                    if (!rowRoot.interactionExpanded)
+                        return;
+                    rowRoot.interactionState.interactivePasswordText = text;
+                    if (text.length > 0)
+                        rowRoot.interactionState.interactiveErrorText = "";
                 }
                 onAccepted: {
                     if (rowRoot.interactionExpanded)
