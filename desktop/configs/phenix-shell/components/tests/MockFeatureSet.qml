@@ -37,7 +37,12 @@ Model.FeatureSet {
     bluetooth: Model.BluetoothDomain { backend: bluetoothPort }
     notifications: Model.NotificationsDomain { backend: inboxPort }
     audio: Model.AudioDomain { audioBackend: audioPort; mediaBackend: playbackPort }
-    energy: Model.EnergyDomain { powerBackend: powerPort; brightnessBackend: brightnessPort; historyBackend: statsPort }
+    energy: Model.EnergyDomain {
+        powerBackend: powerPort
+        brightnessBackend: brightnessPort
+        keyboardBacklightBackend: keyboardBacklightPort
+        historyBackend: statsPort
+    }
     stats: Model.StatsDomain { backend: statsPort }
 
     property QtObject networkPort: QtObject {
@@ -319,6 +324,19 @@ Model.FeatureSet {
         readonly property string iconName: "display-brightness-high-symbolic"
         function setPercent(value) { return fixture.record("brightness", value); }
         function executePayload(payload) { return fixture.record("brightnessCommand", payload.op); }
+    }
+
+    property QtObject keyboardBacklightPort: QtObject {
+        readonly property bool available: !fixture.offline
+        property bool isToggle: false
+        property int maxValue: 3
+        property int value: 2
+        readonly property color iconColor: value > 0 ? Config.colors.yellow : Config.styling.text1
+        readonly property string iconName: value <= 0 ? "keyboard-brightness-off-symbolic"
+            : value <= Math.ceil(maxValue / 2) ? "keyboard-brightness-medium-symbolic"
+            : "keyboard-brightness-high-symbolic"
+        function setValue(next) { return fixture.record("keyboardBacklight", next); }
+        function setEnabled(enabled) { return fixture.record("keyboardBacklight", enabled ? maxValue : 0); }
     }
 
     property QtObject powerPort: QtObject {

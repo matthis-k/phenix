@@ -24,6 +24,7 @@ Model.FeatureSet {
     energy: Model.EnergyDomain {
         powerBackend: PowerService
         brightnessBackend: Brightness
+        keyboardBacklightBackend: KeyboardBacklight
         historyBackend: Stats
     }
     stats: Model.StatsDomain { backend: Stats }

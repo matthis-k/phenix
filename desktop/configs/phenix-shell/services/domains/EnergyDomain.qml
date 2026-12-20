@@ -8,14 +8,15 @@ DashboardDomain {
 
     required property QtObject powerBackend
     required property QtObject brightnessBackend
+    required property QtObject keyboardBacklightBackend
     required property QtObject historyBackend
     role: "energy"
     label: qsTr("Power")
     pageTitle: qsTr("Power & Display")
     glyph: energy.powerBackend.iconName
     readonly property bool hasBattery: energy.powerBackend.hasBattery
-    pageSubtitle: hasBattery || brightness.available
-        ? "" : qsTr("No battery or brightness controls available")
+    pageSubtitle: hasBattery || brightness.available || keyboardBacklight.available
+        ? "" : qsTr("No battery or display controls available")
     fallbackGlyph: "battery-symbolic"
     accent: energy.powerBackend.hasBattery ? energy.powerBackend.iconColor : Config.styling.text1
     status: {
@@ -37,6 +38,22 @@ DashboardDomain {
         readonly property real percent: value
         function setPercent(percent) { return energy.brightnessBackend.setPercent(percent); }
         function executePayload(payload) { return energy.brightnessBackend.executePayload(payload); }
+    }
+    readonly property LevelDomain keyboardBacklight: LevelDomain {
+        role: "keyboard-backlight"
+        page: energy.page
+        label: qsTr("Keyboard backlight")
+        glyph: energy.keyboardBacklightBackend.iconName
+        fallbackGlyph: "keyboard-brightness-symbolic"
+        accent: energy.keyboardBacklightBackend.iconColor
+        available: energy.keyboardBacklightBackend.available
+        value: energy.keyboardBacklightBackend.value
+        commitOnRelease: true
+        onValueModified: value => setValue(value)
+        readonly property int maximum: Math.max(1, energy.keyboardBacklightBackend.maxValue)
+        readonly property bool toggle: energy.keyboardBacklightBackend.isToggle
+        function setValue(value) { return energy.keyboardBacklightBackend.setValue(value); }
+        function setEnabled(enabled) { return energy.keyboardBacklightBackend.setEnabled(enabled); }
     }
     readonly property color batteryAccent: energy.powerBackend.iconColor
     readonly property int profile: energy.powerBackend.profile

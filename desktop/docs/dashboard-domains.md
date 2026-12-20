@@ -19,7 +19,8 @@ ShellDomains
 │  └─ playback      stable player projections: primary, list and transport
 ├─ notifications     ordered inbox, urgency, DND and actions
 ├─ energy            battery, power profile and history
-│  └─ brightness     availability, value and commit
+│  ├─ brightness     availability, value and commit
+│  └─ keyboard-backlight availability, level/toggle and commit
 └─ stats             CPU, memory, GPU, storage, link and tunnel traffic
 
 DashboardDomains     routes, page order, and Overview composition

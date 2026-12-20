@@ -45,13 +45,13 @@ local binds = {
     bind(
         {},
         "XF86KbdBrightnessDown",
-        hl.dsp.exec_cmd("brightnessctl -e4 -n2 -c leds set 50%-"),
+        hl.dsp.exec_cmd("brightnessctl -q -c leds -d '*::kbd_backlight' -n0 set 1-"),
         "Keyboard brightness down"
     ),
     bind(
         {},
         "XF86KbdBrightnessUp",
-        hl.dsp.exec_cmd("brightnessctl -e4 -n2 -c leds set 50%+"),
+        hl.dsp.exec_cmd("brightnessctl -q -c leds -d '*::kbd_backlight' -n0 set 1+"),
         "Keyboard brightness up"
     ),
     bind({}, "XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl -e4 -n2 -c backlight set 5%-"), "Brightness down"),

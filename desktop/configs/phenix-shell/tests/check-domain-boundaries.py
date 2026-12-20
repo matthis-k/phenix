@@ -7,7 +7,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = frozenset("""
     NetworkService NetworkInterfaces VpnService NordVPN BluetoothService AudioService
-    Brightness PowerService PowerProfiles NotificationCenter SessionController Stats MediaPlayback
+    Brightness KeyboardBacklight PowerService PowerProfiles NotificationCenter SessionController Stats MediaPlayback
 """.split())
 # Only composition roots may look up feature or navigation state in these view trees.
 GLOBAL_LOOKUPS = {"ShellDomains", "DashboardDomains", "DashboardPresentation", "ShellSession"}

@@ -193,6 +193,7 @@
                   qmltest_import="${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}"
                   QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/vpn/run.sh
                   QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/brightness/run.sh
+                  QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/keyboard-backlight/run.sh
                   PHENIX_TEST_DESKTOP_DBUS=1 dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                     python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"
                   release_config="$(nix build --no-link --print-out-paths .#phenix-shell-config)"

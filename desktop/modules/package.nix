@@ -161,6 +161,7 @@
         "annotate"
         "awk"
         "brightnessctl"
+        "busctl"
         "cat"
         "df"
         "fd"

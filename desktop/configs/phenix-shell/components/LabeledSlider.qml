@@ -13,6 +13,7 @@ Item {
     property real to: 100
     property real value: 0
     property real stepSize: 1
+    property string unitSuffix: "%"
     property bool readingAvailable: true
     property bool commitOnRelease: false
     signal valueCommitted(real value)
@@ -45,6 +46,7 @@ Item {
             LevelValueEntry {
                 objectName: root.objectName + ":value"
                 slider: rail
+                unitSuffix: root.unitSuffix
                 readingAvailable: root.readingAvailable
                 unavailableText: qsTr("Unavailable")
             }

@@ -105,6 +105,10 @@ ShellRoot {
         const mute = find(panel, "quickSettingsMute");
         if (!require(wifiSwitch && mute && wifiSwitch.checked && fixture.intents.length === 0, "healthy controls mounted with no side effects"))
             return false;
+        const overviewPage = root.find(panel, null, item => item.title === "Quick Settings");
+        if (!require(overviewPage && !find(overviewPage, "energyKeyboardBacklight")
+                && !find(overviewPage, "energyKeyboardBacklightToggleRow"),
+                "keyboard backlight belongs only to Power & Display")) return false;
         click(wifiSwitch);
         if (!require(fixture.intents.length === 1 && fixture.intents[0].action === "wifi"
                 && fixture.intents[0].value === false && fixture.network.wifi.checked && wifiSwitch.checked,
@@ -388,6 +392,56 @@ ShellRoot {
         return true;
     }
 
+    function exerciseKeyboardBacklight(panel) {
+        const port = fixture.keyboardBacklightPort;
+        const initialIntents = fixture.intents.slice();
+        const slider = find(panel, "energyKeyboardBacklight");
+        const rail = find(panel, "energyKeyboardBacklight:rail");
+        const entry = find(panel, "energyKeyboardBacklight:value");
+        if (!require(slider && rail && entry && rail.to === 3 && rail.value === 2
+                && entry.rangeText === "2 / 3",
+                "Power & Display shows the multi-level keyboard backlight")) return false;
+        if (!require(!find(panel, "energyKeyboardBacklightToggleRow"),
+                "multi-level keyboard backlight hides the toggle")) return false;
+        rail.forceActiveFocus(Qt.TabFocusReason);
+        tester.keyClick(Qt.Key_Left, Qt.NoModifier, 5);
+        if (!require(fixture.intents.length === initialIntents.length + 1
+                && fixture.intents[fixture.intents.length - 1].action === "keyboardBacklight"
+                && fixture.intents[fixture.intents.length - 1].value === 1,
+                "keyboard backlight adjustment sends one level intent")) return false;
+        port.value = 1;
+        tester.wait(20);
+        if (!require(rail.value === 1 && entry.rangeText === "1 / 3" && port.value === 1,
+                "observed keyboard backlight level updates the retained control")) return false;
+        port.value = 2;
+        tester.wait(20);
+
+        port.isToggle = true;
+        port.maxValue = 1;
+        port.value = 1;
+        tester.wait(20);
+        const toggle = find(panel, "energyKeyboardBacklightToggle");
+        if (!require(toggle && toggle.observedChecked
+                && !find(panel, "energyKeyboardBacklight"),
+                "on/off keyboard backlight is shown as a toggle")) return false;
+        click(toggle);
+        if (!require(fixture.intents.length === initialIntents.length + 2
+                && fixture.intents[fixture.intents.length - 1].action === "keyboardBacklight"
+                && fixture.intents[fixture.intents.length - 1].value === 0
+                && toggle.observedChecked,
+                "toggle intent keeps showing the observed state until the backend changes")) return false;
+        port.value = 0;
+        tester.wait(20);
+        if (!require(!toggle.observedChecked, "observed off state settles the toggle")) return false;
+        port.value = 2;
+        port.maxValue = 3;
+        port.isToggle = false;
+        fixture.intents = initialIntents;
+        tester.wait(20);
+        console.log("NATIVE_KEYBOARD_BACKLIGHT_PASS");
+        return true;
+    }
+
     function exerciseWifiScan(panel) {
         const originalIntents = fixture.intents.slice();
         const port = fixture.networkPort;
@@ -657,6 +711,11 @@ ShellRoot {
                     && !fixture.network.wifi.switchAvailable && fixture.notifications.ordered.length === 0,
                     "offline overview removes unavailable controls and media without making requests")) return;
             }
+            if (state === "healthy" && key === "energy" && !root.exerciseKeyboardBacklight(panel)) return;
+            if (state === "offline" && key === "energy" && !root.require(
+                !root.find(panel, "energyKeyboardBacklight")
+                && !root.find(panel, "energyKeyboardBacklightToggleRow"),
+                "absent keyboard backlight hides its Energy controls")) return;
             if (state === "healthy" && key === "wifi" && (!root.exerciseWifiScan(panel) || !root.captureVpnAction(panel))) return;
             if (state === "healthy" && key === "audio" && (!root.exerciseAudioRefresh(panel) || !root.exerciseMediaChurn(panel) || !root.exerciseRoutePicker(panel)))
                 return;
