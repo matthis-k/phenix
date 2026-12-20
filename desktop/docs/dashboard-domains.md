@@ -20,7 +20,7 @@ ShellDomains
 ├─ notifications     ordered inbox, urgency, DND and actions
 ├─ energy            battery, power profile and history
 │  ├─ brightness     availability, value and commit
-│  └─ keyboard-backlight availability, level/toggle and commit
+│  └─ keyboard-backlight availability, current/maximum level and commit
 └─ stats             CPU, memory, GPU, storage, link and tunnel traffic
 
 DashboardDomains     routes, page order, and Overview composition
@@ -35,6 +35,9 @@ ShellSession         lock/logout/power session intents, separate from Energy
   appear on Overview. The VPN role opens Network; brightness opens Power &
   Display. Overview is not a feature domain. `DashboardPresentation` retains
   dashboard-wide compact/detailed mode.
+- **Keyboard backlight:** Power & Display uses the maximum reported by UPower
+  or the Linux LED interface. A maximum of 1 gives a switch, 2 gives Off / Low /
+  High, and higher values give a slider. Without a device, the control is hidden.
 - **View-local state:** retain search text, focus, expansion, a pending
   confirmation and uncommitted drags with their surfaces. A view can select
   relevant history and decorate a series without resampling the backend.

@@ -61,7 +61,7 @@ DashboardPage {
 
         LabeledSlider {
             objectName: "energyKeyboardBacklight"
-            visible: root.keyboardBacklight.available && !root.keyboardBacklight.toggle
+            visible: root.keyboardBacklight.available && root.keyboardBacklight.maximum > 2
             Layout.fillWidth: true
             label: root.keyboardBacklight.label
             iconName: root.keyboardBacklight.glyph
@@ -75,6 +75,53 @@ DashboardPage {
             readingAvailable: root.keyboardBacklight.available
             commitOnRelease: root.keyboardBacklight.commitOnRelease
             onValueCommitted: value => root.keyboardBacklight.valueModified(value)
+        }
+
+        SemanticColumn {
+            objectName: "energyKeyboardBacklightLevels"
+            visible: root.keyboardBacklight.available && root.keyboardBacklight.maximum === 2
+            Layout.fillWidth: true
+
+            SemanticRow {
+                Icon {
+                    iconName: root.keyboardBacklight.glyph
+                    fallbackIconName: root.keyboardBacklight.fallbackGlyph
+                    color: root.keyboardBacklight.accent
+                    implicitSize: 16
+                }
+
+                SemanticLabel {
+                    text: root.keyboardBacklight.label
+                    role: SemanticLabel.Supporting
+                }
+            }
+
+            ControlGroup {
+                Layout.fillWidth: true
+
+                Repeater {
+                    model: [qsTr("Off"), qsTr("Low"), qsTr("High")]
+
+                    delegate: ActionButton {
+                        id: levelButton
+                        required property int index
+                        required property string modelData
+                        objectName: `energyKeyboardBacklightLevel:${index}`
+                        Layout.fillWidth: true
+                        text: modelData
+                        active: root.keyboardBacklight.value === index
+                        accentColor: root.keyboardBacklight.accent
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        Accessible.checked: active
+                        accessibleName: qsTr("Set keyboard backlight to %1").arg(text)
+                        onClicked: {
+                            if (!levelButton.active)
+                                root.keyboardBacklight.valueModified(levelButton.index);
+                        }
+                    }
+                }
+            }
         }
 
         SemanticRow {
