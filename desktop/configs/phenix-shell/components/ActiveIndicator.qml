@@ -28,6 +28,8 @@ Item {
     property real duration: Config.motion.medium
     property real bgOpacity: 0.3
     property real backgroundRadius: 0
+    // Nominal shape before any group seams square the background.
+    property real markerShapeRadius: backgroundRadius
     property var backgroundCorners: null
     property bool joinsAbove: false
     property bool joinsBelow: false
@@ -73,6 +75,7 @@ Item {
         opacity: backgroundContent.t
 
         JoinedSurface {
+            objectName: "activeIndicatorFill"
             anchors.fill: parent
             joinsAbove: root.joinsAbove
             joinsBelow: root.joinsBelow
@@ -122,7 +125,7 @@ Item {
             // The marker is a separate paint layer. A rectangular clip
             // cannot prevent it from painting over the rounded corners.
             readonly property real alongInset: Math.min(
-                Math.max(root.markerInset, root.backgroundRadius),
+                Math.max(root.markerInset, root.markerShapeRadius, root.backgroundRadius),
                 (root.horizontal ? parent.width : parent.height) / 2)
             x: root.horizontal ? alongInset
                 : root.side === ActiveIndicator.Side.Left ? root.markerInset : parent.width - width - root.markerInset
@@ -130,7 +133,7 @@ Item {
                 : root.side === ActiveIndicator.Side.Top ? root.markerInset : parent.height - height - root.markerInset
             width: root.vertical ? root.thickness : Math.max(0, parent.width - 2 * alongInset)
             height: root.horizontal ? root.thickness : Math.max(0, parent.height - 2 * alongInset)
-            radius: Math.max(0, Math.min(root.backgroundRadius, width / 2, height / 2))
+            radius: Math.max(0, Math.min(root.markerShapeRadius, width / 2, height / 2))
         }
     }
 }

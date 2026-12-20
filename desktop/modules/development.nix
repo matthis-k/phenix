@@ -225,6 +225,8 @@
                   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                     qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
                       -input configs/phenix-shell/components/tests/tst_ClockFormat.qml
+                  python3 configs/phenix-shell/components/tests/run-active-indicator.py \
+                    --qt-import-path ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}
                   tray_preview="$(mktemp -d)"
                   trap 'rm -rf "$tray_preview"' EXIT
                   qs_package="$(nix build --no-link --print-out-paths .#quickshell)"

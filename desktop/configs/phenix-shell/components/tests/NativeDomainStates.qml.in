@@ -146,7 +146,30 @@ ShellRoot {
             return false;
         fixture.audioPort.useHeadsetAsDefault = false;
 
-        const shutdown = find(panel, "sessionAction:shutdown");
+        // Compare actual ActionButton delegates, including the square group
+        // seams of both end buttons and the marker geometry of every member.
+        const actions = ["lock", "logout", "hibernate", "reboot", "shutdown"]
+            .map(operation => find(panel, "sessionAction:" + operation));
+        if (!require(actions.every(Boolean), "all session controls mounted"))
+            return false;
+        for (let i = 0; i < actions.length; i++) {
+            const action = actions[i];
+            const corners = action.paintedCorners;
+            const marker = tester.findChild(action, "activeIndicatorMarker");
+            const fill = tester.findChild(action, "activeIndicatorFill");
+            const radius = Math.min(Config.styling.shapeRadius, action.width / 2, action.height / 2);
+            const expected = [i === 0 ? radius : 0, i === actions.length - 1 ? radius : 0,
+                i === actions.length - 1 ? radius : 0, i === 0 ? radius : 0];
+            if (!require(JSON.stringify(corners) === JSON.stringify(expected)
+                    && fill && JSON.stringify(fill.paintRadii) === JSON.stringify(expected),
+                    "only exposed session group corners round: " + action.operation))
+                return false;
+            if (!require(marker && marker.x === Math.max(Config.spacing.xxs, radius)
+                    && marker.radius === Math.min(radius, marker.width / 2, marker.height / 2),
+                    "session marker geometry does not follow squared seams: " + action.operation))
+                return false;
+        }
+        const shutdown = actions[actions.length - 1];
         if (!require(shutdown && shutdown.enabled && shutdown.intentState === "", "idle session control"))
             return false;
         session.pendingOperation = "shutdown";

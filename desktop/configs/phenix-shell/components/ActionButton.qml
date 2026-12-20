@@ -114,6 +114,7 @@ InteractiveButton {
             // Item.clip clips to a rectangle, not the parent Rectangle's radius.
             backgroundRadius: Math.max(...control.paintedCorners)
             backgroundCorners: control.paintedCorners
+            markerShapeRadius: Math.min(chrome.radius, chrome.capRadius)
             joinsAbove: control.joinsAbove
             joinsBelow: control.joinsBelow
             joinsLeft: control.joinsLeft
