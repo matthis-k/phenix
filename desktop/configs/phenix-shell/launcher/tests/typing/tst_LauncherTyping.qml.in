@@ -37,6 +37,13 @@ Item {
             return root.includeWeb ? sources.concat(web) : sources;
         }
     }
+    Launcher.LauncherFeedback {
+        id: feedback
+        query: controller.query || ""
+        loading: controller.searchPending
+        settled: controller.resultsCurrent
+        resultCount: controller.results ? controller.results.length : 0
+    }
     Examples.ProjectsProvider {
         id: projects
         projects: [
@@ -961,6 +968,129 @@ Item {
             compare(controller.results[0].title, "5");
             compare(asyncProvider.cancellations, 1);
             compare(controller.loading, false);
+        }
+
+        function test_incremental_typing_keeps_results_without_loading_flicker() {
+            edit("z");
+            tryCompare(controller, "resultsQuery", "z");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+            compare(feedback.visible, false);
+
+            edit("e");
+            compare(controller.query, "ze");
+            compare(controller.resultsQuery, "z");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, false);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, false, "previous results suppress Searching");
+            compare(feedback.showEmpty, false);
+            compare(feedback.visible, false);
+            const activation = controller.actions.activateSelected(false);
+            compare(activation.success, false);
+            compare(activation.error, "stale-results");
+            compare(desktop.dispatched.length, 0);
+
+            tryCompare(controller, "resultsQuery", "ze");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+
+            edit("<backspace>");
+            compare(controller.query, "z");
+            compare(controller.resultsQuery, "ze");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, false);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, false);
+            tryCompare(controller, "resultsQuery", "z");
+            compare(controller.resultsCurrent, true);
+        }
+
+        function test_unrelated_query_clears_stale_results_and_blocks_actions() {
+            controller.updateQuery("firefox");
+            tryCompare(controller, "resultsQuery", "firefox");
+            const stale = controller.results[0];
+            compare(stale.title, "Firefox");
+
+            controller.updateQuery("wifi");
+            compare(controller.query, "wifi");
+            compare(controller.results.length, 0, "unrelated edit drops stale rows");
+            compare(controller.resultsQuery, "");
+            compare(controller.resultsCurrent, false);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, true);
+            verify(feedback.visible);
+            const activation = controller.actions.activateByKey(controller.rowKey(stale), false);
+            compare(activation.success, false);
+            compare(desktop.dispatched.length, 0);
+
+            tryCompare(controller, "resultsQuery", "wifi");
+            compare(controller.results.length > 0, true);
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+        }
+
+        function test_empty_results_show_searching_only_while_pending() {
+            controller.updateQuery("qqqqzzzz");
+            compare(controller.results.length, 0);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, true);
+            compare(feedback.showEmpty, false);
+            verify(feedback.visible);
+
+            tryCompare(controller, "resultsQuery", "qqqqzzzz");
+            compare(controller.results.length, 0);
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+            compare(feedback.showEmpty, true);
+            verify(feedback.visible);
+        }
+
+        function test_slow_backend_settles_without_indefinite_loading() {
+            controller.updateQuery("zzslow");
+            tryCompare(controller, "loading", true);
+            compare(controller.results.length, 0);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, true);
+            verify(feedback.visible);
+
+            tryCompare(controller, "loading", false, 2000);
+            for (let i = 0; i < 100 && controller.searchPending; ++i)
+                wait(10);
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+        }
+
+        function test_slow_provider_keeps_relevant_results_without_loading_flicker() {
+            controller.providerExtensions = [{ provider: asyncProvider, enabled: true }];
+            controller.updateQuery("@late");
+            tryCompare(controller, "resultsQuery", "@late", 2000);
+            compare(controller.results.length, 1);
+            compare(controller.results[0].title, "Late");
+            compare(controller.resultsCurrent, true);
+
+            controller.updateQuery("@late l");
+            compare(controller.resultsQuery, "@late");
+            compare(controller.results.length, 1);
+            compare(controller.results[0].title, "Late");
+            tryCompare(controller, "loading", true);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, false, "pending provider refresh keeps results visible");
+            compare(feedback.visible, false);
+
+            tryCompare(controller, "resultsQuery", "@late l", 2000);
+            tryCompare(controller, "loading", false);
+            compare(controller.results.length, 1);
+            compare(controller.results[0].title, "Late");
+            compare(controller.resultsCurrent, true);
+            compare(feedback.showLoading, false);
         }
 
         function test_rapid_correction_cancels_pending_generation() {

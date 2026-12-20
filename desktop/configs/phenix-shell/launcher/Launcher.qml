@@ -466,10 +466,7 @@ PanelWindow {
             queryRevision: controller.queryRevision,
             loading: controller.loading,
             searchError: controller.searchError || "",
-            modelBusy: controller.loading || (
-                (controller.query || "") !== "" &&
-                !controller.resultsCurrent
-            ),
+            modelBusy: controller.searchPending,
             lastExecutedAction: root.lastExecutedAction,
             resultsCount: controller.results ? controller.results.length : 0,
             selectedIndex: controller.selectedIndex,

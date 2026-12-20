@@ -13,8 +13,9 @@ Item {
     property int resultCount: 0
 
     readonly property bool hasQuery: query.trim().length > 0
-    readonly property bool showLoading: hasQuery && loading
-    readonly property bool showEmpty: hasQuery && settled && !loading && resultCount === 0
+    readonly property bool hasResults: resultCount > 0
+    readonly property bool showLoading: hasQuery && loading && !hasResults
+    readonly property bool showEmpty: hasQuery && settled && !loading && !hasResults
 
     visible: showLoading || showEmpty
     implicitWidth: content.implicitWidth

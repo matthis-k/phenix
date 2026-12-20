@@ -49,7 +49,7 @@ Components.SemanticColumn {
         id: feedback
         Layout.fillWidth: true
         query: root.controller.query || ""
-        loading: root.controller.loading || (root.controller.query !== "" && !root.controller.resultsCurrent)
+        loading: root.controller.searchPending
         settled: root.controller.resultsCurrent
         resultCount: root.controller.results ? root.controller.results.length : 0
     }

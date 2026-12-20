@@ -51,6 +51,7 @@ Item {
     property alias resultsQuery: navigation.resultsQuery
     property int _resultsRevision: -1
     readonly property bool resultsCurrent: _resultsRevision === queryRevision && resultsQuery === query
+    readonly property bool searchPending: loading || ((query || "") !== "" && !resultsCurrent)
     property bool debugEnabled: false
     property string lastAsyncVisualJson: ""
     property alias pendingConfirmId: actions.pendingConfirmId

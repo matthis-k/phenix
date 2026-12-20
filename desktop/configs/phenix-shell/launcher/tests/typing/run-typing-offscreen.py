@@ -18,6 +18,7 @@ def run(shell, runner):
         shutil.copytree(shell / "launcher", launcher)
         shutil.copytree(HERE / "Quickshell", work / "Quickshell")
         shutil.copytree(HERE / "fixture-services", work / "qs" / "services")
+        shutil.copytree(HERE / "fixture-components", work / "qs" / "components")
 
         # Quickshell's native imports resolve .qml singleton files; plain Qt
         # instead uses normal directory imports and explicit qmldir entries.

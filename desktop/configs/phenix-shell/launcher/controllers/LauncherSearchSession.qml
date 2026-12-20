@@ -86,6 +86,11 @@ Item {
         return String(text || "").trim().length > 0;
     }
 
+    function queriesShareResults(previous, next) {
+        return !!previous && hasUserQuery(next)
+            && (next.startsWith(previous) || previous.startsWith(next));
+    }
+
     function failureRow(message, stage) {
         var detail = String(message || qsTr("The launcher could not evaluate this query"));
         return {
@@ -163,9 +168,11 @@ Item {
         searchDeadline.expire = null;
         providerSnapshot = null;
         searchError = "";
+        var nextQuery = text || "";
+        var previousResultsQuery = controller && controller.resultsQuery ? String(controller.resultsQuery) : "";
         queryRevision += 1;
         generation += 1;
-        query = text || "";
+        query = nextQuery;
         cancelPendingAsyncSearches();
         if (controller)
             controller.selectedActionIndex = 0;
@@ -176,6 +183,15 @@ Item {
             if (controller)
                 controller.clearSearchOutputState();
             return;
+        }
+
+        if (previousResultsQuery && !queriesShareResults(previousResultsQuery, query)) {
+            tracer.debug("updateQuery", function() {
+                return { action: "clear-unrelated-results", previousResultsQuery: previousResultsQuery, query: query };
+            });
+            resultsClearRequested();
+            if (controller)
+                controller.clearSearchOutputState();
         }
 
         searchTimer.restart();
