@@ -54,6 +54,12 @@ UI.Surface {
         }
     }
 
+    UI.TooltipBubble {
+        id: sizingTip
+        x: 358; y: 180
+        width: implicitWidth; height: implicitHeight
+    }
+
     SignalSpy { id: menuSpy; target: menu; signalName: "actionRequested" }
     TestCase {
         name: "PopupPalette"
@@ -87,6 +93,30 @@ UI.Surface {
             compare(menuSpy.count, 1);
             compare(menuSpy.signalArguments[0][0], "trust");
             card.tones = latte;
+        }
+
+        function test_shortTooltipUsesOneLineAtNaturalWidth() {
+            const detail = findChild(sizingTip, "tooltipDetail");
+            for (const label of ["Shut down", "Restart", "Hibernate", "Log out", "Lock Session", "Wi-Fi"]) {
+                sizingTip.detail = label;
+                tryCompare(detail, "lineCount", 1);
+                verify(!detail.truncated, label);
+                verify(sizingTip.width <= sizingTip.maximumWidth);
+            }
+        }
+
+        function test_tooltipStillBoundsLongAndMultilineText() {
+            const detail = findChild(sizingTip, "tooltipDetail");
+            sizingTip.detail = "Volume: 65%\nSpeakers";
+            tryCompare(detail, "lineCount", 2);
+            verify(!detail.truncated);
+            sizingTip.maximumWidth = 100;
+            sizingTip.detail = "A longer description that cannot fit on a single line at this width";
+            tryCompare(detail, "lineCount", 2);
+            verify(detail.truncated);
+            compare(sizingTip.width, 100);
+            sizingTip.maximumWidth = 288;
+            sizingTip.detail = "";
         }
 
         function test_zExplicitAndReparentedTooltip() {

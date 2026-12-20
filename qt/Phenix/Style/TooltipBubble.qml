@@ -28,8 +28,10 @@ Rectangle {
     readonly property int horizontalPadding: paddingX
     readonly property int verticalPadding: paddingY
     readonly property int contentHeightLimit: 104
-    readonly property real naturalWidth: Math.max(titleMetrics.width,
-        decoration.item ? decoration.item.implicitWidth : detailMetrics.width)
+    // Use the rendered Text items' unwrapped layout width, not glyph bounds.
+    // Glyph bounds can be narrower than the advance needed for the last glyph.
+    readonly property real naturalWidth: Math.max(heading.implicitWidth,
+        decoration.item ? decoration.item.implicitWidth : detail.implicitWidth)
 
     implicitWidth: Math.ceil(Math.min(maximumWidth, naturalWidth + 2 * horizontalPadding))
     implicitHeight: Math.ceil(labels.implicitHeight + 2 * verticalPadding)
@@ -41,18 +43,6 @@ Rectangle {
     enabled: false
     // The accessible description lives on the owning control, not on this decoration.
     Accessible.ignored: true
-
-    TextMetrics {
-        id: titleMetrics
-        text: root.title
-        font: heading.font
-    }
-
-    TextMetrics {
-        id: detailMetrics
-        text: root.detail
-        font: detail.font
-    }
 
     Column {
         id: labels
@@ -75,6 +65,7 @@ Rectangle {
 
         Text {
             id: detail
+            objectName: "tooltipDetail"
             width: parent.width
             visible: !decoration.item && text !== ""
             text: root.detail
