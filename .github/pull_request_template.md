@@ -4,13 +4,18 @@
 
 <!-- What changes for users? Mention affected consumers, dependencies or rollback risks when relevant. -->
 
+## Dependencies
+
+<!-- List build dependencies separately from runtime fixes, provider pins and device needs. -->
+
 ## Verification
 
 <!-- What did you check, on which revision, and what remains unverified? -->
 
-<!-- For manual checks, list runtime prerequisites (including pending PRs),
-one action and its expected result. Record the combined preview SHA and result.
-https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#test-parallel-changes-together -->
+<!-- If hands-on testing is needed, add one phenix-check block with the current
+head, prerequisites and an action with its expected outcome. Keep CI separate.
+Record the preview SHA, numbered test result and any reason for carrying it forward.
+https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#shared-verification-queue -->
 
 <!-- Release PRs only. Compare the candidate and final pins. Record evidence, decisions
 and follow-ups for affected IS, OUGHT and FUTURE claims.

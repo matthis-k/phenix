@@ -206,6 +206,7 @@ Review upstream revisions together when updating the references. See
 | Branch | Scope and inputs | Verification |
 | --- | --- | --- |
 | `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `experiment/<topic>` | One outcome from verified `dev`. Inherit its lock. Override only participating providers at exact reviewed revisions. | Fast checks on pushes, including affected tests and changed interfaces. |
+| `preview/<commit>` | Disposable test session on current dev plus selected reviewed PR heads. | Run focused checks, then test manually while CI runs. Never promote a preview. |
 | `dev` | Integrated work. Pin verified provider commits reachable from their own `dev`. | Full checks on the proposed combined tree before merge. Recheck if the base changes. |
 | `main` | Published state. Every Phenix input must be reachable from its provider's `main`. | Full release checks on the final tree and lock, including affected consumers. |
 
@@ -248,7 +249,8 @@ reviewed preview can run. Required CI proceeds in parallel.
    reviewed or shared branches with their writer. Never rewrite another
    agent's work. Refresh a stacked child onto its parent's landed squash,
    replaying only the child's changes.
-2. **State what a test needs.** Each agent supplies the PR and head SHA,
+2. **State what a test needs.** Update the [shared queue](#shared-verification-queue).
+   Each agent supplies the PR and head SHA,
    prerequisites (including runtime fixes, provider pins and hardware), one
    short action and expected result, and checks already run. Include a
    prerequisite even when Git can merge the changes independently. For
@@ -282,6 +284,53 @@ reviewed preview can run. Required CI proceeds in parallel.
 A preview is disposable. Never merge it, promote it, or use its manual
 results to waive required checks. Integrate the original PRs in dependency
 order on current dev and verify the final combined tree and lock as usual.
+
+### Shared verification queue
+
+Use the descriptions of open PRs targeting dev as the shared queue. Each
+agent maintains its own entry. The coordinating agent reads across repos
+and groups checks by app, compatible inputs and test device. Track CI
+separately. Skip the entry when no manual verification is needed.
+
+Add one fenced block to the PR description, replacing the placeholder with
+the full reviewed head SHA. For example, the tray height check depends on
+the popup fix even though both changes can compile independently.
+
+```phenix-check
+{
+  "app": "phenix-shell",
+  "state": "ready",
+  "head": "<40-character PR head SHA>",
+  "requires": [161],
+  "check": "Open a tall tray submenu. It should use the screen before scrolling."
+}
+```
+
+| State | Agent action |
+| --- | --- |
+| `implementing` | Keep unfinished work out of the batch. |
+| `ready` | Offer a reviewed head for the next compatible preview. |
+| `awaiting` | Add `preview` with the full published commit SHA. Record the command, inputs and numbered checks in the PR before handoff. |
+| `confirmed` | Keep `preview` and record the tester's result. Include the code if another PR requires it. Skip repeating a still-valid check. |
+| `failed` | Keep `preview`, add a short `reason` and fix the same PR. |
+| `blocked` | Give a `reason`, such as missing hardware, and identify what would unblock it. |
+
+GitHub's merge into dev marks integration. Preserve evidence on the PR.
+A closed, unmerged PR has no implied success. Keep outstanding device or
+main acceptance checks on the linked issue after integration.
+
+In `requires`, list same-app PR numbers or full landed commit SHAs on dev.
+Replace a merged prerequisite with its actual squash SHA. Record separate
+build requirements, other repositories, device needs and overrides in prose.
+Keep a check blocked until those needs are covered. When a prerequisite is
+already awaiting feedback, coordinate a replacement session before reissuing
+it. Preserve the old record and identify which preview the reply concerns.
+
+Recheck the queue, dev and heads before handoff. A changed head invalidates
+the entry until reviewed. After a dependency or environment change, revisit
+affected confirmations even if their own head stayed fixed. Record why a
+result still applies or move it back to ready. Never infer a pass from CI,
+silence or a different preview. Inspect older PRs without entries separately.
 
 ### AI-authored pull requests
 
