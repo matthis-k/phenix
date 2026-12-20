@@ -376,8 +376,20 @@ ShellRoot {
         const row = find(panel, "availableNetworkRow", libraryRow);
         const editor = find(panel, null, wifiPassword);
         if (!require(row && editor, "Wi-Fi handoff opens Library password field")) return false;
+        if (!require(editor.height >= editor.theme.authControlHeight,
+                "Wi-Fi password field uses the shared text-field height: "
+                + editor.height + " < " + editor.theme.authControlHeight)) return false;
+        const connectEmpty = controlByText(panel, "Connect");
+        if (!require(connectEmpty, "secured Wi-Fi row exposes Connect")) return false;
+        click(connectEmpty);
+        tester.wait(15);
+        if (!require(find(panel, null, item => item.text === "Password required"),
+                "empty Wi-Fi password submit shows Password required")) return false;
         click(editor);
         tester.keyClick("a");
+        tester.wait(15);
+        if (!require(!find(panel, null, item => item.text === "Password required"),
+                "typing a Wi-Fi password clears the stale required error")) return false;
         tester.keyClick("b");
         tester.keyClick("c");
         editor.select(1, 2);
