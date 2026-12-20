@@ -42,6 +42,11 @@ ShellRoot {
         function scroll(delta, horizontal) { scrolled(delta, horizontal); }
     }
 
+    Component {
+        id: projectEntry
+        FakeEntry {}
+    }
+
     FakeApp {
         id: syncthing
         appId: "syncthing"
@@ -78,8 +83,13 @@ ShellRoot {
                     ]
                 },
                 FakeEntry {
+                    id: folders
                     text: "Folders"
                     entries: [FakeEntry { text: "Projects" }]
+                    Component.onCompleted: {
+                        for (let i = 1; i <= 40; ++i)
+                            entries.push(projectEntry.createObject(folders, {text: "Project " + i}));
+                    }
                 },
                 FakeEntry { isSeparator: true },
                 FakeEntry { text: "Paused"; buttonType: QsMenuButtonType.CheckBox; onTriggered: root.triggerCount++ },
@@ -387,8 +397,19 @@ ShellRoot {
         if (step === 5 && (!named("trayMenu:Synchronize on metered networks")?.menuCheckable
             || named("trayMenu:Synchronize on metered networks")?.checkMark !== "✓"))
             return "Deep submenu checkbox missing";
-        if (step === 6 && (!named("trayMenu:Projects") || named("trayMenu:Pause synchronization")))
-            return "Hovering a sibling did not replace only the downstream branch";
+        if (step === 6) {
+            if (!named("trayMenu:Projects") || named("trayMenu:Pause synchronization"))
+                return "Hovering a sibling did not replace only the downstream branch";
+            const limit = scene.height - tray.height - 16;
+            const page = panel.pages[1];
+            const level = walk(page, item => item.naturalHeight !== undefined && item.menuHandle === page.menuHandle);
+            if (panel.maximumHeight !== limit || page.height !== limit || page.height <= 420)
+                return "Long submenu failed to use the available screen height";
+            if (!level || level.contentItem.contentHeight <= level.contentItem.height)
+                return "Overflowing submenu is not scrollable";
+            if (panel.pages[0].height >= limit)
+                return "Short parent menu did not remain compact";
+        }
         if (step === 9 && (named("trayMenu:Devices") || !named("trayMenu:Pause synchronization")))
             return "Narrow fallback did not keep the active submenu";
         if (step === 10 && (!named("trayMenu:Workstation")?.activeFocus || named("trayMenu:Pause synchronization")))

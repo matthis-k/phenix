@@ -319,7 +319,10 @@ Item {
                 const _ = [item.x, root.x, items.contentX, toggle.x];
                 return item.mapToItem(null, item.width, 0).x;
             }
-            maximumHeight: Math.min(420, popup.screen ? Math.max(100, popup.screen.height - root.height - 16) : 420)
+            // Use the bar's output before the popup maps, so the available height
+            // remains stable for the whole menu session.
+            maximumHeight: Math.max(1,
+                (root.QsWindow.window?.screen?.height ?? popup.screen?.height ?? 0) - root.height - 16)
             onCloseRequested: root.closeMenu()
         }
     }
