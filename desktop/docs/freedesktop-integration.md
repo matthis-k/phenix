@@ -27,6 +27,13 @@ still menu-only. With native actions enabled, right click opens an exported
 menu, while an item marked menu-only still opens with left click. Phenix does
 not attempt to restyle menus the app draws itself.
 
+The shell-runtime test also opens the actual tray PopupWindow under headless
+Wayland using a delayed D-Bus menu provider. The fixture disables the input grab
+because its programmatic open has no Wayland input serial; the real popup geometry
+and D-Bus action path are unchanged. It checks positive popup dimensions and
+repeated open/action/close cycles; the UI replay alone substitutes an
+in-window item and cannot detect Wayland protocol errors.
+
 ## Wayland launch focus
 
 The launcher requests a compositor activation token using the invoking window

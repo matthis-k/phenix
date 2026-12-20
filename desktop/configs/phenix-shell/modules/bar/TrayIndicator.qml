@@ -289,10 +289,15 @@ Item {
 
         visible: !!root.selectedButton && menu.visibleCount > 0
         color: "transparent"
-        implicitWidth: menu.implicitWidth
-        implicitHeight: menu.implicitHeight
+        objectName: "trayPopup"
+        // A mapped xdg_popup must not follow the changing menu stack size.
+        // Reserve the available cascade envelope; only the visible stack takes input.
+        implicitWidth: menu.popupWidth
+        implicitHeight: Math.max(1, menu.maximumHeight)
+        mask: Region { item: menu }
         anchor.item: root.Window.window?.contentItem ?? null
-        anchor.rect.x: menu.popupX
+        anchor.rect.x: menu.popupAnchorX
+        anchor.gravity: Edges.Bottom | Edges.Right
         anchor.rect.y: Math.max(0, (root.Window.window?.height ?? root.height) - 1)
         anchor.margins.top: -Config.spacing.xxs
         anchor.adjustment: PopupAdjustment.Slide
@@ -302,7 +307,9 @@ Item {
 
         DbusMenuStack {
             id: menu
-            anchors.fill: parent
+            width: implicitWidth
+            height: implicitHeight
+            x: direction < 0 ? parent.width - width : 0
             objectName: "trayPanel"
             menuOpen: !!root.selectedButton
             maximumWidth: root.Window.window?.width ?? 304

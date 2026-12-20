@@ -22,11 +22,11 @@ def stage(config, icon_root):
         z: 9
         width: implicitWidth
         height: implicitHeight
-        x: menu.popupX
+        x: menu.popupAnchorX
         y: root.mapToItem(parent, 0, root.height + Config.spacing.xxs).y
         property var screen: parent""")
     qml = replace(qml, '        color: "transparent"\n', "")
-    qml = re.sub(r"^        (?:anchor\.|grabFocus: ).+\n", "", qml, flags=re.MULTILINE)
+    qml = re.sub(r"^        (?:anchor\.|grabFocus: |mask: ).+\n", "", qml, flags=re.MULTILINE)
     qml = replace(qml, "maximumWidth: root.Window.window?.width ?? 304",
                   "maximumWidth: root.Window.window.fixtureMaxWidth")
     indicator.write_text(qml)

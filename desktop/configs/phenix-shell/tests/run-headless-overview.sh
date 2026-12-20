@@ -159,3 +159,11 @@ playing_status="$(media_status playing)"
 paused_status="$(media_status paused)"
 printf 'MPRIS states after hardware-key route: %s, %s\n' "$playing_status" "$paused_status"
 [[ "$playing_status" == *Paused* && "$paused_status" == *Paused* ]]
+
+# Exercise production PopupWindow against the same real compositor, with a slow DBusMenu.
+if [[ $# -ge 3 ]]; then
+    kill "$shell_pid"
+    wait "$shell_pid" || true
+    shell_pid=
+    python3 configs/phenix-shell/tests/tray-popup.py "$2/bin/quickshell" "$3"
+fi
