@@ -15,6 +15,7 @@ Singleton {
     readonly property var prof: Profiler.scope("network.service", { category: "network" })
 
     readonly property var backend: root
+    signal networkChanged()
 
     readonly property QtObject networkModels: NetworkModels {}
 
@@ -364,7 +365,10 @@ Singleton {
 
     NetworkMonitor {
         id: monitor
-        onRefreshRequested: root.refresh()
+        onRefreshRequested: {
+            root.refresh();
+            root.networkChanged();
+        }
     }
 
     Component.onCompleted: {

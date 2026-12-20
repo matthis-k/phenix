@@ -426,18 +426,21 @@ Singleton {
     }
 
 
-    property Process cpuCollectorProcess: Process {
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.applyCpuSample(text)
-        }
+    // Keep bar and graph history live. procfs counters do not emit file changes.
+    FileView {
+        id: cpuFile
+        path: "/proc/stat"
+        preload: true
+        onLoaded: root.applyCpuSample(text())
+        onLoadFailed: root.cpuHistoryAvailable = false
     }
 
-    property Process memoryCollectorProcess: Process {
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.applyMemorySample(text)
-        }
+    FileView {
+        id: memoryFile
+        path: "/proc/meminfo"
+        preload: true
+        onLoaded: root.applyMemorySample(text())
+        onLoadFailed: root.memoryHistoryAvailable = false
     }
 
     property Process diskCollectorProcess: Process {
@@ -447,11 +450,17 @@ Singleton {
         }
     }
 
-    property Process networkCollectorProcess: Process {
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.applyNetworkSample(text)
-        }
+    FileView {
+        id: networkFile
+        path: "/proc/net/dev"
+        onLoaded: root.applyNetworkSample(text())
+        onLoadFailed: root.applyNetworkSample("")
+    }
+
+    Process {
+        command: ["sh", "-c", "command -v nvidia-smi >/dev/null"]
+        running: true
+        onExited: exitCode => { if (exitCode === 0) root.gpuTimer.start(); }
     }
 
     property Process gpuCollectorProcess: Process {
@@ -465,16 +474,14 @@ Singleton {
         interval: 1000
         running: true
         repeat: true
-        triggeredOnStart: true
-        onTriggered: root.refreshCpu()
+        onTriggered: cpuFile.reload()
     }
 
     property Timer memoryTimer: Timer {
         interval: 5000
         running: true
         repeat: true
-        triggeredOnStart: true
-        onTriggered: root.refreshMemory()
+        onTriggered: memoryFile.reload()
     }
 
     property Timer diskTimer: Timer {
@@ -495,65 +502,55 @@ Singleton {
 
     property Timer gpuTimer: Timer {
         interval: 1000
-        running: true
         repeat: true
         triggeredOnStart: true
         onTriggered: root.refreshGpu()
     }
 
     function applyCpuSample(text) {
-        const sampleTime = Date.now();
-        const lines = (text || "").trim().split(/\n+/);
         let valid = false;
         const nextCorePercents = Array.isArray(cpuCorePercents)
             ? cpuCorePercents.slice()
             : [];
         let coresUpdated = false;
 
-        for (const line of lines) {
+        for (const line of text.split("\n")) {
+            if (!line.startsWith("cpu"))
+                break;
             const parts = line.trim().split(/\s+/);
-            if (parts.length < 3)
+            if (parts.length < 9)
                 continue;
 
             const key = parts[0];
-            if (key === "cpu" && parts.length >= 3) {
-                const cpuTotal = parseFloat(parts[1]);
-                const cpuIdle = parseFloat(parts[2]);
-                if (Number.isFinite(cpuTotal) && Number.isFinite(cpuIdle) && cpuTotal > 0) {
-                    valid = true;
-                    const totalDelta = cpuTotal - _lastCpuTotal;
-                    const idleDelta = cpuIdle - _lastCpuIdle;
-                    if (_lastCpuTotal > 0 && totalDelta > 0) {
-                        cpuPercent = Math.max(0, Math.min(100, ((totalDelta - idleDelta) / totalDelta) * 100));
-                        _hasCpuDelta = true;
-                    }
-                    _lastCpuTotal = cpuTotal;
-                    _lastCpuIdle = cpuIdle;
+            // Guest time is already counted in user/nice. Idle includes iowait.
+            let total = 0;
+            for (let i = 1; i <= 8; ++i)
+                total += Number(parts[i]);
+            const idle = Number(parts[4]) + Number(parts[5]);
+            if (!Number.isFinite(total) || total <= 0)
+                continue;
+            const aggregate = key === "cpu";
+            const index = Number(key.slice(3));
+            const previous = aggregate ? _lastCpuTotal : _lastCpuCoreTotals[index];
+            const previousIdle = aggregate ? _lastCpuIdle : _lastCpuCoreIdles[index];
+            const delta = total - previous;
+            const ready = previous > 0 && delta > 0;
+            const percent = ready ? Math.max(0, Math.min(100, 100 * (1 - (idle - previousIdle) / delta))) : 0;
+            if (aggregate) {
+                valid = true;
+                if (ready) {
+                    cpuPercent = percent;
+                    _hasCpuDelta = true;
                 }
-            } else if (key.startsWith("cpu") && key !== "cpu" && !isNaN(key.charAt(3))) {
-                const coreIndex = parseInt(key.substring(3));
-                if (parts.length >= 3) {
-                    const coreTotal = parseFloat(parts[1]);
-                    const coreIdle = parseFloat(parts[2]);
-
-                    while (_lastCpuCoreTotals.length <= coreIndex) {
-                        _lastCpuCoreTotals.push(0);
-                        _lastCpuCoreIdles.push(0);
-                    }
-
-                    if (_lastCpuCoreTotals[coreIndex] > 0) {
-                        const totalDelta = coreTotal - _lastCpuCoreTotals[coreIndex];
-                        const idleDelta = coreIdle - _lastCpuCoreIdles[coreIndex];
-                        const corePercent = totalDelta > 0 ? Math.max(0, Math.min(100, ((totalDelta - idleDelta) / totalDelta) * 100)) : 0;
-                        while (nextCorePercents.length <= coreIndex)
-                            nextCorePercents.push(0);
-                        nextCorePercents[coreIndex] = corePercent;
-                        coresUpdated = true;
-                    }
-
-                    _lastCpuCoreTotals[coreIndex] = coreTotal;
-                    _lastCpuCoreIdles[coreIndex] = coreIdle;
+                _lastCpuTotal = total;
+                _lastCpuIdle = idle;
+            } else {
+                if (previous > 0) {
+                    nextCorePercents[index] = percent;
+                    coresUpdated = true;
                 }
+                _lastCpuCoreTotals[index] = total;
+                _lastCpuCoreIdles[index] = idle;
             }
         }
 
@@ -564,32 +561,25 @@ Singleton {
     }
 
     function applyMemorySample(text) {
-        let valid = false;
-        const lines = (text || "").trim().split(/\n+/);
-        for (const line of lines) {
-            const parts = line.trim().split(/\s+/);
-            if (parts.length >= 2) {
-                if (parts[0] === "mem") {
-                    const usedKiB = parseFloat(parts[1]);
-                    const totalKiB = parseFloat(parts[2]);
-                    if (!isNaN(usedKiB) && !isNaN(totalKiB) && totalKiB > 0) {
-                        valid = true;
-                        memoryUsedMiB = Math.round(usedKiB / 1024);
-                        memoryTotalMiB = Math.round(totalKiB / 1024);
-                        memoryPercent = (usedKiB / totalKiB) * 100;
-                    }
-                } else if (parts[0] === "swap") {
-                    const usedKiB = parseFloat(parts[1]);
-                    const totalKiB = parseFloat(parts[2]);
-                    if (!isNaN(usedKiB) && !isNaN(totalKiB)) {
-                        swapUsedMiB = Math.round(usedKiB / 1024);
-                        swapTotalMiB = Math.round(totalKiB / 1024);
-                        swapPercent = totalKiB > 0 ? (usedKiB / totalKiB) * 100 : 0;
-                    }
-                }
-            }
+        const values = {};
+        for (const line of text.split("\n")) {
+            const match = /^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)/.exec(line);
+            if (match)
+                values[match[1]] = Number(match[2]);
         }
-        memoryHistoryAvailable = valid;
+        const used = values.MemTotal - values.MemAvailable;
+        memoryHistoryAvailable = values.MemTotal > 0 && used >= 0;
+        if (!memoryHistoryAvailable)
+            return;
+        memoryUsedMiB = Math.round(used / 1024);
+        memoryTotalMiB = Math.round(values.MemTotal / 1024);
+        memoryPercent = used / values.MemTotal * 100;
+        const swap = values.SwapTotal - values.SwapFree;
+        if (swap >= 0) {
+            swapUsedMiB = Math.round(swap / 1024);
+            swapTotalMiB = Math.round(values.SwapTotal / 1024);
+            swapPercent = values.SwapTotal > 0 ? swap / values.SwapTotal * 100 : 0;
+        }
     }
 
     function applyDiskSample(text) {
@@ -597,10 +587,10 @@ Singleton {
         const newPartitions = [];
         for (const line of lines) {
             const parts = line.trim().split(/\s+/);
-            if (parts.length >= 3) {
-                const mountPoint = parts[0];
-                const usedKiB = parseFloat(parts[1]);
-                const totalKiB = parseFloat(parts[2]);
+            if (parts.length >= 6 && parts[0].startsWith("/dev/")) {
+                const mountPoint = parts.slice(5).join(" ");
+                const usedKiB = parseFloat(parts[2]);
+                const totalKiB = parseFloat(parts[1]);
                 if (!isNaN(usedKiB) && !isNaN(totalKiB) && totalKiB > 0) {
                     const percent = (usedKiB / totalKiB) * 100;
                     newPartitions.push({
@@ -619,22 +609,27 @@ Singleton {
 
     function applyNetworkSample(text) {
         const sampleTime = Date.now();
+        const interfaces = NetworkInterfaces.interfaces;
+        const tunnel = /^(nordtun|nordlynx|wg|tun|tap|vpn)/;
+        const vpn = interfaces.find(i => tunnel.test(i.name) && ["up", "unknown"].includes(i.state));
+        const preferred = NetworkInterfaces.activeInterface();
+        const physical = preferred && ["up", "unknown"].includes(preferred.state) ? preferred
+            : interfaces.find(i => i.state === "up" && !tunnel.test(i.name));
         const lines = (text || "").trim().split(/\n+/);
         let physicalRead = false;
         let vpnRead = false;
         for (const line of lines) {
-            const parts = line.trim().split(/\s+/);
-            if (parts.length < 4)
+            const colon = line.lastIndexOf(":");
+            const iface = line.slice(0, colon).trim();
+            if (colon < 0 || (iface !== physical?.name && iface !== vpn?.name))
                 continue;
-
-            const kind = parts[0];
-            const iface = parts[1] === "none" ? "" : parts[1];
-            const rxBytes = parseFloat(parts[2]);
-            const txBytes = parseFloat(parts[3]);
+            const parts = line.slice(colon + 1).trim().split(/\s+/);
+            const rxBytes = Number(parts[0]);
+            const txBytes = Number(parts[8]);
             if (!Number.isFinite(rxBytes) || !Number.isFinite(txBytes) || rxBytes < 0 || txBytes < 0)
                 continue;
 
-            if (kind === "physical") {
+            if (iface === physical?.name) {
                 physicalRead = true;
                 const sameInterface = iface !== "" && iface === root._lastPrimaryInterface;
                 const elapsedSeconds = sameInterface && root._lastSampleMs > 0
@@ -652,7 +647,7 @@ Singleton {
                 root._lastRxBytes = rxBytes;
                 root._lastTxBytes = txBytes;
                 root._lastSampleMs = sampleTime;
-            } else if (kind === "vpn") {
+            } else {
                 vpnRead = true;
                 const sameInterface = iface !== "" && iface === root._lastVpnInterface;
                 const elapsedSeconds = sameInterface && root._lastVpnSampleMs > 0
@@ -692,7 +687,7 @@ Singleton {
     }
 
     function applyGpuSample(text) {
-        const parts = (text || "").trim().split(",");
+        const parts = (text || "").trim().split("\n", 1)[0].split(",");
         if (parts.length >= 4) {
             const name = parts[0].trim();
             const vramUsed = parseFloat(parts[1]);
@@ -713,73 +708,17 @@ Singleton {
         gpuHistoryAvailable = false;
     }
 
-    function refreshCpu() {
-        cpuCollectorProcess.exec({
-            command: ["sh", "-c", "read _ u n s i w irq sirq st g gn < /proc/stat; total=$((u+n+s+i+w+irq+sirq+st)); idle=$((i+w)); echo \"cpu $total $idle\"; idx=0; while read -r line; do case \"$line\" in cpu[0-9]*) set -- $line; u2=$2; n2=$3; s2=$4; i2=$5; w2=$6; irq2=$7; sirq2=$8; st2=$9; t2=$((u2+n2+s2+i2+w2+irq2+sirq2+st2)); id2=$((i2+w2)); echo \"cpu${idx} $t2 $id2\"; idx=$((idx+1));; esac; done < /proc/stat"]
-        });
-    }
-
-    function refreshMemory() {
-        memoryCollectorProcess.exec({
-            command: ["sh", "-c", "mem_total=$(awk '/MemTotal/ {print $2}' /proc/meminfo); mem_available=$(awk '/MemAvailable/ {print $2}' /proc/meminfo); swap_total=$(awk '/SwapTotal/ {print $2}' /proc/meminfo); swap_free=$(awk '/SwapFree/ {print $2}' /proc/meminfo); printf 'mem %s %s\\nswap %s %s\\n' \"$((mem_total-mem_available))\" \"$mem_total\" \"$((swap_total-swap_free))\" \"$swap_total\""]
-        });
-    }
-
     function refreshDisk() {
-        diskCollectorProcess.exec({
-            command: ["sh", "-c", "df -Pk | awk 'NR>1 && $1 ~ /^\\/dev/ {printf \"%s %s %s\\n\", $6, $3, $2}'"]
-        });
+        if (!diskCollectorProcess.running)
+            diskCollectorProcess.exec({ command: ["df", "-Pk"] });
     }
 
     function refreshNetwork() {
-        const preferredInterface = NetworkService.hasWiredConnection
-            ? NetworkService.wiredDeviceName
-            : NetworkService.wifiDeviceName;
-        networkCollectorProcess.exec({
-            command: ["sh", "-c", [
-                "physical=$1",
-                "vpn=",
-                "fallback=",
-                "if [ -n \"$physical\" ]; then",
-                "    if [ ! -r \"/sys/class/net/$physical/operstate\" ] || ! read -r state < \"/sys/class/net/$physical/operstate\"; then physical=;",
-                "    elif [ \"$state\" != up ] && [ \"$state\" != unknown ]; then physical=;",
-                "    fi",
-                "fi",
-                "for path in /sys/class/net/*; do",
-                "    [ -d \"$path\" ] || continue",
-                "    iface=${path##*/}",
-                "    [ \"$iface\" = lo ] && continue",
-                "    read -r state < \"$path/operstate\" || continue",
-                "    case \"$iface\" in",
-                "        nordlynx|wg*|tun*|tap*|vpn*)",
-                "            case \"$state\" in up|unknown) [ -n \"$vpn\" ] || vpn=$iface ;; esac ;;",
-                "        *)",
-                "            if [ \"$state\" = up ] && [ -z \"$physical\" ]; then",
-                "                if [ -e \"$path/device\" ]; then physical=$iface; elif [ -z \"$fallback\" ]; then fallback=$iface; fi",
-                "            fi ;;",
-                "    esac",
-                "done",
-                "physical=${physical:-${fallback:-}}",
-                "sample() {",
-                "    kind=$1",
-                "    iface=$2",
-                "    path=/sys/class/net/$iface/statistics",
-                "    if [ -n \"$iface\" ] && [ -r \"$path/rx_bytes\" ] && [ -r \"$path/tx_bytes\" ] &&",
-                "        read -r rx < \"$path/rx_bytes\" && read -r tx < \"$path/tx_bytes\"; then",
-                "        printf '%s %s %s %s\\n' \"$kind\" \"$iface\" \"$rx\" \"$tx\"",
-                "    else",
-                "        printf '%s none 0 0\\n' \"$kind\"",
-                "    fi",
-                "}",
-                "sample physical \"$physical\"",
-                "if [ -n \"$vpn\" ]; then sample vpn \"$vpn\"; fi"
-            ].join("\n"), "sh", preferredInterface]
-        });
+        networkFile.reload();
     }
 
     function refreshGpu() {
-        gpuCollectorProcess.exec({
-            command: ["sh", "-c", "nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1"]
-        });
+        if (!gpuCollectorProcess.running)
+            gpuCollectorProcess.exec({ command: ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"] });
     }
 }

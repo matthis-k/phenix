@@ -1,7 +1,8 @@
 import QtQuick
 import QtTest
 import qs.services
-import "../ui" as UI
+import "../qs/modules/quickmenu/network" as UI
+import "../qs/services/domains" as Model
 
 Item {
     width: 320
@@ -16,7 +17,13 @@ Item {
         name: "ManagedVpn"
         Component {
             id: panelComponent
-            UI.VpnSection {}
+            UI.VpnSection {
+                vpnState: Model.VpnDomain {
+                    backend: VpnService
+                    cityLookupComponent: Component { VpnCityDirectory {} }
+                }
+                traffic: Model.TrafficState {}
+            }
         }
         when: windowShown
 
@@ -42,12 +49,45 @@ Item {
             NordVPN.intentBackend = "managed";
             NordVPN.desiredEnabled = false;
             NordVPN.desiredTarget = "default";
+            NordVPN.desiredRevision = "initial";
+            NordVPN.snapshotLive = false;
             NordVPN.currentOperationRunning = false;
             NordVPN.currentOperationLastError = "";
         }
 
+        function test_snapshot_updates_details_and_countdown_without_commands() {
+            const data = {revision: "initial", enabled: true, target: "Germany", phase: "connected",
+                publishedMs: Date.now(), details: "Status: Connected\nCity: Berlin\nCountry: Germany"};
+            NordVPN.acceptSnapshot(JSON.stringify(data));
+            verify(NordVPN.snapshotLive);
+            compare(VpnService.location, "Berlin, Germany");
+            verify(VpnService.connected);
+            data.phase = "retrying";
+            data.details = "";
+            data.retrySeconds = 12;
+            data.publishedMs = Date.now() - 2000;
+            NordVPN.acceptSnapshot(JSON.stringify(data));
+            compare(VpnService.connected, false);
+            compare(NordVPN.retrySeconds, 10);
+            tryCompare(NordVPN, "retrySeconds", 9, 1800);
+            compare(Fixture.calls.length, 0);
+        }
+
+        function test_stale_snapshot_and_pending_command_cannot_restore_connection() {
+            const data = {revision: "initial", enabled: true, target: "Germany", phase: "connected",
+                publishedMs: Date.now() - 36000, details: "Status: Connected"};
+            NordVPN.acceptSnapshot(JSON.stringify(data));
+            compare(VpnService.state, "off");
+            NordVPN.pendingIntent = ["disconnect"];
+            data.publishedMs = Date.now();
+            NordVPN.acceptSnapshot(JSON.stringify(data));
+            compare(VpnService.requested, false);
+            compare(NordVPN.managedPhase, "off");
+            verify(!NordVPN.snapshotLive);
+        }
+
         function test_selected_destination_can_wait_offline_and_toggle_cancels() {
-            VpnService.connect("dedicated");
+            VpnService.connect("group-Dedicated_IP");
             tryVerify(() => VpnService.requested && VpnService.waiting);
             compare(NordVPN.desiredTarget, "Dedicated_IP");
             compare(VpnService.connected, false);
@@ -73,7 +113,7 @@ Item {
 
         function test_visible_hangups_and_contextual_sign_in() {
             Fixture.issue = "portal";
-            VpnService.connect("dedicated");
+            VpnService.connect("group-Dedicated_IP");
             tryCompare(VpnService, "statusText", "Sign in to the network");
             compare(VpnService.needsSignIn, false);
             Fixture.phase = "retrying";
@@ -96,14 +136,14 @@ Item {
                 width: 235
             });
             verify(panel !== null);
-            const label = findChild(panel, "vpn-status-label");
-            const power = findChild(panel, "vpn-power");
+            const label = findChild(panel, "vpnStatus");
+            const power = findChild(panel, "vpnPrimaryAction");
             const login = findChild(panel, "vpn-sign-in");
             verify(label && power && login);
-            compare(power.text, "Turn on");
+            compare(power.text, "Connect");
             tryVerify(() => power.width > 0 && power.height > 0);
             mouseClick(power, power.width / 2, power.height / 2);
-            compare(power.text, "Turn off");
+            compare(power.text, "Disconnect");
             tryCompare(label, "text", "Waiting for internet");
             compare(login.visible, false);
             Fixture.phase = "retrying";
@@ -118,7 +158,7 @@ Item {
             verify(login.enabled);
             tryVerify(() => power.width > 0 && power.height > 0);
             mouseClick(power, power.width / 2, power.height / 2);
-            compare(power.text, "Turn on");
+            compare(power.text, "Connect");
             tryCompare(label, "text", "Disconnected");
             compare(login.visible, false);
         }

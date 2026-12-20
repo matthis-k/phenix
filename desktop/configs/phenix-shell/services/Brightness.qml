@@ -15,6 +15,7 @@ Singleton {
     readonly property var backend: root
 
     property bool available: false
+    property string backlight: ""
     property int currentValue: 0
     property int maxValue: 100
     property int step: 5
@@ -103,16 +104,16 @@ Singleton {
     function applyProbe(text) {
         if (probeRevision !== requestRevision || activePercent >= 0 || pendingPercent >= 0)
             return;
-        const parts = (text || "").trim().split(/\s+/);
-        if (parts.length < 2) {
+        const parts = (text || "").trim().split(",");
+        if (parts.length !== 5 || parts[1] !== "backlight" || !/^[\w.:-]+$/.test(parts[0])) {
             available = false;
             requestedPercent = -1;
             root.tracer.warn("applyProbe.invalidOutput", function() { return { text: text } });
             return;
         }
 
-        const current = parseInt(parts[0], 10);
-        const max = parseInt(parts[1], 10);
+        const current = parseInt(parts[2], 10);
+        const max = parseInt(parts[4], 10);
         if (isNaN(current) || isNaN(max) || max <= 0) {
             available = false;
             requestedPercent = -1;
@@ -122,6 +123,7 @@ Singleton {
 
         currentValue = current;
         maxValue = max;
+        backlight = parts[0];
         available = true;
         requestedPercent = -1;
         root.tracer.debug("brightnessProbed", function() { return { current: current, max: max, percent: root.percent } });
@@ -137,13 +139,7 @@ Singleton {
         }
         probeRevision = requestRevision;
         root.tracer.trace("refresh");
-        probe.exec({
-            command: [
-                "sh",
-                "-c",
-                "cur=$(brightnessctl -q -c backlight g 2>/dev/null) || exit 1; max=$(brightnessctl -q -c backlight m 2>/dev/null) || exit 1; printf '%s %s\\n' \"$cur\" \"$max\""
-            ]
-        });
+        probe.exec({ command: ["brightnessctl", "-m", "-c", "backlight", "info"] });
     }
 
     function setPercent(targetPercent) {
@@ -232,13 +228,27 @@ Singleton {
         }
     }
 
+    FileView {
+        id: level
+        path: root.available && root.backlight ? `/sys/class/backlight/${root.backlight}/brightness` : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            const value = parseInt(text(), 10);
+            if (root.available && !probe.running && root.requestedPercent < 0 && value >= 0 && value <= root.maxValue)
+                root.currentValue = value;
+        }
+        onLoadFailed: if (path) root.available = false
+    }
+
+    // Some backlight drivers do not notify on firmware hotkeys.
     Timer {
-        id: pollTimer
-        interval: 3000
+        interval: root.available ? 3000 : 15000
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: root.refresh()
+        onTriggered: root.available ? level.reload() : root.refresh()
     }
 
     Timer {

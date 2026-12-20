@@ -88,8 +88,14 @@ Singleton {
         }
     }
 
+    Connections {
+        target: NetworkService
+        function onNetworkChanged() { root.refresh(); }
+    }
+
+    // Catch unmanaged interfaces and missed events without a second monitor.
     Timer {
-        interval: 5000
+        interval: 60000
         running: true
         repeat: true
         triggeredOnStart: true

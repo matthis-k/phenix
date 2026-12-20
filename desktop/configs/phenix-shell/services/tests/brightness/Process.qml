@@ -11,7 +11,7 @@ Item {
     function exec(options) {
         running = true;
         const command = options.command || [];
-        if (command[0] === "sh")
+        if (command[command.length - 1] === "info")
             Fixture.startProbe(process);
         else
             Fixture.startSet(process, command);

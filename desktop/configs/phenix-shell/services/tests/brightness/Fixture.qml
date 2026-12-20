@@ -56,7 +56,8 @@ QtObject {
             return;
         entry.done = true;
         activeProbes = activeProbes.filter(item => item !== entry);
-        entry.process.finish({ text: entry.text, code: entry.code });
+        const [current, max] = entry.text.split(" ");
+        entry.process.finish({ text: `test_bl,backlight,${current},50%,${max}`, code: entry.code });
     }
 
     function startSet(process, command) {

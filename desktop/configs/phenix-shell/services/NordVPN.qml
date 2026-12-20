@@ -226,6 +226,9 @@ Singleton {
     property var queuedIntent: null
     property int intentRevision: 0
     property int intentProbeRevision: 0
+    property string desiredRevision: ""
+    property string checkedRevision: ""
+    property bool snapshotLive: false
 
     function managedCommand(args) {
         // Absence permits legacy use on machines without the Nix module.
@@ -237,24 +240,55 @@ Singleton {
 
     function parseIntent(text) {
         try {
-            const data = JSON.parse(text);
-            if (typeof data.enabled !== "boolean" || typeof data.target !== "string")
-                return false;
-            root.desiredEnabled = data.enabled;
-            root.desiredTarget = data.target;
-            root.resolvedTarget = data.resolvedTarget || data.target;
-            const oldPhase = root.managedPhase;
-            root.managedPhase = data.phase || "";
-            if (oldPhase === "sign-in" && root.managedPhase !== "sign-in")
-                root.refreshDestinations();
-            if (oldPhase !== root.managedPhase && ["connected", "off"].includes(root.managedPhase))
-                root.refreshStatus();
-            root.managedIssue = data.issue || "";
-            root.retrySeconds = Math.max(0, Number(data.retrySeconds) || 0);
-            return true;
+            return applyIntent(JSON.parse(text));
         } catch (error) {
             return false;
         }
+    }
+
+    function applyIntent(data) {
+        if (!data || typeof data.enabled !== "boolean" || typeof data.target !== "string")
+            return false;
+        root.desiredRevision = data.revision || "";
+        root.desiredEnabled = data.enabled;
+        root.desiredTarget = data.target;
+        root.resolvedTarget = data.resolvedTarget || data.target;
+        const oldPhase = root.managedPhase;
+        root.managedPhase = data.phase || "";
+        if (oldPhase === "sign-in" && root.managedPhase !== "sign-in")
+            root.refreshDestinations();
+        root.managedIssue = data.issue || "";
+        root.retrySeconds = Math.max(0, Number(data.retrySeconds) || 0);
+        return true;
+    }
+
+    // The helper owns intent ordering. Never let a late file read undo a command.
+    function acceptSnapshot(text) {
+        if (!root.managed || root.outstandingIntent || intentProbe.running)
+            return;
+        let data;
+        try { data = JSON.parse(text); } catch (error) { return; }
+        if (!data || !data.revision || !Number.isFinite(data.publishedMs) || typeof data.details !== "string")
+            return;
+        const age = Date.now() - data.publishedMs;
+        if (age < 0 || age >= 35000)
+            return;
+        if (data.revision !== root.desiredRevision) {
+            // External CLI request, or an older snapshot awaiting reconciliation.
+            if (data.revision !== root.checkedRevision) {
+                root.checkedRevision = data.revision;
+                root.refreshIntent();
+            }
+            return;
+        }
+        if (!applyIntent(data))
+            return;
+        root.checkedRevision = "";
+        root.snapshotLive = true;
+        root.retrySeconds = Math.max(0, root.retrySeconds - Math.floor(age / 1000));
+        root.parseStatus(data.details);
+        heartbeat.interval = 35000 - age;
+        heartbeat.restart();
     }
 
     function refreshIntent() {
@@ -344,10 +378,13 @@ Singleton {
             if (root.intentProbeRevision !== root.intentRevision || intentControl.running || root.queuedIntent)
                 return;
             root.intentBackend = exitCode === 125 ? "legacy" : "managed";
-            if (exitCode === 0)
-                root.parseIntent(intentProbeOutput.text);
-            else if (exitCode !== 125)
+            if (exitCode === 0 && root.parseIntent(intentProbeOutput.text)) {
+                snapshot.reload();
+            } else if (exitCode === 125) {
+                root.refreshStatus();
+            } else {
                 root.managedPhase = "unavailable";
+            }
         }
     }
 
@@ -377,9 +414,8 @@ Singleton {
                     root.queuedIntent = null;
                     root.writeIntent(latest);
                 });
-            } else {
-                root.refreshStatus();
-            }
+            } else if (root.managed)
+                snapshot.reload();
         }
     }
 
@@ -397,13 +433,29 @@ Singleton {
         }
     }
 
+    FileView {
+        id: snapshot
+        path: root.managed ? "/run/phenix-nordvpn/status.json" : ""
+        printErrors: false
+        watchChanges: root.managed
+        onFileChanged: reload()
+        onLoaded: root.acceptSnapshot(text())
+    }
+
+    Timer {
+        id: heartbeat
+        onTriggered: {
+            root.snapshotLive = false;
+            root.managedPhase = "unavailable";
+            root.refreshIntent();
+        }
+    }
+
     Timer {
         interval: 1000
         repeat: true
-        running: root.managed && root.effectiveRequested &&
-            ["working", "waiting", "starting", "connecting", "retrying", "sign-in"].includes(root.managedPhase)
-            || root.managed && root.managedPhase === "disconnecting"
-        onTriggered: root.refreshIntent()
+        running: root.managed && root.managedPhase === "retrying" && root.retrySeconds > 0
+        onTriggered: root.retrySeconds--
     }
 
     Process {
@@ -482,11 +534,15 @@ Singleton {
 
     Timer {
         id: pollTimer
-        interval: 10000
-        running: true
+        // Old host modules and unmanaged machines have no complete snapshot.
+        interval: root.managed && ["working", "starting", "connecting", "disconnecting", "retrying"].includes(root.managedPhase) ? 1000 : 10000
+        running: root.intentBackend === "legacy" || (root.managed && !root.snapshotLive)
         repeat: true
-        triggeredOnStart: true
-        onTriggered: { root.refreshStatus(); root.refreshIntent(); }
+        onTriggered: {
+            if (!root.managed || root.managedPhase === "connected")
+                root.refreshStatus();
+            root.refreshIntent();
+        }
     }
 
     Timer {
@@ -501,7 +557,7 @@ Singleton {
     Timer {
         id: connectingRefreshTimer
         interval: 1000
-        running: root.connecting
+        running: !root.managed && root.connecting
         repeat: true
         onTriggered: root.refreshStatus()
     }

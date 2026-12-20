@@ -48,10 +48,28 @@ cat > "$tmp/Quickshell/Io/qmldir" <<'QML'
 module Quickshell.Io
 Process 1.0 Process.qml
 StdioCollector 1.0 StdioCollector.qml
+FileView 1.0 FileView.qml
+QML
+cat > "$tmp/Quickshell/Io/FileView.qml" <<'QML'
+import QtQml
+QtObject {
+    property string path
+    property bool watchChanges
+    property bool printErrors
+    signal fileChanged()
+    signal loadFailed(int error)
+    signal loaded()
+    function reload() {}
+    function text() { return ""; }
+}
 QML
 { echo 'module qs.services'; for type in Brightness Fixture Config Logger Profiler; do
     echo "singleton $type 1.0 $type.qml"
 done; } > "$tmp/qs/services/qmldir"
 cp "$here/tst_brightness.qml" "$tmp/tests/"
+imports=(-import "$tmp")
+if [[ -n "${QMLTEST_IMPORT:-}" ]]; then
+    imports+=(-import "$QMLTEST_IMPORT")
+fi
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "${QMLTESTRUNNER:-qmltestrunner}" \
-    -import "$tmp" -input "$tmp/tests"
+    "${imports[@]}" -input "$tmp/tests"
