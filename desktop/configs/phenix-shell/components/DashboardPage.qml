@@ -133,14 +133,17 @@ FocusScope {
     Flickable {
         id: flick
         anchors.fill: parent
-        interactive: root.scrollable
-        flickableDirection: Flickable.VerticalFlick
+        OverflowScrollPolicy {
+            id: scrollPolicy
+            viewport: flick
+            scrollingAllowed: root.scrollable
+        }
         contentWidth: width
         contentHeight: viewport.height
         clip: true
 
         ScrollBar.vertical: ScrollBar {
-            policy: root.scrollable ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+            policy: scrollPolicy.canScroll ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
         }
 
         Item {

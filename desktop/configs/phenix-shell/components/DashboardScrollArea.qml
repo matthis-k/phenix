@@ -22,6 +22,11 @@ ScrollView {
     contentWidth: availableWidth
     Layout.fillWidth: true
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    ScrollBar.vertical.policy: scrollPolicy.canScroll ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+
+    readonly property OverflowScrollPolicy scrollPolicy: OverflowScrollPolicy {
+        viewport: root.contentItem as Flickable
+    }
 
     background: Rectangle {
         color: "transparent"

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "../../components" as Components
 import qs.animations
 import qs.services
 
@@ -22,7 +23,9 @@ Flickable {
     signal closeRequested()
 
     clip: true
-    boundsBehavior: Flickable.StopAtBounds
+    Components.OverflowScrollPolicy {
+        viewport: root
+    }
     contentWidth: width
     contentHeight: coordinator ? coordinator.contentHeight : 0
 

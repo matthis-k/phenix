@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "../../components" as Components
 import qs.animations
 import qs.services
 
@@ -27,7 +28,11 @@ ListView {
     }
 
     model: root.coordinator ? root.coordinator.model : null
-    boundsBehavior: Flickable.StopAtBounds
+    // Fitting lists still support keyboard navigation.
+    keyNavigationEnabled: true
+    Components.OverflowScrollPolicy {
+        viewport: root
+    }
     cacheBuffer: root.visibleResultRows * (root.estimatedRowHeight + root.rowSpacing)
     clip: true
     spacing: 0

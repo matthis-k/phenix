@@ -77,8 +77,11 @@ Item {
             implicitHeight: emptyState.visible ? 120 : Math.min(feedColumn.implicitHeight, 320)
 
             Flickable {
+                id: notificationScroll
                 anchors.fill: parent
-                flickableDirection: Flickable.VerticalFlick
+                OverflowScrollPolicy {
+                    viewport: notificationScroll
+                }
                 contentWidth: width
                 contentHeight: feedColumn.implicitHeight
                 clip: true
