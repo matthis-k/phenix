@@ -12,8 +12,7 @@ ownership below. During migration, product names and repository paths differ.
 | `phenix-plugins` | Shared Rust plugin authoring and loading infrastructure for AI and Canvas. Justify custom machinery against existing crates with concrete authoring examples. |
 | `phenix-ai` | Flow-based AI framework. The empty composition does nothing. Ship Basic and Advanced as examples, with Basic a subset of Advanced. Support plugins joining a fixed composition through declared extension points without editing it. |
 | `phenix-qt-lib` | Qt Quick Controls style and shared QML components. Provide automatic spacing, rounding and color defaults with explicit overrides. Keep the library usable without Quickshell. |
-| `phenix-shell` | Quickshell desktop interface, launcher, system controls and interaction policy. Consume the shared Qt library. |
-| `phenix-de` | Shell integration, desktop session and freedesktop compatibility. |
+| `phenix-de` | Shell integration, graphical desktop interface, desktop session and freedesktop compatibility. Consume the shared Qt library. |
 | `phenix-canvas` | Spatial document framework and selectable first-party plugin set. Consume both shared libraries. Keep tool behavior and geometry here. |
 | `phenix-flake-ci` | Test semantics, execution interface and Nix backend generating GitHub Actions. Nix schedules builds. GitHub jobs supply workers through Tailscale and Nix remote builders. Configure shared caches here. Keep the consumer declaration simpler than equivalent YAML. |
 | `phenix-hosts` | Desktop, laptop, EliteBook and live-installer configurations, keyed and unkeyed ISO outputs and installation acceptance scenarios. Keep key material out of Git and public artifacts. |
@@ -23,17 +22,15 @@ ownership below. During migration, product names and repository paths differ.
 ### Migration notes
 
 At the initial audit the graphical shell lived in `phenix-de/configs/phenix-shell`.
-The GitHub repository called `phenix-shell` supplied development shells.
+The former `phenix-shell` repository supplied shared development shells and is retired.
 The Qt and plugin libraries did not yet have dedicated repositories.
 Trace shared components to their provider before touching either consumer.
 The live installer work began in [root PR #50](https://github.com/matthis-k/phenix/pull/50). Move its implementation to Hosts
 and retain convenient root outputs. Keep the integrated ACP compatibility
 pin until [FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497).
 
-Stitch owns dependency discovery and ordered execution. Tools currently
-contains workspace operations. Pins and Packages supply shared Nix inputs and
-packaging. Preserve their current responsibilities until a migration is
-agreed. Keep retired runtimes out of new dependencies.
+The root owns workspace lifecycle commands. Pins and Packages supply shared
+Nix inputs and packaging. Keep retired runtimes out of new dependencies.
 
 ## From report to acceptance
 

@@ -6,7 +6,6 @@
 - [Flake topology](architecture/flake-topology.md)
 - [Standalone maintenance](check-execution-model.md)
 - [Verification](verification.md)
-- [Stitch](stitch.md)
 - [Agent workflow](agent-workflow.md)
 - [Tool routing](agents/tool-routing.md)
 - [Generated flakes](generated-flake-workflow.md)

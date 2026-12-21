@@ -40,16 +40,6 @@
       };
     };
 
-    phenix-stitch = {
-      url = "github:matthis-k/phenix-stitch";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
-      };
-    };
-
     phenix-ai = {
       url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
       inputs = {
@@ -65,17 +55,6 @@
         phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-ai.follows = "phenix-ai";
         phenix-ai-fbp.follows = "phenix-ai";
-      };
-    };
-
-    phenix-tools = {
-      url = "github:matthis-k/phenix-tools";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        phenix-stitch.follows = "phenix-stitch";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
       };
     };
 
@@ -115,16 +94,6 @@
         disko.follows = "disko";
         phenix-de.follows = "phenix-de";
         phenix-nvim.follows = "phenix-nvim";
-      };
-    };
-
-    phenix-shell = {
-      url = "github:matthis-k/phenix-shell";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
       };
     };
 
@@ -177,13 +146,14 @@
       ];
 
       perSystem =
-        { pkgs, system, ... }:
+        {
+          config,
+          pkgs,
+          system,
+          ...
+        }:
         let
           inherit (pkgs) lib;
-          stitch = inputs.phenix-tools.packages.${system}.stitch;
-          stitchMcp = inputs.phenix-tools.packages.${system}.stitch-mcp;
-          workspace = inputs.phenix-tools.packages.${system}.phenix-workspace;
-          phenixDev = inputs.phenix-tools.packages.${system}.phenix-dev;
           aiPackages = inputs.phenix-ai.packages.${system} or { };
           hasAi = aiPackages ? phenix-basic-p1-auth-acp;
           aiRuntime = aiPackages.phenix-basic-p1-auth-acp;
@@ -196,14 +166,7 @@
           };
         in
         {
-          packages = {
-            inherit stitch;
-            phenix-dev = phenixDev;
-            phenix-workspace = workspace;
-            stitch-mcp = stitchMcp;
-            default = stitch;
-          }
-          // lib.optionalAttrs hasAi {
+          packages = lib.optionalAttrs hasAi {
             phenix = aiRuntime;
             phenix-ai = aiRuntime;
             phenix-ai-basic-acp = aiBasic;
@@ -212,11 +175,8 @@
           };
 
           apps = {
-            stitch = inputs.phenix-tools.apps.${system}.stitch;
-            stitch-mcp = inputs.phenix-tools.apps.${system}.stitch-mcp;
             phenix-shell = inputs.phenix-de.apps.${system}.phenix-shell;
             phenix-canvas = app "${inputs.phenix-canvas.packages.${system}.qt}/bin/phenix-canvas";
-            default = inputs.phenix-tools.apps.${system}.stitch;
           }
           // lib.optionalAttrs hasAi {
             phenix = app "${aiRuntime}/bin/phenix-basic-p1-auth-acp";
@@ -225,7 +185,6 @@
           };
 
           devShells = {
-            shared = inputs.phenix-shell.devShells.${system}.default;
             default = pkgs.mkShell {
               name = "phenix-workspace";
               packages = [
@@ -235,9 +194,8 @@
                 pkgs.jq
                 pkgs.ripgrep
                 pkgs.fd
-                phenixDev
-                stitch
-                workspace
+                config.packages.phenix-dev
+                config.packages.phenix-workspace
               ]
               ++ lib.optional hasAi aiRuntime;
               shellHook = ''
@@ -246,7 +204,7 @@
                 echo "  init repos:  nix run .#init-workspace"
                 echo "  maintenance: devenv test"
                 echo "  fixes:       devenv tasks run maintenance:fix"
-                echo "  stitch:      $(stitch --version 2>/dev/null || echo '?')"
+                echo "  workspace:   phenix-workspace --help"
               '';
             };
           };

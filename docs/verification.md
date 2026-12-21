@@ -6,10 +6,11 @@ For one repository:
 devenv test
 ```
 
-For selected repositories in dependency order:
+For affected repositories, run each repository's local checks in provider-first
+order according to the root lock graph. The root maintenance gate is:
 
 ```sh
-stitch exec --changed --closure downstream --order providers-first -- devenv test
+nix run .#phenix-maintenance -- all
 ```
 
 CI is read-only. Mutating formatting and safe cleanup run through `devenv tasks run maintenance:fix` before review, never inside the final CI gate.

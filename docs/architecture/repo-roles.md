@@ -8,9 +8,6 @@ below are the identities used in the workspace under `repos/`.
 | phenix-flake-ci | Shared CI declarations, checks and workflow generation |
 | phenix-pins | Common Nix inputs and constructors |
 | phenix-packages | Development tools and Home Manager packages |
-| phenix-shell | Shared Nix development shells |
-| phenix-stitch | Discovery, verification, ordering and command execution |
-| phenix-tools | Workspace lifecycle and tool packaging |
 | phenix-ai | Agent implementation. The integrated revision supplies the ACP contract |
 | phenix-ai.nvim | Neovim client. Its flake input alias is `phenix-ai-nvim` |
 | phenix-nvim | Neovim distribution |

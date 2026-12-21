@@ -16,7 +16,7 @@ Identify the owner of the changed rule and check one likely follow-up edit.
 ## Working in the root
 
 - Keep this repository aggregation-only. Find the [owner](CONTRIBUTING.md#find-the-owner) and follow its local constraints and checks.
-- Use Stitch for workspace discovery, closure selection, ordering and generic command execution. Update providers before consumers and regenerate consumer locks after provider merges.
+- Use the root workspace apps (`nix run .#init-workspace`, `nix run .#nixdev`, `nix run .#workspace-overrides`) for discovery and local evaluation. Update providers before consumers and regenerate consumer locks after provider merges.
 - On revisions with `modules/development.nix`, run `nix run .#phenix-maintenance -- all` for the full root gate. Older revisions with `maintenance.nix` use `devenv test`. Keep checks in the owning repository.
 - Keep logs, result links, caches, local devenv state, temporary workflows and generated diagnostics out of commits.
 - Consult the [shared vocabulary](CONTRIBUTING.md#shared-vocabulary) when terms cross repositories and the [engineering references](CONTRIBUTING.md#shared-engineering-practices) as needed.

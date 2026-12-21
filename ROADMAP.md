@@ -3,10 +3,9 @@
 ## Complete
 
 - Standalone, package-scoped repository maintenance.
-- Scoped Stitch graph and ordered-execution core.
-- Thin tools aggregation.
+- Root workspace lifecycle tools and lock-derived repository discovery.
 - Provider-first flake topology with validated host configurations.
-- Root workspace reduced to aggregation and re-exports.
+- Root workspace reduced to aggregation, re-exports and workspace commands.
 
 ## Next
 
