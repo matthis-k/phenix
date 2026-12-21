@@ -33,7 +33,6 @@
 
     hyprland = {
       url = "github:hyprwm/Hyprland/v0.57.2";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     nix-wrapper-modules = {
