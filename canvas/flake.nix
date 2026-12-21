@@ -175,6 +175,11 @@
             "-DPHENIX_UI_QML_DIR=${phenixUiQmlDir}"
           ];
           CARGO_NET_OFFLINE = "true";
+          # Keep rusqlite's declared bundled SQLite instead of cargoUseSystemLibs.
+          LIBSQLITE3_SYS_USE_PKG_CONFIG = "0";
+          preBuild = ''
+            export LIBSQLITE3_SYS_USE_PKG_CONFIG=0
+          '';
           # Exercise the installed wrapper in a separate flake check. Do not
           # prevent installation of a diagnostic build when a scenario fails.
           doCheck = false;
@@ -252,6 +257,7 @@
           rust
           pkgs.rustPlatform.cargoSetupHook
         ];
+        LIBSQLITE3_SYS_USE_PKG_CONFIG = "0";
         dontConfigure = true;
         buildPhase = ''
           runHook preBuild
@@ -273,6 +279,7 @@
           pkgs.rustPlatform.cargoSetupHook
           pkgs.python3
         ];
+        LIBSQLITE3_SYS_USE_PKG_CONFIG = "0";
         dontConfigure = true;
         buildPhase = ''
           runHook preBuild
@@ -358,6 +365,7 @@
             PHENIX_CARGO_VENDOR = cargoDeps;
             PHENIX_UI_QML_DIR = phenixUiQmlDir;
             CARGO_NET_OFFLINE = "true";
+            LIBSQLITE3_SYS_USE_PKG_CONFIG = "0";
             shellHook = ''
               if [ -e /etc/NIXOS ]; then
                 export LD_LIBRARY_PATH="${qtHostRuntimeLibPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -368,6 +376,7 @@
         qt = pkgs.mkShell {
           inputsFrom = [ qtApp ];
           PHENIX_UI_QML_DIR = phenixUiQmlDir;
+          LIBSQLITE3_SYS_USE_PKG_CONFIG = "0";
           packages = [
             rust
             pkgs.cmake
