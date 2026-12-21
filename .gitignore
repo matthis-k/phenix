@@ -3,7 +3,7 @@
 .cache/
 .devenv/
 .direnv/
-.stitch/
+.phenix-workspace/
 .phenix-agent-state/
 .pre-commit-config.yaml
 

@@ -22,21 +22,21 @@ All Phenix inputs in this root are unified through `follows` so the root lock gr
 
 | Output | Use |
 | --- | --- |
-| `packages.<system>.default` | Stitch CLI |
+| `packages.<system>.default`, `phenix-workspace` | Workspace lifecycle CLI |
 | `packages.<system>.phenix-ai`, `phenix-ai-basic-acp` | Integrated ACP executables |
 | `packages.<system>.phenix-ai-nvim`, `phenix-nvim` | Editor client and Neovim distribution |
 | `apps.<system>.phenix-shell`, `phenix-canvas` | Graphical desktop shell and Canvas |
 | `nixosConfigurations` | [Host configurations](https://github.com/matthis-k/phenix-hosts) |
 | `nixosModules`, `homeModules` | [Selected provider modules](phenix-re-exports.nix) |
 
-Run `nix run .#stitch -- --help` or build the integrated editor with
+Run `nix run .#phenix-workspace -- --help` or build the integrated editor with
 `nix build .#phenix-nvim`. Use the locked flake for acceptance. Local
 workspace overrides can select newer sources, including an incompatible
 AI package layout. See [the topology](docs/architecture/flake-topology.md).
 
 ## Local workspace
 
-The root owns the desired Phenix repository set through its lock graph and `.stitch-workspace.json` policy. Local clones live under the gitignored `repos/` directory.
+The root owns the desired Phenix repository set through its lock graph and `.phenix-workspace.json` policy. Local clones live under the gitignored `repos/` directory.
 
 ```sh
 # Clone missing repositories and fast-forward clean existing clones.
@@ -69,8 +69,6 @@ nix run .#phenix-maintenance -- fix
 
 ## Workspace coordination
 
-Cross-repository selection and ordering are provided by Stitch. Stitch does not define repository-specific checks; it invokes the command supplied by the caller:
-
-```sh
-stitch exec --changed --closure downstream --order providers-first -- devenv test
-```
+Workspace commands derive the desired repositories from the root lock and policy.
+Run affected repository checks in provider-first order after updating any provider.
+The root maintenance gate validates the pinned inputs independently of local clones.

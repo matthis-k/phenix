@@ -3,7 +3,7 @@
 A valid workspace state has:
 
 - clean repository worktrees;
-- valid canonical graph metadata;
+- valid workspace policy and root lock graph;
 - provider revisions reflected in consumer lock files;
 - passing repository-local maintenance gates;
 - passing concrete host evaluation;

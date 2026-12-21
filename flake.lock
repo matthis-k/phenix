@@ -1243,96 +1243,6 @@
         "type": "github"
       }
     },
-    "phenix-shell": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "phenix-flake-ci": [
-          "phenix-flake-ci"
-        ],
-        "phenix-pins": [
-          "phenix-pins"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797595473,
-        "narHash": "sha256-vfbGWUxe9mOFjCqBDfuuJ1KiLWEkFgs3l+MWhcTqIx8=",
-        "owner": "matthis-k",
-        "repo": "phenix-shell",
-        "rev": "2a7a8de6c0bedd8692215ae7b308e4de1b7d6da4",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-shell",
-        "type": "github"
-      }
-    },
-    "phenix-stitch": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "phenix-flake-ci": [
-          "phenix-flake-ci"
-        ],
-        "phenix-pins": [
-          "phenix-pins"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797595263,
-        "narHash": "sha256-uIkoHXI6+lShbjRVtdZ1PBZzuEm18YyDJALvbmg0v5k=",
-        "owner": "matthis-k",
-        "repo": "phenix-stitch",
-        "rev": "6bfe50d1aa6a2a8e28aaf32d3664e33403a0c8d4",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-stitch",
-        "type": "github"
-      }
-    },
-    "phenix-tools": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "phenix-flake-ci": [
-          "phenix-flake-ci"
-        ],
-        "phenix-pins": [
-          "phenix-pins"
-        ],
-        "phenix-stitch": [
-          "phenix-stitch"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797595365,
-        "narHash": "sha256-WG0GaYHFMQOCYpmxybF78WDlp0wScSYHVL+TmOG7wg4=",
-        "owner": "matthis-k",
-        "repo": "phenix-tools",
-        "rev": "c4dfec07a28f604ac440238450aba9ce27bdb9fd",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-tools",
-        "type": "github"
-      }
-    },
     "plugins-pick-resession-nvim": {
       "flake": false,
       "locked": {
@@ -1391,9 +1301,6 @@
         "phenix-pins": "phenix-pins",
         "phenix-plugins": "phenix-plugins",
         "phenix-qt-lib": "phenix-qt-lib",
-        "phenix-shell": "phenix-shell",
-        "phenix-stitch": "phenix-stitch",
-        "phenix-tools": "phenix-tools",
         "rust-overlay": [
           "phenix-pins",
           "rust-overlay"
