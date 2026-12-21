@@ -23,6 +23,6 @@ reject_matches() {
 # Split the strings so this scanner and its fixtures can scan themselves.
 reject_matches -iE '(^|[^[:alnum:]_-])(phenix-)?te''nd([^[:alnum:]_-]|$)'
 reject_matches -iE '(^|[^[:alnum:]_-])stit''ch([^[:alnum:]_-]|$)'
-for retired in phenix-agent-'harness' phenix-'opencode' pi-'src' phenix-'conductor' phenix-'harness' phenix-'sti''tch' phenix-'tools'; do
+for retired in phenix-agent-'harness' phenix-'opencode' pi-'src' phenix-'conductor' phenix-'harness' phenix-'sti''tch' phenix-'tools' phenix-'packages'; do
   reject_matches -F "$retired"
 done

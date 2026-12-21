@@ -37,7 +37,6 @@
       matthiskBase = inputs.phenix-hosts.homeModules.matthiskBase;
       matthiskSsh = inputs.phenix-hosts.homeModules.matthiskSsh;
       git = inputs.phenix-hosts.homeModules.git;
-      devTools = inputs.phenix-packages.homeModules.devTools;
 
       desktop = inputs.phenix-de.homeModules.default;
       hyprland = inputs.phenix-de.homeModules.hyprland;
