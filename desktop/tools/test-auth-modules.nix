@@ -16,9 +16,9 @@ let
                 Name=Fixture session
                 Exec=${lib.getExe' pkgs.coreutils "sleep"} infinity
               '').overrideAttrs
-              (_: {
-                passthru.providedSessions = [ "fixture" ];
-              })
+                (_: {
+                  passthru.providedSessions = [ "fixture" ];
+                })
             )
           ];
         })

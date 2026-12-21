@@ -1,6 +1,6 @@
 { desktop, pkgs }:
 let
-  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/c8510f80dfe21e130896d0006f23c541cf935e19";
+  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/09450e7d96b2981c6b596344b963603d728b5d6a";
   bootProfile = import (hosts.outPath + "/modules/nixos/boot/common.nix");
 in
 pkgs.testers.runNixOSTest {
