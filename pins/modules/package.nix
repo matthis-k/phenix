@@ -5,7 +5,7 @@ in
 {
   flake = {
     inherit (inputs) nixpkgs;
-    inherit (inputs) nixpkgs-unstable;
+    nixpkgs-unstable = inputs.nixpkgs;
     inherit (inputs) nixpkgs-stable;
     inherit (inputs) rust-overlay;
     lib = phenixLib;
