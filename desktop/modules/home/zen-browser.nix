@@ -16,7 +16,7 @@ let
   zenManagedExtensionsScript = pkgs.writeShellScript "zen-managed-extensions" ''
     export PROFILE_DIR=${lib.escapeShellArg zenProfileDir}
     export JQ=${lib.escapeShellArg (lib.getExe pkgs.jq)}
-    ${builtins.readFile ../configs/zen/enable-managed-extensions.sh}
+    ${builtins.readFile ../../configs/zen/enable-managed-extensions.sh}
   '';
 in
 {
