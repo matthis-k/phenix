@@ -107,6 +107,7 @@
               XDG_DATA_HOME="$tmp/data" \
               XDG_STATE_HOME="$tmp/state" \
                 nix run .#nvim-nix -- --headless \
+                  "+lua local ok, err = pcall(dofile, '$repo_root/tests/bars_native_fold.lua'); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
                   "+lua local ok, err = pcall(dofile, '$repo_root/tests/distribution.lua'); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
                   "+lua local ok, err = pcall(dofile, '$repo_root/tests/bars_render.lua'); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
                   '+qa!'
