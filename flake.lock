@@ -427,10 +427,7 @@
         "hyprutils": "hyprutils",
         "hyprwayland-scanner": "hyprwayland-scanner",
         "hyprwire": "hyprwire",
-        "nixpkgs": [
-          "phenix-de",
-          "nixpkgs"
-        ],
+        "nixpkgs": "nixpkgs",
         "pre-commit-hooks": "pre-commit-hooks",
         "systems": "systems",
         "xdph": "xdph"
@@ -823,11 +820,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1797460341,
-        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "lastModified": 1794042290,
+        "narHash": "sha256-ziZn2PvCJE5JEEpqTdxXwJpPB+L3YqoCpTAMCzyaP3U=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "rev": "f4a03c008967841f2a0b3cb7c436fc6fc31671f6",
         "type": "github"
       },
       "original": {
@@ -849,6 +846,22 @@
       "original": {
         "owner": "NixOS",
         "ref": "nixos-26.11",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
         "repo": "nixpkgs",
         "type": "github"
       }
@@ -995,11 +1008,11 @@
         "zen-flake": "zen-flake"
       },
       "locked": {
-        "lastModified": 1797713329,
-        "narHash": "sha256-QAX7vfVdIOE/F3RmBXTXZiyk6AEmXY7Zj+728usOT9w=",
+        "lastModified": 1797876593,
+        "narHash": "sha256-D7kTWb0Ix49Fps3yUINkJChuv1IySYfoBfo6cvq7ZAk=",
         "owner": "matthis-k",
         "repo": "phenix-de",
-        "rev": "7cb2c43f7870f9c2ede5eea4921fafe2bb1a2587",
+        "rev": "899cd2d427147e3b81b3933ac812bebb43c29fca",
         "type": "github"
       },
       "original": {
@@ -1150,7 +1163,7 @@
         ],
         "home-manager": "home-manager",
         "import-tree": "import-tree",
-        "nixpkgs": "nixpkgs",
+        "nixpkgs": "nixpkgs_2",
         "nixpkgs-stable": "nixpkgs-stable",
         "phenix-flake-ci": [
           "phenix-flake-ci"
