@@ -190,6 +190,7 @@
                     echo
                   done
                   bash tools/test-session-tools.sh
+                  bash tools/test-zen-extension-defaults.sh
                   qmltest_import="${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}"
                   QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/vpn/run.sh
                   QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/brightness/run.sh

@@ -1,5 +1,10 @@
 { inputs }:
-{ pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   system = pkgs.stdenv.hostPlatform.system;
   zenPackage = inputs.zen-flake.packages.${system}.beta;
@@ -7,6 +12,12 @@ let
   nixSnowflake = "${pkgs.nixos-icons}/share/icons/hicolor/scalable/apps/nix-snowflake.svg";
   newTab = "https://duckduckgo.com/";
   openWebUIOrigin = "https://matthisk-desktop-phenix.local";
+  zenProfileDir = "${config.programs.zen-browser.profilesPath}/${config.programs.zen-browser.profiles.default.path}";
+  zenManagedExtensionsScript = pkgs.writeShellScript "zen-managed-extensions" ''
+    export PROFILE_DIR=${lib.escapeShellArg zenProfileDir}
+    export JQ=${lib.escapeShellArg (lib.getExe pkgs.jq)}
+    ${builtins.readFile ../configs/zen/enable-managed-extensions.sh}
+  '';
 in
 {
   imports = [ inputs.zen-flake.homeModules.beta ];
@@ -15,6 +26,22 @@ in
     enable = true;
     package = zenPackage;
     setAsDefaultBrowser = true;
+
+    activationFragments.default = [
+      {
+        priority = 30;
+        requiresLock = true;
+        skipSubject = "managed extension defaults";
+        text = ''
+          ${zenManagedExtensionsScript}
+          if [[ "$?" -eq 0 ]]; then
+            $VERBOSE_ECHO "zen-extensions: reconciled managed extension defaults for profile 'default'"
+          else
+            echo "zen-extensions: failed to reconcile managed extension defaults for profile 'default'!" >&2
+          fi
+        '';
+      }
+    ];
 
     policies = {
       AppAutoUpdate = false;
