@@ -3,6 +3,7 @@ import QtQml
 import Quickshell
 import qs.services
 import "Tokenize.qml"
+import "FieldAlignment.js" as Alignment
 import "EntryData.js" as EntryData
 
 Singleton {
@@ -13,7 +14,8 @@ Singleton {
         field.text = text;
         field.normText = Tokenize.normalizeText(text);
         field.words = Tokenize.splitWordsWithRanges(text);
-        field.compact = Tokenize.compactWithMap(text);
+        if (["label", "subtitle", "aliases", "keywords"].includes(field.field))
+            field.alignment = Alignment.prepare(text);
         field.acronymLetters = Tokenize.getAcronymRanges(text);
         return field;
     }
@@ -46,8 +48,11 @@ Singleton {
         var fields = [];
         appendField(fields, node, "title", "label", display.title, 1.0, true);
         appendField(fields, node, "subtitle", "subtitle", display.subtitle, 0.55, false);
-        appendField(fields, node, "aliases", "aliases", (match.aliases || []).join(" "), 0.72, true);
-        appendField(fields, node, "keywords", "keywords", (match.keywords || []).join(" "), 0.45, false);
+        // Each alternate name owns its own offsets. Never join two aliases.
+        for (const alias of match.aliases || [])
+            appendField(fields, node, "aliases", "aliases", alias, 0.72, true);
+        for (const keyword of match.keywords || [])
+            appendField(fields, node, "keywords", "keywords", keyword, 0.45, false);
         appendField(fields, node, "command", "command", match.command || node.command, 0.25, false);
         appendField(fields, node, "path", "path", match.path || node.path, 0.38, false);
         appendField(fields, node, "breadcrumb", "breadcrumb", node.breadcrumbLabel, 0.5, false);
@@ -58,7 +63,7 @@ Singleton {
 
     function buildSearchIndex(root) {
         tracer.trace("buildSearchIndex", function() { return { rootId: root && root.id }; });
-        var index = { exact: {}, prefix: {}, compact: {}, compactPrefix: {}, acronym: {}, acronymPrefix: {}, terms: {}, termsByLength: {}, nodesById: {} };
+        var index = { exact: {}, prefix: {}, byInitial: {}, acronym: {}, acronymPrefix: {}, terms: {}, termsByLength: {}, nodesById: {} };
         var _termsSeen = {};
         function addTermToTermsByLength(term) {
             if (!term || _termsSeen[term]) return;
@@ -110,13 +115,24 @@ Singleton {
                 for (var pi = 1; pi <= word.length; pi += 1)
                     addIndexEntry(idx.prefix, word.slice(0, pi), nd);
             }
-            var compact = field.compact && field.compact.compact || "";
-            if (compact.length >= 2) {
-                addIndexEntry(idx.compact, compact, nd);
-                addIndexEntry(idx.terms, compact, nd);
-                addTermToTermsByLength(compact);
-                for (var cpi = 2; cpi <= compact.length; cpi += 1)
-                    addIndexEntry(idx.compactPrefix, compact.slice(0, cpi), nd);
+            const view = field.alignment;
+            if (view && view.joined.length >= 2) {
+                const key = view.joined;
+                addIndexEntry(idx.exact, key, nd);
+                addIndexEntry(idx.terms, key, nd);
+                addTermToTermsByLength(key);
+                for (let n = 2; n <= key.length; ++n)
+                    addIndexEntry(idx.prefix, key.slice(0, n), nd);
+                // A span can begin within a label. Its first two letters
+                // can come from the same word or from two word initials.
+                const boundaries = view.words;
+                const limit = Math.min(12, boundaries.length);
+                for (let b = 0; b + 1 < limit; ++b) {
+                    const start = boundaries[b].start;
+                    addIndexEntry(idx.byInitial, key.slice(start, start + 2), nd);
+                    for (let j = b + 1; j < limit; ++j)
+                        addIndexEntry(idx.byInitial, key[start] + key[boundaries[j].start], nd);
+                }
             }
             var acronym = (field.acronymLetters || []).map(function(x) { return x.char; }).join("");
             if (acronym.length >= 2) {
@@ -148,17 +164,34 @@ Singleton {
         if (!index || query.isEmpty) return null;
         marked = marked || {};
         capState = capState || { hits: 0, cap: 256, fuzzyCap: 12 };
+        const joined = Alignment.queryKey(query);
+        if (joined.length >= 3 && (query.tokens.length > 1 || joined !== query.tokens[0].normalized)) {
+            collectIndexHitsCapped(index.exact, joined, marked, capState);
+            collectIndexHitsCapped(index.prefix, joined, marked, capState);
+        }
         for (var ti = 0; ti < query.tokens.length; ti += 1) {
             if (capState.hits >= capState.cap) break;
             var token = query.tokens[ti].normalized;
-            var compactToken = Tokenize.compactWithMap(query.tokens[ti].raw).compact || token;
             collectIndexHitsCapped(index.exact, token, marked, capState);
             collectIndexHitsCapped(index.prefix, token, marked, capState);
-            collectIndexHitsCapped(index.compact, compactToken, marked, capState);
-            collectIndexHitsCapped(index.compactPrefix, compactToken, marked, capState);
             collectIndexHitsCapped(index.acronym, token, marked, capState);
             collectIndexHitsCapped(index.acronymPrefix, token, marked, capState);
             collectFuzzyHitsCapped(index, token, marked, capState);
+        }
+        const visited = new Set();
+        for (const window of Alignment.windows(query)) {
+            const bucket = index.byInitial[window.term.slice(0, 2)] || [];
+            if (window.first !== window.last) collectIndexHitsCapped(index.prefix, window.term, marked, capState);
+            for (const node of bucket) {
+                if (capState.hits >= capState.cap) break;
+                if (marked[node.id] || visited.has(node.id)) continue;
+                visited.add(node.id);
+                if (searchableFields(node).some(f => f.alignment
+                        && Alignment.localHits(f.alignment, query, ["exact", "prefix", "fuzzy"]).length)) {
+                    markNodeFamily(marked, node, window.term, query);
+                    capState.hits += 1;
+                }
+            }
         }
         return marked;
     }

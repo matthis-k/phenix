@@ -6,7 +6,7 @@ import "../logic/"
 QtObject {
     property string policyId
     property string filterType: "all"
-    property var strategyList: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy"]
+    property var strategyList: ["exact", "prefix", "substring", "acronym", "fuzzy"]
 
     readonly property var tracer: Logger.scope("policy.fieldMatch", { category: "policy" })
     readonly property var prof: Profiler.scope("policy.fieldMatch", { category: "policy" })

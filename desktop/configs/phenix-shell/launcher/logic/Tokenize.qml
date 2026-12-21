@@ -15,7 +15,6 @@ Singleton {
     function clamp(n, min, max) { return root.matchUtils.clamp(n, min, max); }
     function normalizeText(text) { return root.matchUtils.normalizeText(text); }
     function splitWordsWithRanges(text) { return root.matchUtils.splitWordsWithRanges(text); }
-    function compactWithMap(text) { return root.matchUtils.compactWithMap(text); }
     function fuzzyMaxDistance(text) { return root.matchUtils.fuzzyMaxDistance(text); }
     function containsCharacterMultiset(haystack, needle) { return root.matchUtils.containsCharacterMultiset(haystack, needle); }
     function fuzzyDistanceLimit(a, b) { return root.matchUtils.fuzzyDistanceLimit(a, b); }

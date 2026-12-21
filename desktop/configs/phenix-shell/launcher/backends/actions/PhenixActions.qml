@@ -39,7 +39,7 @@ QtObject {
             match: {
                 aliases: ["phenix", "nx", "repo"],
                 evaluationProfile: EvalProfiles.groupProfile({
-                    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
+                    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
                     evidence: ["field-match", "switch-action", "semantic", "token-claim", "usage", "recency"]
                 })
             },

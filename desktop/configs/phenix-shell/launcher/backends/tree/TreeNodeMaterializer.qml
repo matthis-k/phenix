@@ -125,7 +125,7 @@ QtObject {
 
         return defaults ? defaults.defaultEvaluationProfile : {
             mode: "generic+custom",
-            strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
+            strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
             scorePolicy: "default",
             profile: {}
         };

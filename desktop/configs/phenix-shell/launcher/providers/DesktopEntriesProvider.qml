@@ -76,7 +76,7 @@ QtObject {
         const typo = resolved.mode === "typo";
         const companion = resolved.mode === "companion";
         const exactName = resolved.exactName === true;
-        const evidence = matchEvidence(request.tokens, typo || companion ? "fuzzy" : exactName ? "exact" : "prefix");
+        const evidence = matchEvidence(request.tokens, typo || companion || resolved.mode === "suggestion" ? "fuzzy" : exactName ? "exact" : "prefix");
         return resolved.entries.map(entry => {
             const app = entry.app;
             return Object.assign({}, app, appCapabilities(app), {
@@ -84,7 +84,7 @@ QtObject {
                 subtitle: typo ? qsTr("Spelling suggestion") : ambiguous ? app.entryId : app.subtitle,
                 evidence, explicitSelection: ambiguous || resolved.mode !== "apps",
                 compatibility: { shape: "owner", ambiguous, exactAppName: exactName,
-                    fallbackCompanion: companion, spellingSuggestion: typo }
+                    suggestionScore: entry.suggestionScore, fallbackCompanion: companion, spellingSuggestion: typo }
             });
         });
     }

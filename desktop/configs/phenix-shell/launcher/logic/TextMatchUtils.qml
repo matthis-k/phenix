@@ -49,28 +49,6 @@ QtObject {
         return words;
     }
 
-    function compactWithMap(text) {
-        var source = typeof text === "string" ? text : (text === undefined || text === null ? "" : String(text));
-        if (!source) return { compact: "", map: [] };
-        var chars = [];
-        var map = [];
-        var len = source.length;
-        for (var i = 0; i < len; i += 1) {
-            var c = source[i];
-            if (c >= "a" && c <= "z") {
-                chars.push(c);
-                map.push(i);
-            } else if (c >= "A" && c <= "Z") {
-                chars.push(c.toLowerCase());
-                map.push(i);
-            } else if (c >= "0" && c <= "9") {
-                chars.push(c);
-                map.push(i);
-            }
-        }
-        return { compact: chars.join(""), map: map };
-    }
-
     function fuzzyMaxDistance(text) {
         var len = String(text || "").length;
         if (len >= 6) return 2;

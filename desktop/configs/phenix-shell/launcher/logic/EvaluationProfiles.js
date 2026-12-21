@@ -30,7 +30,7 @@ function makeProfile(defaults, opts) {
 
 var GROUP = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic"],
     scorePolicy: "default",
     profile: {
         fields: ["label", "aliases"],
@@ -49,7 +49,7 @@ var GROUP = {
 
 var SWITCH = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic"],
     scorePolicy: "default",
     profile: {
         fields: ["label", "aliases"],
@@ -68,7 +68,7 @@ var SWITCH = {
 
 var APP = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
     scorePolicy: "default",
     profile: {
         fields: ["label"],
@@ -87,7 +87,7 @@ var APP = {
 
 var VISUAL_ROOT = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic"],
     scorePolicy: "default",
     profile: {
         fields: ["label"],
@@ -106,7 +106,7 @@ var VISUAL_ROOT = {
 
 var BACKEND_ROOT = {
     mode: "generic",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy"],
     scorePolicy: "backend",
     profile: {
         fields: ["label", "aliases"],
@@ -125,7 +125,7 @@ var BACKEND_ROOT = {
 
 var DEFAULT_NODE = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
     scorePolicy: "default",
     profile: {
         fields: ["label", "aliases"],
@@ -144,7 +144,7 @@ var DEFAULT_NODE = {
 
 var LEAF = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
+    strategies: ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
     scorePolicy: "default",
     profile: {
         fields: ["label", "aliases"],
@@ -182,7 +182,7 @@ var CALCULATOR = {
 
 var FILE = {
     mode: "generic",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym"],
+    strategies: ["exact", "prefix", "substring", "acronym"],
     scorePolicy: "backend",
     profile: {
         fields: ["label", "aliases", "path"],

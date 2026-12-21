@@ -132,7 +132,7 @@ QtObject {
             behavior: Object.assign({
                 exclusiveWhen: (root.routes || []).filter(function(route) { return route && (route.mode === "exclusive" || route.combine === "exclusive"); })
             }, opts.behavior || {}),
-            evaluationProfile: EvalProfiles.backendRootProfile({ strategies: ["exact", "prefix", "compact", "substring", "acronym"] })
+            evaluationProfile: EvalProfiles.backendRootProfile({ strategies: ["exact", "prefix", "substring", "acronym"] })
         }, opts));
     }
 

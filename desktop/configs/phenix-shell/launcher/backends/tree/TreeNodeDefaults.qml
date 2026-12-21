@@ -20,7 +20,7 @@ QtObject {
         var opts = options || {};
         tracer.trace("groupProfile", function() { return { hasOptions: !!options }; });
         return EvalProfiles.groupProfile({
-            strategies: opts.strategies !== undefined ? opts.strategies : ["exact", "prefix", "compact", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
+            strategies: opts.strategies !== undefined ? opts.strategies : ["exact", "prefix", "substring", "acronym", "fuzzy", "semantic", "usage", "recency"],
             evidence: opts.evidence !== undefined ? opts.evidence : ["field-match", "switch-action", "semantic", "token-claim", "usage", "recency"],
             boost: opts.boost,
             childVisible: opts.childVisible,

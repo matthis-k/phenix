@@ -219,7 +219,7 @@ ModelTreeBackendBase {
         const options = { exactAppName: shape.exactAppName, explicitSelection: candidate.explicitSelection,
             fallbackCompanion: shape.fallbackCompanion, spellingSuggestion: shape.spellingSuggestion };
         if (actions.length)
-            return withInteractions(root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, open, candidate.icon, {
+            return withInteractions(root.discoveryGroupDto(request, id, candidate.title, actions, shape.suggestionScore ?? 0.99, open, candidate.icon, {
                 subtitle: candidate.subtitle, maxChildren: actions.length, recordUsage: true, showSubtitle: shape.ambiguous, meta: options
             }), appInteractions(candidate, true));
         return withInteractions(root.nodeDto({
@@ -227,7 +227,7 @@ ModelTreeBackendBase {
             evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
             actionList: [open],
             meta: Object.assign({ showSubtitle: shape.ambiguous || shape.spellingSuggestion,
-                discovery: { request, score: shape.fallbackCompanion ? 0.12 : 0.99 } }, options)
+                discovery: { request, score: shape.fallbackCompanion ? 0.12 : (shape.suggestionScore ?? 0.99) } }, options)
         }), appInteractions(candidate, false));
     }
 

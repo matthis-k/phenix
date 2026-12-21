@@ -160,11 +160,10 @@ Singleton {
         if (singleCharQuery && ownEvidence.length > 0 && !ctx.providerDiscovery) {
             ownEvidence = ownEvidence.filter(function(e) {
                 var k = String(e.kind || e.strategy || "");
-                // Allow only exact, acronym, prefix, compact, word-start matches
+                // Allow only exact, acronym, prefix, word-start matches
                 if (k.indexOf("exact") >= 0) return true;
                 if (k.indexOf("acronym") >= 0) return true;
                 if (k.indexOf("prefix") >= 0) return e.tokenIndex === 0 || e.coverageCount > 0;
-                if (k.indexOf("compact") >= 0) return true;
                 if (k.indexOf("word-start") >= 0) return true;
                 // Filter out: substring, fuzzy, inherited-only, usage/recency
                 if (k.indexOf("substring") >= 0) return false;
@@ -301,8 +300,9 @@ Singleton {
             var tokenIndexes = {};
             for (var ei = 0; ei < mergedEvidence.length; ei += 1) {
                 var evItem = mergedEvidence[ei];
-                var ti = evItem.tokenIndex;
-                if (ti !== undefined && ti >= 0) {
+                const indexes = evItem.tokenIndex === undefined ? evItem.tokenIndexes || [] : [evItem.tokenIndex];
+                for (const ti of indexes) {
+                    if (ti < 0 || tokenIndexes[ti]) continue;
                     tokenIndexes[ti] = true;
                     matchedTokens.push(query.tokens[ti] ? query.tokens[ti].normalized : String(ti));
                     consumedTokens.push(query.tokens[ti] ? query.tokens[ti].normalized : String(ti));
@@ -585,7 +585,7 @@ Singleton {
         var fields = IndexBuilder.searchableFields(node);
         var filtered = Evidence.filterFields(fields, "primary");
         for (var i = 0; i < filtered.length; i += 1) {
-            var matches = Evidence.matchField(filtered[i], query, ["exact", "prefix", "compact", "acronym"]);
+            var matches = Evidence.matchField(filtered[i], query, ["exact", "prefix", "acronym"]);
             if (matches && matches.length > 0)
                 return true;
         }
@@ -604,8 +604,6 @@ Singleton {
                 value = 0.65;
             else if (kind.indexOf("prefix") >= 0)
                 value = 0.42;
-            else if (kind.indexOf("compact") >= 0)
-                value = 0.38;
             else if (kind.indexOf("semantic") >= 0)
                 value = 0.34;
             else if (kind.indexOf("substring") >= 0)

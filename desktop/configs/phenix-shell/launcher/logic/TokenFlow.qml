@@ -3,6 +3,7 @@ import QtQml
 import Quickshell
 import qs.services
 import "Tokenize.qml"
+import "FieldAlignment.js" as Alignment
 import "Evidence.qml"
 import "PolicyChain.qml"
 
@@ -39,6 +40,19 @@ Singleton {
         var consumed = [];
         var consumedIds = {};
         var inheritConsumed = [];
+        // Consume a leading title only. Keep the original residual tokens
+        // (including offsets) for children and never hard-claim a fuzzy hit.
+        const title = Alignment.key(Tokenize.normalizeText(node.label || ""));
+        let leading = "";
+        let count = 0;
+        if (fields.includes("label") && title && Alignment.queryKey(query)) {
+            for (const part of query.tokens) {
+                const next = leading + Alignment.key(part.normalized);
+                if (!title.startsWith(next)) break;
+                leading = next;
+                count += 1;
+            }
+        }
 
         for (var ti = 0; ti < (query.tokens || []).length; ti += 1) {
             var token = query.tokens[ti];
@@ -46,13 +60,14 @@ Singleton {
             for (var fi = 0; fi < fields.length; fi += 1) {
                 var fieldValues = nodeFieldValues(node, fields[fi]);
                 for (var vi = 0; vi < fieldValues.length; vi += 1) {
-                    if (Tokenize.normalizeText(fieldValues[vi]).indexOf(token.normalized) === 0 ||
-                        Tokenize.normalizeText(fieldValues[vi]) === token.normalized) {
+                    const aligned = fields[fi] === "label" && count > 0;
+                    const candidate = aligned ? title : Tokenize.normalizeText(fieldValues[vi]);
+                    if (aligned ? ti < count : candidate.startsWith(token.normalized)) {
                         consumed.push({
                             tokenId: "tok_" + ti,
                             tokenText: token.raw,
                             field: fields[fi],
-                            strength: token.normalized === Tokenize.normalizeText(fieldValues[vi]) ? 1.0 : 0.8,
+                            strength: (aligned ? leading : token.normalized) === candidate ? 1.0 : 0.8,
                             mode: "hard",
                             reason: "token matches " + fields[fi]
                         });
