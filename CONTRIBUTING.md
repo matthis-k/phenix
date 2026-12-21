@@ -29,8 +29,9 @@ The live installer work began in [root PR #50](https://github.com/matthis-k/phen
 and retain convenient root outputs. Keep the integrated ACP compatibility
 pin until [FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497).
 
-The root owns workspace lifecycle commands. Pins and Packages supply shared
-Nix inputs and packaging. Keep retired runtimes out of new dependencies.
+The root owns workspace lifecycle commands. Pins supply shared Nix inputs;
+product repositories own their own packaging. Keep retired runtimes out of new
+dependencies.
 
 ## From report to acceptance
 
