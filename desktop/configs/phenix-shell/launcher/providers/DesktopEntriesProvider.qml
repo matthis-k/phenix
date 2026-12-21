@@ -12,8 +12,9 @@ QtObject {
     required property var entries
     property int maxResults: 6
 
-    readonly property var catalog: (entries || []).map(entryCandidate)
-    readonly property var indexed: Intent.index(catalog)
+    property var snapshot: null
+    readonly property var catalog: snapshot ? snapshot.catalog : (entries || []).map(entryCandidate)
+    readonly property var indexed: snapshot ? snapshot.indexed : Intent.index(catalog)
 
     function key(entryId, actionId) {
         const encode = value => encodeURIComponent(value).replace(/[!'()*]/g, c =>
@@ -133,8 +134,9 @@ QtObject {
             if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string"
                 || !pair[0] || typeof pair[1] !== "string") return null;
             const [entryId, desktopActionId] = pair;
-            const app = catalog.find(candidate => candidate.entryId === entryId);
-            if (!app || (desktopActionId && !app.children.some(child => child.desktopActionId === desktopActionId)))
+            // The visible snapshot may predate an uninstall or an action change.
+            const app = (entries || []).find(candidate => candidate.id === entryId);
+            if (!app || (desktopActionId && !(app.actions || []).some(child => child?.id === desktopActionId)))
                 return null;
             return { entryId, desktopActionId };
         } catch (_) {

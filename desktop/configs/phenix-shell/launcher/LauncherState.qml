@@ -51,6 +51,11 @@ Item {
 
     Backends.DesktopAppsBackend {
         id: desktopBackend
+        backgroundIndex: true
+        onCatalogPublished: {
+            if (root.presented && root.query.trim() && root.backends.includes(desktopBackend))
+                engine.updateQuery(root.query);
+        }
         applicationEntries: root.applicationEntries
         launchApplication: root.requestLaunch
         backendId: "desktop"

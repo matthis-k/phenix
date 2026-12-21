@@ -39,9 +39,20 @@ ModelTreeBackendBase {
     treeRoots: appTree
     scopedRootProvider: scopedAppRoot
 
-    readonly property var appTree: buildAppTree()
+    property bool backgroundIndex: false
+    signal catalogPublished()
+    readonly property var emptySnapshot: ({ catalog: [], indexed: [] })
+    property DesktopCatalogIndex catalogIndex: DesktopCatalogIndex {
+        backend: root
+        entries: root.backgroundIndex ? root.provider.entries : null
+        onPublished: root.catalogPublished()
+    }
+    readonly property var appTree: [provider.snapshot?.group || appGroup(provider.catalog.map(entryNode), provider.catalog.length)]
+    onTreeRootsChanged: root.invalidateCompositeRootCache()
+
     property Providers.DesktopEntriesProvider provider: Providers.DesktopEntriesProvider {
         entries: TestMode.isActive ? root.fixtureApps : root.applicationEntries
+        snapshot: root.backgroundIndex ? (root.catalogIndex.current || root.emptySnapshot) : null
         maxResults: root.maxResults
     }
 
@@ -72,26 +83,25 @@ ModelTreeBackendBase {
             DebugLogger.log(category, message, data);
     }
 
-    function buildAppTree() {
-        const children = (provider?.catalog || []).map(entryNode);
-        tracer.debug("buildAppTree", function() { return { entryCount: children.length, testMode: TestMode.isActive }; });
-        return [{
+    function appGroup(children, count) {
+        return {
+            template: count ? "action-group" : "",
             id: "apps",
             title: qsTr("Applications"),
-            subtitle: qsTr("%1 apps").arg(children.length),
+            subtitle: qsTr("%1 apps").arg(count),
             icon: "application-x-executable",
             result: false,
             behavior: { visualRoot: true },
             evaluationProfile: visualRootProfile(),
             children: children
-        }];
+        };
     }
 
     function scopedAppRoot(query, context) {
         if (!query) return null;
         const candidates = provider.interpret({ text: query.raw, browse: query.lastTokenEmpty,
             tokens: (query.tokens || []).map(token => token.normalized) });
-        if (!candidates) return null;
+        if (!candidates) return provider.snapshot?.tree || null;
         const request = context?.directive?.raw ?? query.raw;
         return root.backendRootDto(candidates.map(candidate => legacyResult(candidate, request)),
             { behavior: { providerDiscovery: true } });

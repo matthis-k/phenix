@@ -5,6 +5,7 @@ import qs.services
 import "Tokenize.qml"
 import "FieldAlignment.js" as Alignment
 import "EntryData.js" as EntryData
+import "SearchPostings.mjs" as Postings
 
 Singleton {
     readonly property var prof: Profiler.scope("launcher.indexBuilder", { category: "launcher" })
@@ -61,85 +62,31 @@ Singleton {
         return node.__searchableFields;
     }
 
+    function prepareNode(node, parentBreadcrumbAcro) {
+        var labelAcro = Tokenize.getAcronymRanges(node.label || "");
+        var firstLetter = (labelAcro[0] || {}).char || "";
+        var parentLetter = (parentBreadcrumbAcro || "").slice(-1);
+        var breadcrumbAcro = parentBreadcrumbAcro || "";
+        if (firstLetter) {
+            breadcrumbAcro = (parentLetter || "") + firstLetter;
+            if (breadcrumbAcro.length >= 2)
+                node.breadcrumbLabel = breadcrumbAcro.toUpperCase().split("").join(" ");
+        }
+        return breadcrumbAcro;
+    }
+
     function buildSearchIndex(root) {
         tracer.trace("buildSearchIndex", function() { return { rootId: root && root.id }; });
-        var index = { exact: {}, prefix: {}, byInitial: {}, acronym: {}, acronymPrefix: {}, terms: {}, termsByLength: {}, nodesById: {} };
-        var _termsSeen = {};
-        function addTermToTermsByLength(term) {
-            if (!term || _termsSeen[term]) return;
-            _termsSeen[term] = true;
-            var len = term.length;
-            if (!index.termsByLength[len]) index.termsByLength[len] = [];
-            index.termsByLength[len].push(term);
-        }
-        function mergeMap(target, source) {
-            for (var key in source) {
-                if (!target[key]) target[key] = [];
-                var nodes = source[key] || [];
-                for (var ni = 0; ni < nodes.length; ni += 1)
-                    if (target[key].indexOf(nodes[ni]) < 0)
-                        target[key].push(nodes[ni]);
-            }
-        }
+        const index = Postings.empty();
+        index.nodesById = Object.create(null);
         function visit(node, parentBreadcrumbAcro) {
             index.nodesById[node.id] = node;
             delete node.__searchableFields;
-            var labelAcro = Tokenize.getAcronymRanges(node.label || "");
-            var firstLetter = (labelAcro[0] || {}).char || "";
-            var parentLetter = (parentBreadcrumbAcro || "").slice(-1);
-            var breadcrumbAcro = parentBreadcrumbAcro || "";
-            if (firstLetter) {
-                breadcrumbAcro = (parentLetter || "") + firstLetter;
-                if (breadcrumbAcro.length >= 2)
-                    node.breadcrumbLabel = breadcrumbAcro.toUpperCase().split("").join(" ");
-            }
-            var fields = searchableFields(node);
-            for (var fi = 0; fi < fields.length; fi += 1)
-                addFieldToIndex(index, fields[fi], node);
-            for (var ci = 0; ci < (node.children || []).length; ci += 1)
-                visit(node.children[ci], breadcrumbAcro);
-        }
-        function addIndexEntry(map, key, nd) {
-            if (!key) return;
-            if (!map[key]) map[key] = [];
-            if (map[key].indexOf(nd) < 0) map[key].push(nd);
-        }
-        function addFieldToIndex(idx, field, nd) {
-            var words = field.words || [];
-            for (var wi = 0; wi < words.length; wi += 1) {
-                var word = words[wi].norm;
-                if (!word) continue;
-                addIndexEntry(idx.exact, word, nd);
-                addIndexEntry(idx.terms, word, nd);
-                addTermToTermsByLength(word);
-                for (var pi = 1; pi <= word.length; pi += 1)
-                    addIndexEntry(idx.prefix, word.slice(0, pi), nd);
-            }
-            const view = field.alignment;
-            if (view && view.joined.length >= 2) {
-                const key = view.joined;
-                addIndexEntry(idx.exact, key, nd);
-                addIndexEntry(idx.terms, key, nd);
-                addTermToTermsByLength(key);
-                for (let n = 2; n <= key.length; ++n)
-                    addIndexEntry(idx.prefix, key.slice(0, n), nd);
-                // A span can begin within a label. Its first two letters
-                // can come from the same word or from two word initials.
-                const boundaries = view.words;
-                const limit = Math.min(12, boundaries.length);
-                for (let b = 0; b + 1 < limit; ++b) {
-                    const start = boundaries[b].start;
-                    addIndexEntry(idx.byInitial, key.slice(start, start + 2), nd);
-                    for (let j = b + 1; j < limit; ++j)
-                        addIndexEntry(idx.byInitial, key[start] + key[boundaries[j].start], nd);
-                }
-            }
-            var acronym = (field.acronymLetters || []).map(function(x) { return x.char; }).join("");
-            if (acronym.length >= 2) {
-                addIndexEntry(idx.acronym, acronym, nd);
-                for (var api = 2; api <= acronym.length; api += 1)
-                    addIndexEntry(idx.acronymPrefix, acronym.slice(0, api), nd);
-            }
+            const breadcrumbAcro = prepareNode(node, parentBreadcrumbAcro);
+            for (const field of searchableFields(node))
+                Postings.addField(index, Postings.terms(field), node);
+            for (const child of node.children || [])
+                visit(child, breadcrumbAcro);
         }
         visit(root, "");
         computeDirectiveTagClosure(root);

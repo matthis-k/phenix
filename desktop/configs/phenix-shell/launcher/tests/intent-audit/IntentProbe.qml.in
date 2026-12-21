@@ -636,6 +636,57 @@ TestCase {
         }
     }
 
+    function test_desktop_background_catalog() {
+        const previous = apps.applicationEntries;
+        const steam = "desktop:apps:steam.desktop";
+        const stats = "desktop-actions:dashboard:stats";
+        function ids(q) { return search(q).rows.map(row => row.nodeId); }
+        function settled() {
+            return apps.catalogIndex.current?.revision === apps.catalogIndex.revision;
+        }
+        try {
+            apps.backgroundIndex = true;
+            tryVerify(settled, 5000);
+            verify(ids("st").includes(stats));
+            verify(!ids("st").includes(steam));
+            const initial = apps.catalogIndex.current;
+            const installed = { id: "steam.desktop", name: "Steam", actions: [{ id: "store", name: "Store" }] };
+            apps.applicationEntries = [installed].concat(previous);
+            verify(apps.catalogIndex.current === initial);
+            verify(!ids("st").includes(steam));
+            tryVerify(settled, 5000);
+            const updated = apps.catalogIndex.current;
+            const before = initial.byId.get("firefox.desktop").node;
+            const after = updated.byId.get("firefox.desktop").node;
+            verify(after.__searchableFields === before.__searchableFields);
+            verify(before.parent === initial.tree.children[0]);
+            verify(after.parent === updated.tree.children[0]);
+            verify(ids("st").includes(steam));
+            verify(ids("st").includes(stats));
+            verify(ids("@app st").includes(steam));
+            verify(ids("ste").includes(steam));
+
+            // Same ID and count, different name and actions.
+            apps.applicationEntries = previous.concat([{ id: "steam.desktop", name: "Valve Client" }]);
+            verify(!apps.provider.resolveTarget(apps.provider.actionTarget("steam.desktop", "store")));
+            tryVerify(settled, 5000);
+            verify(!ids("st").includes(steam));
+            verify(ids("va").includes(steam));
+
+            // Supersede an in-flight build. A late reply cannot resurrect Steam.
+            apps.applicationEntries = previous.concat([installed]);
+            Qt.callLater(function() { apps.applicationEntries = previous; });
+            tryVerify(() => settled() && apps.applicationEntries === previous, 5000);
+            verify(!ids("st").includes(steam));
+            verify(!ids("va").includes(steam));
+            verify(!apps.provider.resolveTarget(apps.provider.actionTarget("steam.desktop", "")));
+            verify(ids("st").includes(stats));
+        } finally {
+            apps.backgroundIndex = false;
+            apps.applicationEntries = previous;
+        }
+    }
+
     function test_desktop_owner_browse() {
         for (const prefix of ["", "@app "]) {
             const query = prefix + "Thunar File Manager";
