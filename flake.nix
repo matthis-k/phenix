@@ -30,16 +30,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    phenix-packages = {
-      url = "github:matthis-k/phenix-packages";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
-      };
-    };
-
     phenix-ai = {
       url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
       inputs = {

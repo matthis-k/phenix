@@ -12,7 +12,7 @@ echo clean >README.md
 git add .
 bash "$check"
 
-for name in te'nd' phenix-te'nd' sti'tch' phenix-sti'tch' phenix-agent-'harness' phenix-'opencode' pi-'src' phenix-'conductor' phenix-'harness' phenix-'tools'; do
+for name in te'nd' phenix-te'nd' sti'tch' phenix-sti'tch' phenix-agent-'harness' phenix-'opencode' pi-'src' phenix-'conductor' phenix-'harness' phenix-'tools' phenix-'packages'; do
   echo "$name" >README.md
   status=0
   bash "$check" >matches || status=$?

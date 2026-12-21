@@ -927,14 +927,17 @@
         ],
         "phenix-ai-fbp": [
           "phenix-ai"
+        ],
+        "phenix-flake-ci": [
+          "phenix-flake-ci"
         ]
       },
       "locked": {
-        "lastModified": 1797598687,
-        "narHash": "sha256-3+zNb3DQdkgda7Fz5k4MSkz037vHXp41iW4TfVbE9iM=",
+        "lastModified": 1797884480,
+        "narHash": "sha256-Y1oB32idTXMakEThCoLieJkmn+SGVIrxdHocJx4ceWQ=",
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "8331087c82e0a04da9491050d584153bfd8d4799",
+        "rev": "14aada861c019563a269545d0fdb320f72b27793",
         "type": "github"
       },
       "original": {
@@ -1113,45 +1116,16 @@
         "plugins-pick-resession-nvim": "plugins-pick-resession-nvim"
       },
       "locked": {
-        "lastModified": 1797598684,
-        "narHash": "sha256-p/kJ/BMZe0sl9g5LanCCiN3vECRyoewSMLob53iYKJs=",
+        "lastModified": 1797883506,
+        "narHash": "sha256-cBsimqIShC/BU6OjlZi7JguR1IOdyT+jo9C4tS6wlDw=",
         "owner": "matthis-k",
         "repo": "phenix-nvim",
-        "rev": "b49b906f76c6e419cee4c30ff10a140250419dc8",
+        "rev": "c9f93dfaa062c8196aaeb70d8d723669605783e7",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-nvim",
-        "type": "github"
-      }
-    },
-    "phenix-packages": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "phenix-flake-ci": [
-          "phenix-flake-ci"
-        ],
-        "phenix-pins": [
-          "phenix-pins"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797595363,
-        "narHash": "sha256-OLciuLjUk079rzML9j0PvwGc7ZNwbg6qvUKGJsvI6WM=",
-        "owner": "matthis-k",
-        "repo": "phenix-packages",
-        "rev": "7d6045fd6360b405e8fce11501b4e29e2cd3313c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-packages",
         "type": "github"
       }
     },
@@ -1297,7 +1271,6 @@
         "phenix-flake-ci": "phenix-flake-ci",
         "phenix-hosts": "phenix-hosts",
         "phenix-nvim": "phenix-nvim",
-        "phenix-packages": "phenix-packages",
         "phenix-pins": "phenix-pins",
         "phenix-plugins": "phenix-plugins",
         "phenix-qt-lib": "phenix-qt-lib",

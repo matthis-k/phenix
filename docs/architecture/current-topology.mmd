@@ -4,5 +4,4 @@ flowchart TD
   editor --> ai
   de --> qtlib["phenix-qt-lib"] & pins
   canvas["phenix-canvas"] --> plugins["phenix-plugins"] & qtlib
-  packages["phenix-packages"] --> pins & ci["phenix-flake-ci"]
-  pins & packages & nvim & de & ai & plugins & qtlib & canvas & hosts --> ci
+  pins & nvim & de & ai & plugins & qtlib & canvas & hosts --> ci["phenix-flake-ci"]
