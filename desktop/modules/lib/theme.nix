@@ -34,6 +34,12 @@ let
     };
   };
 
+  cursor = {
+    accent = "blue";
+    name = "Breeze-Catppuccin-blue";
+    size = 24;
+  };
+
   paletteType = lib.types.submodule {
     options = {
       name = lib.mkOption {
@@ -108,7 +114,12 @@ let
     };
 in
 {
-  inherit defaultPalette desktopIcons mkStylixConfig;
+  inherit
+    defaultPalette
+    desktopIcons
+    mkStylixConfig
+    cursor
+    ;
 
   paletteOption = lib.mkOption {
     type = paletteType;

@@ -6,12 +6,19 @@
   ...
 }:
 let
+  cursorLib = import ../lib/cursor.nix { inherit lib; };
   theme = import ../lib/theme.nix { inherit lib; };
   palette = config.phenix.de.theme.palette;
   c = palette.colors;
   hex = color: lib.removePrefix "#" color;
   system = pkgs.stdenv.hostPlatform.system;
-  cursorPackage = inputs.catppuccin-breeze-cursors.packages.${system}.catppuccin-breeze.blue;
+  inherit (theme) cursor;
+  cursorPackage = cursorLib.mkCatppuccinBreezeCursor {
+    inherit pkgs;
+    inherit (cursor) accent;
+    source = inputs.catppuccin-breeze-cursors.packages.${system}.build;
+    version = inputs.catppuccin-breeze-cursors.shortRev or "dev";
+  };
   paletteJson = pkgs.writeText "phenix-catppuccin-palette.json" (builtins.toJSON palette);
 in
 {
@@ -36,11 +43,17 @@ in
     home.pointerCursor = {
       enable = true;
       package = cursorPackage;
-      name = "Breeze-Catppuccin-blue";
-      size = 24;
+      inherit (cursor) name size;
       gtk.enable = true;
       hyprcursor.enable = true;
       x11.enable = true;
+    };
+
+    systemd.user.sessionVariables = {
+      XCURSOR_THEME = cursor.name;
+      XCURSOR_SIZE = toString cursor.size;
+      HYPRCURSOR_THEME = cursor.name;
+      HYPRCURSOR_SIZE = toString cursor.size;
     };
 
     xdg.configFile = {

@@ -20,6 +20,13 @@ in
   config = {
     programs.dconf.enable = true;
 
+    environment.sessionVariables = {
+      XCURSOR_THEME = theme.cursor.name;
+      XCURSOR_SIZE = toString theme.cursor.size;
+      HYPRCURSOR_THEME = theme.cursor.name;
+      HYPRCURSOR_SIZE = toString theme.cursor.size;
+    };
+
     stylix = theme.mkStylixConfig { inherit pkgs palette; } // {
       homeManagerIntegration.autoImport = false;
     };
