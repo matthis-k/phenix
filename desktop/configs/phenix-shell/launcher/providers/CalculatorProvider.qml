@@ -24,7 +24,7 @@ QtObject {
                 title: result,
                 subtitle: complete ? "" : evaluated.hasHole
                     ? qsTr("Add the missing value") : qsTr("Close the parentheses"),
-                icon: "accessories-calculator",
+                icon: "accessories-calculator-symbolic",
                 evidence: (request.tokens || []).map((_, index) => ({ token: index, quality: "exact" })),
                 defaultAction: complete ? "copy" : "",
                 actions: complete ? [

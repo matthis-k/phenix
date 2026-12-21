@@ -59,6 +59,12 @@ TestCase {
         compare(search("6").rows.length, 0);
     }
 
+    function test_uses_themeable_symbolic_icon() {
+        compare(calculator.helpIcon, "accessories-calculator-symbolic");
+        compare(search("18/4").rows[0].icon, "accessories-calculator-symbolic");
+        compare(search("2 +").rows[0].icon, "accessories-calculator-symbolic");
+    }
+
     function test_preview_cannot_activate() {
         const row = search("= 6 +").rows[0];
         compare(row.kind, "status");

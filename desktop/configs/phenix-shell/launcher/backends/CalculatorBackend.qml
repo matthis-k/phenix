@@ -15,7 +15,7 @@ LauncherBackendBase {
     backendId: "calculator"
     name: qsTr("Calculator")
     helpDescription: qsTr("Evaluate math expressions")
-    helpIcon: "accessories-calculator"
+    helpIcon: "accessories-calculator-symbolic"
     helpPrefixes: ["@calc", "@calculator", "="]
     priority: 100
     maxResults: 1
