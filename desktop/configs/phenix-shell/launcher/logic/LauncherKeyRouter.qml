@@ -1,5 +1,4 @@
 import QtQuick
-import "DebugLogger.js" as DebugLogger
 
 // Launcher-specific interaction, not input-field styling. Ordinary editing
 // and IME handling stay with the native TextField.
@@ -29,12 +28,6 @@ QtObject {
     }
 
     function handle(event: KeyEvent, inputLength: int, hasSelection: bool): bool {
-        DebugLogger.log("key", "pressed", {
-            key: event.key, text: event.text, modifiers: event.modifiers,
-            activeNodeKey: controller.activeNodeKey, currentTreeKey: controller.currentTreeKey,
-            selectedIndex: controller.selectedIndex, queryLength: inputLength
-        });
-
         if (event.key === Qt.Key_Escape) {
             if (event.isAutoRepeat) return true;
             var a = router.actions();
