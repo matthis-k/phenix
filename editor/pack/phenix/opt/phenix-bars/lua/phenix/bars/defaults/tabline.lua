@@ -1,5 +1,6 @@
 local devicons = require("nvim-web-devicons")
 local statusline = require("phenix.bars.defaults.statusline")
+local diagnostic_signs = require("constants").signs.diagnostics
 
 local M = {}
 local cache = {}
@@ -18,6 +19,10 @@ local function icon_highlight(background_group, foreground_group)
     generated_highlights[key] = true
   end
   return key
+end
+
+function M.invalidate_highlights()
+  generated_highlights = {}
 end
 
 function M.init_cache()
@@ -64,17 +69,17 @@ function M.buffer(buf)
         children = function()
           local parts = {}
           local severities = {
-            { severity = vim.diagnostic.severity.ERROR, sign = "DiagnosticSignError", fallback = "E", suffix = "DiagnosticError" },
-            { severity = vim.diagnostic.severity.WARN, sign = "DiagnosticSignWarn", fallback = "W", suffix = "DiagnosticWarn" },
-            { severity = vim.diagnostic.severity.INFO, sign = "DiagnosticSignInfo", fallback = "I", suffix = "DiagnosticInfo" },
-            { severity = vim.diagnostic.severity.HINT, sign = "DiagnosticSignHint", fallback = "H", suffix = "DiagnosticHint" },
+            { severity = vim.diagnostic.severity.ERROR, fallback = "E", suffix = "DiagnosticError" },
+            { severity = vim.diagnostic.severity.WARN, fallback = "W", suffix = "DiagnosticWarn" },
+            { severity = vim.diagnostic.severity.INFO, fallback = "I", suffix = "DiagnosticInfo" },
+            { severity = vim.diagnostic.severity.HINT, fallback = "H", suffix = "DiagnosticHint" },
           }
           for _, definition in ipairs(severities) do
             local count = #vim.diagnostic.get(buf, { severity = definition.severity })
             if count > 0 then
-              local defined = sign(definition.sign, definition.fallback)
+              local sign = diagnostic_signs[definition.severity]
               parts[#parts + 1] = {
-                text = string.format("%d %s", count, vim.fn.strcharpart(defined.text, 0, 1)),
+                text = string.format("%d %s", count, vim.fn.strcharpart(sign and sign.text or definition.fallback, 0, 1)),
                 hl = (item.current and "TblCurrent" or "Tbl") .. definition.suffix,
               }
             end

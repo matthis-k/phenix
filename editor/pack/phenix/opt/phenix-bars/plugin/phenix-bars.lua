@@ -50,6 +50,12 @@ tabline.init_cache()
 
 local group = vim.api.nvim_create_augroup("PhenixBars", { clear = true })
 
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = group,
+  callback = tabline.invalidate_highlights,
+  desc = "Recreate Phenix tab icon highlights after a colorscheme change",
+})
+
 vim.api.nvim_create_autocmd("WinClosed", {
   group = group,
   callback = function(event)
