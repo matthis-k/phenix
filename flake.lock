@@ -1116,11 +1116,11 @@
         "plugins-pick-resession-nvim": "plugins-pick-resession-nvim"
       },
       "locked": {
-        "lastModified": 1797883506,
-        "narHash": "sha256-cBsimqIShC/BU6OjlZi7JguR1IOdyT+jo9C4tS6wlDw=",
+        "lastModified": 1797890598,
+        "narHash": "sha256-YeH6nFEP58AASoArrjCQD9dqlGHu/rXNuwq/6+Ulqqo=",
         "owner": "matthis-k",
         "repo": "phenix-nvim",
-        "rev": "c9f93dfaa062c8196aaeb70d8d723669605783e7",
+        "rev": "c878efa0ed936bf1b0cc3e68c5684d216deb3ab7",
         "type": "github"
       },
       "original": {
