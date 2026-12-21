@@ -35,6 +35,8 @@ dependencies.
 
 ## From report to acceptance
 
+When several changes need hands-on verification, [test them in one session](#test-parallel-changes-together).
+
 ### Where to respond
 
 | What you have | Where it belongs |
@@ -202,6 +204,7 @@ Review upstream revisions together when updating the references. See
 | Branch | Scope and inputs | Verification |
 | --- | --- | --- |
 | `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `experiment/<topic>` | One outcome from verified `dev`. Inherit its lock. Override only participating providers at exact reviewed revisions. | Fast checks on pushes, including affected tests and changed interfaces. |
+| `preview/<commit>` | Disposable test session on current dev plus selected reviewed PR heads. | Run focused checks, then test manually while CI runs. Never promote a preview. |
 | `dev` | Integrated work. Pin verified provider commits reachable from their own `dev`. | Full checks on the proposed combined tree before merge. Recheck if the base changes. |
 | `main` | Published state. Every Phenix input must be reachable from its provider's `main`. | Full release checks on the final tree and lock, including affected consumers. |
 
@@ -230,6 +233,102 @@ from a product it aggregates.
 6. Close superseded PRs only after linking their replacement and accounting
    for unique work. Delete a topic only once consumers and open PRs have
    moved off it.
+
+### Test parallel changes together
+
+The person testing should be able to launch once and check several changes in
+one session. The agent coordinating the batch owns Git order, dependencies,
+build commands and the record of results. Start manual testing as soon as a
+reviewed preview can run. Required CI proceeds in parallel.
+
+1. **Keep topics current.** Fetch `origin/dev` at the start, after each dev
+   merge at the next safe checkpoint, before handoff and before integration.
+   Rebase private work, resolve conflicts and rerun affected checks. Coordinate
+   reviewed or shared branches with their writer. Never rewrite another
+   agent's work. Refresh a stacked child onto its parent's landed squash,
+   replaying only the child's changes.
+2. **State what a test needs.** Update the [shared queue](#shared-verification-queue).
+   Each agent supplies the PR and head SHA,
+   prerequisites (including runtime fixes, provider pins and hardware), one
+   short action and expected result, and checks already run. Include a
+   prerequisite even when Git can merge the changes independently. For
+   example, testing tall tray menus required a stable native popup.
+3. **Assemble only the selected work.** Start from the latest fetched dev.
+   Use dev itself if it covers the batch, or an exact topic head if it
+   contains dev and all prerequisites. Otherwise combine reviewed heads in
+   dependency order on a disposable preview. The coordinating agent can use
+   the preview helper in `phenix-tools`. Check for already squashed work,
+   conflicts and semantic regressions. Resolve problems in the owning PR.
+   If a prerequisite is missing, hold its dependent checks and continue
+   independent ones. Never silently omit a selected change.
+4. **Pin the session.** Record base, PR heads, resulting commit and tree,
+   effective flake inputs and relevant device context. Use Stitch for
+   cross-repository ordering. Pin each participating provider in the actual
+   consumer command with `--override-input` and verify the resolved graph.
+   Leave production locks alone. Recheck remote tips just before sharing.
+   Refresh if they moved. Keep an issued command reproducible for the tester.
+5. **Hand off a short checklist.** Give one copyable command per runnable
+   app or host configuration, then numbered actions with visible expected
+   results. Include safe stop/restore instructions for an existing service.
+   Group by session, with prerequisites first. Identify blocked checks,
+   CI status and untested behavior separately. Accept replies like
+   “1 and 2 pass, 3 jumps”. Map each result back to its PR and tested SHA.
+6. **Carry evidence forward carefully.** Compare changed code, dependencies
+   and runtime conditions against the tested preview after each update.
+   Preserve unaffected results with the comparison rationale. Request only
+   affected checks again, including dependents when uncertain. Keep a failure
+   on its owning PR and isolate it against the pinned base if necessary.
+
+A preview is disposable. Never merge it, promote it, or use its manual
+results to waive required checks. Integrate the original PRs in dependency
+order on current dev and verify the final combined tree and lock as usual.
+
+### Shared verification queue
+
+Use the descriptions of open PRs targeting dev as the shared queue. Each
+agent maintains its own entry. The coordinating agent reads across repos
+and groups checks by app, compatible inputs and test device. Track CI
+separately. Skip the entry when no manual verification is needed.
+
+Add one fenced block to the PR description, replacing the placeholder with
+the full reviewed head SHA. For example, the tray height check depends on
+the popup fix even though both changes can compile independently.
+
+```phenix-check
+{
+  "app": "phenix-shell",
+  "state": "ready",
+  "head": "<40-character PR head SHA>",
+  "requires": [161],
+  "check": "Open a tall tray submenu. It should use the screen before scrolling."
+}
+```
+
+| State | Agent action |
+| --- | --- |
+| `implementing` | Keep unfinished work out of the batch. |
+| `ready` | Offer a reviewed head for the next compatible preview. |
+| `awaiting` | Add `preview` with the full published commit SHA. Record the command, inputs and numbered checks in the PR before handoff. |
+| `confirmed` | Keep `preview` and record the tester's result. Include the code if another PR requires it. Skip repeating a still-valid check. |
+| `failed` | Keep `preview`, add a short `reason` and fix the same PR. |
+| `blocked` | Give a `reason`, such as missing hardware, and identify what would unblock it. |
+
+GitHub's merge into dev marks integration. Preserve evidence on the PR.
+A closed, unmerged PR has no implied success. Keep outstanding device or
+main acceptance checks on the linked issue after integration.
+
+In `requires`, list same-app PR numbers or full landed commit SHAs on dev.
+Replace a merged prerequisite with its actual squash SHA. Record separate
+build requirements, other repositories, device needs and overrides in prose.
+Keep a check blocked until those needs are covered. When a prerequisite is
+already awaiting feedback, coordinate a replacement session before reissuing
+it. Preserve the old record and identify which preview the reply concerns.
+
+Recheck the queue, dev and heads before handoff. A changed head invalidates
+the entry until reviewed. After a dependency or environment change, revisit
+affected confirmations even if their own head stayed fixed. Record why a
+result still applies or move it back to ready. Never infer a pass from CI,
+silence or a different preview. Inspect older PRs without entries separately.
 
 ### AI-authored pull requests
 
