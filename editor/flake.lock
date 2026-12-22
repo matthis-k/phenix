@@ -262,17 +262,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1797140959,
-        "narHash": "sha256-VN2uOCABFqOqNGEJYgouwZYIf0iTY26TJMmlBTd17dk=",
+        "lastModified": 1797931135,
+        "narHash": "sha256-kORhK6nIcdyLnW6OSArVDtf1vUt8xzsFs5EKjNYwwDQ=",
         "owner": "matthis-k",
         "repo": "phenix-ai",
-        "rev": "7bdcae415f4a1912d477f1e7a45a282c193156e1",
+        "rev": "78fe72093ab2a8b5e94e182524bbca201882a151",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-ai",
-        "rev": "7bdcae415f4a1912d477f1e7a45a282c193156e1",
+        "rev": "78fe72093ab2a8b5e94e182524bbca201882a151",
         "type": "github"
       }
     },
@@ -292,27 +292,27 @@
         ]
       },
       "locked": {
-        "lastModified": 1797896726,
-        "narHash": "sha256-Dk7R1bfbL54rfOGN8ZgRimdibgNTs9ybkGdzpyxrDoE=",
+        "lastModified": 1797932122,
+        "narHash": "sha256-+xyvd8g+UpX+e2Lbi92SwCbCcAJIMt/HVpoLZ+b2stg=",
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "a620168056f0fe9731e990154c89747f014e87d3",
+        "rev": "d963045e6e4b338b05c8de59dedfd5c66b20665a",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "a620168056f0fe9731e990154c89747f014e87d3",
+        "rev": "d963045e6e4b338b05c8de59dedfd5c66b20665a",
         "type": "github"
       }
     },
     "phenix-flake-ci": {
       "locked": {
-        "lastModified": 1797505046,
-        "narHash": "sha256-XEO9GsTNuHADGs86lmMd2uojXTV33/GMVkOfr1cKTl0=",
+        "lastModified": 1797625994,
+        "narHash": "sha256-W80eVvYfxGrGkBrx7u+yqorjP2KVzrCSL5MZX0ERXrs=",
         "owner": "matthis-k",
         "repo": "phenix-flake-ci",
-        "rev": "32493b9a57c7923dc43fa721259b1b19e87a055a",
+        "rev": "88b901b9ee491e973c982b797233c889c9150992",
         "type": "github"
       },
       "original": {
@@ -336,11 +336,11 @@
         "sops-nix": "sops-nix"
       },
       "locked": {
-        "lastModified": 1797861099,
-        "narHash": "sha256-hr1agAYuf0HhBCg43zpq0GRYKl7NEc/PzOz1WJv17ic=",
+        "lastModified": 1797927167,
+        "narHash": "sha256-WjDbXVZyW5XJ3i/0A1e5jc20ddMA5n0DMK8lJlcoJAc=",
         "owner": "matthis-k",
         "repo": "phenix-pins",
-        "rev": "5d235c4933828e7ddaae356041e3db6152fb9d1d",
+        "rev": "090be5102b9a460fbf90876bca5b9d9c161de3a6",
         "type": "github"
       },
       "original": {
