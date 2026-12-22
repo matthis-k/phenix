@@ -2,20 +2,16 @@
   description = "Phenix Canvas — standalone Rust canvas, Android APK and developer shell";
 
   inputs = {
-    flake-parts = {
-      url = "github:hercules-ci/flake-parts";
-      inputs.nixpkgs-lib.follows = "nixpkgs";
-    };
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
-      inputs.flake-parts.follows = "flake-parts";
       inputs.phenix-flake-ci.follows = "phenix-flake-ci";
     };
+    flake-parts.follows = "phenix-pins/flake-parts";
     phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
     nixpkgs.follows = "phenix-pins/nixpkgs";
     rust-overlay.follows = "phenix-pins/rust-overlay";
     phenix-qt-lib = {
-      url = "github:matthis-k/phenix-qt-lib/89ee54bd3f3ea335158030043a7c6ad1df87ec60";
+      url = "github:matthis-k/phenix-qt-lib/a6d25e2be536313a4132fe880070e1e9c7a7fa74";
       inputs = {
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
@@ -32,6 +28,7 @@
       rust-overlay,
       phenix-qt-lib,
       phenix-flake-ci,
+      phenix-pins,
       ...
     }:
     let
@@ -302,6 +299,23 @@
         default = qtApp;
       };
       apps.${system} = {
+        pin-policy = {
+          type = "app";
+          program = "${
+            phenix-flake-ci.lib.mkPinPolicyApp {
+              inherit pkgs;
+              owner = "matthis-k";
+              repoPattern = "^phenix";
+              checks = [
+                "branch"
+                "shared"
+              ];
+              mode = "enforce";
+              sharedInput = "phenix-pins";
+              independentInputs = phenix-pins.lib.independentNixpkgs;
+            }
+          }/bin/pin-policy";
+        };
         default = {
           type = "app";
           program = "${qtApp}/bin/phenix-canvas";
