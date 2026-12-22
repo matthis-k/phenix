@@ -2,7 +2,7 @@
   description = "Shared Phenix Qt Quick Controls style, QML style modules and UI components";
 
   inputs = {
-    flake-parts.url = "github:hercules-ci/flake-parts";
+    flake-parts.follows = "phenix-pins/flake-parts";
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
       inputs.phenix-flake-ci.follows = "phenix-flake-ci";
