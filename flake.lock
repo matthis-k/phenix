@@ -933,11 +933,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797884480,
-        "narHash": "sha256-Y1oB32idTXMakEThCoLieJkmn+SGVIrxdHocJx4ceWQ=",
+        "lastModified": 1797896726,
+        "narHash": "sha256-Dk7R1bfbL54rfOGN8ZgRimdibgNTs9ybkGdzpyxrDoE=",
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "14aada861c019563a269545d0fdb320f72b27793",
+        "rev": "a620168056f0fe9731e990154c89747f014e87d3",
         "type": "github"
       },
       "original": {
@@ -1116,11 +1116,11 @@
         "plugins-pick-resession-nvim": "plugins-pick-resession-nvim"
       },
       "locked": {
-        "lastModified": 1797890598,
-        "narHash": "sha256-YeH6nFEP58AASoArrjCQD9dqlGHu/rXNuwq/6+Ulqqo=",
+        "lastModified": 1797898179,
+        "narHash": "sha256-8yNEYgtTBYUwGlIZ9aZS1dplhjWyDcqbFwqHmx7x8xc=",
         "owner": "matthis-k",
         "repo": "phenix-nvim",
-        "rev": "c878efa0ed936bf1b0cc3e68c5684d216deb3ab7",
+        "rev": "c3ec9088271c8792beaad23ef9cd356127f4b54d",
         "type": "github"
       },
       "original": {
