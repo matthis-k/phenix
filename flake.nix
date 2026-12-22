@@ -9,26 +9,19 @@
   };
 
   inputs = {
-    flake-parts = {
-      url = "github:hercules-ci/flake-parts";
-      inputs.nixpkgs-lib.follows = "nixpkgs";
-    };
+    flake-parts.follows = "phenix-pins/flake-parts";
 
     phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
 
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
-      inputs.flake-parts.follows = "flake-parts";
       inputs.phenix-flake-ci.follows = "phenix-flake-ci";
     };
     nixpkgs.follows = "phenix-pins/nixpkgs";
 
     rust-overlay.follows = "phenix-pins/rust-overlay";
 
-    disko = {
-      url = "github:nix-community/disko";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    disko.follows = "phenix-pins/disko";
 
     phenix-ai = {
       url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";

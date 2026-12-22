@@ -1,0 +1,53 @@
+{
+  "exceptions": [
+    {
+      "consumer": "phenix-ai",
+      "provider": "phenix-flake-ci",
+      "revision": "cd2403a45333a5211775bdf01b3ce45f28e02e5f",
+      "reason": "Pinned by the ACP compatibility revision of phenix-ai, which predates the current phenix-flake-ci.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
+      "consumer": "phenix-ai.nvim",
+      "provider": "phenix-ai",
+      "revision": "f3f5e67998390a0f579b600283efe9f15914a3f7",
+      "reason": "ACP compatibility pin: keeps the runtime that still provides the ACP package contract until FBP restores it.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
+      "consumer": "phenix-ai.nvim",
+      "provider": "phenix-ai",
+      "revision": "5992e4ab1cbc101e40ab894dcf9e679ed311be2f",
+      "reason": "FBP preview: phenix-ai.nvim builds the FBP agent from phenix-ai dev while the integrated runtime stays on the ACP pin.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
+      "consumer": "phenix-nvim",
+      "provider": "phenix-ai",
+      "revision": "ead8fb49bb58180e2c0d109d984376eaf11580c5",
+      "reason": "ACP compatibility pin: keeps the runtime that still provides the ACP package contract until FBP restores it.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
+      "consumer": "phenix-nvim",
+      "provider": "phenix-ai",
+      "revision": "5992e4ab1cbc101e40ab894dcf9e679ed311be2f",
+      "reason": "FBP preview: phenix-ai.nvim builds the FBP agent from phenix-ai dev while the integrated runtime stays on the ACP pin.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
+      "consumer": "phenix-hosts",
+      "provider": "phenix-ai",
+      "revision": "ead8fb49bb58180e2c0d109d984376eaf11580c5",
+      "reason": "ACP compatibility pin: keeps the runtime that still provides the ACP package contract until FBP restores it. Inherited from phenix-nvim.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
+      "consumer": "phenix-hosts",
+      "provider": "phenix-ai",
+      "revision": "5992e4ab1cbc101e40ab894dcf9e679ed311be2f",
+      "reason": "FBP preview: phenix-ai.nvim builds the FBP agent from phenix-ai dev while the integrated runtime stays on the ACP pin. Inherited from phenix-nvim.",
+      "issue": "matthis-k/phenix-ai#1497"
+    }
+  ]
+}

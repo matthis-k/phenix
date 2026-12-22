@@ -1,16 +1,11 @@
 # Verification
 
-For one repository:
-
-```sh
-devenv test
-```
-
-For affected repositories, run each repository's local checks in provider-first
-order according to the root lock graph. The root maintenance gate is:
+Each repository's full gate is its maintenance command:
 
 ```sh
 nix run .#phenix-maintenance -- all
 ```
 
-CI is read-only. Mutating formatting and safe cleanup run through `devenv tasks run maintenance:fix` before review, never inside the final CI gate.
+For a change that crosses repositories, run each affected repository's gate
+in provider order, using the root lock graph to find consumers. CI is
+read-only; apply formatting with the repository's `fix` command before review.

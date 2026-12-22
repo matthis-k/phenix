@@ -1,12 +1,11 @@
 # Phenix documentation
 
-- [Contribution and release workflow](../CONTRIBUTING.md)
+- [Contribution and release composition](../CONTRIBUTING.md)
+- [Branch and pin lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md)
 - [Code quality for Rust and Qt QML](code-quality.md)
 - [Repository goals](repo-goals.md)
+- [Guardrails](guardrails.md)
 - [Flake topology](architecture/flake-topology.md)
-- [Standalone maintenance](check-execution-model.md)
 - [Verification](verification.md)
-- [Agent workflow](agent-workflow.md)
 - [Tool routing](agents/tool-routing.md)
 - [Generated flakes](generated-flake-workflow.md)
-- [Git and Jujutsu policy](workflow/git-jj-policy.md)

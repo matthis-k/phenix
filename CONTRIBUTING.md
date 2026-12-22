@@ -1,8 +1,10 @@
 # Contributing to Phenix
 
-This guide applies to humans and agents across the ecosystem. Check the
-[integration sources](https://github.com/matthis-k/phenix/blob/dev/docs/architecture/repo-roles.md) alongside the intended
-ownership below. During migration, product names and repository paths differ.
+This guide applies to humans and agents across the ecosystem. It covers
+ownership, reports, review and release composition. Branches, PRs, pins and
+promotion follow the [branch and pin lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md).
+Check the [integration sources](docs/architecture/repo-roles.md) alongside the
+ownership below.
 
 ## Find the owner
 
@@ -21,17 +23,14 @@ ownership below. During migration, product names and repository paths differ.
 
 ### Migration notes
 
-At the initial audit the graphical shell lived in `phenix-de/configs/phenix-shell`.
-The former `phenix-shell` repository supplied shared development shells and is retired.
-The Qt and plugin libraries did not yet have dedicated repositories.
 Trace shared components to their provider before touching either consumer.
-The live installer work began in [root PR #50](https://github.com/matthis-k/phenix/pull/50). Move its implementation to Hosts
-and retain convenient root outputs. Keep the integrated ACP compatibility
-pin until [FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497).
-
-The root owns workspace lifecycle commands. Pins supply shared Nix inputs;
-product repositories own their own packaging. Keep retired runtimes out of new
-dependencies.
+The live installer began in [root PR #50](https://github.com/matthis-k/phenix/pull/50);
+move its implementation to Hosts and keep convenient root outputs. The ACP
+compatibility pins of `phenix-ai` stay until
+[FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497) and are
+listed in [`pin-exceptions.json`](pin-exceptions.json). The root owns workspace
+lifecycle commands, `phenix-pins` supplies shared Nix inputs and each product
+owns its packaging. Keep retired runtimes out of new dependencies.
 
 ## From report to acceptance
 
@@ -135,12 +134,10 @@ and review. Trace one likely follow-up edit. Keep the decision in its owner
 and review any extra places that would have to change. Automated reports are
 advisory. Existing required checks keep their own acceptance criteria.
 
-Consult these references as needed. Local work can proceed without network
-access or extra tooling. The owning repository defines its implementation
-constraints and checks. Include regression tests for defects, measurements
-for performance claims and visual evidence for visible UI changes when
-applicable. Explain any missing verification. Resolve blocking findings
-without weakening checks.
+The owning repository defines its constraints and checks. Include regression
+tests for defects, measurements for performance claims and visual evidence
+for visible UI changes. Explain any missing verification. Resolve blocking
+findings without weakening checks. Consult these references as needed.
 
 | When | Practice | Expected result |
 | --- | --- | --- |
@@ -174,14 +171,11 @@ of copying it. Discuss proposed definitions on the issue and review edits on the
 
 ### Keeping guidance current
 
-`CONTRIBUTING.md` defines ownership, shared language, review expectations
-and promotion policy for everyone. `AGENTS.md` gives agents brief triggers,
-local commands and repository-specific constraints. Keep long rationale and
-the WIP queue out of agent instructions.
-
-Link here from each active product's agent instructions, contribution guide
-and PR template. Check that the essentials work in a standalone checkout.
-Review upstream revisions together when updating the references. See
+This guide defines ownership, shared language, review expectations and
+release composition. The [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) defines branch, PR, pin and
+promotion policy. A repository's `AGENTS.md` gives local commands and
+constraints and links to both instead of repeating them. Keep long rationale
+and the work queue out of agent instructions. See
 [writing for agents][writing] for advice on short instructions.
 
 [model]: https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/domain-modeling/SKILL.md
@@ -199,54 +193,22 @@ Review upstream revisions together when updating the references. See
 
 ## Work in parallel
 
-| Branch | Scope and inputs | Verification |
-| --- | --- | --- |
-| `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `experiment/<topic>` | One outcome from verified `dev`. Inherit its lock. Override only participating providers at exact reviewed revisions. | Fast checks on pushes, including affected tests and changed interfaces. |
-| `dev` | Integrated work. Pin verified provider commits reachable from their own `dev`. | Full checks on the proposed combined tree before merge. Recheck if the base changes. |
-| `main` | Published state. Every Phenix input must be reachable from its provider's `main`. | Full release checks on the final tree and lock, including affected consumers. |
+Follow the [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) for branches, PRs, pins and promotion. In addition:
 
-Use a separate worktree for each concurrent change. Use the same topic slug
-across related repositories. Never create matching branches in unrelated
-repositories. Keep standalone builds working. Do not depend on the root
-from a product it aggregates.
-
-1. Check the owning repository's guidance, open PRs and existing branches.
-   Reuse a PR for the same outcome. Give each worktree one writer.
-2. Target `dev`. Use a draft while work is incomplete. Link related PRs.
-   Prefer independent topics. If a stack is essential, identify the parent
-   and rebase the child onto the landed squash before changing its base.
-3. Put design alternatives, experiments, screenshots and review questions
-   in the PR. Update its description as decisions settle. Keep enduring
-   contracts, operating instructions and consequential tradeoffs near the
-   implementation. Link the discussion for evidence.
-4. Before review, fold fixups and reversals into coherent commits on the
-   author's private topic. Keep independently useful steps. Coordinate any
-   rewrite of reviewed work. Never rewrite shared history. Rerun checks
-   after the final edit. Keep a meaningful squash title and rationale.
-5. Land providers first. Replace temporary inputs with actual landed
-   revisions and regenerate locks with Nix. Verify the combined result,
-   then squash each topic into `dev`. If a required check fails, hold
-   promotion. A skipped check needs an explicit reason.
-6. Close superseded PRs only after linking their replacement and accounting
-   for unique work. Delete a topic only once consumers and open PRs have
-   moved off it.
+- Use a separate worktree for each concurrent change and give each one writer.
+  Use the same topic slug across related repositories.
+- Keep standalone builds working. Do not make a product depend on the root.
+- Land providers first, then pin the landed commit in each consumer.
+- Close a superseded PR only after linking its replacement and accounting for
+  its unique work.
 
 ### AI-authored pull requests
 
-Use the same review standard for every author. Local investigation, edits
-and tests need no ticket, announcement or approval round of their own.
-Respect the requested scope. If others are working on the same change,
-coordinate ownership in the existing discussion before sharing a branch.
-
-Keep the user informed of new findings, decisions and blockers. Ask only
-when the answer changes the work and the available evidence cannot settle it.
-When handing off, link the issue and PR, name the tested revision and say
-what passed, failed or remains unverified. Distinguish proposed work, a
-merge to `dev` and verified publication on `main`.
-
-Stay within the user's permission to publish. Merge only with delegated
-authority. Passing CI alone grants no permission to merge. Use the same PR
-for retries. Verify the landed tree against the one that passed review.
+Use the same review standard for every author. Stay within the user's
+permission to publish and merge only with delegated authority; passing CI
+alone grants none. Report new findings, decisions and blockers. When handing
+off, link the issue and PR, name the tested revision and say what passed,
+failed or remains unverified.
 
 A useful PR description answers four questions.
 
@@ -255,16 +217,35 @@ A useful PR description answers four questions.
 - What was tested on this revision, and what still needs human review?
 - Which decision or tradeoff matters later, and how can we roll back?
 
+## Compose a release
+
+A root release (checkpoint) selects one revision of each Phenix repository,
+all on their own `main` (lifecycle rules 3 and 5). The root lock is its
+manifest.
+
+1. **Choose.** Review the integrated set weekly or after two or three related
+   features. Pick verified `dev` commits per repository. A review can end with
+   a decision to defer.
+2. **Reconcile documentation** (below) against the selected revisions and
+   record it in the root PR that selects them.
+3. **Agree natively.** Every selected repository's own locks, Cargo sources
+   and CMake fetches must already pin the revisions the root selects. Root
+   `follows` are a safety net, not the fix. The root's pin check
+   (`consistency`) verifies this. List intended differences in
+   [`pin-exceptions.json`](pin-exceptions.json) with a reason and issue.
+4. **Promote** each repository by fast-forwarding `main` with the promotion
+   workflow, providers first and the root last. The checkpoint workflow then
+   runs the integrated product checks on root `main`.
+5. **Tag** the root `main` commit as `checkpoint/<date>`. Do not move
+   published tags. A failed cut leaves the previous checkpoint available;
+   resume from the last promoted provider.
+
 ## Reconcile documentation
 
-After integration and **before tagging the candidate**, a reviewer inspects
-the diff from the previous checkpoint and affected consumers. This is a
-judgment step in release preparation. Record it in the release PR, without
-a separate CI job or tag.
-
-Read README examples, flake outputs, contracts, diagrams, glossaries,
-decisions and agent guidance. Compare actual locked and standalone behavior.
-Run changed examples. Classify each claim by meaning, even within a paragraph.
+Before promoting, a reviewer inspects the diff from the previous checkpoint
+and affected consumers. Read README examples, flake outputs, contracts,
+diagrams, glossaries, decisions and agent guidance. Compare actual locked and
+standalone behavior. Run changed examples. Classify each claim by meaning.
 
 | Claim | Authority | Resolve a mismatch |
 | --- | --- | --- |
@@ -272,86 +253,18 @@ Run changed examples. Classify each claim by meaning, even within a paragraph.
 | OUGHT · accepted contract | Agreed requirement | Repair the implementation or get an explicit design decision before revising the contract. |
 | FUTURE · proposal | Current product direction | Keep, revise or retire the proposal. Identify the issue tracking it. |
 
-For example, a diagram showing a retired provider needs an edit. A gate
-that silently accepts a forbidden provider needs a regression test and fix.
-A proposed portable Qt library must remain distinguishable from its current
-source location.
+For example, a diagram showing a retired provider needs an edit. A gate that
+silently accepts a forbidden provider needs a regression test and fix.
 
 Record each material finding with the claim, classification, evidence,
 decision and linked fix or open issue. Hold promotion for unmet requirements
-unless the maintainer explicitly revises scope. Recheck affected behavior
-and documentation after fixes and after final provider repins.
-
-## Native dependency consistency
-
-A published root checkpoint selects one exact revision of each participating
-Phenix repository from its own `main`. At the release cut, freeze the selected
-main revisions and publish providers before consumers, with root last.
-Historical checkpoints remain immutable; they need not track later main tips.
-
-Every selected consumer's committed standalone dependency graph must already
-resolve shared Phenix providers to the same revisions as the checkpoint,
-including transitive dependencies. Check the original consumer locks and
-non-flake dependency declarations (Cargo, CMake and equivalent mechanisms)
-before applying root overrides. Shared upstream inputs intended to be unified
-must likewise agree; document any intentional independent upstream versions.
-
-Use root `follows` as a defensive consistency layer, not as a substitute for
-updating consumer locks. A graph that agrees only after root overrides is not
-release-ready. Regenerate affected consumer locks in provider order, verify
-standalone and integrated builds, and record the selected main SHAs and any
-mismatch in the release PR. Block publication until the native graphs agree.
-Do not require unrelated repositories to change or make products depend on root.
-
-During topic development, temporary divergence is allowed when explicit and
-tested. Restore the invariant before publication. The root lock is the
-checkpoint manifest; a separate pins repository is not required by this policy.
-
-## Cut a checkpoint
-
-Review the integrated set weekly or after two or three related features,
-whichever comes first. A review can end with a decision to defer release.
-Keep unfinished topics separate. Freeze promotions in participating repos
-during the cut. Feature work can continue.
-
-1. Complete [documentation reconciliation](#reconcile-documentation).
-   Record the verified root `dev` SHA and lock, and tag that commit with
-   an immutable candidate name such as `checkpoint/2026-12-18-rc.1`.
-   Use a new candidate number for any content change.
-2. In provider order, prepare a short-lived `release/<id>` from each
-   current `main`. Apply the selected candidate tree. Verify newer main
-   fixes are included. Change only promotion-related inputs to landed
-   provider main SHAs. Review the diff against the candidate explicitly.
-3. Revisit changed claims against final pins. Run full checks on each final release tree. Squash the release PR into
-   `main` and verify the resulting tree matches the tested tree. Record
-   the mapping from candidate to landed SHA in the release PR.
-4. Reconcile `main` into `dev` by a regular synchronization merge before
-   reopening integration. Restore the verified dev inputs and test the
-   result. This maintains shared ancestry across repeated squash releases.
-   Never force-reset a shared branch or squash this synchronization.
-5. Publish the root last. Verify every Phenix dependency resolves to one
-   revision across flake locks, Cargo sources and CMake fetches. Reject
-   topic refs and unaccounted source copies. Exercise user-facing outputs
-   and affected host or VM scenarios. Tag the actual root main commit as
-   `checkpoint/2026-12-18` or the appropriate unique release ID.
-
-The root lock is the published manifest. A failed cut leaves the previous
-root checkpoint available. Resume from the last verified provider or revert
-through a reviewed change. Do not move published tags.
+unless the maintainer explicitly revises scope.
 
 ## Pause and resume
 
-Use one root tracking issue for the current queue. Record the checkpoint,
-PR links, unsubmitted work, blockers, responsible person and next action.
-Use the dispositions **keep**, **extract**, **superseded** and **defer**.
-Keep changing counts and CI logs out of this guide.
-
-During a pause, hold promotions and new feature starts. Preserve branch tips,
-unpublished patches and local worktrees. Let useful verification finish.
-Compare content before closing or deleting anything. A squash can leave
-an already integrated branch outside main's ancestry.
-
-To bootstrap, inspect any existing dev branch, preserve its tip, reconcile
-it with main, repair the dependency graph and run full checks. Establish the
-first verified root lock before resuming parallel promotion. Apply these
-rules prospectively. Retain the published history.
+Use one root tracking issue for the current queue
+([#54](https://github.com/matthis-k/phenix/issues/54)). Record the
+checkpoint, PR links, unsubmitted work, blockers and next action. Use the
+dispositions **keep**, **extract**, **superseded** and **defer**. During a
+pause, hold promotions and new feature starts, and preserve branch tips and
+local worktrees. Compare content before closing or deleting anything.
