@@ -55,6 +55,36 @@ jobs:
           test -z "$(git status --porcelain=v1 --untracked-files=all)"
 
 
+  pin-policy:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: "Pin policy"
+    runs-on: "ubuntu-latest"
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+            max-jobs = auto
+
+      - name: "Pin policy"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          PHENIX_PIN_BASE: "${{ github.base_ref || github.ref_name }}"
+        run: "printf '%s\\n' '{\"command\":\"check/pin-policy\",\"source\":{\"job\":\"pin-policy\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-26c4f9049681 -- invoke"
+
+      - name: Repository remains clean
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+
+
   product:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: "Product"
@@ -89,6 +119,7 @@ jobs:
     name: "Maintenance checks"
     needs:
       - source
+      - pin-policy
       - product
     runs-on: ubuntu-latest
     steps:
@@ -96,4 +127,5 @@ jobs:
         run: |
           set -euo pipefail
           [[ '${{ needs.source.result }}' == success ]]
+          [[ '${{ needs.pin-policy.result }}' == success ]]
           [[ '${{ needs.product.result }}' == success ]]

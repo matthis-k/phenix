@@ -52,8 +52,18 @@
               "deadnix"
               "actionlint"
               "workflow-sync"
+              "pin-policy"
             ];
             commands = {
+              # Lifecycle rule 3; this repository is the shared input source,
+              # so the shared-input check does not apply.
+              pin-policy = maintenanceLib.mkPinPolicyCommand {
+                owner = "matthis-k";
+                repoPattern = "^phenix";
+                checks = [ "branch" ];
+                mode = "enforce";
+              };
+
               nix-format = {
                 description = "Nix formatting";
                 ci = sourceCi // {
