@@ -9,10 +9,7 @@
   };
 
   inputs = {
-    flake-parts = {
-      url = "github:hercules-ci/flake-parts";
-      inputs.nixpkgs-lib.follows = "nixpkgs";
-    };
+    flake-parts.follows = "phenix-pins/flake-parts";
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
       inputs.phenix-flake-ci.follows = "phenix-flake-ci";
@@ -22,7 +19,7 @@
     home-manager.follows = "phenix-pins/home-manager";
 
     phenix-qt-lib = {
-      url = "github:matthis-k/phenix-qt-lib/89ee54bd3f3ea335158030043a7c6ad1df87ec60";
+      url = "github:matthis-k/phenix-qt-lib/a6d25e2be536313a4132fe880070e1e9c7a7fa74";
       inputs = {
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
@@ -31,14 +28,10 @@
       };
     };
 
-    hyprland = {
-      url = "github:hyprwm/Hyprland/v0.57.2";
-    };
+    # Keeps its own nixpkgs (phenix-pins lib.independentNixpkgs).
+    hyprland.follows = "phenix-pins/hyprland";
 
-    nix-wrapper-modules = {
-      url = "github:BirdeeHub/nix-wrapper-modules";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    nix-wrapper-modules.follows = "phenix-pins/nix-wrapper-modules";
 
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
@@ -47,7 +40,10 @@
 
     stylix = {
       url = "github:nix-community/stylix";
-      inputs.nixpkgs.follows = "nixpkgs";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        flake-parts.follows = "flake-parts";
+      };
     };
 
     catppuccin-breeze-cursors = {
