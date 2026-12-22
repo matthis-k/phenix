@@ -12,18 +12,31 @@ Item {
     property string fallbackIconName: "dialog-warning"
     // A caller can supply a state color or opt out of symbolic recoloring.
     property var color: undefined
-    property bool monochrome: source === undefined && iconName.endsWith("-symbolic")
+    property bool useBuiltInGlyph: true
+    property bool monochrome: source === undefined
+        && (root.themeIconName || root.themeFallbackIconName).endsWith("-symbolic")
     property real implicitSize: -1
     property var source: undefined
 
     readonly property bool hasImplicitSize: implicitSize >= 0
     readonly property bool hasIconName: iconName !== "" || fallbackIconName !== ""
+
+    function preferredThemeIcon(name) {
+        if (source !== undefined || !useBuiltInGlyph)
+            return name;
+        if (!name || name.startsWith("/") || name.startsWith("file://") || name.endsWith("-symbolic"))
+            return name;
+        const symbolic = name + "-symbolic";
+        return Quickshell.hasThemeIcon(symbolic) ? symbolic : name;
+    }
+
+    readonly property string themeIconName: preferredThemeIcon(iconName)
+    readonly property string themeFallbackIconName: preferredThemeIcon(fallbackIconName)
     readonly property var iconPath: source === undefined && !builtInAsset && wifiSignalLevel < 0 && hasIconName
         ? (iconName.startsWith("/") ? Qt.resolvedUrl(iconName)
-            : iconName ? Quickshell.iconPath(iconName, true) : "")
-            || (fallbackIconName ? Quickshell.iconPath(fallbackIconName, true) : "")
+            : iconName ? Quickshell.iconPath(themeIconName, true) : "")
+            || (fallbackIconName ? Quickshell.iconPath(themeFallbackIconName, true) : "")
         : undefined
-    property bool useBuiltInGlyph: true
     readonly property int wifiSignalLevel: useBuiltInGlyph && source === undefined
         ? BuiltInGlyphs.wifiLevel(iconName) : -1
     readonly property string builtInAsset: useBuiltInGlyph && source === undefined

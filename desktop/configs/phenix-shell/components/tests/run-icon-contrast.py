@@ -17,7 +17,10 @@ with tempfile.TemporaryDirectory(prefix="phenix-icon-") as tmp:
         "Quickshell/qmldir": "module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n",
         "Quickshell/Quickshell.qml": """pragma Singleton
 import QtQuick
-QtObject { function iconPath(name, fallback) { return Qt.resolvedUrl("../art.svg"); } }
+QtObject {
+    function hasThemeIcon(name) { return String(name || "") === "sample-symbolic"; }
+    function iconPath(name, fallback) { return Qt.resolvedUrl("../art.svg"); }
+}
 """,
         "Quickshell/Widgets/qmldir": "module Quickshell.Widgets\nIconImage 1.0 IconImage.qml\n",
         "Quickshell/Widgets/IconImage.qml": "import QtQuick\nImage { fillMode: Image.PreserveAspectFit }\n",

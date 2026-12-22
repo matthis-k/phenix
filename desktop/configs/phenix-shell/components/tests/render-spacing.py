@@ -128,8 +128,8 @@ def add_preview_icons(config, icon_root):
     marker = "    readonly property var iconPath:"
     names = "    readonly property var previewIcons: (" + json.dumps(candidates) + ")\n"
     source = replace_once(source, marker, names + marker)
-    source = replace_once(source, "Quickshell.iconPath(iconName, true)", "previewIcons[iconName]")
-    source = replace_once(source, "Quickshell.iconPath(fallbackIconName, true)", "previewIcons[fallbackIconName]")
+    source = replace_once(source, "Quickshell.iconPath(themeIconName, true)", "previewIcons[themeIconName]")
+    source = replace_once(source, "Quickshell.iconPath(themeFallbackIconName, true)", "previewIcons[themeFallbackIconName]")
     icon.write_text(source)
 
 def main():

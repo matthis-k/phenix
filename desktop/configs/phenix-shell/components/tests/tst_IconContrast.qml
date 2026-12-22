@@ -29,6 +29,11 @@ Rectangle {
         x: 44; y: 112; width: 24; height: 24
         iconName: "bluetooth-disabled"
     }
+    Icon {
+        id: normalIcon
+        visible: false
+        iconName: "sample"
+    }
 
     TestCase {
         name: "IconContrast"
@@ -63,6 +68,34 @@ Rectangle {
             compare(registryIcon.builtInAsset, "wifi-off");
             registryIcon.iconName = "network-wireless-offline-symbolic";
             compare(registryIcon.builtInAsset, "wifi-offline");
+        }
+
+        function test_normalIconsPreferTintedSymbolicVariant() {
+            normalIcon.iconName = "sample";
+            normalIcon.fallbackIconName = "dialog-warning";
+            normalIcon.useBuiltInGlyph = true;
+            normalIcon.color = undefined;
+            compare(normalIcon.themeIconName, "sample-symbolic");
+            verify(normalIcon.monochrome);
+            verify(normalIcon.tinted);
+
+            normalIcon.useBuiltInGlyph = false;
+            compare(normalIcon.themeIconName, "sample");
+            verify(!normalIcon.monochrome);
+            verify(!normalIcon.tinted);
+
+            normalIcon.useBuiltInGlyph = true;
+            normalIcon.iconName = "phenix-canvas";
+            compare(normalIcon.themeIconName, "phenix-canvas");
+            verify(!normalIcon.monochrome);
+            verify(!normalIcon.tinted);
+
+            normalIcon.iconName = "";
+            normalIcon.fallbackIconName = "sample";
+            compare(normalIcon.themeIconName, "");
+            compare(normalIcon.themeFallbackIconName, "sample-symbolic");
+            verify(normalIcon.monochrome);
+            verify(normalIcon.tinted);
         }
 
         function test_strength_keeps_the_same_silhouette_and_brightens_only_one_part() {
