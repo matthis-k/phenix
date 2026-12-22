@@ -15,7 +15,7 @@
     nixpkgs.follows = "phenix-pins/nixpkgs";
     rust-overlay.follows = "phenix-pins/rust-overlay";
     phenix-qt-lib = {
-      url = "github:matthis-k/phenix-qt-lib/0d24dc2cf47edc8179e291d86f51efdf5e2f5920";
+      url = "github:matthis-k/phenix-qt-lib/89ee54bd3f3ea335158030043a7c6ad1df87ec60";
       inputs = {
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";

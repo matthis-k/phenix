@@ -9,7 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 canvas-render = { path = "crates/canvas-render" }
-phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "8ad35acb3101ade0a8a0533b108df12bcdc8f907" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "317ccd5a59f3dd35db313ce4a69be1f44b3cea25" }
 canvas-input = { path = "crates/canvas-input" }
 canvas-standard = { path = "crates/canvas-standard" }
 canvas-navigation = { path = "plugins/navigation" }

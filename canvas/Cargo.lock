@@ -366,7 +366,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "phenix-plugin"
 version = "0.1.0"
-source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=8ad35acb3101ade0a8a0533b108df12bcdc8f907#8ad35acb3101ade0a8a0533b108df12bcdc8f907"
+source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=317ccd5a59f3dd35db313ce4a69be1f44b3cea25#317ccd5a59f3dd35db313ce4a69be1f44b3cea25"
 
 [[package]]
 name = "pkg-config"
