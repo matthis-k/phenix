@@ -44,8 +44,23 @@
               "deadnix"
               "actionlint"
               "workflow-sync"
+              "pin-policy"
             ];
             commands = {
+              pin-policy = maintenanceLib.mkPinPolicyCommand {
+                owner = "matthis-k";
+                repoPattern = "^phenix";
+                checks = [
+                  "branch"
+                  "shared"
+                  "consistency"
+                ];
+                mode = "enforce";
+                sharedInput = "phenix-pins";
+                independentInputs = inputs.phenix-pins.lib.independentNixpkgs;
+                exceptionsFile = "pin-exceptions.json";
+              };
+
               nix-format = {
                 description = "Nix formatting";
                 ci = sourceCi // {
