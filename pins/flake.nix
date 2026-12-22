@@ -25,6 +25,20 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    nix-wrapper-modules = {
+      url = "github:BirdeeHub/nix-wrapper-modules";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Independent: keeps its own nixpkgs so the Hyprland binary cache applies.
+    # Listed in lib.independentNixpkgs.
+    hyprland.url = "github:hyprwm/Hyprland/v0.57.2";
   };
 
   outputs =
