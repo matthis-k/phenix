@@ -86,7 +86,8 @@ with Enter in normal mode or by writing the compose buffer.
 and declared authentication methods. Registration metadata does not itself
 establish an authenticated account; use `:Phenix auth` to configure one.
 `:Phenix capabilities` shows the runtime-advertised ACP operations and
-runtime-selected model. `:Phenix session load <id>` replays journal history.
+runtime-selected model. `:Phenix session select` or `:Phenix session load`
+opens the session-title picker and replays the chosen journal history.
 The HTTP Model defaults to an OpenAI-compatible chat-completions endpoint;
 set `PHENIX_MODEL_HTTP_ENDPOINT` to use another compatible service.
 Credentialed calls are opt-in and may incur provider charges.
@@ -216,7 +217,8 @@ No provider environment variables are required. The selected provider
 receives your prompts and chat history. Cancel the picker to keep your draft.
 Start a new chat to change models. Use `:Phenix cancel` to interrupt a reply.
 
-Use `:Phenix session select` in the same project to reopen a saved chat.
+Use `:Phenix session select` or `:Phenix session load` in the same project
+to choose a saved chat by its title (`session 1`, `session 2`, and so on) and reopen it.
 The launcher stores plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`
 or `~/.local/state/phenix/fbp-managed`. Only one process can own this
 directory at a time. Keys stay in Secret Service. Clearing or replacing a

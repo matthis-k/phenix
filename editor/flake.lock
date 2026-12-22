@@ -286,20 +286,23 @@
         "phenix-ai": [
           "phenix-ai"
         ],
-        "phenix-ai-fbp": "phenix-ai-fbp"
+        "phenix-ai-fbp": "phenix-ai-fbp",
+        "phenix-flake-ci": [
+          "phenix-flake-ci"
+        ]
       },
       "locked": {
-        "lastModified": 1797140970,
-        "narHash": "sha256-/y+Tf45dXwwkcPAatYI6K/7uL7ih5KerRyj4rVmTpGM=",
+        "lastModified": 1797896726,
+        "narHash": "sha256-Dk7R1bfbL54rfOGN8ZgRimdibgNTs9ybkGdzpyxrDoE=",
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "4b53939a934da04a1a2ea86ed6c96e6ca83d49ad",
+        "rev": "a620168056f0fe9731e990154c89747f014e87d3",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "4b53939a934da04a1a2ea86ed6c96e6ca83d49ad",
+        "rev": "a620168056f0fe9731e990154c89747f014e87d3",
         "type": "github"
       }
     },

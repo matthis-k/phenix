@@ -7,14 +7,14 @@ assert(not runtime.active_session())
 local chosen
 local original_select = vim.ui.select
 vim.ui.select = function(items, opts, cb)
-  assert(opts.prompt == "Phenix sessions" and #items == 1)
-  chosen = assert(items[1].session_id)
+  assert(opts.prompt == "Phenix sessions" and #items == 1 and items[1] == "session 1")
+  chosen = items[1]
   cb(items[1])
 end
 vim.cmd("Phenix session select")
 assert(vim.wait(30000, function()
   local surface = sidebar.current_surface()
-  if not chosen or not surface or surface.session_id ~= chosen or runtime.active_session() ~= chosen then
+  if not chosen or not surface or not surface.session_id or runtime.active_session() ~= surface.session_id then
     return false
   end
   local buffer = vim.api.nvim_win_get_buf(surface.transcript_win)
