@@ -15,13 +15,6 @@
         name = "Source";
         timeoutMinutes = 30;
       };
-      productCi = {
-        enable = true;
-        stage = "product";
-        name = "Product";
-        timeoutMinutes = 60;
-        needs = [ "source" ];
-      };
 
       maintenance = maintenanceLib.mkMaintenance {
         name = "maintenance";
@@ -29,6 +22,16 @@
         ci.github = {
           enable = true;
           outputName = "phenix-maintenance";
+          repository = "matthis-k/phenix-qt-lib";
+          branches = [
+            "dev"
+            "main"
+          ];
+          libraryRef = inputs.phenix-flake-ci.rev;
+          build = {
+            config = "ci/flake-check-config.nix";
+            backend = "local";
+          };
         };
         gitHooks = {
           enable = true;
@@ -159,51 +162,15 @@
           };
 
           test = {
-            description = "Run QML behavioral and packaging checks";
-            order = [
-              "qml"
-              "packages"
+            description = "Build and run every flake check, as CI does";
+            runtimeInputs = pkgs: [
+              pkgs.git
+              pkgs.nix
             ];
-            commands = {
-              qml = {
-                description = "Execute the headless QML library suites";
-                ci = productCi // {
-                  stepName = "QML library tests";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.bash
-                  pkgs.coreutils
-                  pkgs.git
-                  pkgs.kdePackages.qtdeclarative
-                  pkgs.kdePackages.qtbase
-                  pkgs.fontconfig
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  export QT_QPA_PLATFORM=offscreen
-                  export QT_QUICK_BACKEND=software
-                  export PHENIX_QML_IMPORT_PATH=${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}
-                  export PHENIX_QTLIB_ROOT="$repo_root"
-                  export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
-                  bash tests/run-library-tests.sh
-                '';
-              };
-
-              packages = {
-                description = "Build the QML style and Qt controls style packages";
-                ci = productCi // {
-                  stepName = "Package builds";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.git
-                  pkgs.nix
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  nix build --no-link .#phenix-qml-style .#phenix-qt-controls-style
-                '';
-              };
-            };
+            exec = ''
+              ${repositoryRoot}
+              nix flake check --print-build-logs
+            '';
           };
 
           fix = {
