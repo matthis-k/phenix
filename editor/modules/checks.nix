@@ -65,7 +65,7 @@
       checks = lib.optionalAttrs (system == "x86_64-linux") {
         editor-distribution = editorTest "editor-distribution" ''
           test "$(cat ${clientRevision})" = ${lib.escapeShellArg (inputs.phenix-ai.rev or "dirty")}
-          run ${bin "nvim-nix"} tests/bars_native_fold.lua tests/distribution.lua tests/bars_render.lua
+          run ${bin "nvim-nix"} tests/bars_native_fold.lua tests/folds.lua tests/distribution.lua tests/bars_render.lua
         '';
 
         # The default editor exposes :Phenix auth with no credential configuration.

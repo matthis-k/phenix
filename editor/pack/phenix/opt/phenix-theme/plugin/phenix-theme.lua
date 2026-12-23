@@ -117,4 +117,6 @@ hl.StlModeCommand            = { guifg = semantic.mode.command, guibg = palette.
 hl.StlModeTerminalInsert     = { guifg = semantic.mode.terminal, guibg = palette.mantle, gui = "reverse,bold" }
 hl.StlModeTerminalNormal     = { guifg = semantic.mode.normal, guibg = palette.mantle, gui = "reverse,bold" }
 
+hl.Folded                    = { guifg = palette.text, guibg = palette.crust }
+
 hl.FloatBorder               = { guifg = palette.blue }

@@ -77,6 +77,11 @@
         src = ../pack/phenix/opt/phenix-color-preview;
         description = "Configurable palette preview";
       };
+      phenixFoldsPlugin = mkFeature {
+        pname = "phenix-folds.nvim";
+        src = ../pack/phenix/opt/phenix-folds;
+        description = "Closed folds drawn as the code they hide";
+      };
       phenixPickerPlugin = mkFeature {
         pname = "phenix-picker.nvim";
         src = ../pack/phenix/opt/phenix-picker;
@@ -295,6 +300,7 @@
         phenix-p1-live-prompt = livePrompt;
         phenix-bars-plugin = phenixBarsPlugin;
         phenix-color-preview-plugin = phenixColorPreviewPlugin;
+        phenix-folds-plugin = phenixFoldsPlugin;
         phenix-picker-plugin = phenixPickerPlugin;
         phenix-session-plugin = phenixSessionPlugin;
         phenix-theme-plugin = phenixThemePlugin;

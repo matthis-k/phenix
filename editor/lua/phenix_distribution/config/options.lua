@@ -52,7 +52,9 @@ opt.wildmode = "longest:full,full"
 opt.winminwidth = 5
 opt.wrap = false
 opt.foldmethod = "expr"
-opt.foldexpr = "v:lua.vim.treesitter.foldexpr()"
+opt.foldexpr = "v:lua.require'phenix.folds'.foldexpr()"
+opt.foldtext = "v:lua.require'phenix.folds'.foldtext()"
+opt.fillchars:append({ fold = " " })
 opt.foldcolumn = "1"
 opt.foldlevel = 99
 opt.foldlevelstart = 99
@@ -70,17 +72,6 @@ vim.api.nvim_create_autocmd("TextYankPost", {
   desc = "Highlights yanked text",
   callback = function()
     vim.hl.hl_op({ higroup = "Visual" })
-  end,
-})
-
-vim.api.nvim_create_autocmd("LspAttach", {
-  group = vim.api.nvim_create_augroup("LspFolds", { clear = true }),
-  desc = "Enables LSP driven folds if supported",
-  callback = function(ev)
-    local client = vim.lsp.get_client_by_id(ev.data.client_id)
-    if client and client:supports_method("textDocument/foldingRange") then
-      vim.wo.foldexpr = "v:lua.vim.lsp.foldexpr()"
-    end
   end,
 })
 

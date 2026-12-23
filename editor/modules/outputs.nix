@@ -4,6 +4,7 @@
     vimPlugins = prev.vimPlugins // {
       phenix-bars = inputs.self.packages.${final.system}.phenix-bars-plugin;
       phenix-color-preview = inputs.self.packages.${final.system}.phenix-color-preview-plugin;
+      phenix-folds = inputs.self.packages.${final.system}.phenix-folds-plugin;
       phenix-picker = inputs.self.packages.${final.system}.phenix-picker-plugin;
       phenix-session = inputs.self.packages.${final.system}.phenix-session-plugin;
       phenix-theme = inputs.self.packages.${final.system}.phenix-theme-plugin;

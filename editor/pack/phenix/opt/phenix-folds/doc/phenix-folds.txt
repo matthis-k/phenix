@@ -1,0 +1,30 @@
+*phenix-folds.txt*  Closed folds drawn as the code they hide
+
+===============================================================================
+CONTENTS                                                        *phenix-folds*
+
+A closed fold shows its first line, three dots and the line that closes it, in
+treesitter colours: >
+
+  func check(c Config) error { ··· }
+<
+Folds come from a language server that offers folding ranges, and from
+treesitter otherwise. When a server's range stops above the closing line, the
+fold is extended to include it. `} else {` stays outside the fold above it.
+
+The plugin sets no options. Select its functions yourself:
+
+>lua
+  vim.o.foldmethod = "expr"
+  vim.o.foldexpr = "v:lua.require'phenix.folds'.foldexpr()"
+  vim.o.foldtext = "v:lua.require'phenix.folds'.foldtext()"
+  vim.opt.fillchars:append({ fold = " " })
+<
+
+Highlights: |hl-Folded| for the line and for text without a capture,
+PhenixFoldDots (linked to Comment) for the dots.
+
+The idea comes from https://github.com/MarcusSanchez/crease.nvim, which does
+much more. This is an independent, minimal implementation.
+
+vim:tw=78:ts=8:noet:ft=help:norl:

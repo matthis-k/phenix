@@ -12,6 +12,7 @@ for _, package in ipairs({
   "phenix-theme",
   "phenix-bars",
   "phenix-color-preview",
+  "phenix-folds",
   "phenix-session",
   "phenix-picker",
   "phenix-dashboard",
