@@ -44,6 +44,7 @@
         ./modules/outputs.nix
         ./modules/package.nix
         ./modules/development.nix
+        ./modules/checks.nix
       ];
       flake.flakeModules.default = import ./modules/overlay.nix;
     };
