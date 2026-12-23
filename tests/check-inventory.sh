@@ -11,8 +11,12 @@ jq -er '
   .nodes as $nodes | $nodes[.root].inputs | to_entries[]
   | select(.key | startswith("phenix-")) | $nodes[.value].locked.repo
 ' "$root/flake.lock" | sort -u >"$tmp/expected"
-jq -er --slurpfile policy "$root/.phenix-workspace.json" '
+# A second revision needs an entry in pin-exceptions.json.
+jq -er --slurpfile policy "$root/.phenix-workspace.json" \
+  --slurpfile pins "$root/pin-exceptions.json" '
+  ([$pins[0].exceptions[] | select(.consumer == "phenix") | .provider + "@" + .revision]) as $excepted |
   .nodes[].locked | select(.owner == $policy[0].owner and (.repo | startswith("phenix-")))
+  | select(.repo + "@" + .rev | IN($excepted[]) | not)
   | if .type == "github" and (.rev | test("^[0-9a-f]{40}$"))
     then .repo else error("unlocked provider") end
 ' "$root/flake.lock" | sort >"$tmp/locked"

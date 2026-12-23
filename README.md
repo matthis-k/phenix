@@ -6,24 +6,31 @@ The root repository is aggregation-only. It pins child flakes, re-exports packag
 
 ## Agent architecture
 
-Phenix uses one canonical runtime/configuration stack. Checkpoint 0 pins the selected ACP compatibility revision (`phenix-ai` `dbfe3476`); the FBP preview cutover is deferred to [phenix-ai#1497](https://github.com/matthis-k/phenix-ai/issues/1497).
+The `phenix` and `phenix-ai` apps run the FBP launcher `phenix-agent` from the selected `phenix-ai` revision. The default editor still runs the earlier ACP revision (`phenix-ai` `dbfe3476`) until [phenix-ai#1497](https://github.com/matthis-k/phenix-ai/issues/1497) accepts FBP there.
+
+The launcher needs a frontend, a profile and a provider, so a bare `nix run .#phenix` prints its help. Try it without credentials:
+
+```sh
+echo hello | nix run .#phenix -- run --frontend terminal --profile local --provider fake --database :memory:
+```
 
 - `phenix-ai` owns the headless ACP runtime, provider integration, sessions, routing, workflows, and execution semantics.
 - `phenix-ai.nvim` owns the editor-side AI plugin and FBP preview work.
-- `phenix-nvim` is the Neovim frontend and consumes one unified `phenix-ai` runtime revision.
+- `phenix-nvim` is the Neovim frontend and runs the pinned ACP revision of `phenix-ai`.
 - `phenix-plugins` owns the shared Rust plugin lifecycle, contribution registry, and revision leases.
 - `phenix-qt-lib` owns the shared Qt Quick Controls style, QML style modules, and UI components.
 - `phenix-de` owns the desktop environment and graphical shell integration.
 - `phenix-hosts` installs the frontend and runtime for concrete systems.
 
-All Phenix inputs in this root are unified through `follows` so the root lock graph contains exactly one revision of each participating repository. Product flakes keep their standalone pins; the root resolves them to this checkpoint baseline.
+All Phenix inputs in this root are unified through `follows` so the root lock graph contains one revision of each participating repository. The editor's `phenix-ai` revision is the one exception, listed in [`pin-exceptions.json`](pin-exceptions.json). Product flakes keep their standalone pins; the root resolves them to this checkpoint baseline.
 
 ## Flake interface
 
 | Output | Use |
 | --- | --- |
 | `packages.<system>.default`, `phenix-workspace` | Workspace lifecycle CLI |
-| `packages.<system>.phenix-ai`, `phenix-ai-basic-acp` | Integrated ACP executables |
+| `packages.x86_64-linux.phenix`, `phenix-ai` | `phenix-agent` launcher, also exposed as apps |
+| `packages.x86_64-linux.phenix-ai-basic-acp` | ACP executable of the editor's earlier runtime |
 | `packages.<system>.phenix-ai-nvim`, `phenix-nvim` | Editor client and Neovim distribution |
 | `apps.<system>.phenix-shell`, `phenix-canvas` | Graphical desktop shell and Canvas |
 | `nixosConfigurations` | [Host configurations](https://github.com/matthis-k/phenix-hosts) |

@@ -2,7 +2,7 @@
 # Run from the root of the locked flake, without local input overrides.
 set -euo pipefail
 case "${1:-}" in
-  editor|shell|canvas)
+  agent|editor|shell|canvas)
     nix build --no-link --no-write-lock-file -L ".#checkpoint-$1"
     ;;
   hosts)
@@ -12,5 +12,5 @@ case "${1:-}" in
       nix build --no-link --no-write-lock-file --dry-run "$path.system.build.toplevel"
     done
     ;;
-  *) echo "usage: bash tests/checkpoint.sh {editor|shell|canvas|hosts}" >&2; exit 2 ;;
+  *) echo "usage: bash tests/checkpoint.sh {agent|editor|shell|canvas|hosts}" >&2; exit 2 ;;
 esac
