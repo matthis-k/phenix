@@ -82,6 +82,8 @@
                 sharedInput = "phenix-pins";
                 independentInputs = inputs.phenix-pins.lib.independentNixpkgs;
                 exceptionsFile = "pin-exceptions.json";
+                # CI is tooling: repositories may pin different phenix-flake-ci commits.
+                toolingRepos = [ "phenix-flake-ci" ];
               };
 
               nix-format = {
