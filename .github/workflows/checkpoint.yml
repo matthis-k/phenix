@@ -46,7 +46,7 @@ jobs:
             accept-flake-config = true
       # Each product keeps its own store: a relock rebuilds what changed.
       - if: matrix.product != 'hosts'
-        uses: matthis-k/phenix-flake-ci/cached-build@238fe18a20d7ce312a724e1f2d0b8a905640aedc
+        uses: matthis-k/phenix-flake-ci/cached-build@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
         with:
           installables: .#checkpoint-${{ matrix.product }}
           name: checkpoint-${{ matrix.product }}

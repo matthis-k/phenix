@@ -94,10 +94,10 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-local-dag.yml@238fe18a20d7ce312a724e1f2d0b8a905640aedc
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-local-dag.yml@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
     with:
       config: "ci/flake-check-config.nix"
-      library_ref: "238fe18a20d7ce312a724e1f2d0b8a905640aedc"
+      library_ref: "879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5"
       cache_max_store_size_linux: "4G"
 
   checks:
