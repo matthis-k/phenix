@@ -21,7 +21,7 @@ if(NOT PHENIX_UI_QML_DIR)
     include(FetchContent)
     FetchContent_Declare(phenix_ui_source
         GIT_REPOSITORY https://github.com/matthis-k/phenix-qt-lib.git
-        GIT_TAG a6d25e2be536313a4132fe880070e1e9c7a7fa74
+        GIT_TAG 30d80e637fa3a2861224b81edfca045e7ce3be25
         GIT_SHALLOW FALSE
         SOURCE_SUBDIR Phenix/Ui
     )
