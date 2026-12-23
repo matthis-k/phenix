@@ -14,19 +14,22 @@
         name = "Source";
         timeoutMinutes = 30;
       };
-      productCi = {
-        enable = true;
-        stage = "product";
-        name = "Product";
-        timeoutMinutes = 150;
-        needs = [ "source" ];
-      };
       maintenance = maintenanceLib.mkMaintenance {
         name = "maintenance";
         description = "Phenix root aggregation maintenance";
         ci.github = {
           enable = true;
           outputName = "phenix-maintenance";
+          repository = "matthis-k/phenix";
+          branches = [
+            "dev"
+            "main"
+          ];
+          libraryRef = inputs.phenix-flake-ci.rev;
+          build = {
+            config = "ci/flake-check-config.nix";
+            backend = "local";
+          };
         };
         commands = {
           all = {
@@ -45,8 +48,26 @@
               "actionlint"
               "workflow-sync"
               "pin-policy"
+              "boundary"
             ];
             commands = {
+              boundary = {
+                description = "Reject retired runtime references";
+                ci = sourceCi // {
+                  stepName = "Boundary checks";
+                };
+                runtimeInputs = pkgs: [
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.git
+                ];
+                exec = ''
+                  ${repositoryRoot}
+                  bash tests/test-boundary.sh
+                  bash tests/check-boundary.sh
+                '';
+              };
+
               pin-policy = maintenanceLib.mkPinPolicyCommand {
                 owner = "matthis-k";
                 repoPattern = "^phenix";
@@ -150,43 +171,15 @@
             };
           };
           test = {
-            description = "Run integrated repository checks";
-            order = [
-              "flake"
-              "boundary"
+            description = "Build and run every flake check, as CI does";
+            runtimeInputs = pkgs: [
+              pkgs.git
+              pkgs.nix
             ];
-            commands = {
-              flake = {
-                description = "Evaluate and build the root checks";
-                ci = productCi // {
-                  stepName = "Flake checks";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.git
-                  pkgs.nix
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  nix flake check --accept-flake-config --print-build-logs --keep-going
-                '';
-              };
-              boundary = {
-                description = "Reject retired runtime references";
-                ci = productCi // {
-                  stepName = "Boundary checks";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.bash
-                  pkgs.coreutils
-                  pkgs.git
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  bash tests/test-boundary.sh
-                  bash tests/check-boundary.sh
-                '';
-              };
-            };
+            exec = ''
+              ${repositoryRoot}
+              nix flake check --print-build-logs
+            '';
           };
           fix = {
             description = "Apply deterministic Nix normalization";
