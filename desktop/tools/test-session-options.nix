@@ -1,10 +1,15 @@
+# A flake check calls this with `flake` and `system`. Standalone:
+#   nix eval --impure --raw --expr "import ./tools/<this file> { }"
+{
+  flake ? builtins.getFlake (toString ../.),
+  system ? builtins.currentSystem,
+}:
 let
-  flake = builtins.getFlake (toString ../.);
   lib = flake.inputs.nixpkgs.lib;
   eval =
     enable: backend:
     (lib.nixosSystem {
-      system = builtins.currentSystem;
+      inherit system;
       modules = [
         flake.nixosModules.hyprland
         {
@@ -61,7 +66,7 @@ assert !phenix.security.pam.services.phenix-lock.allowNullPassword;
 assert phenixServices.phenix-lock.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";
 assert builtins.elem "graphical-session.target" phenixServices.phenix-lock.partOf;
 assert lib.hasPrefix "${
-  lib.getExe flake.packages.${builtins.currentSystem}.quickshell
+  lib.getExe flake.packages.${system}.quickshell
 } " phenixServices.phenix-lock.serviceConfig.ExecStart;
 assert lib.hasInfix " -p " phenixServices.phenix-lock.serviceConfig.ExecStart;
 assert lib.hasSuffix " ipc call phenixLock request"

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ def main(binary):
             "PHENIX_TEST_OUTPUT": str(results),
         }
 
-        def entry(base, filename, name, extra="", exec_line="/bin/true"):
+        def entry(base, filename, name, extra="", exec_line=shutil.which("true") or "/bin/true"):
             file = base / (filename + ".desktop")
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec={exec_line}\n{extra}")

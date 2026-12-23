@@ -1,6 +1,10 @@
+# A flake check calls this with `flake` and `system`. Standalone:
+#   nix eval --impure --raw --expr "import ./tools/<this file> { }"
+{
+  flake ? builtins.getFlake (toString ../.),
+  system ? builtins.currentSystem,
+}:
 let
-  flake = builtins.getFlake (toString ../.);
-  system = builtins.currentSystem;
   evaluated = flake.inputs.nixpkgs.lib.nixosSystem {
     inherit system;
     modules = [

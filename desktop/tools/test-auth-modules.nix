@@ -1,10 +1,15 @@
+# A flake check calls this with `flake` and `system`. Standalone:
+#   nix eval --impure --raw --expr "import ./tools/<this file> { }"
+{
+  flake ? builtins.getFlake (toString ../.),
+  system ? builtins.currentSystem,
+}:
 let
-  flake = builtins.getFlake (toString ../.);
   lib = flake.inputs.nixpkgs.lib;
   eval =
     modules:
     (lib.nixosSystem {
-      system = builtins.currentSystem;
+      inherit system;
       modules = [
         ({ pkgs, ... }: {
           system.stateVersion = "26.05";

@@ -76,6 +76,7 @@
         ./modules/package.nix
         ./modules/greeter.nix
         ./modules/development.nix
+        ./modules/checks.nix
       ];
       flake.flakeModules.default = import ./modules/overlay.nix;
     };

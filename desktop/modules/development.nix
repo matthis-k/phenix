@@ -20,13 +20,6 @@
         name = "Source";
         timeoutMinutes = 30;
       };
-      productCi = {
-        enable = true;
-        stage = "product";
-        name = "Product";
-        timeoutMinutes = 60;
-        needs = [ "source" ];
-      };
 
       maintenance = maintenanceLib.mkMaintenance {
         name = "maintenance";
@@ -34,6 +27,17 @@
         ci.github = {
           enable = true;
           outputName = "phenix-maintenance";
+          repository = "matthis-k/phenix-de";
+          branches = [
+            "dev"
+            "main"
+          ];
+          libraryRef = inputs.phenix-flake-ci.rev;
+          # Every flake check (modules/checks.nix) runs on the remote builders.
+          build = {
+            config = "ci/flake-check-config.nix";
+            backend = "remote";
+          };
         };
         gitHooks = {
           enable = true;
@@ -169,105 +173,15 @@
           };
 
           test = {
-            description = "Run functional desktop tests";
-            order = [
-              "shell-runtime"
-              "hypr-keymap"
+            description = "Build and run every flake check, as CI does";
+            runtimeInputs = pkgs: [
+              pkgs.git
+              pkgs.nix
             ];
-            commands = {
-              shell-runtime = {
-                description = "Exercise packaged shell dependencies and 1080p dashboard layout";
-                ci = productCi // {
-                  stepName = "Shell runtime";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.git
-                  pkgs.glib
-                  pkgs.nix
-                  pkgs.sway
-                  pkgs.dbus
-                  (pkgs.python3.withPackages (ps: [ ps.dbus-next ]))
-                  pkgs.jq
-                  pkgs.kdePackages.qtdeclarative
-                  pkgs.grim
-                  pkgs.coreutils
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  export QML_IMPORT_PATH="${styleQmlDir}''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
-                  nix build --impure --no-link --file tools/test-grub-theme.nix
-                  nix run .#phenix-shell -- --check-runtime
-                  shell_package="$(nix build --no-link --print-out-paths .#phenix-shell)"
-                  for test in test-session-options test-auth-modules test-fingerprint-options; do
-                    nix eval --impure --raw --file "tools/$test.nix"
-                    echo
-                  done
-                  bash tools/test-session-tools.sh
-                  bash tools/test-zen-extension-defaults.sh
-                  qmltest_import="${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}"
-                  QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/vpn/run.sh
-                  QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/brightness/run.sh
-                  QMLTEST_IMPORT="$qmltest_import" bash configs/phenix-shell/services/tests/keyboard-backlight/run.sh
-                  PHENIX_TEST_DESKTOP_DBUS=1 dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
-                    python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"
-                  release_config="$(nix build --no-link --print-out-paths .#phenix-shell-config)"
-                  qs_package="$(nix build --no-link --print-out-paths .#quickshell)"
-                  dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
-                    bash configs/phenix-shell/tests/run-headless-overview.sh "$shell_package" "$qs_package" "$release_config"
-                  profiled_config="$(nix build --no-link --print-out-paths .#phenix-shell-config-profiled)"
-                  for component in ProfilerStore ProfilerClock ProfilerStats; do
-                    test ! -e "$release_config/services/$component.qml"
-                    test -f "$profiled_config/services/$component.qml"
-                  done
-                  profiled_shell="$(nix build --no-link --print-out-paths .#phenix-shell-profiled)"
-                  PHENIX_PROFILE_TEST=1 dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
-                    bash configs/phenix-shell/tests/run-headless-overview.sh "$profiled_shell"
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -import configs/phenix-shell/animations/tests/imports \
-                      -input configs/phenix-shell/animations/tests/tst_TransitionListDelegate.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/components/tests/tst_StatusStrip.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/components/tests/tst_JoinedRow.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/components/tests/tst_MarqueeLabel.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/components/tests/tst_PasswordField.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/components/tests/tst_ClockFormat.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/components/tests/tst_OverflowScrollPolicy.qml
-                  python3 configs/phenix-shell/components/tests/run-active-indicator.py \
-                    --qt-import-path ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}
-                  tray_preview="$(mktemp -d)"
-                  trap 'rm -rf "$tray_preview"' EXIT
-                  python3 configs/phenix-shell/components/tests/render-tray.py "$tray_preview" \
-                    --quickshell "$qs_package/bin/quickshell"
-                '';
-              };
-
-              hypr-keymap = {
-                description = "Exercise Hyprland keymap behavior";
-                ci = productCi // {
-                  stepName = "Hyprland keymap behavior";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.git
-                  pkgs.lua
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  lua configs/hypr/keymap/tests.lua
-                '';
-              };
-            };
+            exec = ''
+              ${repositoryRoot}
+              nix flake check --print-build-logs
+            '';
           };
 
           fix = {
