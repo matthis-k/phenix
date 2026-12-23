@@ -15,6 +15,32 @@
         ];
         text = builtins.readFile ./tools/phenix-workspace.sh;
       };
+      change = pkgs.writeShellApplication {
+        name = "phenix-change";
+        runtimeInputs = [
+          pkgs.gh
+          pkgs.git
+          pkgs.nix
+          pkgs.python3
+        ];
+        text = ''exec python3 ${./tools/phenix-change.py} "$@"'';
+      };
+      changeTests =
+        pkgs.runCommand "phenix-change-tests"
+          {
+            nativeBuildInputs = [
+              pkgs.git
+              pkgs.python3
+            ];
+          }
+          ''
+            export HOME="$TMPDIR"
+            mkdir tools tests
+            cp ${./tools/phenix-change.py} tools/phenix-change.py
+            cp ${./tests/test_phenix_change.py} tests/test_phenix_change.py
+            python3 -B tests/test_phenix_change.py
+            touch "$out"
+          '';
       phenixDev = pkgs.writeShellApplication {
         name = "phenix-dev";
         runtimeInputs = [
@@ -57,6 +83,7 @@
     {
       packages = {
         phenix-workspace = workspace;
+        phenix-change = change;
         phenix-dev = phenixDev;
         default = workspace;
       };
@@ -64,6 +91,7 @@
       checks = {
         phenix-workspace-package = workspace;
         phenix-workspace-inventory = inventoryCheck;
+        phenix-change-tests = changeTests;
       };
 
       apps = {
@@ -74,6 +102,10 @@
         default = {
           type = "app";
           program = "${workspace}/bin/phenix-workspace";
+        };
+        change = {
+          type = "app";
+          program = "${change}/bin/phenix-change";
         };
         init-workspace = app "init-workspace" "init";
         sync-workspace = app "sync-workspace" "sync";

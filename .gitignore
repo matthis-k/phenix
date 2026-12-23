@@ -1,5 +1,6 @@
 # Workspace and local development state
 /repos/
+/changes/
 .cache/
 .devenv/
 .direnv/
