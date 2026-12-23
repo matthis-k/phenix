@@ -103,12 +103,19 @@
       # Phenix.Ui is shared source, not a copied component or a desktop runtime
       # dependency. The pinned input supplies the QML API for desktop and Android.
       phenixUiQmlDir = "${phenix-qt-lib}/Phenix/Ui";
-      checkConfig = import ./ci/flake-check-config.nix;
-      flakeCiWorkflows = phenix-flake-ci.lib.mkFlakeCiWorkflows {
-        ci = checkConfig.ci;
-        configPath = "ci/flake-check-config.nix";
-        libraryRef = phenix-flake-ci.rev;
-        name = "Phenix Canvas CI";
+      maintenance = import ./ci/maintenance.nix {
+        inherit pkgs system phenix-flake-ci;
+        pinPolicy = {
+          owner = "matthis-k";
+          repoPattern = "^phenix";
+          checks = [
+            "branch"
+            "shared"
+          ];
+          mode = "enforce";
+          sharedInput = "phenix-pins";
+          independentInputs = phenix-pins.lib.independentNixpkgs;
+        };
       };
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock {
@@ -268,30 +275,13 @@
       };
     in
     {
-      packages.${system} = {
+      packages.${system} = maintenance.packages.${system} // {
         apk = apkBuilder;
         qt = qtApp;
         qt-verification = qtVerification;
         default = qtApp;
       };
-      apps.${system} = {
-        pin-policy = {
-          type = "app";
-          program = "${
-            phenix-flake-ci.lib.mkPinPolicyApp {
-              inherit pkgs;
-              owner = "matthis-k";
-              repoPattern = "^phenix";
-              checks = [
-                "branch"
-                "shared"
-              ];
-              mode = "enforce";
-              sharedInput = "phenix-pins";
-              independentInputs = phenix-pins.lib.independentNixpkgs;
-            }
-          }/bin/pin-policy";
-        };
+      apps.${system} = maintenance.apps.${system} // {
         default = {
           type = "app";
           program = "${qtApp}/bin/phenix-canvas";
@@ -317,16 +307,7 @@
         inherit tests scenarios;
         qt = qtChecks;
         render = renderChecks;
-        workflow-trusted = pkgs.runCommand "phenix-canvas-workflow-trusted" { } ''
-          diff -u ${pkgs.writeText "flake-ci-trusted.yml" flakeCiWorkflows.trusted} ${./.github/workflows/flake-ci-trusted.yml}
-          touch $out
-        '';
-        workflow-pr = pkgs.runCommand "phenix-canvas-workflow-pr" { } ''
-          diff -u ${pkgs.writeText "flake-ci-pr.yml" flakeCiWorkflows.pullRequest} ${./.github/workflows/flake-ci-pr.yml}
-          touch $out
-        '';
       };
-      lib.flakeCiWorkflows = flakeCiWorkflows;
       devShells.${system} = {
         default = pkgs.mkShell (
           qtAndroidEnv

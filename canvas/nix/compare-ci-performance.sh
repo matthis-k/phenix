@@ -12,7 +12,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 # The workflow may have failed for unrelated jobs; the benchmark's own
 # completion marker is what matters. Query the same branch, newest first.
-runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f branch="$branch" -f status=completed -F per_page=20 --jq '.workflow_runs[].id' 2>/dev/null || true)"
+runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/product.yml/runs" -f branch="$branch" -f status=completed -F per_page=20 --jq '.workflow_runs[].id' 2>/dev/null || true)"
 for run in $runs; do
     [[ "$run" == "${GITHUB_RUN_ID:-}" ]] && continue
     rm -rf "$tmp/reference"; mkdir -p "$tmp/reference"

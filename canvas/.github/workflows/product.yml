@@ -1,0 +1,399 @@
+# Product jobs outside the gate: performance references, the Linux package
+# inventory, GPU-backed rendering and the Android APK. Every flake check runs
+# in ci.yml, which is generated (ci/maintenance.nix).
+name: Product
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: canvas-product-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # The private review branch builds and smokes APKs without publishing them.
+  CANVAS_PRIVATE_TABLET_BUILD: ${{ github.ref_name == 'integration/tablet-paper-palette-review' || github.head_ref == 'integration/tablet-paper-palette-review' || github.ref_name == 'integration/tablet-actions-review' || github.head_ref == 'integration/tablet-actions-review' }}
+
+jobs:
+  dependency-advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned RustSec auditor
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit the shipped lockfile
+        run: cargo audit --file Cargo.lock
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build optimized scenario replay
+        run: cargo build --release --locked -p canvas-standard --bin scenario-bench
+      - name: Benchmark all plugin scenarios
+        run: |
+          mkdir -p perf-results
+          CANVAS_BENCH_SUITE=plugin bash nix/performance-metadata.sh perf-results/environment.txt
+          status=0
+          target/release/scenario-bench > perf-results/plugin-performance.tsv 2> perf-results/benchmark.log || status=$?
+          cat perf-results/benchmark.log
+          python3 nix/summarize-performance.py perf-results/plugin-performance.tsv | tee perf-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" == 0 ]]; then touch perf-results/benchmark-complete; fi
+          exit "$status"
+      - name: Revision-independent mixed workload
+        if: success() || failure()
+        run: |
+          mkdir -p perf-results
+          set -o pipefail
+          cargo test --release --locked -p canvas-demo --test revision_reference -- --ignored --nocapture | tee perf-results/revision-reference.log
+      - name: Mathematical intersection dispatch benchmark
+        if: success() || failure()
+        run: |
+          mkdir -p perf-results
+          set -o pipefail
+          cargo test --release --locked -p canvas-core intersection_dispatch_benchmark -- --ignored --nocapture | tee perf-results/intersection-dispatch.log
+          grep '^intersection_bench' perf-results/intersection-dispatch.log > perf-results/intersection-dispatch.tsv
+      - name: Compare prior performance reference
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash nix/compare-ci-performance.sh plugin-performance perf-results plugin-performance.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-performance
+          path: perf-results/
+          retention-days: 90
+          if-no-files-found: warn
+  qt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#qt-verification --print-build-logs
+      - name: Test installed Qt app
+        run: nix develop .#qt --command bash nix/test-qt.sh result/bin/phenix-canvas qt-results
+      - name: Compare prior Qt performance reference
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f qt-results/benchmark-complete ]]; then
+            bash nix/compare-ci-performance.sh qt-render-checks qt-results performance.tsv
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qt-render-checks
+          path: qt-results/
+          retention-days: 90
+          if-no-files-found: warn
+  qt-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Install and exercise the shipping Linux package
+        run: |
+          nix build .#qt --out-link result-product --print-build-logs
+          mkdir -p qt-package
+          nix path-info -r --json ./result-product > qt-package/closure.json
+          python3 nix/verify-qt-package.py ./result-product/bin/phenix-canvas qt-package/runtime.json "$GITHUB_SHA" --closure qt-package/closure.json
+          nix develop .#qt --command cargo tree --locked -p canvas-app --target x86_64-unknown-linux-gnu -e normal,build > qt-package/rust-dependencies.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qt-linux-package-inventory
+          path: qt-package/
+          if-no-files-found: error
+  contact-render:
+    # This job runs the actual Qt shader scene graph using Mesa llvmpipe
+    # on a hosted runner. The timing is a CPU-backed RHI reference, not
+    # a physical tablet GPU benchmark.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless OpenGL and Qt host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libgl-dev libegl-dev libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 mesa-utils
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf qtshadertools qtmultimedia qtwebchannel qtpositioning qtwebengine
+          cache: true
+      - name: Build Qt contact scene
+        run: |
+          cmake -S apps/qt -B build/contact-render -GNinja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/contact-render --parallel 2
+      - name: Graphite rim experiment (shared CPU contact engine)
+        run: |
+          export PHENIX_GRAPHITE_EXPERIMENT_DIR="$PWD/contact-results/graphite-rim-experiment"
+          mkdir -p "$PHENIX_GRAPHITE_EXPERIMENT_DIR"
+          cargo test --release --locked -p canvas-render candidate_threshold_is_local_and_preserves_sweep_subdivision
+          cargo test --release --locked -p canvas-render graphite_rim_experiment -- --ignored --nocapture
+          python3 - "$PHENIX_GRAPHITE_EXPERIMENT_DIR" <<'PY'
+          import pathlib, struct, sys, zlib
+          root = pathlib.Path(sys.argv[1])
+          def chunk(name, data):
+              return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data) & 0xffffffff)
+          def png(path, width, height, data):
+              rows = b"".join(b"\x00" + data[i*width*3:(i+1)*width*3] for i in range(height))
+              path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                               chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+          variants = ["baseline", "erosion", "threshold", "combined"]
+          for zoom in ("0.5", "1", "4"):
+              panels = []
+              for variant in variants:
+                  path = root / f"{variant}-{zoom}x.ppm"
+                  magic, size, maximum, data = path.read_bytes().split(b"\n", 3)
+                  assert magic == b"P6" and maximum == b"255"
+                  width, height = map(int, size.split())
+                  assert len(data) == width*height*3
+                  png(path.with_suffix(".png"), width, height, data)
+                  panels.append(data)
+                  path.unlink()
+              gap = b"\xe2\xe0\xda" * 8
+              sheet = b"".join(gap.join(panel[y*width*3:(y+1)*width*3] for panel in panels) for y in range(height))
+              png(root / f"comparison-{zoom}x.png", width*4+24, height, sheet)
+          (root / "README.txt").write_text(
+              "Columns in comparison: existing baseline, erosion, threshold, combined.\n"
+              "Each panel: rows = straight widths 5,16,32, pressure-varied taps, curved pressure ramp; left = one pass, right = eight passes.\n"
+              "Same paper coordinates per pass count and variant. Actual CPU affine contact engine; "
+              "representative analytic contacts, not calibrated tablet pressure. Production remains erosion-only.\n"
+              "metrics.tsv reports broad bounding-box alpha/coverage and CPU render time; not physical tablet timing.\n")
+          PY
+          cat "$PHENIX_GRAPHITE_EXPERIMENT_DIR/metrics.tsv"
+      - name: Test shader and measure both actual scene paths
+        run: |
+          bash nix/test-contact-render.sh build/contact-render/phenix-canvas contact-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contact-render-performance
+          path: contact-results/
+          retention-days: 90
+          if-no-files-found: warn
+  large-canvas:
+    # Independent correctness/completeness gates; no latency thresholds.
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, gpu]
+        suite: [scale, workload, mixed]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless OpenGL and Qt host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libgl-dev libegl-dev libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 mesa-utils
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf qtshadertools qtmultimedia qtwebchannel qtpositioning qtwebengine
+          cache: true
+      - name: Build Qt contact scene
+        run: |
+          cmake -S apps/qt -B build/contact-render -GNinja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/contact-render --parallel 2
+      - name: Benchmark fixture shard
+        run: |
+          bash nix/benchmark-large-canvases.sh build/contact-render/phenix-canvas large-results "${{ matrix.backend }}" "${{ matrix.suite }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: large-canvas-${{ matrix.backend }}-${{ matrix.suite }}
+          path: large-results/
+          retention-days: 90
+          if-no-files-found: error
+  qt-android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            qt: android_arm64_v8a
+            artifact: phenix-canvas-apk
+          - abi: x86_64
+            qt: android_x86_64
+            artifact: phenix-canvas-emulator-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      QT_ANDROID_VERSION: '6.10.3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Restore isolated Android packaging dependencies
+        id: gradle-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/phenix-gradle/caches
+            ${{ runner.temp }}/phenix-gradle/wrapper/dists
+          key: gradle-qt-${{ env.QT_ANDROID_VERSION }}-nix-v2-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('flake.lock', 'apps/qt/CMakeLists.txt', 'apps/qt/android/**', 'nix/build-qt-android.sh') }}
+          restore-keys: |
+            gradle-qt-${{ env.QT_ANDROID_VERSION }}-nix-v2-${{ runner.os }}-${{ matrix.abi }}-
+            gradle-qt-${{ env.QT_ANDROID_VERSION }}-nix-v2-${{ runner.os }}-
+      - uses: jurplel/install-qt-action@v4
+        id: qt-host
+        with:
+          version: ${{ env.QT_ANDROID_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf qtshadertools qtmultimedia
+          cache: true
+          set-env: false
+      - uses: jurplel/install-qt-action@v4
+        id: qt-target
+        with:
+          version: ${{ env.QT_ANDROID_VERSION }}
+          target: android
+          arch: ${{ matrix.qt }}
+          modules: qtshadertools qtimageformats qtmultimedia
+          cache: true
+          set-env: false
+      - name: Build Qt Android preview APK with pinned Nix toolchain
+        env:
+          QT_HOST_PATH: ${{ steps.qt-host.outputs.qt-root-dir }}
+          QT_ANDROID_PATH: ${{ steps.qt-target.outputs.qt-root-dir }}
+          PHENIX_GRADLE_HOME: ${{ runner.temp }}/phenix-gradle
+          PHENIX_GRADLE_OFFLINE: ${{ steps.gradle-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: nix develop .#qt-android --command bash nix/build-qt-android.sh "${{ matrix.abi }}"
+      - name: Enable KVM for local Qt emulator smoke
+        if: env.CANVAS_PRIVATE_TABLET_BUILD == 'true' && matrix.abi == 'x86_64'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          /usr/bin/python3 -c 'import PIL' || sudo apt-get install -y python3-pil
+      - name: Smoke test local Qt APK without uploading it
+        if: env.CANVAS_PRIVATE_TABLET_BUILD == 'true' && matrix.abi == 'x86_64'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=4096 bash nix/smoke-qt-android.sh dist/phenix-canvas.apk
+      - name: Smoke test 16 KiB private APK without uploading it
+        if: env.CANVAS_PRIVATE_TABLET_BUILD == 'true' && matrix.abi == 'x86_64'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis_ps16k
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=16384 bash nix/smoke-qt-android.sh dist/phenix-canvas.apk
+      - uses: actions/upload-artifact@v4
+        if: env.CANVAS_PRIVATE_TABLET_BUILD != 'true'
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/phenix-canvas.apk
+            dist/build-reference.txt
+            dist/package.json
+            dist/rust-dependencies.txt
+            dist/signature.txt
+          if-no-files-found: error
+  qt-android-smoke:
+    if: >-
+      github.ref_name != 'integration/tablet-paper-palette-review' &&
+      github.head_ref != 'integration/tablet-paper-palette-review' &&
+      github.ref_name != 'integration/tablet-actions-review' &&
+      github.head_ref != 'integration/tablet-actions-review'
+    needs: qt-android
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: default
+            page_size: 4096
+          - target: google_apis_ps16k
+            page_size: 16384
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: phenix-canvas-emulator-apk
+          path: smoke-qt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Ensure pixel verification dependency
+        run: /usr/bin/python3 -c 'import PIL' || sudo apt-get install -y python3-pil
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: ${{ matrix.target }}
+          # Google Play services on the 16 KiB image can exhaust the default
+          # 2560 MiB during boot. Exercise process death in the picker explicitly.
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=${{ matrix.page_size }} bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qt-android-screenshot-${{ matrix.page_size }}
+          path: qt-android-*.png
+          if-no-files-found: ignore
+  publish-apk:
+    needs: [qt-android, qt-android-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phenix-canvas-apk
+          path: release-apk
+      - name: Publish verified Qt Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="dev-${GITHUB_SHA:0:12}"
+          cd release-apk
+          test -f phenix-canvas.apk
+          printf 'Automated development build of %s. Rust, input-routing, Qt desktop and Android smoke tests passed. The Qt Android package is the same application implementation as desktop; the development signature is not persistent. Export notebooks before uninstalling any incompatible older installation.\n' "$GITHUB_SHA" > notes.md
+          sha256sum phenix-canvas.apk > SHA256SUMS
+          if gh release view "$tag" >/dev/null 2>&1; then
+            if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]]; then
+              echo "This commit already has a published release."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --draft \
+              --title "Phenix Canvas development ${GITHUB_SHA:0:12}" --notes-file notes.md
+          fi
+          gh release upload "$tag" phenix-canvas.apk SHA256SUMS notes.md --clobber
+          gh release edit "$tag" --draft=false --latest

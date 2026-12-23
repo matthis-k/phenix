@@ -1,3 +1,4 @@
+# Read by the CI build layer: which system's checks to build, and the cache key.
 {
   schemaVersion = 1;
   system = "x86_64-linux";
@@ -12,20 +13,5 @@
       "flake.lock"
       "Cargo.lock"
     ];
-  };
-  ci = {
-    trusted = {
-      repository = "matthis-k/phenix-canvas";
-      branches = [ "main" ];
-      backend = "nix-remote";
-      remote = {
-        transport = "tailscale";
-        workers = 4;
-        slotsPerWorker = 2;
-        credentials = "oidc";
-      };
-      workflowDispatch = true;
-    };
-    pullRequest.backend = "nix-dag";
   };
 }
