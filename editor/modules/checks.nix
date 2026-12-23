@@ -65,6 +65,10 @@
       checks = lib.optionalAttrs (system == "x86_64-linux") {
         editor-distribution = editorTest "editor-distribution" ''
           test "$(cat ${clientRevision})" = ${lib.escapeShellArg (inputs.phenix-ai.rev or "dirty")}
+          # Every command name must start this distribution, not stock Neovim.
+          for name in nvim vi vim; do
+            test "$(realpath ${self'.packages.nvim-nix}/bin/$name)" = "$(realpath ${bin "nvim-nix"})"
+          done
           run ${bin "nvim-nix"} tests/bars_native_fold.lua tests/folds.lua tests/distribution.lua tests/bars_render.lua
         '';
 

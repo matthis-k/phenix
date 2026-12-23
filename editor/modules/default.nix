@@ -1,8 +1,8 @@
 _: {
-  perSystem = { pkgs, ... }: {
+  perSystem = { self', ... }: {
     apps.default = {
       type = "app";
-      program = "${pkgs.neovim}/bin/nvim";
+      program = "${self'.packages.nvim-nix}/bin/nvim-nix";
     };
   };
 }

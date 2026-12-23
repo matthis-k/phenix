@@ -163,10 +163,13 @@
           };
           settings = {
             config_directory = toString editorConfigSource;
+            # The wrapper links stock Neovim's files into the package, its
+            # bin/nvim included, unless that name is already taken.
             aliases = [
               "vi"
               "vim"
-            ];
+            ]
+            ++ lib.optional (binaryName == "nvim-nix") "nvim";
             nvim_lua_env = luaPackages: [
               luaPackages.fzy
               luaPackages.magick
