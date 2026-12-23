@@ -7,7 +7,7 @@ below are the identities used in the workspace under `repos/`.
 | --- | --- |
 | phenix-flake-ci | Shared CI declarations, checks and workflow generation |
 | phenix-pins | Common Nix inputs and constructors |
-| phenix-ai | Agent implementation. The integrated revision supplies the ACP contract |
+| phenix-ai | Agent implementation and the `phenix-agent` launcher. The default editor uses an earlier ACP revision |
 | phenix-ai.nvim | Neovim client. Its flake input alias is `phenix-ai-nvim` |
 | phenix-nvim | Neovim distribution |
 | phenix-plugins | Shared Rust plugin lifecycle, contribution registry and revision leases |

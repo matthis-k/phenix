@@ -25,8 +25,8 @@ ownership below.
 
 Trace shared components to their provider before touching either consumer.
 The live installer began in [root PR #50](https://github.com/matthis-k/phenix/pull/50);
-move its implementation to Hosts and keep convenient root outputs. The ACP
-compatibility pins of `phenix-ai` stay until
+move its implementation to Hosts and keep convenient root outputs. The
+editor's ACP compatibility pins of `phenix-ai` stay until
 [FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497) and are
 listed in [`pin-exceptions.json`](pin-exceptions.json). The root owns workspace
 lifecycle commands, `phenix-pins` supplies shared Nix inputs and each product
