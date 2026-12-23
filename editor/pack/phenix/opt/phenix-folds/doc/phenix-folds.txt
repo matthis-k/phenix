@@ -12,6 +12,14 @@ Folds come from a language server that offers folding ranges, and from
 treesitter otherwise. When a server's range stops above the closing line, the
 fold is extended to include it. `} else {` stays outside the fold above it.
 
+The dots take the colour of the worst error or warning inside the fold.
+
+When a server that reports import blocks attaches, those blocks are closed,
+unless the cursor is not on the first line, as after a jump into the file.
+
+`l` opens a closed fold, as does `h` right of the first column. That is
+Neovim's own behaviour: see "hor" in 'foldopen'.
+
 The plugin sets no options. Select its functions yourself:
 
 >lua
@@ -22,7 +30,7 @@ The plugin sets no options. Select its functions yourself:
 <
 
 Highlights: |hl-Folded| for the line and for text without a capture,
-PhenixFoldDots (linked to Comment) for the dots.
+PhenixFoldDots, PhenixFoldError and PhenixFoldWarn for the dots.
 
 The idea comes from https://github.com/MarcusSanchez/crease.nvim, which does
 much more. This is an independent, minimal implementation.

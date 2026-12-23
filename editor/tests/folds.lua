@@ -160,6 +160,62 @@ assert(vim.wait(3000, function()
   return vim.fn.foldlevel(1) == 0
 end, 10), "folds must leave with their server")
 
+-- Import blocks close when their server attaches, unless the file was opened
+-- at another line.
+local imports = { "import a", "import b", "import c", "", "func f() {", "\tg()", "}" }
+local import_ranges = {
+  { startLine = 0, endLine = 2, kind = "imports" },
+  { startLine = 4, endLine = 6 },
+}
+local top = open("phenixfoldtest", imports)
+attach(top, import_ranges)
+assert(vim.wait(3000, function()
+  return vim.fn.foldclosed(1) == 1
+end, 10), "imports must close")
+expect(range(1), { 1, 3 }, "imports fold")
+assert(vim.fn.foldclosed(5) == -1, "only imports may close")
+
+local jumped = open("phenixfoldtest", imports)
+vim.api.nvim_win_set_cursor(win, { 2, 0 })
+attach(jumped, import_ranges)
+await_fold(1)
+vim.wait(200)
+assert(vim.fn.foldclosed(2) == -1, "imports must stay open under a jump target")
+
+-- The dots show the worst error or warning inside the fold, and follow changes.
+local function dots()
+  local found
+  _G.phenix_fold_probe = function()
+    local chunks = folds.foldtext()
+    for _, chunk in ipairs(chunks) do
+      found = vim.trim(chunk[1]) == "···" and chunk[2] or found
+    end
+    return chunks
+  end
+  vim.wo[win][0].foldtext = "v:lua.phenix_fold_probe()"
+  vim.fn.foldtextresult(5)
+  _G.phenix_fold_probe = nil
+  return found
+end
+vim.cmd("5foldclose")
+local namespace = vim.api.nvim_create_namespace("phenix-folds-test")
+local function diagnose(...)
+  local items = {}
+  for _, item in ipairs({ ... }) do
+    items[#items + 1] = { lnum = item[1], col = 0, message = "test", severity = item[2] }
+  end
+  vim.diagnostic.set(namespace, jumped, items)
+end
+local severity = vim.diagnostic.severity
+assert(dots() == "PhenixFoldDots", "clean fold")
+diagnose({ 5, severity.WARN }, { 5, severity.ERROR })
+assert(dots() == "PhenixFoldError", "the worst severity must win")
+diagnose({ 5, severity.WARN }, { 0, severity.ERROR })
+assert(dots() == "PhenixFoldWarn", "problems outside the fold must not count")
+diagnose({ 5, severity.HINT })
+assert(dots() == "PhenixFoldDots", "hints must not colour the dots")
+vim.diagnostic.reset(namespace, jumped)
+
 -- A server in one buffer must not take treesitter folds from another.
 vim.api.nvim_set_current_buf(lua_buf)
 await_fold(1)
@@ -168,7 +224,7 @@ vim.api.nvim_set_current_buf(original)
 for _, client in ipairs(vim.lsp.get_clients({ name = "phenix-folds-test" })) do
   client:stop(true)
 end
-for _, buf in ipairs({ lua_buf, short, full }) do
+for _, buf in ipairs({ lua_buf, short, full, top, jumped }) do
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 print("phenix-folds regressions passed")

@@ -3,6 +3,9 @@ local M = {}
 ---@type table<integer, true> Buffers with a client that serves folding ranges.
 local lsp_buffers = {}
 
+---@type table<integer, table<integer, integer>> Worst severity by 1-based line, per buffer.
+local severities = {}
+
 local closing_words = { ["end"] = true, fi = true, done = true, esac = true, endif = true }
 
 --- The line without indentation when it only closes a block (`}`, `end,`, `</div>`).
@@ -145,6 +148,33 @@ local function append_line(buf, lnum, from, chunks, width)
   flush()
 end
 
+--- Highlight for the dots: the worst error or warning that the fold hides.
+---@param buf integer
+---@param first integer
+---@param last integer
+---@return string
+local function dots_highlight(buf, first, last)
+  local lines = severities[buf]
+  if not lines then
+    lines = {}
+    for _, item in ipairs(vim.diagnostic.get(buf, { severity = { min = vim.diagnostic.severity.WARN } })) do
+      local lnum = item.lnum + 1
+      lines[lnum] = math.min(lines[lnum] or item.severity, item.severity)
+    end
+    severities[buf] = lines
+  end
+  local worst
+  for lnum, severity in pairs(lines) do
+    if lnum >= first and lnum <= last then
+      worst = math.min(worst or severity, severity)
+    end
+  end
+  if worst == vim.diagnostic.severity.ERROR then
+    return "PhenixFoldError"
+  end
+  return worst and "PhenixFoldWarn" or "PhenixFoldDots"
+end
+
 --- 'foldtext': `func main() { ··· }` in the colours of the code itself.
 ---@return table[]
 function M.foldtext()
@@ -152,13 +182,38 @@ function M.foldtext()
   local first, last = vim.v.foldstart, vim.v.foldend
   local chunks = {}
   append_line(buf, first, 1, chunks, 0)
-  chunks[#chunks + 1] = { " ··· ", "PhenixFoldDots" }
+  chunks[#chunks + 1] = { " ··· ", dots_highlight(buf, first, last) }
 
   local line = vim.fn.getline(last)
   if closer(line) then
     append_line(buf, last, #line:match("^%s*") + 1, chunks, 0)
   end
   return chunks
+end
+
+---@param buf integer
+function M.diagnostics_changed(buf)
+  severities[buf] = nil
+end
+
+--- Close import blocks in a window that shows the top of a newly opened file.
+--- A file opened at a location keeps its imports open: they may be the target.
+---@param win integer
+local function close_imports(win)
+  if vim.api.nvim_win_get_cursor(win)[1] ~= 1 then
+    return
+  end
+  -- Evaluating a level makes vim.lsp.foldexpr() schedule its own activation,
+  -- which vim.lsp.foldclose() needs.
+  vim.api.nvim_win_call(win, function()
+    vim.fn.foldlevel(1)
+  end)
+  local buf = vim.api.nvim_win_get_buf(win)
+  vim.schedule(function()
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+      vim.lsp.foldclose("imports", win)
+    end
+  end)
 end
 
 --- Record whether `buf` has LSP folds and recompute them where it is shown.
@@ -180,6 +235,9 @@ function M.refresh(buf, ignore)
     if vim.wo[win].foldmethod == "expr" then
       -- Setting the method again recomputes levels and keeps closed folds closed.
       vim.wo[win][0].foldmethod = "expr"
+      if active then
+        close_imports(win)
+      end
     end
   end
 end
@@ -187,6 +245,7 @@ end
 ---@param buf integer
 function M.forget(buf)
   lsp_buffers[buf] = nil
+  severities[buf] = nil
 end
 
 return M
