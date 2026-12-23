@@ -694,27 +694,27 @@
         ]
       },
       "locked": {
-        "lastModified": 1798021522,
-        "narHash": "sha256-Xfu8lFysfj26/qcToVsLLpdA8tgXmue6geh9gnyh1u0=",
+        "lastModified": 1798024704,
+        "narHash": "sha256-qEeOz1j5y0HzrSX99ux6+1XT685vBsCofb1d34ZWMSc=",
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "bd8e8eb8b52997a07d0f1b9578acc0e481462cb9",
+        "rev": "2a5723c9ce9b8ea0daeab5b9e1b9a7ffacbf450f",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "cc89b833f7020cc6fad9ec61717652929c027baf",
+        "rev": "2a5723c9ce9b8ea0daeab5b9e1b9a7ffacbf450f",
         "type": "github"
       }
     },
     "phenix-flake-ci": {
       "locked": {
-        "lastModified": 1798019217,
-        "narHash": "sha256-Hz24h+OQOQlZyHlRTMtVLi2cwWeZ5hWMklQIb/7ghj0=",
+        "lastModified": 1798023624,
+        "narHash": "sha256-+WYvY+eNj+AM9987Y/MPPCmnh+6+MiMzFfTZQOaBNsI=",
         "owner": "matthis-k",
         "repo": "phenix-flake-ci",
-        "rev": "456baab56790ce8fbcfb720fd3b43defa0a014e1",
+        "rev": "b8108541c4831f04db8a99f5fd52c31f17880cf5",
         "type": "github"
       },
       "original": {
@@ -741,11 +741,11 @@
         "sops-nix": "sops-nix"
       },
       "locked": {
-        "lastModified": 1798019949,
-        "narHash": "sha256-+OOtmhq5wcQN5yvzeq+y+imRltl4YIuyI1W0YD+gL14=",
+        "lastModified": 1798024082,
+        "narHash": "sha256-SpAEKGB29bvYazn6z30PQWJMsqvrWooGYXfsBdQclOk=",
         "owner": "matthis-k",
         "repo": "phenix-pins",
-        "rev": "b3ae67e2bf78635ea2e513d7c8a137116eafb1b1",
+        "rev": "620f5fbe07c7cf97da300498cfa20c911c7700dd",
         "type": "github"
       },
       "original": {
