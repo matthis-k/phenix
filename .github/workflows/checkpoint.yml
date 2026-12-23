@@ -1,6 +1,10 @@
+# Installs and runs the composed products. It builds the editor, shell and
+# canvas closures, so it runs once per merge to dev, and promotion to main
+# requires that run. To check a branch first, run it manually.
 name: Checkpoint acceptance
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - flake.nix
       - flake.lock
@@ -9,22 +13,23 @@ on:
       - tests/checkpoint.sh
       - tests/editor.lua
       - .github/workflows/checkpoint.yml
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: checkpoint-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: checkpoint-${{ github.run_id }}
 
 jobs:
   product:
     name: Integrated ${{ matrix.product }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+      # Replacing each product's kept store.
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -39,4 +44,12 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             accept-flake-config = true
-      - run: bash tests/checkpoint.sh "${{ matrix.product }}"
+      # Each product keeps its own store: a relock rebuilds what changed.
+      - if: matrix.product != 'hosts'
+        uses: matthis-k/phenix-flake-ci/cached-build@238fe18a20d7ce312a724e1f2d0b8a905640aedc
+        with:
+          installables: .#checkpoint-${{ matrix.product }}
+          name: checkpoint-${{ matrix.product }}
+          max-store-size: 3G
+      - if: matrix.product == 'hosts'
+        run: bash tests/checkpoint.sh hosts

@@ -974,11 +974,11 @@
     },
     "phenix-flake-ci": {
       "locked": {
-        "lastModified": 1798023624,
-        "narHash": "sha256-+WYvY+eNj+AM9987Y/MPPCmnh+6+MiMzFfTZQOaBNsI=",
+        "lastModified": 1798037499,
+        "narHash": "sha256-ucUE+rnuJcu4RqBpXG71y513gLKgAkkJAdkQQfQYKNg=",
         "owner": "matthis-k",
         "repo": "phenix-flake-ci",
-        "rev": "b8108541c4831f04db8a99f5fd52c31f17880cf5",
+        "rev": "238fe18a20d7ce312a724e1f2d0b8a905640aedc",
         "type": "github"
       },
       "original": {
