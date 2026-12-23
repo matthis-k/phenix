@@ -598,11 +598,11 @@
         "sops-nix": "sops-nix"
       },
       "locked": {
-        "lastModified": 1797936548,
-        "narHash": "sha256-XPwbAkZFj6DHb/S3oLGxN5c6pqqE+TmmmtGtD6ph+zE=",
+        "lastModified": 1798019949,
+        "narHash": "sha256-+OOtmhq5wcQN5yvzeq+y+imRltl4YIuyI1W0YD+gL14=",
         "owner": "matthis-k",
         "repo": "phenix-pins",
-        "rev": "b529cfc1ff7bf11cc6df3eb7638330a417cc8f5d",
+        "rev": "b3ae67e2bf78635ea2e513d7c8a137116eafb1b1",
         "type": "github"
       },
       "original": {
