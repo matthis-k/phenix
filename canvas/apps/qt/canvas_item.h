@@ -1307,6 +1307,9 @@ public:
     bool pluginGallery(const QString &path,const QString &artifactDir);
     bool nativeDiagnosticReplay(const QByteArray &bytes,const QString &scratch);
     bool inputScenario(const QString &name,const QString &path,const QString &artifactDir);
+#if defined(CANVAS_BUILD_VERIFICATION)
+    QJsonObject controlState() const;
+#endif
     bool contactSceneBench(const QString &path,const QString &artifactDir,bool expectGpu,bool historyOnly=false);
     bool largeCanvasBench(const QString &directory,const QString &artifactDir,bool expectGpu);
     bool benchmark(const QString &path,const QString &artifactDir);

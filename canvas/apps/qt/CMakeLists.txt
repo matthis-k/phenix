@@ -88,7 +88,7 @@ else()
 endif()
 option(CANVAS_BUILD_VERIFICATION "Include developer/CI verification commands" ${_verification_default})
 if(CANVAS_BUILD_VERIFICATION)
-    target_sources(phenix-canvas PRIVATE qt_verification_runner.cpp canvas_verification.cpp)
+    target_sources(phenix-canvas PRIVATE qt_verification_runner.cpp canvas_verification.cpp canvas_control.cpp)
     target_compile_definitions(phenix-canvas PRIVATE CANVAS_BUILD_VERIFICATION)
 endif()
 # Flat contact attributes need modern GLSL, and the Qt Quick renderer

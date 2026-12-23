@@ -59,6 +59,11 @@ See [Canvas plugin families](docs/plugin-families.md) and [frontend presenters](
 
 - Notebook titles are local presentation metadata, separate from stable file identities; media preparation runs off the UI thread. Row action panels remain nonmodal and refresh from plugin descriptors. Navigation previews reuse the retained raster and redraw exposed areas, followed by an exact vector redraw at release.
 
+## Use and test the running application
+
+- The `phenix-canvas` MCP server (`.mcp.json`) draws, clicks, types and looks like a person would, on a disposable notebook. Use it to reproduce a report, to check your change and to see the result.
+- Keep what you found as a [scenario file](docs/scenarios.md). CI replays every file in `scenarios/`. Prefer one over a new C++ case unless you need internals that `state` does not report.
+
 ## Code review
 
 For Rust and Qt QML changes, apply the [Phenix quality guide](https://github.com/matthis-k/phenix/blob/dev/docs/code-quality.md).

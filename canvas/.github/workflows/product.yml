@@ -27,6 +27,8 @@ jobs:
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit the shipped lockfile
         run: cargo audit --file Cargo.lock
+      - name: Audit the MCP server
+        run: cargo audit --file tools/canvas-mcp/Cargo.lock
   performance:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

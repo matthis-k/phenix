@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/media", "plugins/layers", "plugins/table", "plugins/diagram", "plugins/text", "plugins/wireframe"]
+exclude = ["tools/canvas-mcp"]
 
 [workspace.package]
 version = "0.1.0"

@@ -25,6 +25,9 @@ Q_IMPORT_QML_PLUGIN(Phenix_UiPlugin)
 #include <qpa/qwindowsysteminterface.h>
 #include <initializer_list>
 #include "canvas_shell.h"
+#if defined(CANVAS_BUILD_VERIFICATION)
+#include "canvas_control.h"
+#endif
 #ifdef Q_OS_ANDROID
 #include <QJniEnvironment>
 namespace {
@@ -156,6 +159,7 @@ int main(int argc,char **argv) {
         qWarning("Canvas diagnostic: software scenegraph requested");
     }
 #if defined(CANVAS_BUILD_VERIFICATION)
+    if(const auto status=runCanvasControl(args,appearance))return *status;
     if(const auto status=runCanvasVerification(args,appearance))return *status;
 #endif
     const auto artifacts=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");

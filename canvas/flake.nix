@@ -179,6 +179,37 @@
             export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
             bash ${./nix/test-qt.sh} "${qtVerification}/bin/phenix-canvas" "$out" ${./apps/qt/executable-checks.tsv}
           '';
+      # The server is a development tool with its own lockfile. It never ships.
+      canvasMcp =
+        (pkgs.makeRustPlatform {
+          cargo = rust;
+          rustc = rust;
+        }).buildRustPackage
+          {
+            pname = "canvas-mcp";
+            version = "0.1.0";
+            src = ./tools/canvas-mcp;
+            cargoLock.lockFile = ./tools/canvas-mcp/Cargo.lock;
+            meta.mainProgram = "canvas-mcp";
+          };
+      canvasMcpWithApp = pkgs.writeShellApplication {
+        name = "canvas-mcp";
+        text = ''
+          exec ${canvasMcp}/bin/canvas-mcp --app "${qtVerification}/bin/phenix-canvas" "$@"
+        '';
+      };
+      # Scenario files, and one MCP session, against the packaged application.
+      controlChecks =
+        pkgs.runCommand "phenix-canvas-control-checks"
+          {
+            nativeBuildInputs = [ pkgs.python3 ];
+          }
+          ''
+            export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
+            bash ${./nix/test-scenarios.sh} "${qtVerification}/bin/phenix-canvas" ${./scenarios} "$out"
+            python3 ${./tools/canvas-mcp/tests/session.py} \
+              "${canvasMcp}/bin/canvas-mcp" "${qtVerification}/bin/phenix-canvas"
+          '';
       # Build the shared Qt application for Android with an installed Qt
       # host/Android kit pair; no separate legacy Android implementation.
       apkBuilder = pkgs.writeShellApplication {
@@ -279,6 +310,7 @@
         apk = apkBuilder;
         qt = qtApp;
         qt-verification = qtVerification;
+        canvas-mcp = canvasMcpWithApp;
         default = qtApp;
       };
       apps.${system} = maintenance.apps.${system} // {
@@ -306,6 +338,7 @@
       checks.${system} = {
         inherit tests scenarios;
         qt = qtChecks;
+        control = controlChecks;
         render = renderChecks;
       };
       devShells.${system} = {

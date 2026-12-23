@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "phenix-canvas": {
+      "command": "nix",
+      "args": ["run", ".#canvas-mcp", "--", "--scenarios", "scenarios"]
+    }
+  }
+}

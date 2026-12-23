@@ -193,8 +193,8 @@ Rectangle {
                 ToolTip.visible:Qt.platform.os!=="android"&&hovered&&!down&&!checked
                 onClicked:adaptive.toggleAppSettings()
             }
-            RailAction {visible:adaptive.width>=400;label:qsTr("Undo");enabled:adaptive.canUndo;glyph:adaptive.glyphs.undo;onClicked:{adaptive.undo();adaptive.returnFocus()}}
-            RailAction {visible:adaptive.width>=400;label:qsTr("Redo");enabled:adaptive.canRedo;glyph:adaptive.glyphs.redo;onClicked:{adaptive.redo();adaptive.returnFocus()}}
+            RailAction {objectName:"undoButton";visible:adaptive.width>=400;label:qsTr("Undo");enabled:adaptive.canUndo;glyph:adaptive.glyphs.undo;onClicked:{adaptive.undo();adaptive.returnFocus()}}
+            RailAction {objectName:"redoButton";visible:adaptive.width>=400;label:qsTr("Redo");enabled:adaptive.canRedo;glyph:adaptive.glyphs.redo;onClicked:{adaptive.redo();adaptive.returnFocus()}}
 
         }
         SidebarScrollView {

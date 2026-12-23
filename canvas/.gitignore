@@ -1,4 +1,5 @@
 /target
+/tools/*/target
 /result
 /result-*
 /demo.canvas
