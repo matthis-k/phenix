@@ -15,13 +15,6 @@
         name = "Source";
         timeoutMinutes = 30;
       };
-      productCi = {
-        enable = true;
-        stage = "product";
-        name = "Product";
-        timeoutMinutes = 30;
-        needs = [ "source" ];
-      };
 
       maintenance = maintenanceLib.mkMaintenance {
         name = "maintenance";
@@ -29,6 +22,16 @@
         ci.github = {
           enable = true;
           outputName = "phenix-maintenance";
+          repository = "matthis-k/phenix-pins";
+          branches = [
+            "dev"
+            "main"
+          ];
+          libraryRef = inputs.phenix-flake-ci.rev;
+          build = {
+            config = "ci/flake-check-config.nix";
+            backend = "local";
+          };
         };
         gitHooks = {
           enable = true;
@@ -156,23 +159,15 @@
           };
 
           test = {
-            description = "Run functional product tests";
-            order = [ "program-library" ];
-            commands.program-library = {
-              description = "Exercise store/dev wrapper behavior";
-              ci = productCi // {
-                stepName = "Program wrapper behavior";
-              };
-              runtimeInputs = pkgs: [
-                pkgs.git
-                pkgs.nix
-              ];
-              exec = ''
-                ${repositoryRoot}
-                system="$(nix eval --impure --raw --expr builtins.currentSystem)"
-                nix build --no-link --print-build-logs ".#checks.$system.phenix-program-lib"
-              '';
-            };
+            description = "Build and run every flake check, as CI does";
+            runtimeInputs = pkgs: [
+              pkgs.git
+              pkgs.nix
+            ];
+            exec = ''
+              ${repositoryRoot}
+              nix flake check --print-build-logs
+            '';
           };
 
           fix = {
