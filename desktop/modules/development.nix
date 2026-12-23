@@ -33,6 +33,8 @@
             "main"
           ];
           libraryRef = inputs.phenix-flake-ci.rev;
+          # main only receives commits whose full run on dev passed.
+          promoteMain = true;
           # Every flake check (modules/checks.nix) runs on the remote builders.
           build = {
             config = "ci/flake-check-config.nix";

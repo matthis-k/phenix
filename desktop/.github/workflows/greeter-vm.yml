@@ -1,7 +1,21 @@
+# Boots a VM and logs in. PRs run it for changes to the greeter and the lock
+# screen; a relock runs it once, after the merge to dev.
 name: Graphical authentication VM
 
 on:
   pull_request:
+    paths:
+      - ".github/workflows/greeter-vm.yml"
+      - "configs/phenix-greeter/**"
+      - "configs/lock/**"
+      - "modules/greeter.nix"
+      - "modules/package.nix"
+      - "modules/nixos/hyprland/display-manager.nix"
+      - "modules/nixos/hyprland/screen-lock.nix"
+      - "modules/nixos/phenix-*.nix"
+      - "modules/lib/lock-idle-config.nix"
+  push:
+    branches: [dev]
     paths:
       - ".github/workflows/greeter-vm.yml"
       - "configs/phenix-greeter/**"
@@ -26,7 +40,7 @@ jobs:
         component: [greeter, lock]
     concurrency:
       group: phenix-graphical-auth-${{ github.ref }}-${{ matrix.component }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,9 +56,10 @@ jobs:
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
       - name: Boot the graphical VM and exercise authentication
-        env:
-          COMPONENT: ${{ matrix.component }}
-        run: nix build ".#phenix-$COMPONENT-vm" --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
+        uses: matthis-k/phenix-flake-ci/cached-build@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
+        with:
+          installables: .#phenix-${{ matrix.component }}-vm
+          out-link: ${{ runner.temp }}/greeter-vm
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: phenix-${{ matrix.component }}-vm-screenshots
