@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - "dev"
-      - "main"
   workflow_dispatch:
 
 permissions:
@@ -95,10 +94,10 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-local-dag.yml@b8108541c4831f04db8a99f5fd52c31f17880cf5
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-local-dag.yml@879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5
     with:
       config: "ci/flake-check-config.nix"
-      library_ref: "b8108541c4831f04db8a99f5fd52c31f17880cf5"
+      library_ref: "879b142e7dbcfc233f5d86f06fdcefc6a6d2feb5"
       cache_max_store_size_linux: "4G"
 
   checks:

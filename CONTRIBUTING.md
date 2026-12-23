@@ -234,8 +234,8 @@ manifest.
    (`consistency`) verifies this. List intended differences in
    [`pin-exceptions.json`](pin-exceptions.json) with a reason and issue.
 4. **Promote** each repository by fast-forwarding `main` with the promotion
-   workflow, providers first and the root last. The checkpoint workflow then
-   runs the integrated product checks on root `main`.
+   workflow, providers first and the root last. The checkpoint workflow runs
+   the integrated product checks on root `dev`; promotion requires that run.
 5. **Tag** the root `main` commit as `checkpoint/<date>`. Do not move
    published tags. A failed cut leaves the previous checkpoint available;
    resume from the last promoted provider.

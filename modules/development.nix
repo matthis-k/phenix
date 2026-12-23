@@ -26,6 +26,8 @@
             "main"
           ];
           libraryRef = inputs.phenix-flake-ci.rev;
+          # main only receives commits whose full run on dev passed.
+          promoteMain = true;
           build = {
             config = "ci/flake-check-config.nix";
             backend = "local";
@@ -80,6 +82,8 @@
                 sharedInput = "phenix-pins";
                 independentInputs = inputs.phenix-pins.lib.independentNixpkgs;
                 exceptionsFile = "pin-exceptions.json";
+                # CI is tooling: repositories may pin different phenix-flake-ci commits.
+                toolingRepos = [ "phenix-flake-ci" ];
               };
 
               nix-format = {
