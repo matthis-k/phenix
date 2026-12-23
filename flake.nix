@@ -24,7 +24,7 @@
     disko.follows = "phenix-pins/disko";
 
     phenix-ai = {
-      url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
+      url = "github:matthis-k/phenix-ai/6ff7e419308160504f5f8c1563698412d1cf62a7";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         phenix-flake-ci.follows = "phenix-flake-ci";
@@ -36,7 +36,7 @@
       inputs = {
         nixpkgs.follows = "nixpkgs";
         phenix-flake-ci.follows = "phenix-flake-ci";
-        phenix-ai.follows = "phenix-ai";
+        phenix-ai.follows = "phenix-nvim/phenix-ai";
         phenix-ai-fbp.follows = "phenix-ai";
       };
     };
@@ -48,7 +48,15 @@
         phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
-        phenix-ai.follows = "phenix-ai";
+        # The default editor still needs the pre-FBP ACP packages. Remove this
+        # pin when phenix-nvim's default moves to FBP (phenix-ai#1497).
+        phenix-ai = {
+          url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
+          inputs = {
+            nixpkgs.follows = "nixpkgs";
+            phenix-flake-ci.follows = "phenix-flake-ci";
+          };
+        };
         phenix-ai-nvim.follows = "phenix-ai-nvim";
       };
     };
@@ -137,10 +145,18 @@
         }:
         let
           inherit (pkgs) lib;
-          aiPackages = inputs.phenix-ai.packages.${system} or { };
-          hasAi = aiPackages ? phenix-basic-p1-auth-acp;
-          aiRuntime = aiPackages.phenix-basic-p1-auth-acp;
-          aiBasic = aiPackages.phenix-basic-acp;
+          # Gate on the platform, never on the package: a package that
+          # phenix-ai renames or removes must fail evaluation here.
+          hasAi = system == "x86_64-linux";
+          aiAgent =
+            inputs.phenix-ai.packages.${system}.phenix-agent
+              or (throw "phenix-ai ${inputs.phenix-ai.rev or "dirty"} has no package phenix-agent for ${system}");
+          # The shared nixpkgs makes Rust link the system SQLite, which
+          # phenix-ai does not list yet. Drop this once it does.
+          aiRuntime = aiAgent.overrideAttrs (old: {
+            buildInputs = old.buildInputs ++ [ pkgs.sqlite ];
+          });
+          aiBasic = inputs.phenix-nvim.inputs.phenix-ai.packages.${system}.phenix-basic-acp;
           aiNvim = inputs.phenix-ai-nvim.packages.${system}.default;
           nvim = inputs.phenix-nvim.packages.${system}.default;
           app = program: {
@@ -162,8 +178,8 @@
             phenix-canvas = app "${inputs.phenix-canvas.packages.${system}.qt}/bin/phenix-canvas";
           }
           // lib.optionalAttrs hasAi {
-            phenix = app "${aiRuntime}/bin/phenix-basic-p1-auth-acp";
-            phenix-ai = app "${aiRuntime}/bin/phenix-basic-p1-auth-acp";
+            phenix = app "${aiRuntime}/bin/phenix-agent";
+            phenix-ai = app "${aiRuntime}/bin/phenix-agent";
             phenix-nvim = app "${nvim}/bin/nvim-nix";
           };
 

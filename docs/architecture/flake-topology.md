@@ -9,9 +9,10 @@ The [dependency diagram](current-topology.mmd) points from consumer to
 provider. The root also imports every listed provider directly.
 Use provider-first order for integration. See [current roles](repo-roles.md).
 
-The standalone editor flakes retain separate FBP preview inputs. The root
-makes both runtime inputs follow the selected ACP compatibility revision.
-A successful standalone preview does not qualify the integrated editor.
+The root's `phenix-ai` input selects the FBP runtime for the `phenix` and
+`phenix-ai` apps and the editor's FBP preview packages. The default editor
+keeps the earlier ACP revision through `phenix-nvim/phenix-ai`.
+A successful preview does not qualify the default editor.
 See [production FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497).
 
 Run `nix run .#init-workspace -- --dry-run` to see the desired repositories,

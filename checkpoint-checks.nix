@@ -8,10 +8,21 @@
       apps = inputs.self.apps.${system};
       packages = inputs.self.packages.${system};
       client = inputs.phenix-ai-nvim;
+      # The editor runs the pre-FBP runtime until phenix-ai#1497 is accepted.
+      editorRuntime = inputs.phenix-nvim.inputs.phenix-ai;
       canvasVerification = inputs.phenix-canvas.packages.${system}.qt-verification;
     in
     {
       packages = pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        checkpoint-agent = pkgs.runCommand "checkpoint-agent" { } ''
+          for launcher in "${apps.phenix.program}" "${apps.phenix-ai.program}"; do
+            printf 'smoke\n' | "$launcher" run --frontend terminal \
+              --profile local --provider fake --database :memory: | tee reply
+            grep -q smoke reply
+          done
+          touch "$out"
+        '';
+
         checkpoint-editor = pkgs.runCommand "checkpoint-editor" { } ''
           export HOME="$TMPDIR/home"
           export XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache"
@@ -19,10 +30,12 @@
           mkdir -p "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
           export PHENIX_BASIC_SQLITE_PATH="$TMPDIR/basic.sqlite"
           export PHENIX_P1_BIN="${packages.phenix-ai-basic-acp}/bin/phenix-basic-acp"
-          export PHENIX_AUTH_BIN="${apps.phenix-ai.program}"
+          export PHENIX_AUTH_BIN="${
+            editorRuntime.packages.${system}.phenix-basic-p1-auth-acp
+          }/bin/phenix-basic-p1-auth-acp"
           test -x "$PHENIX_AUTH_BIN"
           test -x "$PHENIX_P1_BIN"
-          test "$(cat ${packages.phenix-ai-nvim}/share/phenix-ai.nvim/phenix-ai-revision)" = "${inputs.phenix-ai.rev}"
+          test "$(cat ${packages.phenix-ai-nvim}/share/phenix-ai.nvim/phenix-ai-revision)" = "${editorRuntime.rev}"
           # Start the installed distribution normally. Check its auth launcher,
           # then exercise the installed client with the scripted ACP composition.
           timeout 180 "${apps.phenix-nvim.program}" --headless \

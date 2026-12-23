@@ -1,10 +1,17 @@
 {
   "exceptions": [
     {
+      "consumer": "phenix",
+      "provider": "phenix-ai",
+      "revision": "dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8",
+      "reason": "Editor runtime: phenix-nvim's default editor needs the ACP packages that phenix-ai dropped with FBP. The phenix and phenix-ai apps use the selected FBP revision.",
+      "issue": "matthis-k/phenix-ai#1497"
+    },
+    {
       "consumer": "phenix-ai",
-      "provider": "phenix-flake-ci",
-      "revision": "cd2403a45333a5211775bdf01b3ce45f28e02e5f",
-      "reason": "Pinned by the ACP compatibility revision of phenix-ai, which predates the current phenix-flake-ci.",
+      "provider": "phenix-plugins",
+      "revision": "86e6b6f9df41b9da06f80cf35af46dc0b565bae0",
+      "reason": "phenix-ai builds against an earlier phenix-plugins dev commit. The selected commit differs only in CI and packaging files.",
       "issue": "matthis-k/phenix-ai#1497"
     },
     {
@@ -18,7 +25,7 @@
       "consumer": "phenix-ai.nvim",
       "provider": "phenix-ai",
       "revision": "5992e4ab1cbc101e40ab894dcf9e679ed311be2f",
-      "reason": "FBP preview: phenix-ai.nvim builds the FBP agent from phenix-ai dev while the integrated runtime stays on the ACP pin.",
+      "reason": "FBP preview pin: phenix-ai.nvim builds the FBP agent from an earlier phenix-ai dev commit. The root overrides it with the selected runtime.",
       "issue": "matthis-k/phenix-ai#1497"
     },
     {
@@ -32,7 +39,7 @@
       "consumer": "phenix-nvim",
       "provider": "phenix-ai",
       "revision": "5992e4ab1cbc101e40ab894dcf9e679ed311be2f",
-      "reason": "FBP preview: phenix-ai.nvim builds the FBP agent from phenix-ai dev while the integrated runtime stays on the ACP pin.",
+      "reason": "FBP preview pin: phenix-ai.nvim builds the FBP agent from an earlier phenix-ai dev commit. The root overrides it with the selected runtime.",
       "issue": "matthis-k/phenix-ai#1497"
     },
     {
@@ -46,7 +53,7 @@
       "consumer": "phenix-hosts",
       "provider": "phenix-ai",
       "revision": "5992e4ab1cbc101e40ab894dcf9e679ed311be2f",
-      "reason": "FBP preview: phenix-ai.nvim builds the FBP agent from phenix-ai dev while the integrated runtime stays on the ACP pin. Inherited from phenix-nvim.",
+      "reason": "FBP preview pin: phenix-ai.nvim builds the FBP agent from an earlier phenix-ai dev commit. The root overrides it with the selected runtime. Inherited from phenix-nvim.",
       "issue": "matthis-k/phenix-ai#1497"
     }
   ]
