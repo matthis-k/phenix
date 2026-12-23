@@ -15,13 +15,6 @@
         name = "Source";
         timeoutMinutes = 30;
       };
-      productCi = {
-        enable = true;
-        stage = "product";
-        name = "Product";
-        timeoutMinutes = 45;
-        needs = [ "source" ];
-      };
 
       maintenance = maintenanceLib.mkMaintenance {
         name = "maintenance";
@@ -29,6 +22,16 @@
         ci.github = {
           enable = true;
           outputName = "phenix-maintenance";
+          repository = "matthis-k/phenix-plugins";
+          branches = [
+            "dev"
+            "main"
+          ];
+          libraryRef = inputs.phenix-flake-ci.rev;
+          build = {
+            config = "ci/flake-check-config.nix";
+            backend = "local";
+          };
         };
         gitHooks = {
           enable = true;
@@ -195,43 +198,15 @@
           };
 
           test = {
-            description = "Run plugin contract tests";
-            order = [
-              "rust"
-              "docs"
+            description = "Build and run every flake check, as CI does";
+            runtimeInputs = pkgs: [
+              pkgs.git
+              pkgs.nix
             ];
-            commands = {
-              rust = {
-                description = "Execute unit and integration tests";
-                ci = productCi // {
-                  stepName = "Rust tests";
-                };
-                runtimeInputs = pkgs: [
-                  pkgs.cargo
-                  pkgs.git
-                  pkgs.rustc
-                  pkgs.stdenv.cc
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  cargo test --locked
-                '';
-              };
-
-              docs = {
-                description = "Execute documentation tests";
-                runtimeInputs = pkgs: [
-                  pkgs.cargo
-                  pkgs.git
-                  pkgs.rustc
-                  pkgs.stdenv.cc
-                ];
-                exec = ''
-                  ${repositoryRoot}
-                  cargo test --doc --locked
-                '';
-              };
-            };
+            exec = ''
+              ${repositoryRoot}
+              nix flake check --print-build-logs
+            '';
           };
 
           fix = {

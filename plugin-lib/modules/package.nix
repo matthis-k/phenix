@@ -31,6 +31,13 @@
         default = plugin;
       };
 
-      checks.phenix-plugin = plugin;
+      checks = {
+        phenix-plugin = plugin;
+        # Unit, integration and documentation tests.
+        phenix-plugin-tests = plugin.overrideAttrs {
+          pname = "phenix-plugin-tests";
+          doCheck = true;
+        };
+      };
     };
 }
