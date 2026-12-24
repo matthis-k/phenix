@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 #[derive(Args)]
 pub struct RunArgs {
-    /// Frontend identity (terminal or acp).
+    /// How to use the agent: acp, or the name of a front-end plugin such as terminal.
     #[arg(long)]
     pub frontend: String,
     /// Host composition profile (local, managed, advanced or read-fixture).
@@ -40,7 +40,7 @@ pub struct RunArgs {
     /// Credential source, not a secret value.
     #[arg(long)]
     pub credential: Option<String>,
-    /// Terminal database; :memory: selects ephemeral storage.
+    /// Database of the one session, for front ends other than acp; :memory: selects ephemeral storage.
     #[arg(long, conflicts_with_all = ["session_root", "ephemeral"])]
     pub database: Option<String>,
     /// Private ACP session root.

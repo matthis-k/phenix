@@ -1,6 +1,6 @@
 //! Provider authoring: the selected protocol creates an ordinary Model plugin.
 //! No second runtime, credential registry or agent loop.
-use phenix_agent::model::{Model, status::ProviderStatus};
+use phenix_agent::model::{Model, ModelProblem, status::ProviderStatus};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
@@ -177,7 +177,13 @@ impl RequestAuthentication for ApiKey {
         let key = credential
             .ok_or_else(|| fail("provider credential required"))?
             .load()
-            .map_err(|error| Failure::application_message(error.to_string()))?;
+            .map_err(|error| {
+                // Names the reason only, never the source or its value.
+                ModelProblem::detailed(
+                    "The credential cannot be used",
+                    [error.to_string().as_str()],
+                )
+            })?;
         if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(fail("invalid provider credential"));
         }

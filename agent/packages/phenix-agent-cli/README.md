@@ -30,8 +30,9 @@ database. The real-provider mode has no tool grants by default, no remote
 environment, and no automatic credential fallback. Provider access is billed
 according to the configured API account, not a ChatGPT subscription.
 
-The terminal frontend remains synchronous. The independent ACP frontend uses
-the same native turn and conversation contracts, not terminal text parsing.
+The terminal is the plugin `frontend.terminal`. It opens one session and waits
+for each turn to end before it reads the next line. ACP uses the same session
+service, not terminal text parsing.
 
 ### Command structure
 
@@ -203,6 +204,16 @@ pub fn command() -> Result<Command, Infallible> {
 Run it with `phenix-agent example --name you`. Two plugins cannot provide the
 same command or alias. `run`, `provider`, `credential` and `recovery` are
 added this way by the `command.*` plugins.
+
+### Add a front end
+
+`run --frontend NAME` uses the front end that a plugin contributes under that
+name as a `phenix_sessions::Frontend`. It gets the session service and the ID of
+the one open session. It sends messages, listens to events and returns when the
+user is done. `frontend.terminal` is an example. Two plugins cannot provide the
+same name.
+
+ACP opens its own sessions, so it is still part of `command.run`.
 
 ### Add tools to sessions
 

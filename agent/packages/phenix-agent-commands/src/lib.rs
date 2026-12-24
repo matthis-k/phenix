@@ -1,6 +1,5 @@
 //! The commands of the agent program, each a launcher plugin.
 use phenix_agent::{
-    AgentEvent,
     conversation::Conversation,
     frontend::TurnLimits,
     harness::{self, Composition, Environment},
@@ -23,22 +22,28 @@ mod recovery;
 mod sessions;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
 use phenix_launcher::{Command, Plugins};
+use phenix_plugin::PluginSet;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use phenix_provider_json::Codecs;
-use phenix_sessions::{Service, Setup};
+use phenix_sessions::{Frontend, Info, Problem, ProblemKind, Service, Setup};
 use sessions::{Binding, history, open as open_history};
 use std::{
     collections::BTreeMap,
     convert::Infallible,
     error::Error,
     fs::File,
-    io::{self, BufRead, Write},
+    io,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex},
 };
+
+/// The front end that opens its own sessions.
+const ACP: &str = "acp";
+/// The only session of any other front end.
+const NATIVE: &str = "native";
 
 fn fake_model(profile: &str) -> binding::Model {
     binding::Model {
@@ -571,10 +576,12 @@ fn finish(result: Result<(), phenix_launcher::Error>) -> Result<ExitCode, phenix
 /// Plugin entry point: `run` starts an agent.
 pub fn run() -> Result<Command, Infallible> {
     let clap = clap::Command::new("run").about("Start a composed agent");
-    Ok(
-        Command::with_args(clap, |args, plugins| finish(run_agent(plugins, args)))
-            .check(providers::check),
-    )
+    Ok(Command::with_args(clap, |args, plugins| finish(run_agent(plugins, args))).check(check))
+}
+
+fn check(plugins: &PluginSet) -> Result<(), String> {
+    providers::check(plugins)?;
+    phenix_sessions::frontends(plugins).map(drop)
 }
 
 /// Plugin entry point: `provider` inspects providers and their credentials.
@@ -718,7 +725,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         } else {
             None
         };
-        if args.frontend != "acp"
+        if args.frontend != ACP
             || args.provider.is_some()
             || args.connection.is_some()
             || args.protocol.is_some()
@@ -813,20 +820,23 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         .provider
         .as_deref()
         .ok_or_else(|| io::Error::other("run requires --provider"))?;
-    let terminal = match args.frontend.as_str() {
-        "terminal" if args.database.is_some() && args.session_root.is_none() && !args.ephemeral => {
-            true
-        }
-        "acp" if args.database.is_none() && (args.session_root.is_some() || args.ephemeral) => {
-            false
-        }
-        _ => {
-            return Err(io::Error::other(
-                "terminal requires --database; ACP requires --session-root or --ephemeral",
-            )
-            .into());
-        }
+    // ACP opens its own sessions. Any other front end gets one.
+    let frontend = match args.frontend.as_str() {
+        ACP => None,
+        name => Some(
+            *phenix_sessions::frontends(plugins)?
+                .get(name)
+                .ok_or_else(|| format!("no plugin provides the front end {name:?}"))?,
+        ),
     };
+    if frontend.is_some() != args.database.is_some()
+        || frontend.is_none() && args.session_root.is_none() && !args.ephemeral
+    {
+        return Err(
+            "ACP requires --session-root or --ephemeral; other front ends require --database"
+                .into(),
+        );
+    }
 
     if provider == "fake" {
         if args.connection.is_some()
@@ -839,25 +849,26 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                 io::Error::other("fake provider does not accept remote provider options").into(),
             );
         }
-        if args.profile == "advanced" && !terminal && args.ephemeral && !grants.is_empty() {
+        if args.profile == "advanced" && frontend.is_none() && args.ephemeral && !grants.is_empty()
+        {
             return advanced::fixture(advanced::project(&grants)?, limits);
         }
-        if args.profile == "read-fixture" && !terminal && args.ephemeral {
+        if args.profile == "read-fixture" && frontend.is_none() && args.ephemeral {
             return run_acp_read_fixture(LocalFiles::parse(&grants)?, limits);
         }
         if !matches!(args.profile.as_str(), "local" | "advanced") || !grants.is_empty() {
             return Err(io::Error::other("invalid fake composition or grant").into());
         }
-        if !terminal {
+        let Some(frontend) = frontend else {
             return run_acp(
                 &args.profile,
                 args.session_root.as_deref().map(Path::new),
                 limits,
                 identity,
             );
-        }
+        };
         let conversation =
-            terminal_history(&args, fake_model(&args.profile), &LocalFiles::default())?;
+            native_history(&args, fake_model(&args.profile), &LocalFiles::default())?;
         let advanced = args.profile == "advanced";
         let additional = if advanced {
             BTreeMap::from([("reference".into(), fixture_tools())])
@@ -873,7 +884,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                 ..Default::default()
             },
         )?;
-        return run_terminal(conversation, host, limits);
+        return run_frontend(frontend, conversation, host, limits);
     }
 
     if args.profile != "local" || args.ephemeral {
@@ -915,7 +926,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         model: &model,
         limits: provider_limits,
     };
-    if !terminal {
+    let Some(frontend) = frontend else {
         return run_acp_chat(
             chat,
             Path::new(
@@ -927,9 +938,9 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             limits,
             identity,
         );
-    }
+    };
 
-    let conversation = terminal_history(&args, model.clone(), &files)?;
+    let conversation = native_history(&args, model.clone(), &files)?;
     let host = chat_host(
         chat,
         ChatTools::basic(&files)?,
@@ -938,10 +949,10 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             ..Default::default()
         },
     )?;
-    run_terminal(conversation, host, limits)
+    run_frontend(frontend, conversation, host, limits)
 }
 
-fn terminal_history(
+fn native_history(
     args: &options::RunArgs,
     model: binding::Model,
     files: &LocalFiles,
@@ -951,41 +962,23 @@ fn terminal_history(
         return Ok(open_history(path)?.1);
     }
     let workspace = files.workspace_key(None, args.identity.workspace_id.as_deref())?;
-    let binding = Binding::new("native", workspace, model, files);
+    let binding = Binding::new(NATIVE, workspace, model, files);
     history(path, &binding, args.identity.adopt_unbound_session)
 }
 
-fn run_terminal(
+/// Open the one preselected session and leave it to a front end.
+fn run_frontend(
+    frontend: Frontend,
     conversation: Conversation,
     host: phenix_kernel::host::KernelHost,
     limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let generation = host
-        .active()
-        .ok_or_else(|| io::Error::other("no published agent generation"))?;
-    let input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    for line in input.lines() {
-        let prompt = line?;
-        if prompt.is_empty() {
-            continue;
-        }
-        let mut write_result = Ok(());
-        conversation.run_turn(&generation, prompt.into(), limits, |event| {
-            if let AgentEvent::Delta(text) = event
-                && write_result.is_ok()
-            {
-                write_result = output
-                    .write_all(text.as_bytes())
-                    .and_then(|()| output.flush());
-            }
-        })?;
-        write_result?;
-        // A newline denotes a successfully settled and committed turn.
-        writeln!(output)?;
-        output.flush()?;
-    }
-    Ok(())
+    let service = Service::new();
+    let agent = phenix_sessions::Agent::new(host, conversation, limits)
+        .with_unavailability_check(upstream_unavailable);
+    service.open(Info::new(NATIVE), agent)?;
+    let result = frontend.run(&service, NATIVE);
+    result.and(service.close())
 }
 
 /// Preserve structured upstream evidence through the graph and frontend.
@@ -1003,6 +996,9 @@ fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
             error.downcast_ref::<phenix_provider_sse::Error<phenix_graph::Failure>>()
         {
             return transport.upstream_unavailable();
+        }
+        if let Some(problem) = error.downcast_ref::<Problem>() {
+            return problem.kind == ProblemKind::Unavailable;
         }
         match error.source() {
             Some(source) => error = source,
@@ -1069,7 +1065,7 @@ mod tests {
 mod workspace_tests {
     use super::*;
     use phenix_agent::{
-        ToolValue,
+        AgentEvent, ToolValue,
         frontend::run_turn,
         local::workspace::{
             READ,

@@ -176,3 +176,56 @@ fn generated_help_and_provider_inventory_are_available() {
     let ids: Vec<String> = serde_json::from_slice(&list.stdout).unwrap();
     assert!(ids.iter().any(|id| id == "ovhcloud-anonymous"));
 }
+
+#[test]
+fn a_missing_front_end_is_named() {
+    let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+        .args(["run", "--frontend", "window", "--profile", "local"])
+        .args(["--provider", "fake", "--database", ":memory:"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        error.contains(r#"no plugin provides the front end "window""#),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_closed_output_ends_the_program() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+        .args(["run", "--frontend", "terminal", "--profile", "local"])
+        .args(["--provider", "fake", "--database", ":memory:"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    // The input stays open: the failed write alone ends the program.
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"ab\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    drop(input);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_missing_credential_is_explained() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+        .args(["run", "--frontend", "terminal", "--profile", "local"])
+        .args(["--provider", "openai", "--connection", "api"])
+        .args(["--protocol", "chat-completions", "--model", "model"])
+        .args(["--credential", "env:PHENIX_UNSET_TEST_KEY"])
+        .args(["--database", ":memory:"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"ab\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(error.contains("credential unavailable"), "{error}");
+}

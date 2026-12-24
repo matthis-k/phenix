@@ -1881,6 +1881,7 @@ version = "0.1.0"
 dependencies = [
  "phenix-agent",
  "phenix-agent-commands",
+ "phenix-frontend-terminal",
  "phenix-launcher",
  "phenix-orchestrator",
  "phenix-provider",
@@ -1961,6 +1962,14 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "phenix-frontend-terminal"
+version = "0.1.0"
+dependencies = [
+ "phenix-kernel",
+ "phenix-sessions",
 ]
 
 [[package]]
