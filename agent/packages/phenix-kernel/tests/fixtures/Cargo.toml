@@ -1,0 +1,24 @@
+[package]
+name = "host-portable-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+default = ["independently-compiled-consumer"]
+independently-compiled-consumer = []
+
+[dependencies]
+phenix-kernel = { path = "../../" }
+phenix-graph = { path = "../../../phenix-graphs" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
+
+[lib]
+path = "host_portable_consumer.rs"
+
+[[test]]
+name = "host_portable_contracts"
+path = "../host_portable_contracts.rs"
+required-features = ["independently-compiled-consumer"]
