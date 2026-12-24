@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{borrow::Cow, sync::Arc};
 
 mod catalog;
-pub mod chatgpt;
+mod chatgpt;
 mod problem;
 mod responses;
 mod stream;
@@ -168,12 +168,13 @@ pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
     )?
     .with_verifier(catalog::AccountCatalog::Api);
     let plan = ConnectionDefinition::new(
-        chatgpt::CONNECTION,
+        "chatgpt",
         endpoint,
         ApiKey::bearer(),
         vec![ProtocolDefinition::named(RESPONSES, json!({}))?],
     )?
-    .with_verifier(catalog::AccountCatalog::Plan);
+    .with_verifier(catalog::AccountCatalog::Plan)
+    .with_sign_in(chatgpt::ChatGpt);
     ProviderDefinition::new("openai", vec![api, plan])
 }
 

@@ -514,13 +514,16 @@ fn select_provider(
     provider: &str,
     connection: &str,
 ) -> Result<ProviderFactory, Box<dyn Error + Send + Sync>> {
-    if provider == "openai" && connection == phenix_provider_openai::chatgpt::CONNECTION {
-        return Err(
-            io::Error::other("ChatGPT requires browser sign-in through managed ACP").into(),
+    let factory = providers::select(plugins, provider, connection)
+        .ok_or_else(|| io::Error::other("unknown provider or connection"))?;
+    if let Some(sign_in) = factory.sign_in() {
+        let error = format!(
+            "{:?} is only available through managed ACP",
+            sign_in.label()
         );
+        return Err(io::Error::other(error).into());
     }
-    providers::select(plugins, provider, connection)
-        .ok_or_else(|| io::Error::other("unknown provider or connection").into())
+    Ok(factory)
 }
 
 fn require_protocol(factory: &ProviderFactory, protocol: &str) -> io::Result<()> {
@@ -710,14 +713,19 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         }
         let mut accounts = args.grant_account;
         // A rotating browser registration requires one stable, locked owner.
-        if accounts
-            .iter()
-            .any(|grant| grant.starts_with("openai/chatgpt/"))
-        {
-            return Err(io::Error::other(
-                "use --grant-provider openai/chatgpt with a private session root",
-            )
-            .into());
+        for grant in &accounts {
+            let mut parts = grant.splitn(3, '/');
+            let (Some(provider), Some(connection)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if providers::select(plugins, provider, connection)
+                .is_some_and(|factory| factory.sign_in().is_some())
+            {
+                return Err(io::Error::other(format!(
+                    "use --grant-provider {provider}/{connection} with a private session root"
+                ))
+                .into());
+            }
         }
         let root = args.session_root.as_deref().map(PathBuf::from);
         let _lock = root.as_deref().map(lock_session_root).transpose()?;

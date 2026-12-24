@@ -19,7 +19,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod declared;
+mod sign_in;
 pub use declared::declared;
+pub use sign_in::{SignIn, SignInAccount, SignInAttempt, SignInProgress, SignedIn};
 
 fn fail(message: &str) -> Failure {
     Failure::application_message(message)
@@ -511,6 +513,7 @@ pub struct ConnectionDefinition {
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
     verifier: Option<Arc<dyn CredentialVerifier>>,
+    sign_in: Option<Arc<dyn SignIn>>,
     protocols: Vec<ProtocolDefinition>,
 }
 
@@ -533,12 +536,19 @@ impl ConnectionDefinition {
             endpoint,
             auth: Arc::new(auth),
             verifier: None,
+            sign_in: None,
             protocols,
         })
     }
 
     pub fn with_verifier(mut self, verifier: impl CredentialVerifier + 'static) -> Self {
         self.verifier = Some(Arc::new(verifier));
+        self
+    }
+
+    /// Users of this connection sign in instead of pasting a key.
+    pub fn with_sign_in(mut self, sign_in: impl SignIn + 'static) -> Self {
+        self.sign_in = Some(Arc::new(sign_in));
         self
     }
 }
@@ -754,6 +764,11 @@ impl ProviderFactory {
     /// This does not imply that any account is authenticated.
     pub fn supports_credential_verification(&self) -> bool {
         self.connection.verifier.is_some()
+    }
+
+    /// How users sign in, if this connection does not take a pasted key.
+    pub fn sign_in(&self) -> Option<&dyn SignIn> {
+        self.connection.sign_in.as_deref()
     }
 
     pub fn plugin_id(&self) -> &str {
