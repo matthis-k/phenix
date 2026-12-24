@@ -61,7 +61,7 @@ local function label(item, depth)
     return text
   end
   local parts = { text }
-  if agent.state ~= nil and agent.state ~= "idle" then parts[#parts + 1] = agent.state end
+  if agent.state ~= nil and agent.state ~= "idle" and agent.state ~= "stored" then parts[#parts + 1] = agent.state end
   if agent.model ~= nil then parts[#parts + 1] = agent.model end
   return (depth > 0 and string.rep("  ", depth - 1) .. "└ " or "") .. table.concat(parts, "  ·  ")
 end

@@ -7,6 +7,7 @@ use phenix_agent::{
     UserPrompt,
     conversation::{Conversation, PromptPart, PromptSender},
     frontend::worker::JobWorker,
+    model::Need,
 };
 use phenix_graph::network::CompiledNetwork;
 use phenix_kernel::{CallbackError, host::Generation};
@@ -134,23 +135,95 @@ impl Message {
     }
 }
 
+/// What a session can do now. Each state accepts different actions, so how the
+/// last turn ended is not a state but [`Last`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
+    /// Only on disk.
+    Stored,
+    /// The next message starts at once.
     Idle,
+    /// Has a message but may not start yet.
+    Waiting,
+    /// Also while plugins act on the finished turn.
     Running,
-    /// The last turn failed.
-    Failed,
-    /// Stopped by the user or its parent. A new message starts it again.
-    Stopped,
+    /// Was told to stop and has not ended yet.
+    Stopping,
+    /// Cannot go on without the user. Waiting messages are kept.
+    Blocked(Block),
+    /// The host composes it again, for example with another model.
+    Switching,
+}
+
+/// Why a session is blocked. The user solves it and then sends a message or
+/// switches the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    /// The account is signed out or not accepted.
+    SignIn,
+    UsageLimit,
+    /// A tool was interrupted and its result is unknown.
+    Review,
+}
+
+impl Block {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SignIn => "sign-in",
+            Self::UsageLimit => "usage-limit",
+            Self::Review => "review",
+        }
+    }
+
+    fn after(problem: &Problem) -> Option<Self> {
+        match problem.kind {
+            ProblemKind::Recovery => Some(Self::Review),
+            ProblemKind::Model(need) => need.map(|need| match need {
+                Need::SignIn => Self::SignIn,
+                Need::Allowance => Self::UsageLimit,
+            }),
+            // A later message may work without any change by the user.
+            ProblemKind::Limit | ProblemKind::Unavailable | ProblemKind::Internal => None,
+        }
+    }
 }
 
 impl State {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Stored => "stored",
             Self::Idle => "idle",
+            Self::Waiting => "waiting",
             Self::Running => "running",
-            Self::Failed => "failed",
+            Self::Stopping => "stopping",
+            Self::Blocked(_) => "blocked",
+            Self::Switching => "switching",
+        }
+    }
+
+    pub fn block(self) -> Option<Block> {
+        match self {
+            Self::Blocked(block) => Some(block),
+            _ => None,
+        }
+    }
+}
+
+/// How the last turn ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Last {
+    Complete,
+    /// Stopped by the user or its parent.
+    Stopped,
+    Failed,
+}
+
+impl Last {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
             Self::Stopped => "stopped",
+            Self::Failed => "failed",
         }
     }
 }
@@ -166,8 +239,12 @@ pub struct Info {
     pub model: Option<String>,
     pub files: Files,
     pub state: State,
-    /// Why the last turn failed.
+    /// How the last turn in this process ended.
+    pub last: Option<Last>,
+    /// Why the session is blocked, or why the last turn failed.
     pub problem: Option<String>,
+    /// The running turn waits until the user allows or denies a tool.
+    pub asking: bool,
     /// Messages that wait for a turn.
     pub queued: usize,
     /// Tokens used in this process, without cached input, as far as the
@@ -184,8 +261,10 @@ impl Info {
             kind: None,
             model: None,
             files: Files::None,
-            state: State::Idle,
+            state: State::Stored,
+            last: None,
             problem: None,
+            asking: false,
             queued: 0,
             tokens: 0,
         }
@@ -307,6 +386,7 @@ struct Queued {
 const RUN: u8 = 0;
 const CANCEL: u8 = 1;
 const OVER_BUDGET: u8 = 2;
+const SIGNED_OUT: u8 = 3;
 
 struct Entry {
     info: Info,
@@ -315,6 +395,7 @@ struct Entry {
     /// The user started the running turn.
     by_user: bool,
     reserved: bool,
+    block: Option<Block>,
     /// Counts stops, so that a start in progress can notice one.
     stops: u64,
     /// Turns that the user did not start.
@@ -329,8 +410,36 @@ struct Entry {
 impl Entry {
     fn info(&self) -> Info {
         Info {
+            state: self.state(),
             queued: self.queue.iter().filter(|q| q.message.wake).count(),
             ..self.info.clone()
+        }
+    }
+
+    fn state(&self) -> State {
+        match (&self.running, self.block) {
+            (Some(signal), _) if signal.load(Ordering::Acquire) == RUN => State::Running,
+            (Some(_), _) => State::Stopping,
+            (None, _) if self.reserved => State::Switching,
+            (None, Some(block)) => State::Blocked(block),
+            (None, None) if self.has_message() => State::Waiting,
+            (None, None) => State::Idle,
+        }
+    }
+
+    /// Whether a message waits that starts a turn.
+    fn has_message(&self) -> bool {
+        self.queue.iter().any(|queued| queued.message.wake)
+    }
+
+    fn block(&mut self, block: Block, problem: String) {
+        self.block = Some(block);
+        self.info.problem = Some(problem);
+    }
+
+    fn unblock(&mut self) {
+        if self.block.take().is_some() {
+            self.info.problem = None;
         }
     }
 
@@ -338,7 +447,6 @@ impl Entry {
         if let Some(signal) = &self.running {
             signal.store(CANCEL, Ordering::Release);
         }
-        self.info.state = State::Stopped;
         self.stops += 1;
         std::mem::take(&mut self.queue)
     }
@@ -371,7 +479,7 @@ impl Table {
         let Some(entry) = self.sessions.get(id) else {
             return false;
         };
-        if entry.reserved || !entry.queue.iter().any(|queued| queued.message.wake) {
+        if entry.reserved || entry.block.is_some() || !entry.has_message() {
             return false;
         }
         let from_user = |queued: &Queued| queued.message.origin == Origin::User;
@@ -424,8 +532,10 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    /// Continue the session with another composition of the same journal.
-    pub fn replace(&self, agent: Agent, model: Option<String>) {
+    /// Continue the session with another composition of the same journal. Its
+    /// account was checked again, so this ends a block by the account, and a
+    /// `switched` model ends one by a usage limit.
+    pub fn replace(&self, agent: Agent, model: Option<String>, switched: bool) {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
             entry.history = agent.history().clone();
@@ -434,9 +544,15 @@ impl Reservation {
             if model.is_some() {
                 entry.info.model = model;
             }
+            let solved = match entry.block {
+                Some(Block::SignIn) => true,
+                Some(Block::UsageLimit) => switched,
+                Some(Block::Review) | None => false,
+            };
+            if solved {
+                entry.unblock();
+            }
         }
-        drop(table);
-        self.service.announce(&self.id);
     }
 }
 
@@ -445,6 +561,7 @@ impl Drop for Reservation {
         if let Some(entry) = lock(&self.service.0.table).sessions.get_mut(&self.id) {
             entry.reserved = false;
         }
+        self.service.announce(&self.id);
         self.service.0.wake.notify_all();
     }
 }
@@ -657,6 +774,7 @@ impl Service {
             }
         }));
         let worker = JobWorker::new().map_err(|error| error.to_string())?;
+        let review = agent.needs_review();
         {
             let mut table = lock(&self.0.table);
             if self.0.closed.load(Ordering::Acquire) {
@@ -668,12 +786,13 @@ impl Service {
             if table.sessions.contains_key(&id) {
                 return Err("this session is already open".into());
             }
-            let entry = Entry {
+            let mut entry = Entry {
                 info,
                 queue: VecDeque::new(),
                 running: None,
                 by_user: false,
                 reserved: false,
+                block: None,
                 stops: 0,
                 turns: 0,
                 history: agent.history().clone(),
@@ -681,6 +800,9 @@ impl Service {
                 agent: Arc::new(Mutex::new(agent)),
                 feed,
             };
+            if let Some(problem) = review {
+                entry.block(Block::Review, problem);
+            }
             table.sessions.insert(id.clone(), entry);
         }
         let (service, session) = (self.clone(), id.clone());
@@ -754,13 +876,14 @@ impl Service {
     }
 
     /// Queue a message. `done` runs once: after the turn, or when the session
-    /// is stopped first.
+    /// is stopped first. A message from the user also ends a block.
     pub fn send(
         &self,
         id: &str,
         message: Message,
         done: impl FnOnce(TurnResult) + Send + 'static,
     ) -> Result<(), String> {
+        let starts;
         {
             let mut guard = lock(&self.0.table);
             if self.0.closed.load(Ordering::Acquire) {
@@ -771,8 +894,17 @@ impl Service {
             if entry.queue.len() >= MAX_QUEUE {
                 return Err("too many messages are waiting".into());
             }
+            let by_user = message.origin == Origin::User;
+            // Whoever started the session could wait forever. A report to the
+            // user's own session waits with the other messages.
+            if entry.block.is_some() && !by_user && entry.info.parent.is_some() {
+                let problem = entry.info.problem.as_deref().unwrap_or_default();
+                return Err(format!(
+                    "the session is blocked until the user acts: {problem}"
+                ));
+            }
             if let (Some(parent), Some(limits)) = (&entry.info.parent, table.limits)
-                && message.origin != Origin::User
+                && !by_user
             {
                 if table.over_budget(parent) {
                     return Err(budget_reached(limits));
@@ -782,13 +914,21 @@ impl Service {
                 }
             }
             let entry = table.sessions.get_mut(id).expect("checked above");
+            if by_user {
+                // The user knows about the block and wants to try again.
+                entry.unblock();
+            }
             entry.queue.push_back(Queued {
                 message,
                 done: Some(Box::new(done)),
             });
+            // A turn that starts now is announced as running, not as waiting.
+            starts = entry.running.is_none() && table.ready(id);
         }
         self.0.wake.notify_all();
-        self.announce(id);
+        if !starts {
+            self.announce(id);
+        }
         Ok(())
     }
 
@@ -804,10 +944,6 @@ impl Service {
             for id in &ids {
                 if let Some(entry) = table.sessions.get_mut(id) {
                     dropped.extend(entry.stop());
-                    // An ordinary chat is idle after its turn is cancelled.
-                    if entry.info.parent.is_none() {
-                        entry.info.state = State::Idle;
-                    }
                 }
             }
             ids
@@ -824,12 +960,26 @@ impl Service {
         }
     }
 
+    /// Block a session whose account is gone. Its turn fails with `problem`,
+    /// and its messages wait.
+    pub fn sign_out(&self, id: &str, problem: &str) {
+        if let Some(entry) = lock(&self.0.table).sessions.get_mut(id) {
+            entry.block(Block::SignIn, problem.into());
+            if let Some(signal) = &entry.running {
+                let _ =
+                    signal.compare_exchange(RUN, SIGNED_OUT, Ordering::AcqRel, Ordering::Acquire);
+            }
+        }
+        self.announce(id);
+    }
+
     /// Keep the session idle while the host composes it again. `None` if a turn
     /// is running or about to run.
     pub fn reserve(&self, id: &str) -> Option<Reservation> {
         let mut table = lock(&self.0.table);
         let entry = table.sessions.get_mut(id)?;
-        if entry.running.is_some() || entry.reserved || !entry.queue.is_empty() {
+        if entry.running.is_some() || entry.reserved || entry.block.is_none() && entry.has_message()
+        {
             return None;
         }
         entry.reserved = true;
@@ -947,7 +1097,6 @@ impl Service {
         entry.turns += usize::from(!entry.by_user);
         let signal = Arc::new(AtomicU8::new(RUN));
         entry.running = Some(signal.clone());
-        entry.info.state = State::Running;
         entry.info.problem = None;
         Some((batch, signal))
     }
@@ -977,6 +1126,13 @@ impl Service {
         }
     }
 
+    fn asking(&self, id: &str, asking: bool) {
+        if let Some(entry) = lock(&self.0.table).sessions.get_mut(id) {
+            entry.info.asking = asking;
+        }
+        self.announce(id);
+    }
+
     fn drive(&self, id: &str, mut worker: JobWorker) {
         while let Some((batch, signal)) = self.next_turn(id) {
             self.announce(id);
@@ -988,31 +1144,52 @@ impl Service {
             let messages = batch.iter().map(|q| q.message.clone()).collect();
             let cancelled = || signal.load(Ordering::Acquire) != RUN;
             let mut ask = |call: &str, title: &str| {
-                self.listeners()
+                self.asking(id, true);
+                let answer = self
+                    .listeners()
                     .iter()
-                    .find_map(|listener| listener.ask(id, call, title, &cancelled))
-                    .unwrap_or(false)
+                    .find_map(|listener| listener.ask(id, call, title, &cancelled));
+                self.asking(id, false);
+                answer.unwrap_or(false)
             };
             let mut result = lock(&agent).turn(messages, &mut worker, &feed, &cancelled, &mut ask);
-            if result.outcome == Outcome::Cancelled
-                && signal.load(Ordering::Acquire) == OVER_BUDGET
-                && let Some(limits) = self.limits()
-            {
-                let problem = Problem::new(ProblemKind::Limit, budget_reached(limits));
-                result.outcome = Outcome::Failed(problem);
+            if result.outcome == Outcome::Cancelled {
+                let problem = match signal.load(Ordering::Acquire) {
+                    OVER_BUDGET => self
+                        .limits()
+                        .map(|limits| Problem::new(ProblemKind::Limit, budget_reached(limits))),
+                    SIGNED_OUT => self.info(id).and_then(|info| {
+                        let kind = ProblemKind::Model(Some(Need::SignIn));
+                        Some(Problem::new(kind, info.problem?))
+                    }),
+                    _ => None,
+                };
+                if let Some(problem) = problem {
+                    result.outcome = Outcome::Failed(problem);
+                }
             }
             feed.end(&result);
             self.finished(id, &batch, &result, &cancelled);
+            let review = match result.outcome {
+                Outcome::Complete => None,
+                _ => lock(&agent).needs_review(),
+            };
             if let Some(entry) = lock(&self.0.table).sessions.get_mut(id) {
                 entry.running = None;
-                if let Outcome::Failed(problem) = &result.outcome {
-                    entry.info.problem = Some(problem.message.clone());
-                }
-                if entry.info.state == State::Running {
-                    entry.info.state = match result.outcome {
-                        Outcome::Complete | Outcome::Cancelled => State::Idle,
-                        Outcome::Failed(_) => State::Failed,
-                    };
+                entry.info.last = Some(match &result.outcome {
+                    Outcome::Complete => Last::Complete,
+                    Outcome::Cancelled => Last::Stopped,
+                    Outcome::Failed(_) => Last::Failed,
+                });
+                // The account may have been signed out during the turn.
+                if entry.block.is_none() {
+                    if let Outcome::Failed(problem) = &result.outcome {
+                        entry.info.problem = Some(problem.message.clone());
+                        entry.block = Block::after(problem);
+                    }
+                    if let Some(problem) = review {
+                        entry.block(Block::Review, problem);
+                    }
                 }
             }
             self.0.wake.notify_all();

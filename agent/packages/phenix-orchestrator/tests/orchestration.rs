@@ -6,15 +6,16 @@ use phenix_agent::{
     harness::{Composition, Environment, Models, compose_selected},
     local::workspace::edit::{CREATE, EditableWorkspace, REMOVE, WRITABLE, remove_tool},
     model::{
-        Model, ModelBackend, ModelOutput, ModelProfile, ModelStream, selection::ModelSelection,
+        Model, ModelBackend, ModelOutput, ModelProblem, ModelProfile, ModelStream,
+        selection::ModelSelection,
     },
 };
 use phenix_graph::{Failure, ResourceGrant, ValidatedResourceSet};
 use phenix_plugin::PluginInstance;
 use phenix_provider_json::{Codecs, text, workspace};
 use phenix_sessions::{
-    Agent, Event, Factory, Files, Info, Limits, Listener, Message, ModelInfo, NewSession, Origin,
-    Outcome, Parts, Project, Service, Setup, State,
+    Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
+    NewSession, Origin, Outcome, Parts, Project, Service, Setup, State,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use serde_json::{Value, json};
@@ -23,7 +24,11 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +38,7 @@ enum Act {
     Call(&'static str, Value),
     /// Think until somebody stops the turn.
     Hang,
+    Fail(ModelProblem),
 }
 
 fn say(text: &str) -> Act {
@@ -86,6 +92,7 @@ impl ModelBackend for Scripted {
                 }
                 return Err(Failure::application_message("stopped"));
             }
+            Act::Fail(problem) => return Err(problem.into()),
         };
         Ok(Box::new(outputs.into_iter().map(Ok)))
     }
@@ -215,6 +222,7 @@ impl Listener for Watch {
 const MAIN: &str = "s-1-1-0";
 
 struct Test {
+    host: Arc<Host>,
     service: Service,
     root: PathBuf,
     turns: mpsc::Receiver<(Vec<Message>, String)>,
@@ -286,6 +294,7 @@ impl Test {
         let agent = host.compose(&info);
         service.open(info, agent).unwrap();
         Self {
+            host,
             service,
             root,
             turns,
@@ -425,7 +434,8 @@ fn stopping_the_orchestrator_stops_its_agents_without_a_new_turn() {
     });
     test.service.stop(MAIN);
     test.wait(|| test.service.info(MAIN).unwrap().queued == 0);
-    assert_eq!(test.child("slow").state, State::Stopped);
+    test.wait(|| test.child("slow").state == State::Idle);
+    assert_eq!(test.child("slow").last, Some(Last::Stopped));
     assert!(test.turns.recv_timeout(Duration::from_millis(300)).is_err());
     // The name stays usable.
     let (sender, done) = mpsc::channel();
@@ -600,4 +610,156 @@ fn stopping_one_reviewer_ends_the_review() {
         messages.len() == 2 && messages[0].prompt.text.contains("was stopped in round")
     });
     assert!(!test.service.is_writer(&test.child("halt-1-one").id));
+}
+
+const LIMIT: ModelProblem = ModelProblem::usage_limit("no allowance is left");
+
+#[test]
+fn a_blocked_session_keeps_its_messages_until_the_user_acts() {
+    let limited = Arc::new(AtomicBool::new(true));
+    let limit = limited.clone();
+    let test = Test::new("blocked", move |_, input| {
+        if limit.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(100));
+            Act::Fail(LIMIT)
+        } else {
+            Act::Say(format!("answer: {input}"))
+        }
+    });
+    let state = || test.service.info(MAIN).unwrap().state;
+    let blocked = State::Blocked(Block::UsageLimit);
+    test.write("one");
+    test.wait(|| state() == State::Running);
+    test.write("two");
+    test.turn();
+    test.wait(|| state() == blocked);
+    let info = test.service.info(MAIN).unwrap();
+    assert_eq!((info.queued, info.last), (1, Some(Last::Failed)));
+    assert_eq!(info.problem.as_deref(), Some("no allowance is left"));
+    // Reports of agents wait too.
+    let report = Message::from_session("other", "other", "report");
+    test.service.send(MAIN, report, |_| {}).unwrap();
+    assert_eq!(state(), blocked);
+
+    // The same model does not lift a usage limit.
+    test.service.reserve(MAIN).unwrap();
+    assert_eq!(state(), blocked);
+    assert!(test.turns.recv_timeout(Duration::from_millis(200)).is_err());
+
+    limited.store(false, Ordering::Release);
+    test.write("three");
+    let mut texts = Vec::new();
+    while texts.last().map(String::as_str) != Some("three") {
+        texts.extend(test.turn().0.into_iter().map(|m| m.prompt.text));
+    }
+    assert_eq!(texts, ["two", "report", "three"]);
+    test.wait(|| state() == State::Idle);
+    let info = test.service.info(MAIN).unwrap();
+    assert_eq!((info.queued, info.last), (0, Some(Last::Complete)));
+    assert_eq!(info.problem, None);
+}
+
+#[test]
+fn a_stop_drops_the_messages_of_a_blocked_session_but_not_the_block() {
+    let test = Test::new("blocked-stop", |_, _| {
+        thread::sleep(Duration::from_millis(100));
+        Act::Fail(LIMIT)
+    });
+    let info = || test.service.info(MAIN).unwrap();
+    test.write("one");
+    test.wait(|| info().state == State::Running);
+    test.write("two");
+    test.wait(|| info().state.block().is_some() && info().queued == 1);
+    test.service.stop(MAIN);
+    assert_eq!(info().state, State::Blocked(Block::UsageLimit));
+    assert_eq!(info().queued, 0);
+}
+
+#[test]
+fn a_sign_out_ends_the_turn_and_another_model_continues() {
+    let signed_in = Arc::new(AtomicBool::new(false));
+    let account = signed_in.clone();
+    let test = Test::new("sign-out", move |_, input| {
+        if account.load(Ordering::Acquire) {
+            Act::Say(format!("answer: {input}"))
+        } else {
+            Act::Hang
+        }
+    });
+    let info = || test.service.info(MAIN).unwrap();
+    test.write("one");
+    test.wait(|| info().state == State::Running);
+    test.write("two");
+    test.service.sign_out(MAIN, "signed out");
+    test.turn();
+    test.wait(|| info().state == State::Blocked(Block::SignIn));
+    assert_eq!((info().queued, info().last), (1, Some(Last::Failed)));
+
+    signed_in.store(true, Ordering::Release);
+    let reservation = test.service.reserve(MAIN).unwrap();
+    assert_eq!(info().state, State::Switching);
+    let agent = test.host.compose(&info());
+    reservation.replace(agent, Some("test/two".into()), true);
+    drop(reservation);
+    let (messages, answer) = test.turn();
+    assert_eq!(messages, [Message::user("two")]);
+    assert_eq!(answer, "answer: two");
+}
+
+#[test]
+fn a_blocked_reviewer_ends_the_review_until_the_user_acts() {
+    let limited = Arc::new(AtomicBool::new(true));
+    let limit = limited.clone();
+    let test = Test::new("blocked-review", move |session, input| {
+        match (session, input) {
+            (MAIN, "go") => review("fix"),
+            // A note about the user's own message to the agent may come first.
+            (MAIN, text) if text.ends_with("once more") => Act::Call(
+                "review-continue",
+                json!({"name": "fix", "decision": "go on", "rounds": 1}),
+            ),
+            (MAIN, _) => say("ok"),
+            ("fix-1-one", text)
+                if text.starts_with("Round 1: you write") && limit.load(Ordering::Acquire) =>
+            {
+                Act::Fail(LIMIT)
+            }
+            (_, text) if text.starts_with("Round") => {
+                Act::Call("review-verdict", json!({"approve": false}))
+            }
+            _ => say("noted"),
+        }
+    });
+    test.write("go");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages[0].prompt.text;
+    assert!(report.contains("no allowance is left"), "{report}");
+    let writer = || test.child("fix-1-one");
+    test.wait(|| writer().state == State::Blocked(Block::UsageLimit));
+
+    // Nobody but the user can go on, and the review says why.
+    test.write("once more");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages[0].prompt.text;
+    assert!(
+        report.contains("blocked until the user acts: no allowance is left"),
+        "{report}"
+    );
+
+    limited.store(false, Ordering::Release);
+    let (sender, done) = mpsc::channel();
+    let send = move |_| sender.send(()).unwrap();
+    test.service
+        .send(&writer().id, Message::user("try again"), send)
+        .unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
+    test.write("once more");
+    test.wait(|| {
+        let (messages, _) = test.turn();
+        messages
+            .iter()
+            .any(|m| m.prompt.text.contains("no agreement after"))
+    });
 }

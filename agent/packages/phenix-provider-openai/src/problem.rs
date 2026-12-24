@@ -3,9 +3,10 @@
 use phenix_agent::model::ModelProblem;
 use serde_json::Value;
 
-pub(crate) const SIGN_IN: ModelProblem =
-    ModelProblem::new("The provider did not accept this account. Sign in again, then send again.");
-pub(crate) const NO_TOKEN: ModelProblem = ModelProblem::new(
+pub(crate) const SIGN_IN: ModelProblem = ModelProblem::sign_in(
+    "The provider did not accept this account. Sign in again, then send again.",
+);
+pub(crate) const NO_TOKEN: ModelProblem = ModelProblem::sign_in(
     "The saved sign-in could not be read or renewed. Send again, or sign in again.",
 );
 pub(crate) const BROKEN: ModelProblem =

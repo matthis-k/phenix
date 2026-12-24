@@ -759,8 +759,24 @@ findings and why a turn failed.
 
 A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
 capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
-`parent`, `name`, `kind`, `model`, `state` (`idle`, `running`, `failed`, `stopped`),
-`queued`, `problem` and `tokens`. A `user_message_chunk` that another session wrote
+`parent`, `name`, `kind`, `model`, `state`, `blocked`, `last`, `asking`, `queued`,
+`problem` and `tokens`. `last` tells how the last turn ended: `complete`, `stopped` or
+`failed`. `asking` is true while the running turn waits for an approval. The states are:
+
+| State | Meaning |
+| --- | --- |
+| `stored` | Only on disk. |
+| `idle` | The next message starts at once. |
+| `waiting` | Has a message but may not start yet. |
+| `running` | A turn runs, or plugins act on the finished one. |
+| `stopping` | Was told to stop and has not ended yet. |
+| `blocked` | Cannot go on without the user. |
+| `switching` | Gets another model. |
+
+`blocked` says why: `sign-in`, `usage-limit`, or `review` when a tool was interrupted and
+its result is unknown. The waiting messages stay. Any message from the user tries again,
+oldest message first, and so does another model for the first two reasons. An agent that
+writes to a blocked agent gets the reason as an error instead. A `user_message_chunk` that another session wrote
 has an `origin` in its `_meta`. Updates that `session/load` replays have `replay`.
 
 ### Change the model of a conversation

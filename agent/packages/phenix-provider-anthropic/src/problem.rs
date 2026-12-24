@@ -3,8 +3,9 @@
 use phenix_agent::model::ModelProblem;
 use serde_json::Value;
 
-const KEY: ModelProblem =
-    ModelProblem::new("Anthropic did not accept this API key. Enter a new key, then send again.");
+const KEY: ModelProblem = ModelProblem::sign_in(
+    "Anthropic did not accept this API key. Enter a new key, then send again.",
+);
 const NO_MODEL: ModelProblem =
     ModelProblem::new("This key cannot use this model. Choose another model.");
 const BILLING: ModelProblem = ModelProblem::usage_limit(
