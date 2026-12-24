@@ -15,7 +15,6 @@ sway from modules/shell-mcp.nix in PATH.
 
 Without these, the shell runs hidden and apart from your desktop. With them, the
 agent gets only what you pick in the share dialog of your own Hyprland desktop.
-Needs gst-launch-1.0 in PATH.
   --visual          it can see that
   --input           it can also click and type in it";
 

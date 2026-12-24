@@ -1,116 +1,144 @@
 //! Pictures out of a PipeWire stream.
 
-use std::os::fd::OwnedFd;
-use std::process::Stdio;
+use gstreamer::prelude::*;
+use gstreamer::{Buffer, ClockTime, MessageType, MessageView, Pipeline, State};
+use gstreamer_app::{AppSink, AppSrc};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdout, Command};
-use tokio::time::{timeout, Instant};
+use tokio::task::spawn_blocking;
+use tokio::time::{sleep, Instant};
 
-/// The first picture may need the person's screen to change.
-const FIRST: Duration = Duration::from_secs(10);
+/// How long to wait for the first picture before asking for it again. It grows
+/// for slow computers.
+const FIRST: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
+/// Hyprland sends a picture of something that does not move only to a new
+/// viewer, and forgets viewers half a second after the last picture.
+const FORGOTTEN: Duration = Duration::from_millis(700);
 /// Without a change for this long, animations count as finished.
 const QUIET: Duration = Duration::from_millis(250);
 /// A clock or video never stops, so do not wait for it longer than this.
 const RESTLESS: Duration = Duration::from_secs(2);
+const SCALING: Duration = Duration::from_secs(20);
+const ENDED: &str = "the shared picture ended";
 
-/// One stream for as long as something is shared. It sends a picture only when
-/// something changed, so whoever connects a second time may get none. GStreamer
-/// keeps the newest until it is read, so an idle agent costs nothing.
-pub struct Video {
-    process: Child,
-    output: ChildStdout,
-    /// What arrived of the next pictures, as PNG one after the other.
-    arrived: Vec<u8>,
-    last: Option<Vec<u8>>,
+/// Makes PNG pictures until it is dropped.
+struct Pictures {
+    pipeline: Pipeline,
+    output: AppSink,
 }
 
-fn gstreamer(pipeline: &[&str]) -> Command {
-    let mut command = Command::new("gst-launch-1.0");
-    command
-        .arg("--quiet")
-        .args(pipeline)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true);
-    command
+impl Pictures {
+    fn new(description: &str) -> Result<Self, String> {
+        let failed = |e: &dyn std::fmt::Display| format!("GStreamer: {e}");
+        gstreamer::init().map_err(|e| failed(&e))?;
+        // One picture waits until it is read, so an idle agent costs nothing.
+        let description = format!("{description} ! appsink name=out sync=false max-buffers=1");
+        let pipeline = gstreamer::parse::launch(&description)
+            .map_err(|e| failed(&e))?
+            .downcast::<Pipeline>()
+            .map_err(|_| failed(&"no pipeline"))?;
+        let output = pipeline
+            .by_name("out")
+            .and_then(|out| out.downcast().ok())
+            .ok_or_else(|| failed(&"no output"))?;
+        Ok(Self { pipeline, output })
+    }
+
+    async fn switch(&self, state: State) -> Result<(), String> {
+        let pipeline = self.pipeline.clone();
+        // Connecting to PipeWire blocks.
+        match spawn_blocking(move || pipeline.set_state(state)).await {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(self.problem().unwrap_or_else(|| ENDED.into())),
+        }
+    }
+
+    /// Nothing if none arrives in time.
+    async fn next(&self, patience: Duration) -> Result<Option<Vec<u8>>, String> {
+        let output = self.output.clone();
+        let patience = ClockTime::try_from(patience).ok();
+        let sample = spawn_blocking(move || output.try_pull_sample(patience))
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(sample) = sample else {
+            // A stream that broke does not always end.
+            return match self.problem() {
+                Some(problem) => Err(problem),
+                None if self.output.is_eos() => Err(ENDED.into()),
+                None => Ok(None),
+            };
+        };
+        let picture = sample.buffer().and_then(|buffer| buffer.map_readable().ok());
+        let picture = picture.ok_or("the shared picture is unreadable")?;
+        Ok(Some(picture.to_vec()))
+    }
+
+    fn problem(&self) -> Option<String> {
+        let message = self.pipeline.bus()?.pop_filtered(&[MessageType::Error])?;
+        match message.view() {
+            MessageView::Error(e) => Some(format!("{ENDED}: {}", e.error())),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(State::Null);
+    }
+}
+
+/// One stream for as long as something is shared. It sends a picture only when
+/// something changed.
+pub struct Video {
+    pictures: Pictures,
+    last: Vec<u8>,
+    /// GStreamer uses it.
+    _remote: OwnedFd,
 }
 
 impl Video {
-    pub fn open(remote: &OwnedFd, node: u32) -> Result<Self, String> {
-        let remote = remote.try_clone().map_err(|e| format!("PipeWire: {e}"))?;
-        let mut process = gstreamer(&[
-            "pipewiresrc",
-            "fd=0",
-            &format!("path={node}"),
-            "always-copy=true",
-            "!",
-            // Nobody watches this as a video, so spare the graphics card.
-            "video/x-raw,framerate=0/1,max-framerate=[1/1,10/1]",
-            "!",
-            "queue",
-            "leaky=downstream",
-            "max-size-buffers=1",
-            "!",
-            "videoconvert",
-            "!",
-            "video/x-raw,format=RGB",
-            "!",
-            "pngenc",
-            "compression-level=1",
-            "!",
-            "fdsink",
-            "fd=1",
-            "sync=false",
-        ])
-        .stdin(Stdio::from(remote))
-        .spawn()
-        .map_err(|e| format!("cannot start gst-launch-1.0: {e}"))?;
-        let output = process.stdout.take().ok_or("gst-launch-1.0 has no output")?;
-        Ok(Self {
-            process,
-            output,
-            arrived: vec![],
-            last: None,
-        })
-    }
-
-    async fn frame(&mut self) -> Result<Vec<u8>, String> {
-        loop {
-            if let Some(end) = end_of_png(&self.arrived) {
-                let rest = self.arrived.split_off(end);
-                return Ok(std::mem::replace(&mut self.arrived, rest));
-            }
-            // Cancelled between two reads, the next call goes on from here.
-            match self.output.read_buf(&mut self.arrived).await {
-                Ok(0) => return Err("the shared picture ended".into()),
-                Ok(_) => {}
-                Err(e) => return Err(format!("the shared picture ended: {e}")),
+    pub async fn open(remote: OwnedFd, node: u32) -> Result<Self, String> {
+        // Nobody watches this as a video, so spare the graphics card.
+        let pictures = Pictures::new(&format!(
+            "pipewiresrc fd={} path={node} always-copy=true \
+             ! video/x-raw,framerate=0/1,max-framerate=[1/1,10/1] \
+             ! queue leaky=downstream max-size-buffers=1 \
+             ! videoconvert ! video/x-raw,format=RGB ! pngenc compression-level=1",
+            remote.as_raw_fd()
+        ))?;
+        for patience in FIRST {
+            // GStreamer starts a stream, pauses it and starts it again. Without
+            // time in between, Hyprland may count the first picture as sent
+            // although the pause lost it.
+            pictures.switch(State::Paused).await?;
+            sleep(FORGOTTEN).await;
+            pictures.switch(State::Playing).await?;
+            if let Some(last) = pictures.next(patience).await? {
+                return Ok(Self {
+                    pictures,
+                    last,
+                    _remote: remote,
+                });
             }
         }
+        Err("the shared window or area sends no picture; it may be hidden".into())
     }
 
     /// Wait until the picture stops changing.
     async fn settle(&mut self) -> Result<(), String> {
         let start = Instant::now();
         let mut changed = start;
-        loop {
-            let patience = if self.last.is_some() { QUIET } else { FIRST };
-            match timeout(patience, self.frame()).await {
-                Ok(frame) => {
-                    let frame = Some(frame?);
-                    if frame != self.last {
-                        self.last = frame;
-                        changed = Instant::now();
-                    }
-                }
-                Err(_) if self.last.is_some() => return Ok(()),
-                Err(_) => return Err("the shared window or area sends no picture; it may be hidden".into()),
+        while let Some(picture) = self.pictures.next(QUIET).await? {
+            if picture != self.last {
+                self.last = picture;
+                changed = Instant::now();
             }
             if changed.elapsed() >= QUIET || start.elapsed() >= RESTLESS {
-                return Ok(());
+                break;
             }
         }
+        Ok(())
     }
 
     /// The picture as it is now, as PNG of this size.
@@ -118,35 +146,14 @@ impl Video {
         let start = Instant::now();
         loop {
             self.settle().await?;
-            let last = self.last.as_deref().unwrap_or_default();
-            let sent = size_of_png(last).ok_or("the shared picture is unreadable")?;
+            let sent = size_of_png(&self.last).ok_or("the shared picture is unreadable")?;
             if sent == size {
-                return Ok(last.to_vec());
+                return Ok(self.last.clone());
             }
             // Just after a window was resized, the picture is still the old one.
             if have_same_shape(sent, size) || start.elapsed() >= RESTLESS {
-                return scaled(last, size).await;
+                return scaled(&self.last, size).await;
             }
-        }
-    }
-
-    pub async fn close(mut self) {
-        let _ = self.process.kill().await;
-    }
-}
-
-/// Where the first PNG in the data ends, if all of it is there.
-fn end_of_png(data: &[u8]) -> Option<usize> {
-    const SIGNATURE: usize = 8;
-    // The length before a chunk's name, and the checksum after its content.
-    const FRAME: usize = 12;
-    let mut at = SIGNATURE;
-    loop {
-        let head = data.get(at..at + 8)?;
-        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
-        at += length + FRAME;
-        if &head[4..] == b"IEND" {
-            return (at <= data.len()).then_some(at);
         }
     }
 }
@@ -162,74 +169,29 @@ fn have_same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
     (one - other).abs() <= 0.01 * one.max(other)
 }
 
-async fn scaled(png: &[u8], size: (u32, u32)) -> Result<Vec<u8>, String> {
-    let failed = |e: std::io::Error| format!("cannot scale the picture: {e}");
-    let mut process = gstreamer(&[
-        "fdsrc",
-        "fd=0",
-        "!",
-        "pngdec",
-        "!",
-        "videoconvert",
-        "!",
-        "videoscale",
-        "add-borders=false",
-        "!",
-        &format!(
-            "video/x-raw,format=RGB,width={},height={},pixel-aspect-ratio=1/1",
-            size.0, size.1
-        ),
-        "!",
-        "pngenc",
-        "!",
-        "fdsink",
-        "fd=1",
-    ])
-    .stdin(Stdio::piped())
-    .spawn()
-    .map_err(failed)?;
-    let mut input = process.stdin.take().ok_or("cannot scale the picture")?;
-    let write = async {
-        let written = input.write_all(png).await;
-        drop(input);
-        written
-    };
-    let (written, output) = tokio::join!(write, process.wait_with_output());
-    written.map_err(failed)?;
-    let output = output.map_err(failed)?.stdout;
+async fn scaled(png: &[u8], (width, height): (u32, u32)) -> Result<Vec<u8>, String> {
+    let failed = || "cannot scale the picture".to_string();
+    let pictures = Pictures::new(&format!(
+        "appsrc name=in caps=image/png ! pngdec ! videoconvert ! videoscale add-borders=false \
+         ! video/x-raw,format=RGB,width={width},height={height},pixel-aspect-ratio=1/1 ! pngenc"
+    ))?;
+    let input = pictures.pipeline.by_name("in").ok_or_else(failed)?;
+    let input = input.downcast::<AppSrc>().map_err(|_| failed())?;
+    pictures.switch(State::Playing).await?;
+    input
+        .push_buffer(Buffer::from_slice(png.to_vec()))
+        .map_err(|_| failed())?;
+    input.end_of_stream().map_err(|_| failed())?;
+    let output = pictures.next(SCALING).await?.ok_or_else(failed)?;
     match size_of_png(&output) {
-        Some(got) if got == size => Ok(output),
-        _ => Err("cannot scale the picture".into()),
+        Some(got) if got == (width, height) => Ok(output),
+        _ => Err(failed()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn png(size: (u32, u32), content: &[u8]) -> Vec<u8> {
-        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-        let header = [size.0.to_be_bytes(), size.1.to_be_bytes()].concat();
-        for (name, data) in [(b"IHDR", &header[..]), (b"IDAT", content), (b"IEND", &[])] {
-            out.extend((data.len() as u32).to_be_bytes());
-            out.extend(name);
-            out.extend(data);
-            out.extend([0; 4]);
-        }
-        out
-    }
-
-    #[test]
-    fn finds_where_a_picture_ends() {
-        // The name of the last chunk may also be in the content.
-        let first = png((300, 200), b"IEND");
-        assert_eq!(size_of_png(&first), Some((300, 200)));
-        let both = [first.clone(), png((3, 2), b"")].concat();
-        assert_eq!(end_of_png(&both), Some(first.len()));
-        for length in 0..first.len() {
-            assert_eq!(end_of_png(&first[..length]), None, "{length}");
-        }
-    }
 
     #[test]
     fn a_scaled_screen_keeps_its_shape() {

@@ -21,6 +21,11 @@ _: {
           ];
         };
         cargoLock.lockFile = ../tools/shell-mcp/Cargo.lock;
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [
+          pkgs.gst_all_1.gstreamer
+          pkgs.gst_all_1.gst-plugins-base
+        ];
         meta.mainProgram = "shell-mcp";
       };
       # Programs only know where things are within their windows. Upstream Sway
@@ -42,6 +47,7 @@ _: {
         in
         pkgs.linkFarm "shell-mcp-gstreamer" [
           (plugin pkgs.gst_all_1.gstreamer "coreelements")
+          (plugin pkgs.gst_all_1.gst-plugins-base "app")
           (plugin pkgs.gst_all_1.gst-plugins-base "videoconvertscale")
           (plugin pkgs.gst_all_1.gst-plugins-good "png")
           (plugin pkgs.pipewire "pipewire")
@@ -58,7 +64,6 @@ _: {
           pkgs.dbus
           pkgs.glib
           pkgs.grim
-          pkgs.gst_all_1.gstreamer
           pkgs.libnotify
           pkgs.procps
           sway

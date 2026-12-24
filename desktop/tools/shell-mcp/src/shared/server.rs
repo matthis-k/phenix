@@ -81,14 +81,23 @@ impl Sharing {
         // Fail before the dialog if it would be for nothing.
         hyprland.scene()?;
         let share = Share::ask().await?;
-        let video = Video::open(&share.remote, share.node)?;
-        Ok(Self {
-            share,
-            video,
-            shown: (0, 0),
-            hyprland,
-            input: None,
-        })
+        let video = match share.connect().await {
+            Ok(remote) => Video::open(remote, share.node).await,
+            Err(e) => Err(e),
+        };
+        match video {
+            Ok(video) => Ok(Self {
+                share,
+                video,
+                shown: (0, 0),
+                hyprland,
+                input: None,
+            }),
+            Err(e) => {
+                share.stop().await;
+                Err(format!("{e}. Sharing is over."))
+            }
+        }
     }
 
     fn size(share: &Share, scene: &Scene) -> Result<(u32, u32), String> {
@@ -205,7 +214,7 @@ impl Sharing {
     }
 
     async fn stop(self) {
-        self.video.close().await;
+        drop(self.video);
         self.share.stop().await;
     }
 }
@@ -265,9 +274,7 @@ impl Shared {
             None => false,
         };
         if over {
-            if let Some(sharing) = slot.take() {
-                sharing.video.close().await;
-            }
+            *slot = None;
         }
         over
     }

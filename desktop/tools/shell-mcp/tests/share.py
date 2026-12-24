@@ -110,6 +110,10 @@ def visual():
     assert shown("window", client.try_call("look")) == tuple(window("mine")["size"])
     # Nothing changed since, and the picture is still there.
     shown("window-again", client.try_call("look"))
+    # A window that does not move gives a first picture every time.
+    for _ in range(5):
+        client.call("stop")
+        shown("window-shared-again", client.try_call("look"))
     client.process.stdin.write(
         '{"jsonrpc": "2.0", "id": 99, "method": "tools/call",'
         ' "params": {"name": "act", "arguments": {"steps": []}}}\n'

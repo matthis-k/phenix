@@ -25,8 +25,6 @@ pub struct Share {
     pub size: Option<(i32, i32)>,
     /// The stream in PipeWire.
     pub node: u32,
-    /// A connection to PipeWire that reaches only this stream.
-    pub remote: OwnedFd,
     bus: Connection,
     session: OwnedObjectPath,
     closed: SignalStream<'static>,
@@ -128,20 +126,27 @@ impl Share {
             (None, None) => Pick::Other(UNKNOWN),
         };
 
-        let answer = screen
-            .call_method("OpenPipeWireRemote", &(ObjectPath::from(&session), Options::new()))
-            .await
-            .map_err(failed)?;
-        let remote: zbus::zvariant::OwnedFd = answer.body().deserialize().map_err(failed)?;
         Ok(Self {
             pick,
             size,
             node: *node,
-            remote: remote.into(),
             bus: bus.clone(),
             session,
             closed,
         })
+    }
+
+    /// A new connection to PipeWire that reaches only this stream.
+    pub async fn connect(&self) -> Result<OwnedFd, String> {
+        let body = (ObjectPath::from(&self.session), Options::new());
+        let interface = Some("org.freedesktop.portal.ScreenCast");
+        let answer = self
+            .bus
+            .call_method(Some(PORTAL), DESKTOP, interface, "OpenPipeWireRemote", &body)
+            .await
+            .map_err(failed)?;
+        let remote: zbus::zvariant::OwnedFd = answer.body().deserialize().map_err(failed)?;
+        Ok(remote.into())
     }
 
     /// Whether the person stopped sharing.
