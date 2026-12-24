@@ -2,11 +2,12 @@
 #![cfg(target_os = "linux")]
 use phenix_agent::{
     ImagesCodec, ModelInput, ToolCall, ToolOutcome,
-    conversation::{Conversation, ConversationCodec, PartsCodec},
+    conversation::{Conversation, ConversationCodec, PartsCodec, TurnRecord},
     harness::{Composition, Environment, Models, compose_selected},
     local::workspace::edit::{CREATE, EditableWorkspace, REMOVE, WRITABLE, remove_tool},
     model::{
-        Model, ModelBackend, ModelOutput, ModelProfile, ModelStream, selection::ModelSelection,
+        Model, ModelBackend, ModelOutput, ModelProfile, ModelStream, context::ModelContext,
+        selection::ModelSelection,
     },
 };
 use phenix_graph::{Failure, ResourceGrant, ValidatedResourceSet};
@@ -42,9 +43,45 @@ fn say(text: &str) -> Act {
 /// Answers a prompt or a tool result of the named session.
 type Script = Arc<dyn Fn(&str, &str) -> Act + Send + Sync>;
 
+/// One request to a model and its response.
+#[derive(Clone, Debug)]
+struct Exchange {
+    session: String,
+    model: String,
+    /// What came with a prompt. A tool result carries only itself.
+    context: Option<Seen>,
+    received: String,
+    sent: String,
+}
+
+#[derive(Clone, Debug)]
+struct Seen {
+    instructions: String,
+    tools: Vec<String>,
+    /// Prompt, called tools and answer of each earlier turn.
+    history: Vec<(String, Vec<String>, String)>,
+}
+
+impl Seen {
+    fn new(context: &ModelContext) -> Self {
+        let skills = context.skills.values();
+        let turn = |turn: &TurnRecord| {
+            let calls = turn.tools.iter().map(|tool| tool.call.name.clone());
+            (turn.prompt.clone(), calls.collect(), turn.assistant.clone())
+        };
+        Self {
+            instructions: skills.map(|skill| skill.instructions.as_str()).collect(),
+            tools: context.tools["local"].keys().cloned().collect(),
+            history: context.history.iter().map(turn).collect(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Scripted {
     session: String,
+    model: String,
+    exchanges: Arc<Mutex<Vec<Exchange>>>,
     script: Script,
     codecs: Arc<Codecs>,
 }
@@ -63,13 +100,26 @@ impl ModelBackend for Scripted {
                 ToolOutcome::Failed { reason, .. } => (format!("error: {reason}"), None),
             },
         };
-        if let Some(prompt) = prompt {
+        if let Some(prompt) = &prompt {
             for (name, tool) in &prompt.context.tools["local"] {
                 let mut known = TOOLS.lock().unwrap();
                 known.insert(name.clone(), tool.arguments.clone());
             }
         }
-        let outputs = match (self.script)(&self.session, &text) {
+        let context = prompt.map(|prompt| Seen::new(&prompt.context));
+        let act = (self.script)(&self.session, &text);
+        self.exchanges.lock().unwrap().push(Exchange {
+            session: self.session.clone(),
+            model: self.model.clone(),
+            context,
+            received: text,
+            sent: match &act {
+                Act::Say(text) => text.clone(),
+                Act::Call(name, arguments) => format!("{name} {arguments}"),
+                Act::Hang => "nothing".into(),
+            },
+        });
+        let outputs = match act {
             Act::Say(text) => vec![ModelOutput::Delta(text), ModelOutput::Complete],
             Act::Call(name, arguments) => {
                 let schema = TOOLS.lock().unwrap()[name].clone();
@@ -97,10 +147,11 @@ static TOOLS: Mutex<BTreeMap<String, phenix_graph::Schema>> = Mutex::new(BTreeMa
 struct Host {
     service: Mutex<Option<Service>>,
     script: Script,
+    exchanges: Arc<Mutex<Vec<Exchange>>>,
 }
 
 impl Host {
-    fn compose(&self, info: &Info) -> Agent {
+    fn compose(&self, info: &Info, model: &str) -> Agent {
         let service = self.service.lock().unwrap().clone().unwrap();
         let registry = Registry::new();
         registry.mount_memory("conversation").unwrap();
@@ -146,12 +197,15 @@ impl Host {
         };
         let tools = parts.compose(&mut composition);
         let (session, script) = (info.display_name().to_owned(), self.script.clone());
+        let (model, exchanges) = (model.to_owned(), self.exchanges.clone());
         let models = Models::new().try_with_tool_contributions("scripted", |_, tools| {
             let mut codecs = Codecs::new();
             codecs.register(text())?;
             let codecs = Arc::new(codecs.with_selected(tools)?);
             let backend = Scripted {
                 session,
+                model,
+                exchanges,
                 script,
                 codecs,
             };
@@ -182,7 +236,7 @@ impl Factory for Shared {
         info.kind = session.kind.clone();
         info.files = session.files.clone();
         let model = session.model.clone().unwrap_or("test/parent".into());
-        Ok((self.0.compose(&info), model))
+        Ok((self.0.compose(&info, &model), model))
     }
 }
 
@@ -218,6 +272,7 @@ struct Test {
     service: Service,
     root: PathBuf,
     turns: mpsc::Receiver<(Vec<Message>, String)>,
+    exchanges: Arc<Mutex<Vec<Exchange>>>,
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> String {
@@ -243,9 +298,11 @@ impl Test {
         git(&project, &["add", "."]);
         git(&project, &["commit", "--quiet", "-m", "start"]);
         let service = Service::new();
+        let exchanges = Arc::new(Mutex::new(Vec::new()));
         let host = Arc::new(Host {
             service: Mutex::new(Some(service.clone())),
             script: Arc::new(script),
+            exchanges: exchanges.clone(),
         });
         let mut catalog = phenix_plugin::PluginCatalog::new();
         let mut load = |name: &str, plugin: Box<dyn PluginInstance>| {
@@ -283,12 +340,13 @@ impl Test {
             })
             .unwrap();
         let info = Info::new(MAIN);
-        let agent = host.compose(&info);
+        let agent = host.compose(&info, "test/parent");
         service.open(info, agent).unwrap();
         Self {
             service,
             root,
             turns,
+            exchanges,
         }
     }
 
@@ -301,6 +359,13 @@ impl Test {
     /// The messages and the answer of the orchestrator's next turn.
     fn turn(&self) -> (Vec<Message>, String) {
         self.turns.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+
+    /// Everything that the model of a session received and sent.
+    fn exchanges(&self, session: &str) -> Vec<Exchange> {
+        let all = self.exchanges.lock().unwrap();
+        let own = all.iter().filter(|exchange| exchange.session == session);
+        own.cloned().collect()
     }
 
     fn child(&self, name: &str) -> Info {
@@ -472,6 +537,132 @@ fn limits_apply_to_agents_and_not_to_the_user() {
     assert!(refused.contains("limit of 1 agents"), "{refused}");
 }
 
+/// Two models build a sum through a third. Each one only answers what arrives,
+/// so the sum proves that every message reached the other.
+#[test]
+fn models_receive_exactly_what_the_other_one_sent() {
+    let start = |name: &str, model: &str, task: &str| {
+        Act::Call(
+            "agent-start",
+            json!({"name": name, "model": model, "task": task}),
+        )
+    };
+    let pass_on =
+        |name: &str, text: &str| Act::Call("agent-message", json!({"name": name, "text": text}));
+    let test = Test::new("exchange", move |session, input| {
+        // The orchestrator knows no number. It passes on what it gets.
+        let report = |name: &str| input.strip_prefix(&format!("Report from agent {name}:\n\n"));
+        match (session, input) {
+            (MAIN, "private goal") => Act::Call("agent-models", json!({"search": ""})),
+            (MAIN, text) if text.contains("\"models\"") => start("ada", "test/one", "Pick one."),
+            (MAIN, _) if report("ada") == Some("5") => start("bo", "test/two", "5"),
+            (MAIN, _) if report("ada") == Some("Agreed, 22") => say("They agree on 22."),
+            (MAIN, _) if report("ada").is_some() => pass_on("bo", report("ada").unwrap()),
+            (MAIN, _) if report("bo").is_some() => pass_on("ada", report("bo").unwrap()),
+            (MAIN, _) => say("waiting"),
+            ("ada", "Pick one.") => say("5"),
+            ("bo", "5") => say("5 * 3"),
+            ("ada", "5 * 3") => say("(5 * 3) + 7"),
+            ("bo", "(5 * 3) + 7") => say("22"),
+            ("ada", "22") => say("Agreed, 22"),
+            (session, input) => panic!("{session} received {input:?}"),
+        }
+    });
+    test.write("private goal");
+    let answers: Vec<_> = (0..6).map(|_| test.turn().1).collect();
+    assert_eq!(answers[..5], ["waiting"; 5]);
+    assert_eq!(answers[5], "They agree on 22.");
+
+    let words = |session: &str| {
+        let exchanges = test.exchanges(session).into_iter();
+        exchanges
+            .map(|exchange| (exchange.received, exchange.sent))
+            .collect::<Vec<_>>()
+    };
+    let pair = |(received, sent): (&str, &str)| (received.to_owned(), sent.to_owned());
+    let ada = [
+        ("Pick one.", "5"),
+        ("5 * 3", "(5 * 3) + 7"),
+        ("22", "Agreed, 22"),
+    ];
+    assert_eq!(words("ada"), ada.map(pair));
+    let bo = [("5", "5 * 3"), ("(5 * 3) + 7", "22")];
+    assert_eq!(words("bo"), bo.map(pair));
+    let started = |name: &str, model: &str| {
+        json!({"branch": null, "model": model, "notes": [], "started": name}).to_string()
+    };
+    let received: Vec<_> = words(MAIN)
+        .into_iter()
+        .map(|(received, _)| received)
+        .collect();
+    assert_eq!(
+        received,
+        [
+            "private goal",
+            r#"{"models":["test/one","test/two"],"not_listed":0}"#,
+            &started("ada", "test/one"),
+            "Report from agent ada:\n\n5",
+            &started("bo", "test/two"),
+            "Report from agent bo:\n\n5 * 3",
+            "sent",
+            "Report from agent ada:\n\n(5 * 3) + 7",
+            "sent",
+            "Report from agent bo:\n\n22",
+            "sent",
+            "Report from agent ada:\n\nAgreed, 22",
+        ]
+    );
+
+    // Each session has its own model, instructions, tools and history.
+    let [ada, bo, main] = ["ada", "bo", MAIN].map(|session| test.exchanges(session));
+    for (exchanges, model) in [
+        (&ada, "test/one"),
+        (&bo, "test/two"),
+        (&main, "test/parent"),
+    ] {
+        assert!(exchanges.iter().all(|exchange| exchange.model == model));
+    }
+    let context = |exchange: &Exchange| exchange.context.clone().unwrap();
+    for exchange in ada.iter().chain(&bo) {
+        let seen = context(exchange);
+        assert!(seen.instructions.contains("the orchestrator, started you"));
+        assert!(!seen.instructions.contains("You can start agents"));
+        assert_eq!(seen.tools, [""; 0]);
+        assert!(!format!("{exchange:?}").contains("private goal"));
+    }
+    let turn = |prompt: &str, calls: &[&str], answer: &str| {
+        let calls = calls.iter().map(|call| call.to_string()).collect();
+        (prompt.to_owned(), calls, answer.to_owned())
+    };
+    assert_eq!(context(&ada[0]).history, []);
+    assert_eq!(
+        context(&ada[2]).history,
+        [
+            turn("Pick one.", &[], "5"),
+            turn("5 * 3", &[], "(5 * 3) + 7")
+        ]
+    );
+    assert_eq!(context(&bo[0]).history, []);
+    assert_eq!(context(&bo[1]).history, [turn("5", &[], "5 * 3")]);
+    let seen = context(main.last().unwrap());
+    assert!(seen.instructions.contains("You can start agents"));
+    for tool in ["agent-start", "agent-message", "review-start"] {
+        assert!(seen.tools.iter().any(|name| name == tool), "{tool}");
+    }
+    let message =
+        |report: &str, tool| turn(&format!("Report from agent {report}"), &[tool], "waiting");
+    assert_eq!(
+        seen.history,
+        [
+            turn("private goal", &["agent-models", "agent-start"], "waiting"),
+            message("ada:\n\n5", "agent-start"),
+            message("bo:\n\n5 * 3", "agent-message"),
+            message("ada:\n\n(5 * 3) + 7", "agent-message"),
+            message("bo:\n\n22", "agent-message"),
+        ]
+    );
+}
+
 fn review(name: &str) -> Act {
     Act::Call(
         "review-start",
@@ -539,6 +730,102 @@ fn two_models_swap_until_both_approve_the_same_commit() {
     assert_eq!(round["rewrote_other"], 1);
     assert_eq!(round["closed"], json!(["F1"]));
     assert_eq!(round["approved_by"], json!(["test/one", "test/two"]));
+}
+
+/// Both models judge on their own first, and then see the other's words.
+#[test]
+fn reviewers_receive_each_others_words_only_when_it_is_their_turn() {
+    let verdict = |arguments: Value| Act::Call("review-verdict", arguments);
+    let test = Test::new("words", move |session, input| match (session, input) {
+        (MAIN, "go") => review("talk"),
+        (MAIN, _) => say("ok"),
+        ("talk-1-one", text) if text.starts_with("Task:") => say("one assesses"),
+        ("talk-2-two", text) if text.starts_with("Task:") => say("two assesses"),
+        ("talk-1-one", text) if text.starts_with("The other model's assessment") => {
+            say("one plans")
+        }
+        ("talk-2-two", text) if text.starts_with("The other model's assessment") => {
+            say("two plans")
+        }
+        ("talk-1-one", text) if text.starts_with("Round 1: you write") => {
+            Act::Call(CREATE, json!({"path": "result", "text": "bad\n"}))
+        }
+        ("talk-1-one", "Created new file") => verdict(json!({"approve": true})),
+        ("talk-2-two", text) if text.starts_with("Round 1: you review") => {
+            verdict(json!({"approve": false, "findings": ["result is bad"]}))
+        }
+        ("talk-2-two", text) if text.starts_with("Round 2: you write") => {
+            Act::Call("workspace-remove", json!("result"))
+        }
+        ("talk-2-two", "Deleted") => Act::Call(CREATE, json!({"path": "result", "text": "good\n"})),
+        ("talk-2-two", "Created new file") => verdict(json!({"approve": true, "closed": ["F1"]})),
+        ("talk-1-one", text) if text.starts_with("Round 2: you review") => {
+            verdict(json!({"approve": true}))
+        }
+        _ => say("noted"),
+    });
+    test.write("go");
+    test.turn();
+    let (messages, _) = test.turn();
+    assert!(messages[0].prompt.text.contains("after 2 rounds"));
+
+    let prompts = |session: &str| {
+        let prompts = test.exchanges(session).into_iter();
+        prompts
+            .filter(|exchange| exchange.context.is_some())
+            .collect::<Vec<_>>()
+    };
+    let (one, two) = (prompts("talk-1-one"), prompts("talk-2-two"));
+    // What each prompt must contain and what it must not reveal yet.
+    type Expected<'a> = (&'a [Exchange], &'a str, [(&'a str, &'a str); 4]);
+    let expected: [Expected; 2] = [
+        (
+            &one,
+            "test/one",
+            [
+                ("Task:\nmake it good", "two assesses"),
+                ("assessment:\n\ntwo assesses\n", "two plans"),
+                ("after seeing yours:\n\ntwo plans\n", "result is bad"),
+                ("+good", "result is bad"),
+            ],
+        ),
+        (
+            &two,
+            "test/two",
+            [
+                ("Task:\nmake it good", "one assesses"),
+                ("assessment:\n\none assesses\n", "one plans"),
+                ("+bad", "+good"),
+                ("- F1 by talk-2-two: result is bad", "+bad"),
+            ],
+        ),
+    ];
+    for (exchanges, model, prompts) in expected {
+        assert_eq!(exchanges.len(), prompts.len(), "{exchanges:#?}");
+        for (turn, (exchange, (contains, lacks))) in exchanges.iter().zip(prompts).enumerate() {
+            let received = &exchange.received;
+            assert_eq!(exchange.model, model);
+            assert!(received.contains(contains), "{contains:?}: {received}");
+            assert!(!received.contains(lacks), "{lacks:?}: {received}");
+            let seen = exchange.context.as_ref().unwrap();
+            assert!(seen.instructions.contains("You and another model"));
+            assert!(seen.tools.iter().any(|tool| tool == "review-verdict"));
+            assert!(!seen.tools.iter().any(|tool| tool.starts_with("agent-")));
+            // It remembers its own turns and nothing else.
+            let own = exchanges[..turn].iter().map(|earlier| &earlier.received);
+            assert!(own.eq(seen.history.iter().map(|(prompt, ..)| prompt)));
+        }
+    }
+    let sent: Vec<_> = test
+        .exchanges("talk-2-two")
+        .into_iter()
+        .map(|exchange| exchange.sent)
+        .collect();
+    assert_eq!(sent[..2], ["two assesses", "two plans"]);
+    assert_eq!(
+        sent[2],
+        r#"review-verdict {"approve":false,"findings":["result is bad"]}"#
+    );
 }
 
 #[test]
