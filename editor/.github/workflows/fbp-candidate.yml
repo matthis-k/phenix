@@ -1,0 +1,71 @@
+# Live FBP inference against OpenRouter. It needs a secret, so it runs only on
+# main and by hand, and it is not part of the gate. The FBP builds themselves
+# are flake checks, built by CI on every pull request.
+name: FBP live inference
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'modules/package.nix'
+      - 'tests/distribution_fbp*.lua'
+      - '.github/workflows/fbp-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fbp-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+      - name: OpenRouter live inference and restart on trusted main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::notice::Missing OpenRouter CI credential. Live inference unverified."
+            echo 'SKIPPED — OPENROUTER_API_KEY is unset.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for preset in managed advanced; do
+            export preset
+            status=0
+            nix shell --inputs-from . nixpkgs#gnome-keyring -c /usr/bin/dbus-run-session \
+              --dbus-daemon=/usr/bin/dbus-daemon -- bash -euo pipefail <<'CHECK' || status=$?
+          unset GNOME_KEYRING_CONTROL
+          export HOME="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$HOME/run" XDG_STATE_HOME="$HOME/state"
+          export XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$HOME/project"
+          printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
+          gnome-keyring-daemon --start --components=secrets
+          cd "$HOME/project"
+          nix run --no-update-lock-file "$GITHUB_WORKSPACE#nvim-nix-fbp-$preset" -- --headless \
+            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-$preset'); dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/fbp_${preset}_live.lua', false)[1])) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+            '+qa!'
+          unset OPENROUTER_API_KEY
+          if [ "$preset" = managed ]; then
+            nix run --no-update-lock-file "$GITHUB_WORKSPACE#nvim-nix-fbp-managed" -- --headless \
+              "+lua local ok, err = xpcall(function() dofile('$GITHUB_WORKSPACE/tests/distribution_fbp_reopen.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+              '+qa!'
+          fi
+          CHECK
+            case "$status" in
+              0) echo "Passed. OpenRouter $preset inference and replay." >> "$GITHUB_STEP_SUMMARY" ;;
+              75) echo "::warning::OpenRouter unavailable. No $preset live pass recorded." ;;
+              76) echo "::warning::Advanced received an answer but the model did not complete the exact file task." ;;
+              *) exit "$status" ;;
+            esac
+          done
