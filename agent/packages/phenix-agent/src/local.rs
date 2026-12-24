@@ -3,6 +3,8 @@
 //! or shell execution is exposed by the alias capability. The separately
 //! granted workspace plugin exposes directory-relative reads on Linux.
 
+pub mod grant;
+
 use crate::tools::Tool;
 use std::{
     collections::BTreeMap,

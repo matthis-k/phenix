@@ -52,8 +52,6 @@ pub struct RunArgs {
     #[command(flatten)]
     pub identity: SessionIdentityArgs,
     #[command(flatten)]
-    pub grants: Grants,
-    #[command(flatten)]
     pub agents: AgentArgs,
     #[command(flatten)]
     pub turn: TurnLimitArgs,
@@ -158,48 +156,6 @@ pub enum RecoveryCommand {
         #[arg(long)]
         note: String,
     },
-}
-
-#[derive(Args, Default)]
-pub struct Grants {
-    /// Grant a read-only workspace root.
-    #[arg(long, conflicts_with = "workspace_write")]
-    workspace: Option<String>,
-    /// Grant a writable workspace root.
-    #[arg(long)]
-    workspace_write: Option<String>,
-    /// Grant a file as ALIAS=/absolute/path (repeatable).
-    #[arg(long, value_name = "ALIAS=PATH")]
-    file: Vec<String>,
-    /// Grant fixed executable arguments as ALIAS=JSON (repeatable).
-    #[arg(long, value_name = "ALIAS=JSON")]
-    command: Vec<String>,
-}
-
-impl Grants {
-    pub fn specs(&self) -> io::Result<Vec<String>> {
-        let mut specs = Vec::new();
-        if let Some(path) = &self.workspace {
-            specs.push(format!("workspace={path}"));
-        }
-        if let Some(path) = &self.workspace_write {
-            specs.push(format!("workspace-write={path}"));
-        }
-        for file in &self.file {
-            let (alias, _) = file
-                .split_once('=')
-                .ok_or_else(|| io::Error::other("expected file ALIAS=PATH"))?;
-            // A file option must never become a write or command grant.
-            if matches!(alias, "workspace" | "workspace-write") || alias.contains(':') {
-                return Err(io::Error::other("reserved file alias"));
-            }
-            specs.push(file.clone());
-        }
-        for command in &self.command {
-            specs.push(format!("command:{command}"));
-        }
-        Ok(specs)
-    }
 }
 
 // What sessions started by another session may use. Nobody is asked again.
@@ -353,30 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn old_positional_grammar_and_conflicting_grants_are_rejected() {
+    fn old_positional_grammar_is_rejected() {
         assert!(parse(&["run", "fake", "local", ":memory:"]).is_err());
-        assert!(
-            parse(&[
-                "run",
-                "--frontend",
-                "terminal",
-                "--profile",
-                "local",
-                "--provider",
-                "fake",
-                "--database",
-                ":memory:",
-                "--workspace",
-                "/a",
-                "--workspace-write",
-                "/b",
-            ])
-            .is_err()
-        );
-        let grants = Grants {
-            file: vec!["workspace-write=/a".into()],
-            ..Default::default()
-        };
-        assert!(grants.specs().is_err());
     }
 }

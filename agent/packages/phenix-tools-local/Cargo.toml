@@ -1,0 +1,15 @@
+[package]
+name = "phenix-tools-local"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "=4.6.7", default-features = false, features = ["std", "derive"] }
+phenix-agent = { path = "../phenix-agent" }
+phenix-graph = { path = "../phenix-graphs" }
+phenix-kernel = { path = "../phenix-kernel" }
+phenix-launcher = { path = "../phenix-launcher" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
+phenix-provider-json = { path = "../phenix-provider-json" }
+phenix-sessions = { path = "../phenix-sessions" }
+serde_json = "1"

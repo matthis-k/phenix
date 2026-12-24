@@ -1931,6 +1931,7 @@ dependencies = [
  "phenix-provider-opencode",
  "phenix-provider-openrouter",
  "phenix-storage",
+ "phenix-tools-local",
  "serde",
  "serde_json",
 ]
@@ -1954,6 +1955,7 @@ dependencies = [
  "phenix-provider-sse",
  "phenix-sessions",
  "phenix-storage",
+ "phenix-tools-local",
  "rustix",
  "serde",
  "serde_json",
@@ -2191,6 +2193,7 @@ dependencies = [
  "phenix-agent",
  "phenix-graph",
  "phenix-kernel",
+ "phenix-launcher",
  "phenix-plugin",
  "phenix-storage",
  "serde_json",
@@ -2203,6 +2206,21 @@ version = "0.1.0"
 dependencies = [
  "phenix-schema",
  "rusqlite",
+]
+
+[[package]]
+name = "phenix-tools-local"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "phenix-agent",
+ "phenix-graph",
+ "phenix-kernel",
+ "phenix-launcher",
+ "phenix-plugin",
+ "phenix-provider-json",
+ "phenix-sessions",
+ "serde_json",
 ]
 
 [[package]]

@@ -225,6 +225,22 @@ events and return when the user is done:
   `run`: a front end cannot reach an account that it was not given.
   `frontend.acp` is an example.
 
+### Add options and tools to `run`
+
+A plugin can add options to the command of another plugin with
+`phenix_launcher::Options`. They are ordinary Clap options and appear in its
+`--help`. An option name that the command already has fails the build.
+
+With `phenix_sessions::ToolOptions`, a plugin turns its options of `run` into
+tools for sessions whose model `run` selected. The options are the user's
+permission. A stored session only opens again with the same permissions.
+
+`tools.files` adds `--workspace`, `--workspace-write` and `--file`.
+`tools.commands` adds `--command` and requires `tools.files`. Without them, the
+agent has neither the options nor the code behind them. Sessions started by
+other sessions and the Advanced profile use the file tools of `tools.files`, so
+`run` refuses them without it.
+
 ### Add tools to sessions
 
 A plugin changes ACP sessions of the managed and Advanced profiles by contributing a
@@ -453,7 +469,7 @@ Live provider calls have not been exercised in CI.
 
 ### Workspace read access (Linux)
 
-Explicitly grant a trusted workspace directory using `--workspace /absolute/root`. This selects a separate ordinary tool plugin:
+Explicitly grant a trusted workspace directory using `--workspace /absolute/root`. It is an option of the plugin `tools.files`:
 `workspace-list` enumerates directory names and `workspace-read` reads UTF-8
 files up to 128 KiB. The client cwd is not a grant. Kernel openat2 beneath-root
 resolution denies symlinks, absolute/parent paths and mount crossings; there
@@ -483,7 +499,8 @@ retain authority if a directory is renamed by another process.
 
 ### Approved commands (Linux)
 
-An explicit workspace grant can additionally select fixed command aliases:
+With an explicit workspace grant, the plugin `tools.commands` can run fixed commands
+by alias:
 
 ```sh
 phenix-agent run --frontend terminal --profile local --provider openrouter \

@@ -12,6 +12,7 @@ mod frontend;
 mod host;
 mod plugin;
 mod service;
+mod tools;
 mod turn;
 
 pub use approval::ToolApproval;
@@ -25,4 +26,5 @@ pub use service::{
     Factory, Files, Info, Limits, Listener, Message, ModelInfo, NewSession, Origin, Project,
     Reservation, Service, Setup, State,
 };
+pub use tools::{Directory, FileAccess, FileTools, Grants, ToolGrant, ToolOptions};
 pub use turn::{Agent, Event, Feed, Outcome, Problem, ProblemKind, Stats, TurnResult};

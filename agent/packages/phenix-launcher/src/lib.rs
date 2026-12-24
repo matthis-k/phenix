@@ -3,7 +3,12 @@
 pub use clap;
 use clap::{ArgMatches, Args, Subcommand};
 use phenix_plugin::{Contribution, Failure, PluginCatalog, PluginInstance, PluginSet, Registrar};
-use std::{collections::BTreeMap, fmt::Display, process::ExitCode, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    process::ExitCode,
+    sync::Arc,
+};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// The loaded plugins. They live until the process exits.
@@ -82,6 +87,33 @@ impl PluginInstance for Command {
     }
 }
 
+/// Adds options to the subcommand of another plugin. That command decides what
+/// to do with them; it can read them from its matches.
+#[derive(Clone, Copy)]
+pub struct Options {
+    command: &'static str,
+    id: &'static str,
+    augment: fn(clap::Command) -> clap::Command,
+}
+
+impl Options {
+    /// Add the options of a `#[derive(clap::Args)]` type under a unique ID.
+    pub fn new<A: Args>(command: &'static str, id: &'static str) -> Self {
+        Self {
+            command,
+            id,
+            augment: A::augment_args,
+        }
+    }
+}
+
+impl Contribution for Options {
+    const KIND: &'static str = "cli.options";
+    fn id(&self) -> &str {
+        self.id
+    }
+}
+
 struct Erased(Box<dyn PluginInstance>);
 
 impl PluginInstance for Erased {
@@ -140,7 +172,63 @@ fn commands(plugins: &PluginSet) -> Result<BTreeMap<String, Command>, String> {
             commands.insert(id.to_owned(), (*command).clone());
         }
     }
+    add_options(plugins, &mut commands)?;
     Ok(commands)
+}
+
+/// Every name that an option or group of this command occupies.
+fn option_names(command: &clap::Command) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for option in command.get_arguments() {
+        names.insert(option.get_id().to_string());
+        let long = option.get_long().into_iter();
+        let long = long.chain(option.get_all_aliases().into_iter().flatten());
+        names.extend(long.map(|name| format!("--{name}")));
+        let short = option.get_short().into_iter();
+        let short = short.chain(option.get_all_short_aliases().into_iter().flatten());
+        names.extend(short.map(|name| format!("-{name}")));
+    }
+    names.extend(command.get_groups().map(|group| group.get_id().to_string()));
+    names
+}
+
+fn add_options(
+    plugins: &PluginSet,
+    commands: &mut BTreeMap<String, Command>,
+) -> Result<(), String> {
+    for snapshot in plugins.snapshots() {
+        for (_, kind, id) in snapshot.keys() {
+            if kind != Options::KIND {
+                continue;
+            }
+            let options = snapshot
+                .get::<Options>(id)
+                .ok_or_else(|| named(snapshot.name(), &"unexpected contribution type"))?;
+            let command = commands.get_mut(options.command).ok_or_else(|| {
+                let error = format!("no plugin provides the command {:?}", options.command);
+                named(snapshot.name(), &error)
+            })?;
+            let mut taken = option_names(&command.clap);
+            taken.extend(["help", "--help", "-h"].map(str::to_owned));
+            let added = option_names(&(options.augment)(clap::Command::new("options")));
+            if let Some(name) = added.intersection(&taken).next() {
+                let error = format!("{:?} already has the option {name:?}", options.command);
+                return Err(named(snapshot.name(), &error));
+            }
+            command.clap = (options.augment)(command.clap.clone());
+        }
+    }
+    Ok(())
+}
+
+/// The Clap definition of one command with the options of all plugins. Tests of
+/// a plugin can parse arguments with it.
+pub fn command(plugins: &PluginSet, name: &str) -> Result<clap::Command, String> {
+    let mut commands = commands(plugins)?;
+    let command = commands.remove(name);
+    command
+        .map(|command| command.clap)
+        .ok_or_else(|| format!("no plugin provides the command {name:?}"))
 }
 
 fn program(name: &'static str, commands: &BTreeMap<String, Command>) -> clap::Command {
@@ -221,6 +309,60 @@ mod tests {
         assert!(reserved.contains("the launcher"), "{reserved}");
         let broken = list(&[("a", || Err("bad URL".into()))]).unwrap_err();
         assert_eq!(broken, r#"plugin "a": bad URL"#);
+    }
+
+    #[test]
+    fn a_plugin_adds_options_to_the_command_of_another() {
+        use clap::Arg;
+        // Written by hand because this crate does not use Clap's derive.
+        struct Speed;
+        impl clap::FromArgMatches for Speed {
+            fn from_arg_matches(_: &ArgMatches) -> Result<Self, clap::Error> {
+                Ok(Self)
+            }
+            fn update_from_arg_matches(&mut self, _: &ArgMatches) -> Result<(), clap::Error> {
+                Ok(())
+            }
+        }
+        impl Args for Speed {
+            fn augment_args(command: clap::Command) -> clap::Command {
+                command.arg(Arg::new("speed").long("speed"))
+            }
+            fn augment_args_for_update(command: clap::Command) -> clap::Command {
+                Self::augment_args(command)
+            }
+        }
+        struct Adds(Options);
+        impl PluginInstance for Adds {
+            fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
+                registrar.add(self.0)
+            }
+        }
+        let speed: Constructor = || Ok(Box::new(Adds(Options::new::<Speed>("go", "speed"))));
+        let go: Constructor = || command(clap::Command::new("go"));
+        // The plugin with the options may come first.
+        for manifest in [[("a", speed), ("b", go)], [("b", go), ("a", speed)]] {
+            let commands = commands(&load(&manifest).unwrap()).unwrap();
+            let matches = program("test", &commands)
+                .try_get_matches_from(["test", "go", "--speed", "3"])
+                .unwrap();
+            let (_, matches) = matches.subcommand().unwrap();
+            assert_eq!(matches.get_one::<String>("speed").unwrap(), "3");
+        }
+        let missing = list(&[("a", speed)]).unwrap_err();
+        assert!(
+            missing.contains(r#"plugin "a": no plugin provides the command "go""#),
+            "{missing}"
+        );
+        let taken: Constructor = || {
+            let speed = Arg::new("other").long("speed");
+            command(clap::Command::new("go").arg(speed))
+        };
+        let error = list(&[("a", speed), ("b", taken)]).unwrap_err();
+        assert!(
+            error.contains(r#"plugin "a": "go" already has the option "--speed""#),
+            "{error}"
+        );
     }
 
     #[test]

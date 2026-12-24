@@ -10,9 +10,9 @@ publish = false
 [workspace]
 
 [dependencies]
-phenix-graph = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
-phenix-launcher = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
-phenix-provider = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
-phenix-provider-openai = { git = "https://github.com/matthis-k/phenix-ai.git", branch = "dev" }
+phenix-graph = { git = "https://github.com/matthis-k/phenix.git", branch = "main" }
+phenix-launcher = { git = "https://github.com/matthis-k/phenix.git", branch = "main" }
+phenix-provider = { git = "https://github.com/matthis-k/phenix.git", branch = "main" }
+phenix-provider-openai = { git = "https://github.com/matthis-k/phenix.git", branch = "main" }
 # Absent from the workspace lock, so only this crate's own lock supplies it.
 humantime = "2"
