@@ -54,7 +54,7 @@ opt.wrap = false
 opt.foldmethod = "expr"
 opt.foldexpr = "v:lua.require'phenix.folds'.foldexpr()"
 opt.foldtext = "v:lua.require'phenix.folds'.foldtext()"
-opt.fillchars:append({ fold = " " })
+opt.fillchars:append({ fold = " ", foldopen = "", foldclose = "" })
 opt.foldcolumn = "1"
 opt.foldlevel = 99
 opt.foldlevelstart = 99
