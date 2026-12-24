@@ -27,6 +27,7 @@ use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use phenix_provider_json::Codecs;
+use phenix_sessions::{Service, Setup};
 use sessions::{Binding, history, open as open_history};
 use std::{
     collections::BTreeMap,
@@ -36,6 +37,7 @@ use std::{
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, Mutex},
 };
 
 fn fake_model(profile: &str) -> binding::Model {
@@ -70,6 +72,7 @@ fn run_acp(
     let _lock = root.map(lock_session_root).transpose()?;
     let files = LocalFiles::default();
     phenix_frontend_acp::serve(
+        &phenix_sessions::Service::new(),
         root.is_some(),
         |cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
         |action, id, workspace| {
@@ -90,15 +93,11 @@ fn run_acp(
                 fixture_tools(),
                 additional,
                 Composition {
-                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    extensions: vec![conversation.extension()],
                     ..Default::default()
                 },
             )?;
-            Ok(phenix_frontend_acp::Session::new(
-                host,
-                conversation,
-                limits,
-            ))
+            Ok(phenix_sessions::Agent::new(host, conversation, limits))
         },
     )
 }
@@ -199,7 +198,11 @@ impl LocalFiles {
     fn environment(&self) -> Result<Environment, Box<dyn Error + Send + Sync>> {
         let mut environment = Environment::new();
         if let Some(root) = &self.workspace {
-            environment = workspace_environment(environment, root, self.writable)?;
+            environment = workspace_environment(
+                environment,
+                root,
+                self.writable.then(|| Box::new(|| true) as _),
+            )?;
             if !self.commands.is_empty() {
                 environment = command_environment(environment, root, &self.commands)?;
             }
@@ -220,11 +223,14 @@ impl LocalFiles {
     }
 }
 
+/// Decides at each change whether it may happen.
+type Permission = Box<dyn Fn() -> bool + Send + Sync>;
+
 #[cfg(target_os = "linux")]
 fn workspace_environment(
     environment: Environment,
     root: &File,
-    writable: bool,
+    write: Option<Permission>,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
     let workspace = Workspace::new(root.try_clone()?).map_err(io::Error::other)?;
@@ -234,11 +240,13 @@ fn workspace_environment(
         ReadWorkspace,
         BTreeMap::from([(READ.into(), resources.clone()), (LIST.into(), resources)]),
     );
-    if !writable {
+    let Some(write) = write else {
         return Ok(environment);
-    }
+    };
     use phenix_agent::local::workspace::edit::{CREATE, EDIT, EditableWorkspace, WRITABLE};
-    let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
+    let editable = EditableWorkspace::new(root.try_clone()?)
+        .map_err(io::Error::other)?
+        .while_permitted(write);
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
     Ok(environment
         .with_plugin(
@@ -257,7 +265,7 @@ fn workspace_environment(
 fn workspace_environment(
     _: Environment,
     _: &File,
-    _: bool,
+    _: Option<Permission>,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("workspace grants require Linux openat2").into())
 }
@@ -298,6 +306,7 @@ fn run_acp_read_fixture(
     limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     phenix_frontend_acp::serve(
+        &phenix_sessions::Service::new(),
         false,
         |cwd| Ok(files.workspace_key(Some(cwd), None)?),
         |_, _, _| {
@@ -317,15 +326,11 @@ fn run_acp_read_fixture(
                 local,
                 BTreeMap::new(),
                 Composition {
-                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    extensions: vec![conversation.extension()],
                     ..Default::default()
                 },
             )?;
-            Ok(phenix_frontend_acp::Session::new(
-                host,
-                conversation,
-                limits,
-            ))
+            Ok(phenix_sessions::Agent::new(host, conversation, limits))
         },
     )
 }
@@ -487,6 +492,7 @@ fn run_acp_chat(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
     phenix_frontend_acp::serve(
+        &phenix_sessions::Service::new(),
         true,
         |cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
         |action, id, workspace| {
@@ -497,14 +503,12 @@ fn run_acp_chat(
                 chat,
                 ChatTools::basic(&files)?,
                 Composition {
-                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    extensions: vec![conversation.extension()],
                     ..Default::default()
                 },
             )?;
-            Ok(
-                phenix_frontend_acp::Session::new(host, conversation, limits)
-                    .with_unavailability_check(upstream_unavailable),
-            )
+            Ok(phenix_sessions::Agent::new(host, conversation, limits)
+                .with_unavailability_check(upstream_unavailable))
         },
     )
 }
@@ -743,13 +747,34 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             &args.grant_anonymous_model,
             provider_limits,
         )?;
-        if let Some(root) = root {
-            management.enable_sessions(root, limits, project);
+        let service = Service::new();
+        let agents = args.agents.project()?;
+        if agents.is_some() && root.is_none() {
+            return Err(io::Error::other("agents require a private session root").into());
         }
-        return phenix_frontend_acp::serve_with_management(
-            management.can_resume(),
-            &mut management,
-        );
+        if let Some(root) = &root {
+            let sessions = management::Sessions {
+                root: root.canonicalize()?,
+                limits,
+                service: service.clone(),
+                project: agents.clone(),
+            };
+            management.enable_sessions(sessions, project);
+        }
+        let restorable = management.can_resume();
+        let management = Arc::new(Mutex::new(management));
+        if let Some(root) = &root {
+            service.configure(Setup {
+                factory: Box::new(management::Starter(management.clone())),
+                plugins: phenix_sessions::plugins(plugins),
+                project: agents,
+                directory: root.canonicalize()?,
+            })?;
+        }
+        return phenix_frontend_acp::serve_with_management(&service, restorable, management);
+    }
+    if !args.agents.is_empty() {
+        return Err(io::Error::other("agent options require managed ACP").into());
     }
     if args.credential_store.is_some()
         || !args.grant_account.is_empty()

@@ -1,11 +1,15 @@
 //! A managed journal carries its non-secret binding in the same SQLite store.
 //! Only the launcher has a grant to read or create this record. The agent
 //! gets the independent conversation dataset and cannot change the binding.
+use phenix_sessions::Files;
 use phenix_storage::{
     Address, Codec, Error, Grant, Operation, Registry, Result, Revisioned, Schema, Scope,
 };
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -19,7 +23,7 @@ pub struct Model {
 
 /// A fresh random ID accompanies each successful import in the keyring.
 /// This identifier is independent of the key and carries no key material.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Access {
     Anonymous,
@@ -40,6 +44,36 @@ pub struct Binding {
     // must never upgrade an existing session to project access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preset: Option<Preset>,
+    /// Present if another session started this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<Started>,
+}
+
+/// Why a session exists and which files it may use.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Started {
+    pub parent: String,
+    pub name: String,
+    pub kind: Option<String>,
+    pub files: StartedFiles,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum StartedFiles {
+    None,
+    Project,
+    Worktree(PathBuf),
+}
+
+impl From<&Files> for StartedFiles {
+    fn from(files: &Files) -> Self {
+        match files {
+            Files::None => Self::None,
+            Files::Project => Self::Project,
+            Files::Worktree(path) => Self::Worktree(path.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +119,7 @@ impl Binding {
             model,
             access,
             preset,
+            started: None,
         })
     }
 
@@ -159,7 +194,7 @@ impl Editable {
     }
 
     /// A concurrent change is a conflict.
-    pub fn rebind(self, model: Model, access: Access) -> Result<()> {
+    pub fn rebind(self, model: Model, access: Access) -> Result<Binding> {
         let binding = Binding {
             model,
             access,
@@ -172,6 +207,6 @@ impl Editable {
             &binding,
             &BindingCodec,
         )?;
-        Ok(())
+        Ok(binding)
     }
 }

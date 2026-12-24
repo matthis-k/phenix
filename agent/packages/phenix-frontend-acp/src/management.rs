@@ -1,6 +1,7 @@
 //! Optional host-granted management operations. ACP owns wire decoding;
 //! account storage, verification and authority remain in the native host.
 use agent_client_protocol as acp;
+use phenix_sessions::{Agent, Info};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -28,6 +29,10 @@ impl AccountSelector {
     }
 }
 
+/// A composed session and its description.
+pub type Composed = (Agent, Info);
+/// Stored sessions with their titles, and the cursor of the next page.
+pub type StoredSessions = (Vec<(Info, String)>, Option<String>);
 /// A prepared provider request. It runs apart from the host, so that a slow
 /// provider does not hold up other management requests.
 pub type UsageQuery = Box<dyn FnOnce() -> acp::Result<Value> + Send>;
@@ -88,21 +93,22 @@ pub trait Management {
         None
     }
 
+    /// Whether sessions can start others that the client may open.
+    fn can_start_sessions(&self) -> bool {
+        false
+    }
+
     fn can_list_sessions(&self) -> bool {
         false
     }
 
     /// List local metadata only. Every load must still check authorization.
-    fn list_sessions(
-        &self,
-        _cwd: &Path,
-        _cursor: Option<&str>,
-    ) -> acp::Result<super::ListSessionsResponse> {
+    fn list_sessions(&self, _cwd: &Path, _cursor: Option<&str>) -> acp::Result<StoredSessions> {
         Err(acp::Error::method_not_found())
     }
 
     /// Revalidate the durable binding even when this session is already live.
-    fn load_session(&mut self, _id: &str, _cwd: &Path) -> acp::Result<super::Session> {
+    fn load_session(&mut self, _id: &str, _cwd: &Path) -> acp::Result<Composed> {
         Err(acp::Error::method_not_found())
     }
 
@@ -127,7 +133,7 @@ pub trait Management {
         _id: &str,
         _cwd: &Path,
         _selection: Value,
-    ) -> acp::Result<super::Session> {
+    ) -> acp::Result<Composed> {
         Err(acp::Error::method_not_found())
     }
 
@@ -138,7 +144,7 @@ pub trait Management {
         _id: &str,
         _cwd: &Path,
         _selection: Value,
-    ) -> acp::Result<super::Session> {
+    ) -> acp::Result<Composed> {
         Err(acp::Error::method_not_found())
     }
 }

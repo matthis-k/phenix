@@ -2,7 +2,8 @@
 use clap::{Args, Subcommand};
 use phenix_agent::frontend::TurnLimits;
 use phenix_provider::Limits;
-use std::{io, time::Duration};
+use phenix_sessions::Project;
+use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -52,6 +53,8 @@ pub struct RunArgs {
     pub identity: SessionIdentityArgs,
     #[command(flatten)]
     pub grants: Grants,
+    #[command(flatten)]
+    pub agents: AgentArgs,
     #[command(flatten)]
     pub turn: TurnLimitArgs,
     #[command(flatten)]
@@ -196,6 +199,46 @@ impl Grants {
             specs.push(format!("command:{command}"));
         }
         Ok(specs)
+    }
+}
+
+/// What sessions started by another session may use. Nobody is asked again.
+#[derive(Args, Default)]
+pub struct AgentArgs {
+    /// Git project that agents may read, and change in worktrees of their own.
+    #[arg(long, value_name = "PATH")]
+    agent_project: Option<PathBuf>,
+    /// Command that checks a worktree, as NAME=JSON (repeatable). It runs code
+    /// that a model wrote, with your permissions.
+    #[arg(long, value_name = "NAME=JSON", requires = "agent_project")]
+    agent_check: Vec<String>,
+}
+
+impl AgentArgs {
+    pub fn is_empty(&self) -> bool {
+        self.agent_project.is_none()
+    }
+
+    pub fn project(&self) -> io::Result<Option<Project>> {
+        let Some(path) = &self.agent_project else {
+            return Ok(None);
+        };
+        let path = path.canonicalize()?;
+        if !path.is_dir() {
+            return Err(io::Error::other("the agent project must be a directory"));
+        }
+        let mut checks = BTreeMap::new();
+        for check in &self.agent_check {
+            let (name, argv) = check
+                .split_once('=')
+                .filter(|(name, _)| !name.is_empty())
+                .ok_or_else(|| io::Error::other("expected agent check NAME=JSON"))?;
+            let argv: Vec<String> = serde_json::from_str(argv).map_err(io::Error::other)?;
+            if argv.is_empty() || checks.insert(name.to_owned(), argv).is_some() {
+                return Err(io::Error::other("empty or duplicate agent check"));
+            }
+        }
+        Ok(Some(Project { path, checks }))
     }
 }
 

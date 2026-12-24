@@ -1909,6 +1909,7 @@ dependencies = [
  "phenix-provider-openai",
  "phenix-provider-openrouter",
  "phenix-provider-sse",
+ "phenix-sessions",
  "phenix-storage",
  "rustix",
  "serde",
@@ -1953,7 +1954,7 @@ dependencies = [
  "phenix-agent",
  "phenix-graph",
  "phenix-kernel",
- "phenix-plugin",
+ "phenix-sessions",
  "phenix-storage",
  "serde",
  "serde_json",
@@ -2078,6 +2079,17 @@ dependencies = [
 [[package]]
 name = "phenix-schema"
 version = "0.1.0"
+
+[[package]]
+name = "phenix-sessions"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-kernel",
+ "phenix-plugin",
+ "phenix-storage",
+ "serde_json",
+]
 
 [[package]]
 name = "phenix-storage"

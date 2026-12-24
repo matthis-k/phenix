@@ -2,32 +2,41 @@
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{
     ChatModel, ChatTools, LocalFiles, advanced,
-    binding::{self, Access, Binding, Model},
+    binding::{self, Access, Binding, Model, Started, StartedFiles},
     chat_host, credentials, open_history, providers, session_database,
 };
 use credentials::AccountStore;
 use phenix_agent::model::status::ProviderStatus;
-use phenix_agent::{frontend::TurnLimits, harness::Composition};
+use phenix_agent::{
+    frontend::TurnLimits,
+    harness::{Composition, Environment},
+};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_frontend_acp::{
-    AccountSelector, Management, ManagementError, ManagementResult, UsageQuery,
+    AccountSelector, Composed, Management, ManagementError, ManagementResult, SessionAction,
+    StoredSessions, UsageQuery,
 };
-use phenix_frontend_acp::{ListSessionsResponse, Session, SessionAction, SessionInfo};
 use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use phenix_provider_openai::chatgpt;
+use phenix_sessions::{
+    Agent, Factory, Info, ModelInfo, NewSession, Parts, Project, Service, State,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
     collections::{BTreeMap, HashSet},
     error::Error,
     io,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+/// Holds the worktrees of started sessions, below the session root.
+pub const WORKTREES: &str = "worktrees";
 
 type LaunchError = Box<dyn Error + Send + Sync>;
 
@@ -61,6 +70,14 @@ struct Catalog {
     source: Arc<PinnedSecret>,
 }
 
+/// Where sessions live and what those started by another session may use.
+pub struct Sessions {
+    pub root: PathBuf,
+    pub limits: TurnLimits,
+    pub service: Service,
+    pub project: Option<Project>,
+}
+
 pub struct Host {
     plugins: Plugins,
     grants: Vec<Grant>,
@@ -68,7 +85,7 @@ pub struct Host {
     limits: Limits,
     revision: u64,
     catalogs: BTreeMap<String, Catalog>,
-    sessions: Option<(PathBuf, TurnLimits)>,
+    sessions: Option<Sessions>,
     project: Option<std::fs::File>,
     anonymous: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
@@ -452,14 +469,14 @@ impl Host {
         })
     }
 
-    pub fn enable_sessions(
-        &mut self,
-        root: PathBuf,
-        limits: TurnLimits,
-        project: Option<std::fs::File>,
-    ) {
+    /// `project` selects the Advanced preset.
+    pub fn enable_sessions(&mut self, sessions: Sessions, project: Option<std::fs::File>) {
         self.project = project;
-        self.sessions = Some((root, limits));
+        self.sessions = Some(sessions);
+    }
+
+    fn sessions(&self) -> ManagementResult<&Sessions> {
+        self.sessions.as_ref().ok_or_else(denied)
     }
 
     fn preset(&self) -> Option<binding::Preset> {
@@ -638,20 +655,37 @@ impl Host {
         &mut self,
         id: &str,
         conversation: phenix_agent::conversation::Conversation,
-        model: &Model,
+        binding: &Binding,
         instance: ProviderInstance,
-    ) -> ManagementResult<Session> {
-        let (_, limits) = self.sessions.as_ref().ok_or_else(denied)?;
+    ) -> ManagementResult<Composed> {
+        let sessions = self.sessions()?;
+        let model = &binding.model;
+        let info = describe(id, binding);
+        let failed = |_| unavailable();
         let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
-        let base = ChatTools::basic(&files).map_err(|_| unavailable())?;
-        let (tools, approval) = if let Some(project) = &self.project {
+        let mut tools = ChatTools::basic(&files).map_err(failed)?;
+        let mut approval = None;
+        if let Some(started) = &binding.started {
+            tools.local = agent_files(tools.local, sessions, id, &started.files).map_err(failed)?;
+        } else if let Some(project) = &self.project {
             let destination = format!("{} / {}", model.provider_id, model.model_id);
-            let (tools, approval) = advanced::extend(base, project, &conversation, destination)
-                .map_err(|_| unavailable())?;
-            (tools, Some(approval))
-        } else {
-            (base, None)
+            let (extended, gate) =
+                advanced::extend(tools, project, &conversation, destination).map_err(failed)?;
+            tools = extended;
+            approval = Some(gate);
+        }
+        let mut composition = Composition {
+            extensions: vec![conversation.extension()],
+            ..Default::default()
         };
+        let parts = Parts {
+            tools: tools.local,
+            ..Default::default()
+        };
+        let parts = sessions.service.extend(&info, parts).map_err(failed)?;
+        let confined = !parts.outside_effects;
+        tools.local = parts.compose(&mut composition);
+        let limits = sessions.limits;
         let host = chat_host(
             ChatModel {
                 plugins: self.plugins,
@@ -660,21 +694,225 @@ impl Host {
                 limits: self.limits,
             },
             tools,
-            Composition {
-                extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
-                ..Default::default()
-            },
+            composition,
         )
-        .map_err(|_| unavailable())?;
+        .map_err(failed)?;
         if let Some(previous) = self.instances.insert(id.into(), instance) {
             previous.revoke();
         }
-        let session = Session::new(host, conversation, *limits)
+        let agent = Agent::new(host, conversation, limits)
             .with_unavailability_check(crate::upstream_unavailable);
-        Ok(match approval {
-            Some(gate) => session.with_read_only_approval(gate),
-            None => session,
-        })
+        let agent = match approval {
+            Some(gate) => agent.with_read_only_approval(gate),
+            None if confined => agent.with_confined_effects(),
+            None => agent,
+        };
+        Ok((agent, info))
+    }
+
+    /// Store a new session and compose it.
+    fn create(
+        &mut self,
+        id: &str,
+        binding: &Binding,
+        instance: ProviderInstance,
+    ) -> ManagementResult<Composed> {
+        let path = session_database(&self.sessions()?.root, SessionAction::Create, id)
+            .map_err(|_| unavailable())?;
+        let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
+        binding::create(&registry, binding).map_err(|_| unavailable())?;
+        self.compose(id, conversation, binding, instance)
+    }
+
+    /// Authorize a stored binding again.
+    fn bound_instance(&self, binding: &Binding) -> ManagementResult<ProviderInstance> {
+        let model = &binding.model;
+        let (profile_id, enrollment) = match &binding.access {
+            Access::Anonymous => return self.anonymous_instance(model),
+            Access::Account {
+                profile_id,
+                enrollment,
+            } => (profile_id, enrollment),
+        };
+        let grant = self.grant(&AccountSelector {
+            provider_id: model.provider_id.clone(),
+            connection_id: model.connection_id.clone(),
+            profile_id: profile_id.clone(),
+        })?;
+        let source = Self::pinned_source(grant)?;
+        if source.enrollment != *enrollment {
+            return Err(denied());
+        }
+        let instance = self.verified_instance(grant, source)?;
+        let catalog = instance
+            .discover(self.plugins, &model.protocol_id, self.limits, || false)
+            .map_err(|_| unavailable())?;
+        if !catalog.models.contains(&model.model_id) {
+            return Err(denied());
+        }
+        Ok(instance)
+    }
+
+    /// Every model of every usable account, with the selection a client would
+    /// send for it.
+    fn offers(&mut self) -> Vec<(ModelInfo, Value)> {
+        let mut offers: Vec<_> = self
+            .anonymous
+            .iter()
+            .map(|model| {
+                let info = ModelInfo {
+                    id: model_name(model),
+                    label: format!("{} / {}", model.provider_id, model.model_id),
+                };
+                (info, anonymous_offer(model))
+            })
+            .collect();
+        let accounts: Vec<_> = self.grants.iter().map(|g| g.selector.clone()).collect();
+        for account in accounts {
+            // A new catalog would invalidate the selections a client holds.
+            if !self.catalogs.contains_key(&account.profile_id)
+                && self.models(account.clone(), None, 1).is_err()
+            {
+                continue;
+            }
+            let Some(catalog) = self.catalogs.get(&account.profile_id) else {
+                continue;
+            };
+            for entry in &catalog.models {
+                let text = |key: &str| entry[key].as_str().unwrap_or_default().to_owned();
+                let model = Model {
+                    provider_id: account.provider_id.clone(),
+                    connection_id: account.connection_id.clone(),
+                    protocol_id: text("protocol_id"),
+                    model_id: text("id"),
+                };
+                let info = ModelInfo {
+                    id: model_name(&model),
+                    label: format!(
+                        "{} ({}) / {}",
+                        model.provider_id,
+                        model.connection_id,
+                        text("label")
+                    ),
+                };
+                if offers.iter().any(|(other, _)| other.id == info.id) {
+                    continue;
+                }
+                let selection = json!({
+                    "provider_id": model.provider_id, "connection_id": model.connection_id,
+                    "protocol_id": model.protocol_id, "model_id": model.model_id,
+                    "profile_id": account.profile_id, "revision": catalog.revision,
+                });
+                offers.push((info, selection));
+            }
+        }
+        offers
+    }
+
+    fn start(&mut self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
+        let refused = |_| "the model or its account is not available".to_owned();
+        let (model, access, instance) = match &session.model {
+            Some(name) => {
+                let (_, selection) = self
+                    .offers()
+                    .into_iter()
+                    .find(|(model, _)| model.id == *name)
+                    .ok_or_else(|| format!("unknown model {name:?}"))?;
+                self.select(selection).map_err(refused)?
+            }
+            None => {
+                let root = &self.sessions().map_err(refused)?.root;
+                let stored = session_database(root, SessionAction::Load, &session.parent)
+                    .and_then(|path| Ok(binding::read(&open_history(&path)?.0)?))
+                    .map_err(|_| "the parent session is not stored")?
+                    .ok_or("the parent session has no model")?;
+                let instance = self.bound_instance(&stored).map_err(refused)?;
+                (stored.model, stored.access, instance)
+            }
+        };
+        let mut binding = Binding::new(id, Path::new("."), model, access, self.preset())
+            .map_err(|error| error.to_string())?;
+        binding.started = Some(Started {
+            parent: session.parent.clone(),
+            name: session.name.clone(),
+            kind: session.kind.clone(),
+            files: (&session.files).into(),
+        });
+        let (agent, info) = self
+            .create(id, &binding, instance)
+            .map_err(|_| "the session could not be composed")?;
+        Ok((agent, info.model.unwrap_or_default()))
+    }
+}
+
+/// Names a model for a plugin. The connection tells what it draws from.
+fn model_name(model: &Model) -> String {
+    format!(
+        "{}/{}/{}/{}",
+        model.provider_id, model.connection_id, model.protocol_id, model.model_id
+    )
+}
+
+/// A stored session, which is not running.
+fn describe(id: &str, binding: &Binding) -> Info {
+    let mut info = Info::new(id);
+    let model = &binding.model;
+    info.model = Some(format!("{} / {}", model.provider_id, model.model_id));
+    if let Some(started) = &binding.started {
+        info.parent = Some(started.parent.clone());
+        info.name = Some(started.name.clone());
+        info.kind = started.kind.clone();
+        info.state = State::Stopped;
+    }
+    info
+}
+
+/// Files for a session that works on its own. The launcher's project option is
+/// the permission, so there is no question for each file.
+fn agent_files(
+    tools: Environment,
+    sessions: &Sessions,
+    id: &str,
+    files: &StartedFiles,
+) -> Result<Environment, LaunchError> {
+    let project = sessions.project.as_ref().map(|project| &project.path);
+    match (files, project) {
+        (StartedFiles::None, _) => Ok(tools),
+        // The option may be absent when a stored session is opened again.
+        (_, None) => Err(io::Error::other("no project was granted").into()),
+        (StartedFiles::Project, Some(project)) => {
+            crate::workspace_environment(tools, &crate::open_grant(project, true)?, None)
+        }
+        (StartedFiles::Worktree(path), Some(_)) => {
+            let worktrees = sessions.root.join(WORKTREES);
+            if path.parent() != Some(&worktrees) {
+                return Err(io::Error::other("not a worktree of this program").into());
+            }
+            // A removed worktree leaves the conversation readable.
+            std::fs::create_dir_all(path)?;
+            let (service, id) = (sessions.service.clone(), id.to_owned());
+            let writer: crate::Permission = Box::new(move || service.is_writer(&id));
+            crate::workspace_environment(tools, &crate::open_grant(path, true)?, Some(writer))
+        }
+    }
+}
+
+/// The host as the session service uses it.
+pub struct Starter(pub Arc<Mutex<Host>>);
+
+impl Starter {
+    fn host(&self) -> Result<MutexGuard<'_, Host>, String> {
+        self.0.lock().map_err(|_| "the host failed".to_owned())
+    }
+}
+
+impl Factory for Starter {
+    fn models(&self) -> Result<Vec<ModelInfo>, String> {
+        Ok(self.host()?.offers().into_iter().map(|o| o.0).collect())
+    }
+
+    fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
+        self.host()?.start(id, session)
     }
 }
 
@@ -941,27 +1179,25 @@ impl Management for Host {
         id: &str,
         cwd: &Path,
         selection: Value,
-    ) -> ManagementResult<Session> {
-        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+    ) -> ManagementResult<Composed> {
         let (model, access, instance) = self.select(selection)?;
         let binding = Binding::new(id, cwd, model, access, self.preset()).map_err(|_| denied())?;
-        let path = session_database(root, SessionAction::Create, id).map_err(|_| unavailable())?;
-        let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
-        binding::create(&registry, &binding).map_err(|_| unavailable())?;
-        self.compose(id, conversation, &binding.model, instance)
+        self.create(id, &binding, instance)
+    }
+
+    fn can_start_sessions(&self) -> bool {
+        self.sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.service.has_plugins())
     }
 
     fn can_list_sessions(&self) -> bool {
         self.sessions.is_some()
     }
 
-    fn list_sessions(
-        &self,
-        cwd: &Path,
-        cursor: Option<&str>,
-    ) -> ManagementResult<ListSessionsResponse> {
+    fn list_sessions(&self, cwd: &Path, cursor: Option<&str>) -> ManagementResult<StoredSessions> {
         const PAGE: usize = 32;
-        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+        let root = &self.sessions()?.root;
         // Session IDs contain the creation timestamp followed by the process
         // sequence number. The cursor is an opaque ID, never a path to open.
         let mut ids = Vec::new();
@@ -1000,6 +1236,7 @@ impl Management for Host {
             if !binding.matches(id, cwd, self.preset()) {
                 continue;
             }
+            let info = describe(id, &binding);
             let model = binding.model;
             let visible = match binding.access {
                 Access::Anonymous => self.anonymous.contains(&model),
@@ -1014,8 +1251,11 @@ impl Management for Host {
             if !visible {
                 continue;
             }
-            let title = format!("{} / {}  ({id})", model.provider_id, model.model_id);
-            result.push(SessionInfo::new(id.clone(), cwd.to_path_buf()).title(title));
+            let title = info
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{} / {}  ({id})", model.provider_id, model.model_id));
+            result.push((info, title));
             if result.len() == PAGE {
                 if index + 1 < ids.len() {
                     next = Some(id.clone())
@@ -1023,44 +1263,19 @@ impl Management for Host {
                 break;
             }
         }
-        Ok(ListSessionsResponse::new(result).next_cursor(next))
+        Ok((result, next))
     }
 
-    fn load_session(&mut self, id: &str, cwd: &Path) -> ManagementResult<Session> {
-        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+    fn load_session(&mut self, id: &str, cwd: &Path) -> ManagementResult<Composed> {
+        let root = &self.sessions()?.root;
         let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let binding = binding::read(&registry)
             .map_err(|_| denied())?
             .filter(|value| value.matches(id, cwd, self.preset()))
             .ok_or_else(denied)?;
-        let model = &binding.model;
-        let instance = match binding.access {
-            Access::Anonymous => self.anonymous_instance(model)?,
-            Access::Account {
-                profile_id,
-                enrollment,
-            } => {
-                let grant = self.grant(&AccountSelector {
-                    provider_id: model.provider_id.clone(),
-                    connection_id: model.connection_id.clone(),
-                    profile_id,
-                })?;
-                let source = Self::pinned_source(grant)?;
-                if source.enrollment != enrollment {
-                    return Err(denied());
-                }
-                let instance = self.verified_instance(grant, source)?;
-                let catalog = instance
-                    .discover(self.plugins, &model.protocol_id, self.limits, || false)
-                    .map_err(|_| unavailable())?;
-                if !catalog.models.contains(&model.model_id) {
-                    return Err(denied());
-                }
-                instance
-            }
-        };
-        self.compose(id, conversation, model, instance)
+        let instance = self.bound_instance(&binding)?;
+        self.compose(id, conversation, &binding, instance)
     }
 
     fn can_report_usage(&self) -> bool {
@@ -1087,8 +1302,8 @@ impl Management for Host {
         id: &str,
         cwd: &Path,
         selection: Value,
-    ) -> ManagementResult<Session> {
-        let (root, _) = self.sessions.as_ref().ok_or_else(denied)?;
+    ) -> ManagementResult<Composed> {
+        let root = &self.sessions()?.root;
         let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let stored = binding::edit(&registry)
@@ -1096,10 +1311,8 @@ impl Management for Host {
             .filter(|stored| stored.binding().matches(id, cwd, self.preset()))
             .ok_or_else(denied)?;
         let (model, access, instance) = self.select(selection)?;
-        stored
-            .rebind(model.clone(), access)
-            .map_err(|_| unavailable())?;
-        self.compose(id, conversation, &model, instance)
+        let binding = stored.rebind(model, access).map_err(|_| unavailable())?;
+        self.compose(id, conversation, &binding, instance)
     }
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {

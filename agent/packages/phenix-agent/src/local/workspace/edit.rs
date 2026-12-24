@@ -32,16 +32,34 @@ pub struct Create {
     pub text: String,
 }
 
-pub struct EditableWorkspace(Workspace);
+type Permission = Box<dyn Fn() -> bool + Send + Sync>;
+
+pub struct EditableWorkspace(Workspace, Option<Permission>);
 
 impl EditableWorkspace {
     pub fn new(root: File) -> Result<Self, String> {
-        Ok(Self(Workspace::new(root)?))
+        Ok(Self(Workspace::new(root)?, None))
+    }
+
+    /// Ask the host before every change, so that write access can move between
+    /// sessions that share this directory.
+    pub fn while_permitted(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.1 = Some(Box::new(check));
+        self
+    }
+
+    fn permitted(&self) -> Result<(), String> {
+        if self.1.as_ref().is_none_or(|check| check()) {
+            Ok(())
+        } else {
+            Err("this session is not the writer now; it may only read".into())
+        }
     }
 
     /// Publish a complete new file, without replacing an existing entry.
     /// The directory is host-granted by handle, not a mutable absolute path.
     pub fn create(&self, args: Create) -> Result<String, String> {
+        self.permitted()?;
         if args.text.len() > MAX_BYTES
             || args.path.is_empty()
             || args.path.len() > 4096
@@ -89,6 +107,7 @@ impl EditableWorkspace {
     }
 
     pub fn edit(&self, args: Edit) -> Result<String, String> {
+        self.permitted()?;
         if args.old.is_empty() || args.old.len() > MAX_BYTES || args.new.len() > MAX_BYTES {
             return Err("invalid or oversized replacement".into());
         }

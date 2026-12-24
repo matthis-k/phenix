@@ -17,6 +17,7 @@ phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev =
 phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
 phenix-provider-sse = { path = "../phenix-provider-sse" }
+phenix-sessions = { path = "../phenix-sessions" }
 phenix-storage = { path = "../phenix-storage" }
 zeroize = "1"
 serde = { version = "1", features = ["derive"] }

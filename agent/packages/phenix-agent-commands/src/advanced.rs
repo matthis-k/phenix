@@ -1,7 +1,7 @@
 //! Advanced is an explicit host composition. Only the project environment
 //! gets a directory handle. History search sees this session's completed text.
 use super::{BTreeMap, Conversation, Environment, Error, File, LocalFiles, Tool, io};
-use phenix_frontend_acp::ToolApproval;
+use phenix_sessions::ToolApproval;
 use serde_json::{Value, json};
 
 const RECENT: usize = 12;
@@ -131,6 +131,7 @@ pub fn fixture(root: File, limits: super::TurnLimits) -> Result<(), LaunchError>
         ..Default::default()
     };
     phenix_frontend_acp::serve(
+        &phenix_sessions::Service::new(),
         false,
         |cwd| Ok(workspace.workspace_key(Some(cwd), None)?),
         |_, _, _| {
@@ -162,14 +163,12 @@ pub fn fixture(root: File, limits: super::TurnLimits) -> Result<(), LaunchError>
                 tools.local,
                 tools.additional,
                 Composition {
-                    extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
+                    extensions: vec![conversation.extension()],
                     ..Default::default()
                 },
             )?;
-            Ok(
-                phenix_frontend_acp::Session::new(host, conversation, limits)
-                    .with_read_only_approval(gate),
-            )
+            Ok(phenix_sessions::Agent::new(host, conversation, limits)
+                .with_read_only_approval(gate))
         },
     )
 }
@@ -228,7 +227,7 @@ fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
             tools.local,
             tools.additional,
             Composition {
-                extensions: vec![history.extension(), phenix_frontend_acp::extension()],
+                extensions: vec![history.extension()],
                 ..Default::default()
             },
         )

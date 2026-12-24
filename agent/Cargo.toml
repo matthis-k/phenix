@@ -11,6 +11,7 @@ members = [
   "packages/phenix-agent-commands",
   "packages/phenix-launcher",
   "packages/phenix-frontend-acp",
+  "packages/phenix-sessions",
   "packages/phenix-credentials",
   "packages/phenix-credentials-secret-service",
   "packages/phenix-provider",
