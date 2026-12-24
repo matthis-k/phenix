@@ -6,8 +6,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    # dev stays here until main takes pull requests: it records what passed.
-    branches: [dev, main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

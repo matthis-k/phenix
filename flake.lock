@@ -131,16 +131,17 @@
         "dir": "pkgs/firefox-addons",
         "lastModified": 1787112172,
         "narHash": "sha256-UMk1vXwGwx7dSxHAst6EcOvsryXIRuRF1QIFCz3oG+k=",
-        "owner": "rycee",
-        "repo": "nur-expressions",
+        "ref": "refs/heads/master",
         "rev": "b6890db16471fa96d9223b538bcd30af7ea0a9bb",
-        "type": "gitlab"
+        "shallow": true,
+        "type": "git",
+        "url": "https://gitlab.com/rycee/nur-expressions"
       },
       "original": {
         "dir": "pkgs/firefox-addons",
-        "owner": "rycee",
-        "repo": "nur-expressions",
-        "type": "gitlab"
+        "shallow": true,
+        "type": "git",
+        "url": "https://gitlab.com/rycee/nur-expressions"
       }
     },
     "firefox-gnome-theme": {
