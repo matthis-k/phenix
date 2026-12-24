@@ -20,7 +20,10 @@ use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Session};
 use std::sync::{Arc, Mutex, Weak};
 mod journal;
-pub use journal::{ConversationCodec, ConversationHistory, Recovery, ToolAttempt, TurnAttempt};
+pub use journal::{
+    ConversationCodec, ConversationHistory, PartsCodec, PromptPart, PromptParts, PromptSender,
+    Recovery, ToolAttempt, TurnAttempt,
+};
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
 /// The native outcome preserves success, failure and optional partial output.
@@ -253,6 +256,7 @@ pub struct Conversation {
     session: Session,
     address: Address,
     images: Option<Address>,
+    parts: Option<Address>,
     max_turns: Option<usize>,
     max_turn_bytes: Option<usize>,
     active: Arc<Mutex<Weak<journal::Active>>>,
@@ -268,6 +272,7 @@ impl Conversation {
             session,
             address,
             images: None,
+            parts: None,
             max_turns,
             max_turn_bytes,
             active: Default::default(),
@@ -279,6 +284,13 @@ impl Conversation {
     /// `max_turn_bytes`.
     pub fn with_images(mut self, address: Address) -> Self {
         self.images = Some(address);
+        self
+    }
+
+    /// Remember who wrote the prompts in this dataset, which the host registers
+    /// with [`PartsCodec`]. See [`ConversationTurn::record_parts`].
+    pub fn with_parts(mut self, address: Address) -> Self {
+        self.parts = Some(address);
         self
     }
 
@@ -415,6 +427,10 @@ pub struct ConversationTurn<'a> {
     closed: bool,
 }
 impl ConversationTurn<'_> {
+    /// Keep who wrote which part of the prompt. Models never see this.
+    pub fn record_parts(&self, parts: Vec<PromptPart>) -> Result<(), CallbackError> {
+        Ok(self.active.record_parts(parts)?)
+    }
     pub fn observe(&mut self, capture: CaptureHandle) {
         self.turn.observe(capture);
     }

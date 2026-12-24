@@ -192,12 +192,15 @@ impl Projection<'_> {
     /// Replay committed history without executing a graph or reading a provider.
     /// Chunk boundaries may differ from live streaming; tool order is retained.
     fn history(&self, history: ConversationHistory, notify: Notify) -> acp::Result<()> {
-        for (index, record) in history.turns.into_iter().enumerate() {
+        let turns = history.turns.into_iter().zip(history.parts);
+        for (index, (record, parts)) in turns.enumerate() {
             let prompt = UserPrompt {
                 text: record.prompt,
                 images: record.images,
             };
-            self.message(&Message::user(prompt), notify)?;
+            for message in Message::split(prompt, &parts) {
+                self.message(&message, notify)?;
+            }
             let answer = |from: usize, to: usize, notify: Notify| {
                 if from == to {
                     return Ok(());

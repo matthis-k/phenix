@@ -287,12 +287,17 @@ impl Agent {
             .with_session(|session| session.wake_listener())
             .map_err(|_| internal("could not subscribe to agent progress"))?;
         let prompt = Message::join(&messages);
+        let parts = Message::parts(&messages);
         let mut turn = {
             let mut live = feed.lock();
             let turn = self
                 .history
                 .begin(&generation, prompt, self.limits)
                 .map_err(|_| internal("could not admit prompt"))?;
+            if !parts.is_empty() {
+                turn.record_parts(parts)
+                    .map_err(|_| internal("could not store who wrote the prompt"))?;
+            }
             feed.publish(&mut live, Event::Started(messages));
             turn
         };
