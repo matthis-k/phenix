@@ -50,7 +50,7 @@ end
 local original_select = vim.ui.select
 local selected = 0
 vim.ui.select = function(items, opts, cb)
-  assert(opts.title == (advanced and "Phenix Advanced · project reads ask first" or "Phenix chat") and #items == 2)
+  assert(opts.title == (advanced and "Phenix Advanced · project reads ask first" or "Phenix chat") and #items == 5)
   assert(items[1].anonymous == true and items[1].provider_id == "ovhcloud-anonymous")
   assert(items[1].model_id == "Olala-v1.0-mini-7A1B")
   selected = selected + 1
