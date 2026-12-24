@@ -286,6 +286,7 @@ fn acp_adoption_is_explicit_and_never_rebinds_existing_history() {
                 0,
                 &TurnRecord {
                     prompt: "old prompt".into(),
+                    images: Vec::new(),
                     assistant: "old answer".into(),
                     tools: vec![],
                 },

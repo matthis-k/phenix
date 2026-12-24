@@ -1,6 +1,7 @@
 //! Ordinary ACP frontend contribution and official SDK transport.
 use phenix_agent::{
     AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
+    UserPrompt,
     conversation::{Conversation, ConversationPoll},
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     harness::Extension,
@@ -47,7 +48,9 @@ struct AcpFrontend;
 fn patch(prompt: &str) -> Result<NetworkPatch, NetworkError> {
     let mut patch = PatchBuilder::new(NonZeroUsize::new(1).unwrap());
     let prompt = PatchComponent::at(prompt, prompt_contract().required().clone());
-    let decode = patch.map("acp-sdk-decode", |input: PromptText| input.0);
+    let decode = patch.map("acp-sdk-decode", |input: PromptText| {
+        UserPrompt::from(input.0)
+    });
     patch.connect(&decode.output, &prompt.input(InputKey::new("input"))?)?;
     patch.expose_input(INPUT, &decode.input);
     Ok(patch.finish())
@@ -255,7 +258,7 @@ impl Session {
             .map_err(|_| internal("could not subscribe to agent progress"))?;
         let mut turn = self
             .history
-            .begin_with(&generation, &ingress, input, text, self.limits)
+            .begin_with(&generation, &ingress, input, text.into(), self.limits)
             .map_err(|_| internal("could not admit prompt"))?;
         loop {
             if cancelled() {

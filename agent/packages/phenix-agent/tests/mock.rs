@@ -8,7 +8,7 @@ use phenix_kernel::host::Generation;
 fn turn(generation: &Generation, prompt: &str) -> Vec<AgentEvent> {
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -18,7 +18,7 @@ fn turn(generation: &Generation, prompt: &str) -> Vec<AgentEvent> {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, prompt.to_owned())
+                .inject_bound_request(request, &ingress, prompt.into())
                 .unwrap();
             session.close_request(request).unwrap();
             let mut events = Vec::new();
@@ -383,7 +383,7 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -396,7 +396,7 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 session
-                    .inject_bound_request(request, &ingress, "first".to_owned())
+                    .inject_bound_request(request, &ingress, "first".into())
                     .unwrap();
                 session.close_request(request).unwrap();
 
@@ -617,7 +617,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -627,7 +627,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
         .with_session(|session| {
             let slow = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(slow, &ingress, "slow".to_owned())
+                .inject_bound_request(slow, &ingress, "slow".into())
                 .unwrap();
             session.close_request(slow).unwrap();
             let mut slow_events = Vec::new();
@@ -654,7 +654,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
 
             let fast = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(fast, &ingress, "fast".to_owned())
+                .inject_bound_request(fast, &ingress, "fast".into())
                 .unwrap();
             session.close_request(fast).unwrap();
             let mut fast_events = Vec::new();
@@ -1073,7 +1073,7 @@ fn assert_invalid_tool_feedback(replay: bool) {
     }
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -1083,7 +1083,7 @@ fn assert_invalid_tool_feedback(replay: bool) {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, "real".to_owned())
+                .inject_bound_request(request, &ingress, "real".into())
                 .unwrap();
             session.close_request(request).unwrap();
             let mut events = Vec::new();
@@ -1224,7 +1224,7 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -1234,7 +1234,7 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, "real".to_owned())
+                .inject_bound_request(request, &ingress, "real".into())
                 .unwrap();
             session.close_request(request).unwrap();
             for _ in 0..64 {
@@ -1353,7 +1353,7 @@ fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -1364,7 +1364,7 @@ fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 session
-                    .inject_bound_request(request, &ingress, prompt.to_owned())
+                    .inject_bound_request(request, &ingress, prompt.into())
                     .unwrap();
                 session.close_request(request).unwrap();
                 let mut events = Vec::new();

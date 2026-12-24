@@ -72,7 +72,7 @@ impl ModelBackend for FakeBackend {
                 report,
                 ModelOutput::Complete,
             ],
-            ModelInput::Prompt(TurnPrompt { text, context }) => {
+            ModelInput::Prompt(TurnPrompt { text, context, .. }) => {
                 let environment = self.environment.as_ref().expect("roundtrip mode");
                 let tool = context
                     .tools

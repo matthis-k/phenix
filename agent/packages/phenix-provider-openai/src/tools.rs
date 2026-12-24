@@ -1,6 +1,7 @@
 //! OpenAI function-name, argument-envelope and feedback adaptation.
 use crate::fail;
-use phenix_agent::{ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
+use base64::prelude::{BASE64_STANDARD, Engine};
+use phenix_agent::{PromptImage, ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
 use phenix_graph::Failure;
 use phenix_provider_json::{Binding, Codecs};
 use serde_json::{Value, json};
@@ -92,6 +93,24 @@ impl Exchange {
     }
 }
 
+/// A Chat Completions user message. Plain text stays a string, which every
+/// compatible endpoint accepts.
+fn user(text: &str, images: &[PromptImage]) -> Value {
+    if images.is_empty() {
+        return json!({"role": "user", "content": text});
+    }
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(json!({"type": "text", "text": text}));
+    }
+    parts.extend(images.iter().map(|image| {
+        let data = BASE64_STANDARD.encode(image.data());
+        let url = format!("data:{};base64,{data}", image.mime_type());
+        json!({"type": "image_url", "image_url": {"url": url}})
+    }));
+    json!({"role": "user", "content": parts})
+}
+
 pub(crate) struct Turn {
     pub messages: Vec<Value>,
     pub exchange: Arc<Exchange>,
@@ -100,6 +119,7 @@ pub(crate) struct Turn {
 impl Turn {
     pub(crate) fn new(
         prompt: &str,
+        images: &[PromptImage],
         context: &ModelContext,
         codecs: &Codecs,
     ) -> Result<Self, Failure> {
@@ -116,7 +136,7 @@ impl Turn {
             messages.push(json!({"role": "user", "content": recovery}));
         }
         for (turn_index, turn) in context.history.iter().enumerate() {
-            messages.push(json!({"role": "user", "content": turn.prompt}));
+            messages.push(user(&turn.prompt, &turn.images));
             let mut position = 0;
             for (index, tool) in turn.tools.iter().enumerate() {
                 let next = usize::try_from(tool.position)
@@ -165,7 +185,7 @@ impl Turn {
             }
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
         }
-        messages.push(json!({"role": "user", "content": prompt}));
+        messages.push(user(prompt, images));
         Ok(Self { messages, exchange })
     }
 
@@ -269,7 +289,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let turn = Turn::new("continue", &context, &Codecs::new()).unwrap();
+        let turn = Turn::new("continue", &[], &context, &Codecs::new()).unwrap();
         assert_eq!(turn.messages[0]["role"], "user");
         assert_eq!(turn.messages[0]["content"], context.recovery[0]);
         assert!(turn.exchange.declarations().is_empty());
@@ -290,7 +310,7 @@ mod tests {
     #[test]
     fn selected_tool_and_correlated_feedback_roundtrip() {
         let (codecs, context) = fixture();
-        let mut turn = Turn::new("prompt", &context, &codecs).unwrap();
+        let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
         assert_eq!(turn.exchange.declarations().len(), 2);
         let call = turn
             .exchange
@@ -321,7 +341,7 @@ mod tests {
     #[test]
     fn rejects_unselected_or_malformed_calls() {
         let (codecs, context) = fixture();
-        let turn = Turn::new("prompt", &context, &codecs).unwrap();
+        let turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
         for (name, arguments) in [
             ("tool_99", r#"{"value":"query"}"#),
             ("tool_0", r#"{"value":1}"#),
@@ -347,6 +367,7 @@ mod tests {
         let (codecs, mut context) = fixture();
         context.history.push(TurnRecord {
             prompt: "first".into(),
+            images: Vec::new(),
             assistant: "héllo".into(),
             tools: vec![ToolExchange {
                 position: 3,
@@ -360,14 +381,14 @@ mod tests {
                 },
             }],
         });
-        let turn = Turn::new("next", &context, &codecs).unwrap();
+        let turn = Turn::new("next", &[], &context, &codecs).unwrap();
         assert_eq!(turn.messages[1]["content"], "hé");
         assert_eq!(turn.messages[1]["tool_calls"][0]["id"], "history_0_0");
         assert_eq!(turn.messages[2]["tool_call_id"], "history_0_0");
         assert_eq!(turn.messages[3]["content"], "llo");
         assert_eq!(turn.messages[4]["content"], "next");
         context.history[0].tools[0].position = 2;
-        assert!(Turn::new("next", &context, &codecs).is_err());
+        assert!(Turn::new("next", &[], &context, &codecs).is_err());
     }
 
     #[test]
@@ -391,7 +412,7 @@ mod tests {
             )]),
             ..Default::default()
         };
-        let mut turn = Turn::new("next", &context, &codecs).unwrap();
+        let mut turn = Turn::new("next", &[], &context, &codecs).unwrap();
         let call = turn
             .exchange
             .accept(
@@ -441,6 +462,7 @@ mod tests {
             .unwrap();
         context.history.push(TurnRecord {
             prompt: "first".into(),
+            images: Vec::new(),
             assistant: "answer".into(),
             tools: vec![ToolExchange {
                 position: 0,
@@ -455,7 +477,7 @@ mod tests {
             }],
         });
         context.tools.clear();
-        let turn = Turn::new("next", &context, &codecs).unwrap();
+        let turn = Turn::new("next", &[], &context, &codecs).unwrap();
         assert!(turn.exchange.declarations().is_empty());
         assert_eq!(turn.messages[2]["tool_call_id"], "history_0_0");
         let function = &turn.messages[1]["tool_calls"][0]["function"];

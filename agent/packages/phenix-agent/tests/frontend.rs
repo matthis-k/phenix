@@ -254,7 +254,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
     let generation = host.active().unwrap();
     let native = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let protocol = generation
         .compiled()
@@ -311,7 +311,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
                 let request = session.begin_bound_request(None).unwrap();
                 match client {
                     Client::Native => session
-                        .inject_bound_request(request, &native, prompt.to_owned())
+                        .inject_bound_request(request, &native, prompt.into())
                         .unwrap(),
                     Client::Frontend => session
                         .inject_bound_request(request, &protocol, MockPrompt(prompt.into()))

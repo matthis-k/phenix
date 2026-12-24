@@ -1988,6 +1988,7 @@ dependencies = [
 name = "phenix-provider-claude-code"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.4.3",
  "hyper",
  "hyper-util",
@@ -2016,6 +2017,7 @@ dependencies = [
 name = "phenix-provider-openai"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "curl",
  "openidconnect",
  "phenix-agent",

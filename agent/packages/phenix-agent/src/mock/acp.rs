@@ -66,7 +66,9 @@ fn adapter_patch(prompt: &str, model: &str) -> Result<NetworkPatch, NetworkError
     let mut patch = PatchBuilder::new(capacity());
     let prompt = PatchComponent::at(prompt, prompt_contract().required().clone());
     let model = PatchComponent::at(model, model_contract().required().clone());
-    let decode = patch.map(DECODE, |request: PromptRequest| request.text);
+    let decode = patch.map(DECODE, |request: PromptRequest| {
+        crate::UserPrompt::from(request.text)
+    });
     let encode = patch.add(ENCODE, ComponentDef::filter_map(translate));
     patch.connect(&decode.output, &prompt.input(InputKey::new("input"))?)?;
     patch.connect(
