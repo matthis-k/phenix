@@ -1,5 +1,9 @@
 {
   "mcpServers": {
+    "phenix-agent": {
+      "command": "nix",
+      "args": ["run", ".#phenix-ai-inspect", "--", "--scenarios", "agent/scenarios"]
+    },
     "phenix-canvas": {
       "command": "nix",
       "args": ["run", ".#canvas-mcp", "--", "--scenarios", "canvas/scenarios"]

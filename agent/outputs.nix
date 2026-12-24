@@ -190,7 +190,24 @@ let
       ./GLOSSARY.md
       ./docs
       ./packages
+      ./tools
     ];
+  };
+  # A development tool with its own lockfile. It never ships with the agent.
+  inspector = pkgs.rustPlatform.buildRustPackage {
+    pname = "phenix-ai-inspect";
+    version = "0.1.0";
+    src = ./tools/phenix-ai-inspect;
+    cargoLock.lockFile = ./tools/phenix-ai-inspect/Cargo.lock;
+    nativeCheckInputs = [
+      pkgs.clippy
+      pkgs.rustfmt
+    ];
+    preCheck = ''
+      cargo fmt --check
+      cargo clippy --offline --all-targets -- -D warnings
+    '';
+    meta.mainProgram = "phenix-ai-inspect";
   };
 in
 {
@@ -207,6 +224,14 @@ in
       '';
     };
     phenix-agent = lib.makeOverridable mkAgent { };
+    phenix-ai-inspect = pkgs.writeShellApplication {
+      name = "phenix-ai-inspect";
+      text = ''
+        exec ${inspector}/bin/phenix-ai-inspect --agent "${
+          self.packages.${system}.phenix-agent
+        }/bin/phenix-agent" "$@"
+      '';
+    };
   };
   checks.${system} = {
     docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
@@ -215,6 +240,22 @@ in
     '';
     kernel-smoke = self.packages.${system}.kernel-smoke;
     agent-cli = self.packages.${system}.phenix-agent;
+    # Scenario files, and one MCP session, against the shipped executable.
+    scenarios =
+      pkgs.runCommand "phenix-ai-scenarios"
+        {
+          nativeBuildInputs = [
+            pkgs.python3
+            self.packages.${system}.phenix-ai-inspect
+          ];
+        }
+        ''
+          mkdir -p "$out"
+          for file in ${./scenarios}/*.json; do
+            phenix-ai-inspect --scenario "$file" | tee -a "$out/results.txt"
+          done
+          python3 ${./tools/phenix-ai-inspect/tests/session.py} phenix-ai-inspect
+        '';
     # A trimmed selection plus one data and one Rust plugin from outside.
     agent-plugins =
       let
