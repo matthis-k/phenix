@@ -3,7 +3,7 @@
 //! Interrupted effects remain explicit and require review, never automatic retry.
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, MODEL_CONTRACT, ModelInput,
-    PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
+    PROMPT_CONTRACT, PromptImage, ToolCall, ToolOutcome, ToolResult, UserPrompt,
     frontend::{Turn, TurnLimits, TurnPoll, attach_cleanup},
     harness::Extension,
     model::context::ModelContext,
@@ -33,10 +33,10 @@ pub struct ToolExchange {
     pub outcome: ToolOutcome,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
-#[contract(schema = "agent.conversation.turn")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnRecord {
     pub prompt: String,
+    pub images: Vec<PromptImage>,
     pub assistant: String,
     pub tools: Vec<ToolExchange>,
 }
@@ -252,6 +252,7 @@ fn journal_patch(prompt: &str, feedback: &str, model: &str, history: Conversatio
 pub struct Conversation {
     session: Session,
     address: Address,
+    images: Option<Address>,
     max_turns: Option<usize>,
     max_turn_bytes: Option<usize>,
     active: Arc<Mutex<Weak<journal::Active>>>,
@@ -266,10 +267,19 @@ impl Conversation {
         Self {
             session,
             address,
+            images: None,
             max_turns,
             max_turn_bytes,
             active: Default::default(),
         }
+    }
+
+    /// Accept prompts with images and keep them in this dataset, which the host
+    /// registers with [`crate::ImagesCodec`]. They do not count toward
+    /// `max_turn_bytes`.
+    pub fn with_images(mut self, address: Address) -> Self {
+        self.images = Some(address);
+        self
     }
 
     /// Ordinary steps on the loop's prompt, tool and checked-feedback edges. The
@@ -312,12 +322,12 @@ impl Conversation {
     pub fn begin<'a>(
         &'a self,
         generation: &'a Generation,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
         let ingress = generation
             .compiled()
-            .bind_ingress(crate::PROMPT, InputKey::<String>::new(crate::PROMPT))?;
+            .bind_ingress(crate::PROMPT, InputKey::<UserPrompt>::new(crate::PROMPT))?;
         self.begin_with(generation, &ingress, prompt.clone(), prompt, limits)
     }
 
@@ -328,7 +338,7 @@ impl Conversation {
         generation: &'a Generation,
         ingress: &IngressHandle<T>,
         input: T,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
         let capture = generation
@@ -355,7 +365,7 @@ impl Conversation {
     pub fn run_turn(
         &self,
         generation: &Generation,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
         mut emit: impl FnMut(&AgentEvent),
     ) -> Result<(), CallbackError> {

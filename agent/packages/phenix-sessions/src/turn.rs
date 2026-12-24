@@ -286,12 +286,12 @@ impl Agent {
         let mut wake = generation
             .with_session(|session| session.wake_listener())
             .map_err(|_| internal("could not subscribe to agent progress"))?;
-        let text = Message::join(&messages);
+        let prompt = Message::join(&messages);
         let mut turn = {
             let mut live = feed.lock();
             let turn = self
                 .history
-                .begin(&generation, text, self.limits)
+                .begin(&generation, prompt, self.limits)
                 .map_err(|_| internal("could not admit prompt"))?;
             feed.publish(&mut live, Event::Started(messages));
             turn

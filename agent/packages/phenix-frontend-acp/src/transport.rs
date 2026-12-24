@@ -8,8 +8,8 @@ use acp::schema::{
     v1::{
         AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
         ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-        NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
-        SessionInfo, SessionListCapabilities,
+        NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse,
+        SessionCapabilities, SessionInfo, SessionListCapabilities,
     },
 };
 use acp::{Agent as AgentRole, Responder};
@@ -73,8 +73,8 @@ fn submit(sender: &SyncSender<Command>, command: Command) -> acp::Result<()> {
 }
 
 fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
-    // Large enough for a pasted screenshot.
-    const MAX: usize = 32 * 1024 * 1024;
+    // Room for the images of one prompt.
+    const MAX: usize = 64 * 1024 * 1024;
     let mut line = Vec::new();
     loop {
         let buffer = input.fill_buf()?;
@@ -600,7 +600,9 @@ fn capabilities(
     echo_user: bool,
     host: Option<&(dyn management::Management + Send + 'static)>,
 ) -> AgentCapabilities {
-    let mut capabilities = AgentCapabilities::new().load_session(restorable);
+    let mut capabilities = AgentCapabilities::new()
+        .load_session(restorable)
+        .prompt_capabilities(PromptCapabilities::new().image(true));
     let mut meta = serde_json::Map::new();
     if echo_user {
         meta.insert(LIVE_USER_MESSAGE.into(), true.into());

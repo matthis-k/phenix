@@ -1,6 +1,9 @@
 //! Preselected journals bind before their conversation is exposed to a frontend.
 use super::{LocalFiles, binding};
-use phenix_agent::conversation::{Conversation, ConversationCodec};
+use phenix_agent::{
+    ImagesCodec,
+    conversation::{Conversation, ConversationCodec},
+};
 use phenix_storage::{
     Address, Codec, Error as StorageError, Grant, Operation, Registry, Schema, Scope,
 };
@@ -139,12 +142,17 @@ pub(super) fn open(path: &str) -> Result<(Registry, Conversation), LaunchError> 
         registry.mount_sqlite("conversation", Path::new(path))?;
     }
     let turns = Address::parse("store://conversation/turns")?;
+    let images = Address::parse("store://conversation/images")?;
     registry.register(&turns, ConversationCodec.schema())?;
-    let session = registry.session([Grant::new(
-        Scope::Dataset(turns.clone()),
-        [Operation::Read, Operation::Write],
-    )]);
-    Ok((registry, Conversation::new(session, turns, None, None)))
+    registry.register(&images, ImagesCodec.schema())?;
+    let session = registry.session([&turns, &images].map(|address| {
+        Grant::new(
+            Scope::Dataset(address.clone()),
+            [Operation::Read, Operation::Write],
+        )
+    }));
+    let conversation = Conversation::new(session, turns, None, None).with_images(images);
+    Ok((registry, conversation))
 }
 
 pub(super) fn history(

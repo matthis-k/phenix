@@ -3,7 +3,7 @@ use crate::{
     Agent, Context, Event, Feed, Outcome, Parts, Problem, ProblemKind, SessionPlugin, TurnResult,
     turn::tokens,
 };
-use phenix_agent::{conversation::Conversation, frontend::worker::JobWorker};
+use phenix_agent::{UserPrompt, conversation::Conversation, frontend::worker::JobWorker};
 use phenix_kernel::CallbackError;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -31,27 +31,27 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub origin: Origin,
-    pub text: String,
+    pub prompt: UserPrompt,
     /// Start a turn. Otherwise the message waits for the next one.
     pub wake: bool,
 }
 
 impl Message {
-    pub fn user(text: impl Into<String>) -> Self {
+    pub fn user(prompt: impl Into<UserPrompt>) -> Self {
         Self {
             origin: Origin::User,
-            text: text.into(),
+            prompt: prompt.into(),
             wake: true,
         }
     }
 
-    pub fn from_session(id: &str, name: &str, text: impl Into<String>) -> Self {
+    pub fn from_session(id: &str, name: &str, prompt: impl Into<UserPrompt>) -> Self {
         Self {
             origin: Origin::Session {
                 id: id.into(),
                 name: name.into(),
             },
-            text: text.into(),
+            prompt: prompt.into(),
             wake: true,
         }
     }
@@ -62,9 +62,15 @@ impl Message {
     }
 
     /// The prompt the model sees for one turn.
-    pub(crate) fn join(messages: &[Self]) -> String {
-        let texts: Vec<_> = messages.iter().map(|message| &*message.text).collect();
-        texts.join("\n\n")
+    pub(crate) fn join(messages: &[Self]) -> UserPrompt {
+        let texts: Vec<_> = messages.iter().map(|m| &*m.prompt.text).collect();
+        UserPrompt {
+            text: texts.join("\n\n"),
+            images: messages
+                .iter()
+                .flat_map(|message| message.prompt.images.iter().cloned())
+                .collect(),
+        }
     }
 }
 

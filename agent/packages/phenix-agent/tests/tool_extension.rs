@@ -184,7 +184,7 @@ fn turn(host: &KernelHost, prompt: &str) -> Vec<AgentEvent> {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -194,7 +194,7 @@ fn turn(host: &KernelHost, prompt: &str) -> Vec<AgentEvent> {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, prompt.to_owned())
+                .inject_bound_request(request, &ingress, prompt.into())
                 .unwrap();
             session.close_request(request).unwrap();
             let mut events = Vec::new();

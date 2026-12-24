@@ -1,5 +1,6 @@
 //! Durable attempt evidence. A missing outcome means unknown, never rollback.
 use super::{Conversation, ToolCall, ToolExchange, ToolOutcome, TurnRecord};
+use crate::{ImagesCodec, PromptImage, UserPrompt};
 use phenix_graph::ContractValue;
 use phenix_storage::{Codec, Error, Result, Revision, Revisioned, Schema};
 use std::sync::{
@@ -64,9 +65,10 @@ pub struct ConversationHistory {
 }
 
 impl TurnAttempt {
-    fn into_completed(self) -> TurnRecord {
+    fn into_completed(self, images: Vec<PromptImage>) -> TurnRecord {
         TurnRecord {
             prompt: self.prompt,
+            images,
             assistant: self.assistant,
             tools: self
                 .tools
@@ -147,6 +149,33 @@ impl Conversation {
         Ok(())
     }
 
+    fn images(&self, index: usize) -> Result<Vec<PromptImage>> {
+        let Some(address) = &self.images else {
+            return Ok(Vec::new());
+        };
+        let images = self
+            .session
+            .get(address, &index.to_string(), &ImagesCodec)?;
+        Ok(images.unwrap_or_default())
+    }
+
+    /// Called before the record at `index` exists, so a record never lacks its
+    /// images. An attempt that failed in between may have left other ones.
+    fn store_images(&self, index: usize, images: &Vec<PromptImage>) -> Result<()> {
+        let Some(address) = &self.images else {
+            return if images.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid("this conversation does not accept images"))
+            };
+        };
+        if images.is_empty() && self.images(index)?.is_empty() {
+            return Ok(());
+        }
+        self.session
+            .put(address, &index.to_string(), images, &ImagesCodec)
+    }
+
     /// Return the next contiguous index and validate every visited attempt.
     fn scan(
         &self,
@@ -170,12 +199,12 @@ impl Conversation {
 
     fn visit_history(
         &self,
-        mut complete: impl FnMut(TurnAttempt),
+        mut complete: impl FnMut(TurnRecord),
         mut interrupted: impl FnMut(Recovery),
     ) -> Result<()> {
         self.scan(|index, record| {
             if record.value.complete {
-                complete(record.value);
+                complete(record.value.into_completed(self.images(index)?));
             } else {
                 interrupted(Recovery {
                     index,
@@ -192,7 +221,7 @@ impl Conversation {
     pub fn read_history(&self) -> Result<ConversationHistory> {
         let mut history = ConversationHistory::default();
         self.visit_history(
-            |record| history.turns.push(record.into_completed()),
+            |record| history.turns.push(record),
             |r| history.recoveries.push(r),
         )?;
         Ok(history)
@@ -200,7 +229,7 @@ impl Conversation {
 
     pub fn load(&self) -> Result<Vec<TurnRecord>> {
         let mut turns = Vec::new();
-        self.visit_history(|record| turns.push(record.into_completed()), |_| {})?;
+        self.visit_history(|record| turns.push(record), |_| {})?;
         Ok(turns)
     }
 
@@ -290,6 +319,7 @@ impl Conversation {
             review: None,
         };
         self.validate_attempt(&record)?;
+        self.store_images(index, &turn.images)?;
         self.session.compare_exchange(
             &self.address,
             &index.to_string(),
@@ -302,7 +332,7 @@ impl Conversation {
 
     pub(super) fn start_attempt(
         &self,
-        prompt: String,
+        prompt: UserPrompt,
         max_tool_calls: Option<usize>,
     ) -> Result<Arc<Active>> {
         let mut slot = self.active.lock().map_err(|_| Error::Poisoned)?;
@@ -314,7 +344,7 @@ impl Conversation {
             return Err(invalid("conversation capacity exhausted"));
         }
         let record = TurnAttempt {
-            prompt,
+            prompt: prompt.text,
             assistant: String::new(),
             tools: Vec::new(),
             complete: false,
@@ -323,6 +353,7 @@ impl Conversation {
             review: Some("Interrupted before any tool dispatch.".into()),
         };
         self.validate_attempt(&record)?;
+        self.store_images(index, &prompt.images)?;
         let revision = self.session.compare_exchange(
             &self.address,
             &index.to_string(),

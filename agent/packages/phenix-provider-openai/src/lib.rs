@@ -241,6 +241,7 @@ impl ModelBackend for Backend {
             ModelInput::Prompt(prompt) => {
                 self.turn = Some(tools::Turn::new(
                     &prompt.text,
+                    &prompt.images,
                     &prompt.context,
                     &self.codecs,
                 )?);
@@ -318,12 +319,13 @@ mod tests {
         let context = phenix_agent::model::context::ModelContext {
             history: vec![TurnRecord {
                 prompt: "first".into(),
+                images: Vec::new(),
                 assistant: "answer".into(),
                 tools: Vec::new(),
             }],
             ..Default::default()
         };
-        let turn = tools::Turn::new("second", &context, &Codecs::new()).unwrap();
+        let turn = tools::Turn::new("second", &[], &context, &Codecs::new()).unwrap();
         let protocol = ChatCompletions::default();
         let bytes = protocol
             .request("example", &turn, Limits::default())
@@ -362,5 +364,36 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn images_become_data_urls_in_both_protocols() {
+        use phenix_agent::PromptImage;
+        let image = PromptImage::new("image/png", vec![1, 2, 3]).unwrap();
+        let context = phenix_agent::model::context::ModelContext {
+            history: vec![TurnRecord {
+                prompt: "look".into(),
+                images: vec![image.clone()],
+                assistant: "a cat".into(),
+                tools: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let turn = tools::Turn::new("", &[image], &context, &Codecs::new()).unwrap();
+        let url = "data:image/png;base64,AQID";
+        let chat = ChatCompletions::default()
+            .request("example", &turn, Limits::default())
+            .unwrap();
+        let chat: Value = serde_json::from_slice(&chat).unwrap();
+        let part = json!({"type": "image_url", "image_url": {"url": url}});
+        let text = json!({"type": "text", "text": "look"});
+        assert_eq!(chat["messages"][0]["content"], json!([text, part]));
+        assert_eq!(chat["messages"][2]["content"], json!([part]));
+        let plan = responses::request("example", &turn, Limits::default()).unwrap();
+        let plan: Value = serde_json::from_slice(&plan).unwrap();
+        let part = json!({"type": "input_image", "image_url": url});
+        let text = json!({"type": "input_text", "text": "look"});
+        assert_eq!(plan["input"][0]["content"], json!([text, part]));
+        assert_eq!(plan["input"][2]["content"], json!([part]));
     }
 }

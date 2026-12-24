@@ -31,7 +31,7 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
                     }
                 }
             }
-            Some("user") => input.push(message.clone()),
+            Some("user") => input.push(user(content)?),
             None if message["type"]=="reasoning" => input.push(message.clone()),
             _ => return Err(fail("invalid Responses input")),
         }
@@ -59,6 +59,24 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
         return Err(fail("Responses request exceeds byte limit"));
     }
     Ok(bytes)
+}
+
+/// Responses names the parts of a user message differently.
+fn user(content: &Value) -> Result<Value, Failure> {
+    let Value::Array(parts) = content else {
+        return Ok(json!({"role":"user","content":content}));
+    };
+    let parts = parts
+        .iter()
+        .map(|part| match part["type"].as_str() {
+            Some("text") => Ok(json!({"type":"input_text","text":part["text"]})),
+            Some("image_url") => {
+                Ok(json!({"type":"input_image","image_url":part["image_url"]["url"]}))
+            }
+            _ => Err(fail("invalid Responses input")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"role":"user","content":parts}))
 }
 
 pub(super) enum Event {

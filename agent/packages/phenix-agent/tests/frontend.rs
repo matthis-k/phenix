@@ -47,7 +47,7 @@ impl PluginInstance for Frontend {
             .import("model", Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT))
             .prepare(|context| {
                 let prompt = context.bind_import("prompt")?;
-                let input = prompt.input::<String>("input")?;
+                let input = prompt.input::<phenix_agent::UserPrompt>("input")?;
                 let model = context.bind_import("model")?;
                 let events = model.output::<AgentEvent>("events")?;
                 let capacity = NonZeroUsize::new(1).unwrap();
@@ -56,7 +56,7 @@ impl PluginInstance for Frontend {
                         Edit::Add {
                             path: DECODE.into(),
                             definition: Arc::new(ComponentDef::map(|request: MockPrompt| {
-                                request.0
+                                phenix_agent::UserPrompt::from(request.0)
                             })),
                         },
                         Edit::Add {
@@ -202,7 +202,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
     let generation = host.active().unwrap();
     let native = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let protocol = generation
         .compiled()
@@ -259,7 +259,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
                 let request = session.begin_bound_request(None).unwrap();
                 match client {
                     Client::Native => session
-                        .inject_bound_request(request, &native, prompt.to_owned())
+                        .inject_bound_request(request, &native, prompt.into())
                         .unwrap(),
                     Client::Frontend => session
                         .inject_bound_request(request, &protocol, MockPrompt(prompt.into()))

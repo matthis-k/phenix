@@ -1,11 +1,14 @@
 //! ACP front end over the official SDK: a client of the session service.
-use phenix_agent::{ToolCall, ToolOutcome, conversation::ConversationHistory};
+use base64::prelude::{BASE64_STANDARD, Engine};
+use phenix_agent::{
+    PromptImage, ToolCall, ToolOutcome, UserPrompt, conversation::ConversationHistory,
+};
 use phenix_sessions::{Event, Message, Origin, Outcome, Problem, ProblemKind, Stats, TurnResult};
 
 use acp::schema::v1::{
-    ContentBlock, ContentChunk, MessageId, PromptRequest, PromptResponse, SessionNotification,
-    SessionUpdate, StopReason, TextContent, ToolCall as WireToolCall, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ContentBlock, ContentChunk, ImageContent, MessageId, PromptRequest, PromptResponse,
+    SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall as WireToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol as acp;
 use serde_json::{Map, Value, json};
@@ -30,6 +33,7 @@ pub(crate) use key;
 const RECOVERY: &str = key!("recovery");
 /// Who sent a message that the user did not write.
 const ORIGIN: &str = key!("origin");
+const MAX_IMAGES: usize = 8;
 const TURN: &str = key!("turn");
 
 fn invalid(message: &str) -> acp::Error {
@@ -43,20 +47,32 @@ fn internal(message: &str) -> acp::Error {
 /// Only validated protocol content becomes a message.
 fn decode(request: PromptRequest) -> acp::Result<Message> {
     let mut texts = Vec::with_capacity(request.prompt.len());
+    let mut images = Vec::new();
     for block in request.prompt {
         match block {
             ContentBlock::Text(text) => texts.push(text.text),
             ContentBlock::ResourceLink(link) => {
                 texts.push(format!("Resource link: {} ({})", link.name, link.uri));
             }
+            ContentBlock::Image(image) => {
+                let data = BASE64_STANDARD
+                    .decode(image.data)
+                    .map_err(|_| invalid("invalid image data"))?;
+                let image = PromptImage::new(&image.mime_type, data)
+                    .map_err(|_| invalid("images must be PNG, JPEG, GIF or WebP up to 5 MB"))?;
+                images.push(image);
+            }
             _ => return Err(invalid("unsupported ACP content block")),
         }
     }
     let text = texts.join("\n");
-    if text.is_empty() || text.len() > 128 * 1024 {
+    if (text.is_empty() && images.is_empty()) || text.len() > 128 * 1024 {
         return Err(invalid("empty or oversized prompt"));
     }
-    Ok(Message::user(text))
+    if images.len() > MAX_IMAGES {
+        return Err(invalid("too many images in one prompt"));
+    }
+    Ok(Message::user(UserPrompt { text, images }))
 }
 
 fn respond(result: TurnResult) -> acp::Result<PromptResponse> {
@@ -115,13 +131,24 @@ impl Projection<'_> {
         SessionNotification::new(self.0.to_owned(), update)
     }
 
-    fn message(&self, message: &Message) -> SessionNotification {
-        let mut chunk = text(message.text.clone());
-        if let Origin::Session { id, name } = &message.origin {
-            let origin = json!({"kind": "agent", "session": id, "name": name});
-            chunk = chunk.meta(single(ORIGIN, origin));
-        }
-        self.update(SessionUpdate::UserMessageChunk(chunk))
+    /// The text, even if it is empty, and then each image of the same message.
+    fn message(&self, message: &Message, notify: Notify) -> acp::Result<()> {
+        let images = message.prompt.images.iter().map(|image| {
+            let data = BASE64_STANDARD.encode(image.data());
+            ContentChunk::new(ContentBlock::Image(ImageContent::new(
+                data,
+                image.mime_type(),
+            )))
+        });
+        std::iter::once(text(message.prompt.text.clone()))
+            .chain(images)
+            .try_for_each(|mut chunk| {
+                if let Origin::Session { id, name } = &message.origin {
+                    let origin = json!({"kind": "agent", "session": id, "name": name});
+                    chunk = chunk.meta(single(ORIGIN, origin));
+                }
+                notify(self.update(SessionUpdate::UserMessageChunk(chunk)))
+            })
     }
 
     fn tool(&self, id: &str, call: &ToolCall) -> SessionNotification {
@@ -152,7 +179,7 @@ impl Projection<'_> {
             Event::Started(messages) => messages
                 .iter()
                 .filter(|message| user || message.origin != Origin::User)
-                .try_for_each(|message| notify(self.message(message))),
+                .try_for_each(|message| self.message(message, notify)),
             Event::Text(delta) => {
                 notify(self.update(SessionUpdate::AgentMessageChunk(text(delta.clone()))))
             }
@@ -166,7 +193,11 @@ impl Projection<'_> {
     /// Chunk boundaries may differ from live streaming; tool order is retained.
     fn history(&self, history: ConversationHistory, notify: Notify) -> acp::Result<()> {
         for (index, record) in history.turns.into_iter().enumerate() {
-            notify(self.message(&Message::user(record.prompt)))?;
+            let prompt = UserPrompt {
+                text: record.prompt,
+                images: record.images,
+            };
+            self.message(&Message::user(prompt), notify)?;
             let answer = |from: usize, to: usize, notify: Notify| {
                 if from == to {
                     return Ok(());

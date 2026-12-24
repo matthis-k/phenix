@@ -25,7 +25,9 @@ pub mod harness;
 pub mod local;
 pub mod mock;
 pub mod model;
+mod prompt;
 pub mod tools;
+pub use prompt::{ImagesCodec, PromptImage, UserPrompt};
 pub use tools::ToolValue;
 
 /// A turn starts with a prompt and can continue with tool feedback.
@@ -40,6 +42,7 @@ impl ModelInput {
     pub fn prompt(text: impl Into<String>) -> Self {
         Self::Prompt(TurnPrompt {
             text: text.into(),
+            images: Vec::new(),
             context: Arc::default(),
         })
     }
@@ -51,6 +54,7 @@ impl ModelInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnPrompt {
     pub text: String,
+    pub images: Vec<PromptImage>,
     pub context: Arc<ModelContext>,
 }
 
@@ -258,7 +262,7 @@ pub fn prompt_contract() -> Contract {
         "agent/prompt@1",
         Arc::new(
             Interface::new(
-                [PortDef::local::<String>("input")],
+                [PortDef::local::<UserPrompt>("input")],
                 [PortDef::local::<ModelInput>("output")],
             )
             .unwrap(),
@@ -535,9 +539,10 @@ impl PluginInstance for AgentLoop {
                 Edit::Add {
                     path: PROMPT_ADAPTER.into(),
                     definition: Arc::new(
-                        ComponentDef::map(move |text: String| {
+                        ComponentDef::map(move |prompt: UserPrompt| {
                             ModelInput::Prompt(TurnPrompt {
-                                text,
+                                text: prompt.text,
+                                images: prompt.images,
                                 context: turn_context.clone(),
                             })
                         })
