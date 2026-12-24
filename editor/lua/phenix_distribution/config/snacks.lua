@@ -175,6 +175,8 @@ local function configure_snacks(Snacks)
             notification = {
                 border = border,
                 wo = {
+                    -- A popup is at most 40% wide. Wrap instead of cutting the text.
+                    wrap = true,
                     winhighlight = "NormalFloat:SnacksNotifier,FloatBorder:FloatBorder",
                 },
             },

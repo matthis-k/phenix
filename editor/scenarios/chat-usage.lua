@@ -27,6 +27,15 @@ return scenario("see how much usage is left", {
   wait_for("1 reference"),
   look(),
 
+  -- The popup with every limit shows whole lines in a narrow editor too.
+  resize(100, 30),
+  keys("<Esc>:Phenix usage<CR>"),
+  wait_for("month: 89% left, resets"),
+  expect("5h: 95% left, resets"),
+  expect("Last tokens: 12345 input, 678 output"),
+  look(),
+  resize(150, 40),
+
   -- Another chat, when little is left.
   keys("<Esc>"),
   click("+ "),
@@ -38,7 +47,7 @@ return scenario("see how much usage is left", {
   -- At the limit the line above the prompt says why nothing goes on.
   chat.ask("Rewrite the whole repository"),
   wait_for("month limit reached · resets"),
-  expect("× blocked"),
+  wait_for("× blocked"),
   expect("▱▱▱▱▱▱▱▱▱▱ month 0% left"),
   look(),
 }, chat.open)

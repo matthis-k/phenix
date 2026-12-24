@@ -136,7 +136,8 @@ local methods = {
         format = "phenix.basic.error.v1", code = "ModelFailed", message = "The monthly limit is reached." } }
     end
     turn(sessions[params.sessionId], params.prompt)
-    return { stopReason = "end_turn" }
+    return { stopReason = "end_turn", _meta = { [META .. "turn"] = { toolCalls = 2, failedTools = 0,
+      lastInputTokens = 12345, lastOutputTokens = 678 } } }
   end,
 }
 

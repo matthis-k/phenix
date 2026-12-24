@@ -67,11 +67,10 @@ function M.execute(options)
       local lines = require("phenix_nvim.usage").lines(report.usage, report.model_name, os.time())
       local turn = report.last_turn
       if turn then
-        lines[#lines + 1] = string.format(
-          "Last turn · %d %s (%d failed) · last usage · %s input / %s output tokens",
-          turn.tool_calls, turn.tool_calls == 1 and "tool call" or "tool calls", turn.failed_tools,
-          turn.last_input_tokens or "?", turn.last_output_tokens or "?"
-        )
+        lines[#lines + 1] = string.format("Last turn: %d %s, %d failed", turn.tool_calls,
+          turn.tool_calls == 1 and "tool call" or "tool calls", turn.failed_tools)
+        lines[#lines + 1] = string.format("Last tokens: %s input, %s output",
+          turn.last_input_tokens or "?", turn.last_output_tokens or "?")
       end
       util.notify(table.concat(lines, "\n"), vim.log.levels.INFO)
     end)
