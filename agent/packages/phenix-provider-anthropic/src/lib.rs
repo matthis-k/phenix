@@ -6,7 +6,7 @@ use anthropic::types::messages::{
 };
 use phenix_agent::{
     ModelInput,
-    model::{Model, ModelBackend, ModelProfile, ModelStream},
+    model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
 };
 use phenix_graph::{Failure, process::Cancellation};
 use phenix_provider::{
@@ -14,7 +14,7 @@ use phenix_provider::{
     ModelProtocol, ProtocolDefinition, ProviderDefinition,
 };
 use phenix_provider_json::Codecs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 mod catalog;
 mod problem;
@@ -95,7 +95,7 @@ struct Backend {
     authorize: Authorize,
     limits: Limits,
     codecs: Codecs,
-    turn: Option<turn::Turn>,
+    turn: Option<stream::SharedTurn>,
 }
 
 impl ModelBackend for Backend {
@@ -107,30 +107,39 @@ impl ModelBackend for Backend {
     ) -> Result<ModelStream, Failure> {
         match input {
             ModelInput::Prompt(prompt) => {
-                self.turn = Some(turn::Turn::new(
+                self.turn = Some(Arc::new(Mutex::new(turn::Turn::new(
                     &prompt.text,
                     &prompt.images,
                     &prompt.context,
                     &self.codecs,
-                )?);
+                )?)));
             }
             ModelInput::ToolResult(result) => {
-                self.turn
-                    .as_mut()
-                    .ok_or_else(|| fail("tool feedback without Anthropic turn"))?
-                    .feedback(&result, &self.codecs)?;
+                let turn = self
+                    .turn
+                    .as_ref()
+                    .ok_or_else(|| fail("tool feedback without Anthropic turn"))?;
+                if let Some(next) = stream::lock(turn).feedback(&result, &self.codecs)? {
+                    return Ok(Box::new(std::iter::once(Ok(ModelOutput::Tool(next)))));
+                }
             }
         }
-        let turn = self.turn.as_ref().expect("active turn");
-        let body = request(&profile.model, turn, self.limits)?;
-        let mut headers = (self.authorize)()?.into_headers();
-        headers.push(VERSION_HEADER.to_owned().into());
+        let turn = self.turn.as_ref().expect("active turn").clone();
+        let request = {
+            let (turn, authorize) = (turn.clone(), self.authorize.clone());
+            let (model, limits) = (profile.model.clone(), self.limits);
+            move || {
+                let body = request(&model, &stream::lock(&turn), limits)?;
+                let mut headers = authorize()?.into_headers();
+                headers.push(VERSION_HEADER.to_owned().into());
+                Ok((headers, body))
+            }
+        };
         stream::start(
             self.endpoint.clone(),
-            headers,
-            body,
+            request,
             self.limits,
-            turn.exchange.clone(),
+            turn,
             cancellation,
         )
     }
@@ -146,7 +155,7 @@ fn request(model: &str, turn: &turn::Turn, limits: Limits) -> Result<Vec<u8>, Fa
     if !turn.instructions.is_empty() {
         params = params.system(turn.instructions.clone());
     }
-    let tools = turn.exchange.declarations()?;
+    let tools = turn.declarations()?;
     if !tools.is_empty() {
         params = params.tools(tools).tool_choice(ToolChoice::Auto(
             ToolChoiceAuto::new().disable_parallel_tool_use(true),

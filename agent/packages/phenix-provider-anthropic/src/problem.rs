@@ -66,6 +66,11 @@ pub(crate) fn failed(error: &Value) -> ModelProblem {
     })
 }
 
+/// `cause` must be fixed text, not provider text.
+pub(crate) fn broken(cause: &str) -> ModelProblem {
+    ModelProblem::detailed("The connection to Anthropic broke. Send again", [cause])
+}
+
 pub(crate) fn unreadable(what: &str) -> ModelProblem {
     ModelProblem::detailed("Anthropic sent an answer that Phenix cannot read", [what])
 }

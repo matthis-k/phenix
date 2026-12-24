@@ -303,16 +303,32 @@ fn answers_that_end_early_are_explained() {
 }
 
 #[test]
-fn an_unselected_tool_cannot_be_requested() {
-    let (endpoint, server) = serve(vec![message(
-        &[(
-            json!({"type": "tool_use", "id": "toolu_1", "name": "tool_0", "input": {}}),
-            &[json!({"type": "input_json_delta", "partial_json": "{\"value\":\"query\"}"})],
-        )],
-        "tool_use",
-    )]);
+fn an_unselected_tool_does_not_run_and_the_model_learns_why() {
+    let (block, words) = text("done");
+    let request = || {
+        message(
+            &[(
+                json!({"type": "tool_use", "id": "toolu_1", "name": "tool_0", "input": {}}),
+                &[json!({"type": "input_json_delta", "partial_json": "{\"value\":\"query\"}"})],
+            )],
+            "tool_use",
+        )
+    };
+    let (endpoint, server) = serve(vec![request(), message(&[(block, &words)], "end_turn")]);
     let output = respond(&mut backend(endpoint), prompt(Default::default()));
-    assert!(output.last().unwrap().is_err());
+    assert!(matches!(output.last(), Some(Ok(ModelOutput::Complete))));
+    let is_tool =
+        |output: &Result<ModelOutput, Failure>| matches!(output, Ok(ModelOutput::Tool(_)));
+    assert!(!output.iter().any(is_tool));
     let requests = server.join().unwrap();
     assert!(requests[0].get("tools").is_none());
+    let result = &requests[1]["messages"][2]["content"][0];
+    assert_eq!(result["tool_use_id"], "toolu_1");
+    assert_eq!(result["is_error"], true);
+
+    let (endpoint, server) = serve(vec![request(), request(), request()]);
+    let output = respond(&mut backend(endpoint), prompt(Default::default()));
+    let error = output.last().unwrap().as_ref().err().unwrap();
+    assert!(ModelProblem::from_error(error).is_some());
+    server.join().unwrap();
 }

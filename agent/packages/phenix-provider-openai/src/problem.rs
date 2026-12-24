@@ -34,6 +34,16 @@ pub(crate) const RETRY: ModelProblem =
 pub(crate) const TOO_LONG: ModelProblem =
     ModelProblem::new("The conversation is too long for this model. Start a new one.");
 
+pub(crate) const CUT_OFF: ModelProblem =
+    ModelProblem::new("The answer reached the output limit. Ask for a shorter one.");
+pub(crate) const FILTERED: ModelProblem = ModelProblem::new(
+    "The provider's content filter stopped this answer. Rephrase the message, or choose another model.",
+);
+/// Some reasoning models refuse a conversation without their earlier reasoning.
+pub(crate) const REASONING: ModelProblem = ModelProblem::new(
+    "The provider did not accept how this conversation reports the model's earlier reasoning. Start a new one.",
+);
+
 fn known(code: &str) -> Option<ModelProblem> {
     Some(match code {
         "subscription_sharing_usage_limit_exceeded" => PLAN_LIMIT,
@@ -67,6 +77,10 @@ fn cause(error: &Value) -> Option<ModelProblem> {
 /// Explain a refused HTTP request. `None` keeps the upstream observation, so
 /// that callers can still tell a temporary outage from a wrong request.
 pub(crate) fn refused(status: u32, body: &[u8], plan: bool) -> Option<ModelProblem> {
+    let field = crate::tools::REASONING.as_bytes();
+    if status == 400 && body.windows(field.len()).any(|part| part == field) {
+        return Some(REASONING);
+    }
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
     let error = &body["error"];
     if let Some(problem) = cause(error)
@@ -94,6 +108,11 @@ pub(crate) fn failed(event: &str, error: &Value) -> ModelProblem {
             std::iter::once(event).chain(details(error)),
         )
     })
+}
+
+/// `cause` must be fixed text, not provider text.
+pub(crate) fn broken(cause: &str) -> ModelProblem {
+    ModelProblem::detailed("The connection to the provider broke. Send again", [cause])
 }
 
 pub(crate) fn unreadable(what: &str) -> ModelProblem {

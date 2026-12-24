@@ -6,6 +6,7 @@ use phenix_agent::{
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     model::{ModelProblem, status::ProviderReport},
 };
+use phenix_graph::{Failure, FailureKind};
 use phenix_kernel::{
     CallbackError,
     host::{Generation, KernelHost},
@@ -465,5 +466,39 @@ fn classify(
             "the provider is temporarily unavailable",
         );
     }
-    Problem::internal("agent turn failed")
+    match cause(error) {
+        Some(cause) => Problem::internal(&format!("agent turn failed: {cause}")),
+        None => Problem::internal("agent turn failed"),
+    }
+}
+
+/// The text of a failure that Phenix's own code or a plugin raised. Errors from
+/// outside can contain private data, so they stay hidden.
+fn cause<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+    loop {
+        if let Some(failure) = error.downcast_ref::<Failure>()
+            && failure.kind() == FailureKind::Application
+        {
+            return Some(failure.summary());
+        }
+        error = error.source()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_turn_names_its_cause_but_no_outside_text() {
+        let shown = |failure: Failure| classify(&failure.into(), |_| false).message;
+        let own = Failure::application_message("no codec");
+        assert_eq!(shown(own.clone()), "agent turn failed: no codec");
+        assert_eq!(
+            shown(Failure::external("private", own)),
+            "agent turn failed: no codec"
+        );
+        let outside = Failure::external("private", std::io::Error::other("private"));
+        assert_eq!(shown(outside), "agent turn failed");
+    }
 }

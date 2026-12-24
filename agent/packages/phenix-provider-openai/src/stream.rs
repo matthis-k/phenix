@@ -1,52 +1,95 @@
 //! Bounded HTTP/SSE adaptation; graph scheduling and tool dispatch stay outside.
 use crate::{
-    Limits, fail, problem,
-    tools::{Exchange, WireCall},
+    Limits, problem,
+    tools::{Answer, Turn, WireCall},
 };
 use phenix_agent::model::{
-    ModelOutput, ModelStream,
+    ModelOutput, ModelProblem, ModelStream,
     status::{ProviderStatus, Usage},
 };
 use phenix_graph::{Failure, process::Cancellation};
 use phenix_provider::response::{Response, stream};
 use phenix_provider_sse::{Error as TransportError, Request, post};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 use zeroize::Zeroizing;
 
+/// More requests in one answer are a provider or model fault.
+const MAX_CALLS: usize = 128;
+
+pub(super) type SharedTurn = Arc<Mutex<Turn>>;
+
+pub(super) fn lock(turn: &SharedTurn) -> MutexGuard<'_, Turn> {
+    turn.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Headers and body.
+pub(super) type Contents = (Vec<Zeroizing<String>>, Vec<u8>);
+
+pub(super) struct Call {
+    pub endpoint: String,
+    /// The request for the turn so far.
+    pub request: Box<dyn Fn() -> Result<Contents, Failure> + Send>,
+    /// Whether requests must say that earlier reasoning is missing.
+    pub mark_reasoning: Arc<AtomicBool>,
+    pub limits: Limits,
+    pub protocol: super::Wire,
+}
+
+/// Ask until the model answers or requests a usable tool. It sees why its
+/// other requests were rejected.
 pub(super) fn start(
-    endpoint: String,
-    headers: Vec<Zeroizing<String>>,
-    body: Vec<u8>,
-    limits: Limits,
-    exchange: Arc<Exchange>,
+    call: Call,
+    turn: SharedTurn,
     activation: Option<Cancellation>,
-    protocol: super::Wire,
 ) -> Result<ModelStream, Failure> {
     stream("openai-sse", activation, move |response| {
-        let completed = run(&endpoint, &headers, &body, (limits, protocol), response)?;
-        let end = match completed.call {
-            Some(call) => ModelOutput::Tool(exchange.accept_with_reasoning(
-                call,
-                completed.text,
-                completed.reasoning,
-            )?),
-            None => ModelOutput::Complete,
-        };
-        Ok((completed.status, end))
+        loop {
+            let (headers, body) = (call.request)()?;
+            let sent = run(
+                &call.endpoint,
+                &headers,
+                &body,
+                (call.limits, &call.protocol),
+                response,
+            );
+            let Completed { status, answer } = match sent {
+                Err(error)
+                    if ModelProblem::from_error(&error) == Some(&problem::REASONING)
+                        && !call.mark_reasoning.swap(true, Ordering::Relaxed) =>
+                {
+                    continue;
+                }
+                sent => sent?,
+            };
+            if answer.calls.is_empty() {
+                return Ok((status, ModelOutput::Complete));
+            }
+            if let Some(tool) = lock(&turn).accept(answer)? {
+                return Ok((status, ModelOutput::Tool(tool)));
+            }
+            response.status(status)?;
+        }
     })
+}
+
+fn unreadable(what: &str) -> Failure {
+    problem::unreadable(what).into()
 }
 
 struct Decoder {
     parser: sse_parse::SseParser,
     utf8_tail: Vec<u8>,
     stopped: bool,
-    call: Option<WireCall>,
-    text: String,
+    answer: Answer,
+    /// The position in `answer.calls` of each provider index.
+    indices: Vec<u64>,
     done: bool,
     usage: Option<Usage>,
     responses: bool,
-    reasoning: Vec<Value>,
     items: Vec<Value>,
 }
 
@@ -56,12 +99,11 @@ impl Decoder {
             parser: sse_parse::SseParser::new().max_buffer(limit),
             utf8_tail: Vec::new(),
             stopped: false,
-            call: None,
-            text: String::new(),
+            answer: Answer::default(),
+            indices: vec![],
             done: false,
             usage: None,
             responses: false,
-            reasoning: vec![],
             items: vec![],
         }
     }
@@ -75,18 +117,18 @@ impl Decoder {
         candidate.extend_from_slice(bytes);
         if let Err(error) = std::str::from_utf8(&candidate) {
             if error.error_len().is_some() {
-                return Err(fail("invalid OpenAI stream UTF-8"));
+                return Err(unreadable("invalid UTF-8"));
             }
             self.utf8_tail
                 .extend_from_slice(&candidate[error.valid_up_to()..]);
         }
         self.parser.feed(bytes);
         if self.parser.overflows() != 0 {
-            return Err(fail("OpenAI SSE frame exceeds byte limit"));
+            return Err(unreadable("event too large"));
         }
         while let Some(event) = self.parser.next_event() {
             if let Some(text) = self.frame(&event.data)? {
-                self.text.push_str(&text);
+                self.answer.text.push_str(&text);
                 emit(text)?;
             }
         }
@@ -94,101 +136,129 @@ impl Decoder {
     }
 
     fn frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
+        // The end marker is authoritative. Nothing that follows can matter.
+        if self.done {
+            return Ok(None);
+        }
         if self.responses {
-            // The completed response is authoritative. Nothing can follow it.
-            return if self.done || data == "[DONE]" {
+            return if data == "[DONE]" {
                 Ok(None)
             } else {
                 self.response_frame(data)
             };
         }
-        if self.done {
-            return Err(fail("OpenAI data after terminal marker"));
-        }
         if data == "[DONE]" {
             if !self.stopped {
-                return Err(fail("OpenAI stream ended without stop"));
+                return Err(unreadable("no finish reason"));
             }
             self.done = true;
             return Ok(None);
         }
-        let value: Value =
-            serde_json::from_str(data).map_err(|_| fail("invalid OpenAI SSE JSON"))?;
-        if value.get("error").is_some() {
-            return Err(fail("OpenAI stream reported an error"));
+        let value: Value = serde_json::from_str(data).map_err(|_| unreadable("event"))?;
+        if !value["error"].is_null() {
+            return Err(problem::failed("error", &value["error"]).into());
         }
-        let choices = value["choices"]
-            .as_array()
-            .ok_or_else(|| fail("missing OpenAI choices"))?;
-        if choices.is_empty() {
-            let usage = &value["usage"];
-            if !self.stopped || self.usage.is_some() || !usage.is_object() {
-                return Err(fail("unexpected OpenAI usage frame"));
-            }
+        // Some providers report usage with the last choice or repeat it.
+        let usage = &value["usage"];
+        if usage.is_object() {
             self.usage = Some(Usage {
                 input_tokens: usage["prompt_tokens"].as_u64(),
                 output_tokens: usage["completion_tokens"].as_u64(),
                 cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
                 reasoning_tokens: usage["completion_tokens_details"]["reasoning_tokens"].as_u64(),
             });
-            return Ok(None);
         }
-        if self.stopped || choices.len() != 1 || choices[0]["index"].as_u64() != Some(0) {
-            return Err(fail("invalid OpenAI choice ordering"));
-        }
-        let choice = &choices[0];
+        let choice = match value["choices"].as_array().map(Vec::as_slice) {
+            Some([]) => return Ok(None),
+            Some([choice]) if choice["index"].as_u64().unwrap_or(0) == 0 => choice,
+            _ => return Err(unreadable("choices")),
+        };
         let delta = &choice["delta"];
-        if !delta.is_object()
-            || delta
-                .get("role")
-                .is_some_and(|role| role.as_str() != Some("assistant"))
+        if !(delta.is_object() || delta.is_null())
+            || !matches!(delta["role"].as_str(), None | Some("" | "assistant"))
             || ["function_call", "refusal", "audio"]
                 .iter()
                 .any(|key| !delta[*key].is_null())
         {
-            return Err(fail("unsupported OpenAI stream delta"));
+            return Err(unreadable("delta"));
         }
         let text = match &delta["content"] {
             Value::Null => None,
             Value::String(text) if text.is_empty() => None,
             Value::String(text) => Some(text.clone()),
-            _ => return Err(fail("invalid OpenAI text delta")),
+            _ => return Err(unreadable("content")),
         };
-        if let Some(calls) = delta.get("tool_calls").filter(|value| !value.is_null()) {
-            let calls = calls
-                .as_array()
-                .filter(|calls| calls.len() == 1)
-                .ok_or_else(|| fail("expected one sequential OpenAI tool call"))?;
-            let call = &calls[0];
-            if call["index"].as_u64() != Some(0)
-                || call
-                    .get("type")
-                    .is_some_and(|value| value.as_str() != Some("function"))
-                || !call["function"].is_object()
-            {
-                return Err(fail("invalid OpenAI tool call fragment"));
-            }
-            let pending = self.call.get_or_insert_with(WireCall::default);
-            append_fragment(&mut pending.id, &call["id"])?;
-            append_fragment(&mut pending.name, &call["function"]["name"])?;
-            append_fragment(&mut pending.arguments, &call["function"]["arguments"])?;
+        if let Some(reasoning) = delta[crate::tools::REASONING].as_str() {
+            self.answer.reasoning_text.push_str(reasoning);
         }
-        match &choice["finish_reason"] {
-            Value::Null => {}
-            Value::String(reason) if reason == "stop" && self.call.is_none() => {
-                self.stopped = true;
-            }
-            Value::String(reason) if reason == "tool_calls" && self.call.is_some() => {
-                self.stopped = true;
-            }
-            _ => return Err(fail("unsupported or incomplete OpenAI response")),
+        let calls = match &delta["tool_calls"] {
+            Value::Null => &[][..],
+            Value::Array(calls) => calls,
+            _ => return Err(unreadable("tool_calls")),
+        };
+        if self.stopped && (text.is_some() || !calls.is_empty()) {
+            return Err(unreadable("text after the finish reason"));
+        }
+        for call in calls {
+            self.call_fragment(call)?;
+        }
+        match choice["finish_reason"].as_str() {
+            None | Some("") => {}
+            // Some providers report `stop` although the model requests tools.
+            Some("stop" | "tool_calls") => self.stopped = true,
+            Some("length") => return Err(problem::CUT_OFF.into()),
+            Some("content_filter") => return Err(problem::FILTERED.into()),
+            Some(reason) => return Err(unreadable(reason)),
         }
         Ok(text)
     }
 
+    /// The first fragment of a call names it. Later ones add arguments; some
+    /// providers repeat the ID and name there.
+    fn call_fragment(&mut self, call: &Value) -> Result<(), Failure> {
+        let function = &call["function"];
+        if !matches!(call["type"].as_str(), None | Some("" | "function")) {
+            return Err(unreadable("tool type"));
+        }
+        let calls = &mut self.answer.calls;
+        let id = call["id"].as_str().unwrap_or_default();
+        let position = match call["index"].as_u64() {
+            Some(index) => self.indices.iter().position(|known| *known == index),
+            // Without an index, a new ID starts a new call.
+            None => calls
+                .len()
+                .checked_sub(1)
+                .filter(|last| id.is_empty() || calls[*last].id == id),
+        };
+        let position = position.unwrap_or_else(|| {
+            let next = calls.len();
+            self.indices
+                .push(call["index"].as_u64().unwrap_or(next as u64));
+            calls.push(WireCall::default());
+            next
+        });
+        if calls.len() > MAX_CALLS {
+            return Err(unreadable("too many tool calls"));
+        }
+        let pending = &mut calls[position];
+        if pending.id.is_empty() {
+            pending.id = id.into();
+        }
+        if pending.name.is_empty() {
+            pending.name = function["name"].as_str().unwrap_or_default().into();
+        }
+        match &function["arguments"] {
+            Value::Null => {}
+            Value::String(part) => pending.arguments.push_str(part),
+            // Some providers send the arguments as an object.
+            whole => pending.arguments = whole.to_string(),
+        }
+        Ok(())
+    }
+
     fn response_frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
         use super::responses::{Event, event};
-        match event(data, &self.text, &self.items)? {
+        match event(data, &self.answer.text, &self.items)? {
             Event::Ignore => Ok(None),
             Event::Delta(text) => Ok(Some(text)),
             Event::Item(item) => {
@@ -196,12 +266,12 @@ impl Decoder {
                 Ok(None)
             }
             Event::Complete {
-                call,
+                calls,
                 reasoning,
                 usage,
             } => {
-                self.call = call;
-                self.reasoning = reasoning;
+                self.answer.calls = calls;
+                self.answer.reasoning_items = reasoning;
                 self.usage = usage;
                 self.done = true;
                 Ok(None)
@@ -212,46 +282,28 @@ impl Decoder {
     fn finish(&mut self) -> Result<Completed, Failure> {
         self.parser.finish();
         if !self.utf8_tail.is_empty() || !self.done || self.parser.next_event().is_some() {
-            return Err(match self.responses {
-                true => problem::unreadable("no completed response").into(),
-                false => fail("incomplete OpenAI event stream"),
-            });
+            return Err(unreadable("no completed response"));
         }
         Ok(Completed {
             status: ProviderStatus {
                 usage: self.usage.take(),
                 ..Default::default()
             },
-            call: self.call.take(),
-            reasoning: std::mem::take(&mut self.reasoning),
-            text: std::mem::take(&mut self.text),
+            answer: std::mem::take(&mut self.answer),
         })
     }
 }
 
 struct Completed {
-    reasoning: Vec<Value>,
     status: ProviderStatus,
-    call: Option<WireCall>,
-    text: String,
-}
-
-fn append_fragment(target: &mut String, fragment: &Value) -> Result<(), Failure> {
-    match fragment {
-        Value::Null => Ok(()),
-        Value::String(text) => {
-            target.push_str(text);
-            Ok(())
-        }
-        _ => Err(fail("invalid OpenAI tool call fragment")),
-    }
+    answer: Answer,
 }
 
 fn run(
     endpoint: &str,
     authorization: &[Zeroizing<String>],
     body: &[u8],
-    (limits, protocol): (Limits, super::Wire),
+    (limits, protocol): (Limits, &super::Wire),
     response: &Response,
 ) -> Result<Completed, Failure> {
     let mut decoder = Decoder::new(1024 * 1024);
@@ -282,7 +334,12 @@ fn run(
         TransportError::ContentType(received) => {
             problem::unreadable(received.as_deref().unwrap_or("no content type")).into()
         }
-        other => Failure::external(format!("OpenAI {other}"), other),
+        TransportError::Limit => unreadable("response too large"),
+        // Callers can tell a temporary outage from a fault.
+        other if other.upstream_unavailable() => {
+            Failure::external(format!("OpenAI {other}"), other)
+        }
+        other => problem::broken(&other.to_string()).into(),
     })?;
     decoder.finish()
 }
@@ -290,6 +347,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::{sync::mpsc::sync_channel, thread};
 
     const FIRST: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hé\"},\"finish_reason\":null}]}\n\n";
@@ -314,36 +372,91 @@ mod tests {
         assert_eq!(usage.cached_input_tokens, None);
     }
 
-    #[test]
-    fn sequential_decoder_accepts_split_arguments_and_rejects_parallel_calls() {
-        let first = serde_json::json!({"index":0,"id":"call","type":"function","function":{"name":"tool_2"}});
-        let frame = |calls: Value| {
-            serde_json::json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls}}]}).to_string()
-        };
+    fn decode(frames: &[Value]) -> Result<Completed, Failure> {
         let mut decoder = Decoder::new(4096);
-        decoder.frame(&frame(serde_json::json!([first]))).unwrap();
-        for part in [r#"{"value":"sample"#, r#".txt"}"#] {
-            decoder
-                .frame(&frame(
-                    serde_json::json!([{"index":0,"function":{"arguments":part}}]),
-                ))
-                .unwrap();
+        for frame in frames {
+            decoder.frame(&frame.to_string())?;
         }
-        decoder.frame(r#"{"choices":[{"index":0,"finish_reason":"tool_calls","delta":{"role":"assistant"}}]}"#).unwrap();
-        decoder.frame("[DONE]").unwrap();
-        let call = decoder.finish().unwrap().call.unwrap();
-        assert_eq!(call.name, "tool_2");
-        assert_eq!(call.arguments, r#"{"value":"sample.txt"}"#);
+        decoder.frame("[DONE]")?;
+        decoder.finish()
+    }
 
-        let second = serde_json::json!({"index":1,"id":"next","type":"function","function":{"name":"tool_1"}});
-        assert!(
-            Decoder::new(4096)
-                .frame(&frame(serde_json::json!([first, second])))
-                .is_err()
+    fn choice(delta: Value, finish: Value) -> Value {
+        json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+    }
+
+    #[test]
+    fn several_calls_arrive_together_or_interleaved() {
+        let part = |index: u64, id: &str, name: &str, arguments: &str| json!({"index":index,"id":id,"type":"function","function":{"name":name,"arguments":arguments}});
+        let (list, read) = (
+            part(0, "a", "tool_2", "{\"value\":"),
+            part(1, "b", "tool_1", ""),
         );
-        let mut decoder = Decoder::new(4096);
-        decoder.frame(&frame(serde_json::json!([first]))).unwrap();
-        assert!(decoder.frame(&frame(serde_json::json!([second]))).is_err());
+        for start in [
+            vec![choice(
+                json!({"role":"assistant","tool_calls":[list, read]}),
+                json!(null),
+            )],
+            vec![
+                choice(json!({"role":"assistant","tool_calls":[list]}), json!(null)),
+                choice(json!({"role":null,"tool_calls":[read]}), json!("")),
+            ],
+        ] {
+            let mut frames = start;
+            // A repeated ID or name is not a second part of it.
+            frames.push(choice(json!({"tool_calls":[part(1, "b", "tool_1", "{}"), {"index":0,"function":{"arguments":"7}"}}]}), json!(null)));
+            frames.push(choice(json!({}), json!("tool_calls")));
+            let calls = decode(&frames).unwrap().answer.calls;
+            let calls: Vec<_> = calls
+                .iter()
+                .map(|call| (&*call.id, &*call.name, &*call.arguments))
+                .collect();
+            assert_eq!(
+                calls,
+                [("a", "tool_2", "{\"value\":7}"), ("b", "tool_1", "{}")]
+            );
+        }
+    }
+
+    #[test]
+    fn variants_of_compatible_providers_are_accepted() {
+        let call = |id: &str| json!({"id":id,"function":{"name":"tool_0","arguments":{"value":1}}});
+        let mut end = choice(json!({"content":""}), json!("stop"));
+        end["usage"] = json!({"prompt_tokens":3});
+        let completed = decode(&[
+            choice(json!({"reasoning_content":"first "}), json!(null)),
+            choice(json!({"reasoning_content":"think"}), json!(null)),
+            choice(json!({"tool_calls":[call("a"), call("b")]}), json!(null)),
+            end,
+            json!({"choices":[],"cost":"0"}),
+        ])
+        .unwrap();
+        assert_eq!(completed.answer.calls.len(), 2);
+        assert_eq!(completed.answer.calls[1].arguments, r#"{"value":1}"#);
+        assert_eq!(completed.answer.reasoning_text, "first think");
+        assert_eq!(completed.status.usage.unwrap().input_tokens, Some(3));
+    }
+
+    #[test]
+    fn unusable_answers_say_why() {
+        for (frame, shown) in [
+            (choice(json!({}), json!("length")), "output limit"),
+            (choice(json!({}), json!("content_filter")), "content filter"),
+            (choice(json!({}), json!("odd_reason")), "(odd_reason)"),
+            (choice(json!({"content":[1]}), json!(null)), "(content)"),
+            (
+                choice(json!({"content":"cut"}), json!(null)),
+                "(no finish reason)",
+            ),
+            (
+                json!({"error":{"code":"odd_code","message":"secret"}}),
+                "The provider ended the answer (error, odd_code).",
+            ),
+        ] {
+            let error = decode(&[frame]).err().unwrap();
+            let message = ModelProblem::from_error(&error).unwrap().message();
+            assert!(message.contains(shown), "{message}");
+        }
     }
 
     #[test]
@@ -357,6 +470,25 @@ mod tests {
                 .feed(b"data: [DONE]\n\n", |_| Ok(()))
                 .is_err()
         );
+    }
+
+    fn ask(
+        endpoint: String,
+        headers: &'static [&'static str],
+        protocol: crate::Wire,
+    ) -> ModelStream {
+        let headers = || headers.iter().map(|header| header.to_string().into());
+        let call = Call {
+            endpoint,
+            request: Box::new(move || Ok((headers().collect(), b"{}".to_vec()))),
+            mark_reasoning: Default::default(),
+            limits: Limits {
+                timeout: Some(std::time::Duration::from_secs(5)),
+                ..Default::default()
+            },
+            protocol,
+        };
+        start(call, Default::default(), None).unwrap()
     }
 
     #[test]
@@ -406,19 +538,11 @@ mod tests {
             wait.recv_timeout(Duration::from_secs(5)).unwrap();
             socket.write_all(LAST.as_bytes()).unwrap();
         });
-        let mut stream = start(
+        let mut stream = ask(
             format!("http://{address}/v1/chat/completions"),
-            vec![Zeroizing::new("Authorization: Bearer fixture-key".into())],
-            b"{}".to_vec(),
-            Limits {
-                timeout: Some(Duration::from_secs(5)),
-                ..Default::default()
-            },
-            Arc::new(Exchange::default()),
-            None,
+            &["Authorization: Bearer fixture-key"],
             crate::Wire::Chat(crate::ChatCompletions::default()),
-        )
-        .unwrap();
+        );
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Delta(text))) if text == "hé"));
         release.send(()).unwrap();
@@ -455,16 +579,7 @@ mod tests {
             )
             .unwrap();
         });
-        let mut stream = start(
-            endpoint,
-            vec![],
-            b"{}".to_vec(),
-            Limits::default(),
-            Arc::new(Exchange::default()),
-            None,
-            crate::Wire::Responses,
-        )
-        .unwrap();
+        let mut stream = ask(endpoint, &[], crate::Wire::Responses);
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));
         let error = stream.next().unwrap().err().unwrap();
         server.join().unwrap();

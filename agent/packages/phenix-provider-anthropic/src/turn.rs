@@ -1,88 +1,24 @@
 //! One turn as Messages API content: names, argument envelopes and feedback.
-use crate::fail;
+use crate::{fail, problem};
 use anthropic::types::messages::{
     Base64ImageSource, Base64ImageSourceMediaType, ContentBlock, ContentBlockParam, Message,
     MessageParam, TextBlockParam, Tool, ToolInputSchema, ToolResultBlockParam, ToolUnion,
     ToolUseBlockParam,
 };
 use base64::prelude::{BASE64_STANDARD, Engine};
-use phenix_agent::{PromptImage, ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
+use phenix_agent::{PromptImage, ToolCall, ToolResult, model::context::ModelContext};
 use phenix_graph::Failure;
-use phenix_provider_json::{Binding, Codecs};
-use serde_json::json;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
-
-struct Pending {
-    answer: Message,
-    id: String,
-    call: ToolCall,
-}
+use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(crate) struct Exchange {
-    bindings: Vec<Binding>,
-    pending: Mutex<Option<Pending>>,
-}
-
-fn name(index: usize) -> String {
-    format!("tool_{index}")
-}
-
-impl Exchange {
-    pub(crate) fn declarations(&self) -> Result<Vec<ToolUnion>, Failure> {
-        self.bindings
-            .iter()
-            .enumerate()
-            .map(|(index, binding)| {
-                let schema = ToolInputSchema::try_from(binding.parameters())
-                    .map_err(|error| Failure::external("invalid tool input schema", error))?;
-                Ok(Tool::new(name(index), schema)
-                    .description(binding.description())
-                    .into())
-            })
-            .collect()
-    }
-
-    /// Request the tool that `answer` ends with.
-    pub(crate) fn accept(&self, answer: Message) -> Result<ToolCall, Failure> {
-        let mut uses = answer.content.iter().filter_map(|block| match block {
-            ContentBlock::ToolUse(tool) => Some(tool),
-            _ => None,
-        });
-        let (Some(tool), None) = (uses.next(), uses.next()) else {
-            return Err(fail("expected one sequential Anthropic tool call"));
-        };
-        let (_, binding) = self
-            .bindings
-            .iter()
-            .enumerate()
-            .find(|(index, _)| name(*index) == tool.name)
-            .ok_or_else(|| fail("unselected Anthropic tool name"))?;
-        let call = binding.call(&tool.input)?;
-        let id = tool.id.clone();
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_| fail("Anthropic tool exchange lock poisoned"))?;
-        if pending.is_some() {
-            return Err(fail("Anthropic tool call already pending"));
-        }
-        *pending = Some(Pending {
-            answer,
-            id,
-            call: call.clone(),
-        });
-        Ok(call)
-    }
-}
-
 pub(crate) struct Turn {
     pub instructions: Vec<TextBlockParam>,
     pub messages: Vec<MessageParam>,
-    pub exchange: Arc<Exchange>,
+    calls: Calls,
+    /// Results of the last answer. The API wants them all in one message.
+    results: Vec<ContentBlockParam>,
 }
 
 impl Turn {
@@ -92,10 +28,7 @@ impl Turn {
         context: &ModelContext,
         codecs: &Codecs,
     ) -> Result<Self, Failure> {
-        let exchange = Arc::new(Exchange {
-            bindings: codecs.bind(&context.tools)?,
-            ..Default::default()
-        });
+        let calls = Calls::new(codecs.bind(&context.tools)?);
         let instructions = context
             .skills
             .values()
@@ -116,11 +49,11 @@ impl Turn {
                     .ok_or_else(|| fail("invalid historical tool text boundary"))?;
                 // History is data, not a request to restore execution authority.
                 let call = &tool.call;
-                let selected = exchange.bindings.iter().position(|binding| {
+                let selected = calls.bindings().iter().position(|binding| {
                     binding.environment() == call.environment
                         && binding.descriptor().name == call.name
                 });
-                let name = selected.map(name).unwrap_or_else(|| {
+                let name = selected.map(tool_name).unwrap_or_else(|| {
                     let next = historical_names.len();
                     historical_names
                         .entry((&call.environment, &call.name))
@@ -142,7 +75,11 @@ impl Turn {
                         .into(),
                 );
                 messages.push(MessageParam::assistant(content));
-                messages.push(answer(&id, call, &tool.outcome, codecs)?);
+                messages.push(MessageParam::user([answer(
+                    &id,
+                    codecs.outcome(call, &tool.outcome)?,
+                    tool.outcome.failure().is_some(),
+                )]));
                 position = next;
             }
             let rest = visible(&turn.assistant[position..]);
@@ -154,31 +91,78 @@ impl Turn {
         Ok(Self {
             instructions,
             messages,
-            exchange,
+            calls,
+            results: vec![],
         })
     }
 
-    pub(crate) fn feedback(&mut self, result: &ToolResult, codecs: &Codecs) -> Result<(), Failure> {
-        let Pending {
-            answer: request,
-            id,
-            call,
-        } = self
-            .exchange
-            .pending
-            .lock()
-            .map_err(|_| fail("Anthropic tool exchange lock poisoned"))?
-            .take()
-            .ok_or_else(|| fail("unsolicited Anthropic tool feedback"))?;
-        if result.invocation().call() != &call {
-            return Err(fail("Anthropic tool feedback mismatch"));
+    pub(crate) fn declarations(&self) -> Result<Vec<ToolUnion>, Failure> {
+        self.calls
+            .bindings()
+            .iter()
+            .enumerate()
+            .map(|(index, binding)| {
+                let schema = ToolInputSchema::try_from(binding.parameters())
+                    .map_err(|error| Failure::external("invalid tool input schema", error))?;
+                Ok(Tool::new(tool_name(index), schema)
+                    .description(binding.description())
+                    .into())
+            })
+            .collect()
+    }
+
+    /// Record an answer that requests tools. Returns the first call to run.
+    /// Without one, the model must see its rejected requests.
+    pub(crate) fn accept(&mut self, message: Message) -> Result<Option<ToolCall>, Failure> {
+        let requests: Vec<_> = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse(tool) => Some(ToolRequest {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    arguments: Some(tool.input.clone()),
+                }),
+                _ => None,
+            })
+            .collect();
+        if requests.is_empty() {
+            return Err(problem::unreadable("no tool call").into());
         }
+        let rejections = self.calls.accept(requests)?;
         // Signed thinking blocks must return unchanged within this turn.
         // Never persist them in the provider-neutral journal.
-        self.messages.push(request.into());
-        self.messages
-            .push(answer(&id, &call, result.outcome(), codecs)?);
-        Ok(())
+        self.messages.push(message.into());
+        self.results
+            .extend(rejections.into_iter().map(|Rejection { id, reason }| {
+                answer(&id, json!({"output": null, "failure": reason}), true)
+            }));
+        Ok(self.next())
+    }
+
+    /// Record a result. Returns the next call of the same answer, if any.
+    pub(crate) fn feedback(
+        &mut self,
+        result: &ToolResult,
+        codecs: &Codecs,
+    ) -> Result<Option<ToolCall>, Failure> {
+        let (id, call) = self.calls.finish(result)?;
+        let outcome = result.outcome();
+        self.results.push(answer(
+            &id,
+            codecs.outcome(&call, outcome)?,
+            outcome.failure().is_some(),
+        ));
+        Ok(self.next())
+    }
+
+    fn next(&mut self) -> Option<ToolCall> {
+        let next = self.calls.start_next();
+        if next.is_none() {
+            let results = std::mem::take(&mut self.results);
+            self.messages.push(MessageParam::user(results));
+        }
+        next
     }
 }
 
@@ -206,15 +190,9 @@ fn visible(text: &str) -> Vec<ContentBlockParam> {
     vec![ContentBlockParam::text(text)]
 }
 
-fn answer(
-    id: &str,
-    call: &ToolCall,
-    outcome: &ToolOutcome,
-    codecs: &Codecs,
-) -> Result<MessageParam, Failure> {
-    let content = codecs.outcome(call, outcome)?.to_string();
-    let result = ToolResultBlockParam::new(id)
-        .content(content)
-        .is_error(outcome.failure().is_some());
-    Ok(MessageParam::user([ContentBlockParam::from(result)]))
+fn answer(id: &str, outcome: Value, failed: bool) -> ContentBlockParam {
+    ToolResultBlockParam::new(id)
+        .content(outcome.to_string())
+        .is_error(failed)
+        .into()
 }

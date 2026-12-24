@@ -1,96 +1,28 @@
 //! OpenAI function-name, argument-envelope and feedback adaptation.
 use crate::fail;
 use base64::prelude::{BASE64_STANDARD, Engine};
-use phenix_agent::{PromptImage, ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
+use phenix_agent::{PromptImage, ToolCall, ToolResult, model::context::ModelContext};
 use phenix_graph::Failure;
-use phenix_provider_json::{Binding, Codecs};
+use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct WireCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
 }
 
-struct Pending {
-    wire: WireCall,
-    call: ToolCall,
-    text: String,
-    reasoning: Vec<Value>,
-}
-
+/// One finished answer that requests tools.
 #[derive(Default)]
-pub(crate) struct Exchange {
-    bindings: Vec<Binding>,
-    pending: Mutex<Option<Pending>>,
-}
-
-fn name(index: usize) -> String {
-    format!("tool_{index}")
-}
-
-impl Exchange {
-    pub(crate) fn declarations(&self) -> Vec<Value> {
-        self.bindings
-            .iter()
-            .enumerate()
-            .map(|(index, binding)| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": name(index),
-                        "description": binding.description(),
-                        "parameters": binding.parameters()
-                    }
-                })
-            })
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn accept(&self, wire: WireCall, text: String) -> Result<ToolCall, Failure> {
-        self.accept_with_reasoning(wire, text, vec![])
-    }
-
-    pub(crate) fn accept_with_reasoning(
-        &self,
-        wire: WireCall,
-        text: String,
-        reasoning: Vec<Value>,
-    ) -> Result<ToolCall, Failure> {
-        if wire.id.is_empty() {
-            return Err(fail("missing OpenAI tool call ID"));
-        }
-        let (index, binding) = self
-            .bindings
-            .iter()
-            .enumerate()
-            .find(|(index, _)| name(*index) == wire.name)
-            .ok_or_else(|| fail("unselected OpenAI tool name"))?;
-        debug_assert_eq!(name(index), wire.name);
-        let args: Value = serde_json::from_str(&wire.arguments)
-            .map_err(|_| fail("invalid OpenAI tool arguments JSON"))?;
-        let call = binding.call(&args)?;
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_| fail("OpenAI tool exchange lock poisoned"))?;
-        if pending.is_some() {
-            return Err(fail("OpenAI tool call already pending"));
-        }
-        *pending = Some(Pending {
-            wire,
-            call: call.clone(),
-            text,
-            reasoning,
-        });
-        Ok(call)
-    }
+pub(crate) struct Answer {
+    pub calls: Vec<WireCall>,
+    pub text: String,
+    /// Chat Completions reasoning.
+    pub reasoning_text: String,
+    /// Encrypted Responses reasoning items.
+    pub reasoning_items: Vec<Value>,
 }
 
 /// A Chat Completions user message. Plain text stays a string, which every
@@ -111,9 +43,10 @@ fn user(text: &str, images: &[PromptImage]) -> Value {
     json!({"role": "user", "content": parts})
 }
 
+#[derive(Default)]
 pub(crate) struct Turn {
     pub messages: Vec<Value>,
-    pub exchange: Arc<Exchange>,
+    calls: Calls,
 }
 
 impl Turn {
@@ -123,10 +56,7 @@ impl Turn {
         context: &ModelContext,
         codecs: &Codecs,
     ) -> Result<Self, Failure> {
-        let exchange = Arc::new(Exchange {
-            bindings: codecs.bind(&context.tools)?,
-            ..Default::default()
-        });
+        let calls = Calls::new(codecs.bind(&context.tools)?);
         let mut messages = Vec::new();
         let mut historical_names = BTreeMap::new();
         for skill in context.skills.values() {
@@ -147,12 +77,12 @@ impl Turn {
                     .ok_or_else(|| fail("invalid historical tool text boundary"))?;
                 // History is data, not a request to restore execution authority.
                 // A tool-scoped codec wins; otherwise its native schema selects one.
-                let selected = exchange.bindings.iter().position(|binding| {
+                let selected = calls.bindings().iter().position(|binding| {
                     binding.environment() == tool.call.environment
                         && binding.descriptor().name == tool.call.name
                 });
                 let name = if let Some(index) = selected {
-                    name(index)
+                    tool_name(index)
                 } else {
                     let next = historical_names.len();
                     historical_names
@@ -173,84 +103,154 @@ impl Turn {
                     name,
                     arguments: json!({"value": arguments}).to_string(),
                 };
-                append_exchange(
-                    &mut messages,
-                    &wire,
-                    text,
-                    &tool.call,
-                    &tool.outcome,
-                    codecs,
-                )?;
+                messages.push(request(text, std::slice::from_ref(&wire)));
+                messages.push(answer(&wire.id, codecs.outcome(&tool.call, &tool.outcome)?));
                 position = next;
             }
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
         }
         messages.push(user(prompt, images));
-        Ok(Self { messages, exchange })
+        Ok(Self { messages, calls })
     }
 
-    pub(crate) fn feedback(&mut self, result: &ToolResult, codecs: &Codecs) -> Result<(), Failure> {
-        let pending = self
-            .exchange
-            .pending
-            .lock()
-            .map_err(|_| fail("OpenAI tool exchange lock poisoned"))?
-            .take()
-            .ok_or_else(|| fail("unsolicited OpenAI tool feedback"))?;
-        if result.invocation().call() != &pending.call {
-            return Err(fail("OpenAI tool feedback mismatch"));
+    pub(crate) fn declarations(&self) -> Vec<Value> {
+        self.calls
+            .bindings()
+            .iter()
+            .enumerate()
+            .map(|(index, binding)| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool_name(index),
+                        "description": binding.description(),
+                        "parameters": binding.parameters()
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Record an answer that requests tools. Returns the first call to run.
+    /// Without one, the model must see its rejected requests.
+    pub(crate) fn accept(&mut self, answer: Answer) -> Result<Option<ToolCall>, Failure> {
+        let Answer {
+            mut calls,
+            text,
+            reasoning_text,
+            reasoning_items,
+        } = answer;
+        let mut requests = Vec::new();
+        let mut ids = BTreeSet::new();
+        for (index, wire) in calls.iter_mut().enumerate() {
+            if wire.id.is_empty() || !ids.insert(wire.id.clone()) {
+                wire.id = format!("call_{}_{index}", self.messages.len());
+            }
+            let arguments = serde_json::from_str(&wire.arguments).ok();
+            requests.push(ToolRequest {
+                id: wire.id.clone(),
+                name: wire.name.clone(),
+                arguments: arguments.clone(),
+            });
+            // Endpoints refuse conversations that contain what they cannot
+            // parse, even if one of their models wrote it.
+            if !arguments.is_some_and(|value| value.is_object()) {
+                wire.arguments = "{}".into();
+            }
+            if !valid_name(&wire.name) {
+                wire.name = "unknown".into();
+            }
         }
-        // The encrypted reasoning items are valid only within this turn.
-        // Never persist them in the provider-neutral journal.
-        self.messages.extend(pending.reasoning);
-        append_exchange(
-            &mut self.messages,
-            &pending.wire,
-            &pending.text,
-            &pending.call,
-            result.outcome(),
-            codecs,
-        )
+        let rejections = self.calls.accept(requests)?;
+        // Reasoning is valid only within this turn. Never persist it in the
+        // provider-neutral journal.
+        self.messages.extend(reasoning_items);
+        let mut message = request(&text, &calls);
+        if !reasoning_text.is_empty() {
+            message[REASONING] = reasoning_text.into();
+        }
+        self.messages.push(message);
+        self.messages
+            .extend(rejections.into_iter().map(|Rejection { id, reason }| {
+                self::answer(&id, json!({"output": null, "failure": reason}))
+            }));
+        Ok(self.calls.start_next())
+    }
+
+    /// Record a result. Returns the next call of the same answer, if any.
+    pub(crate) fn feedback(
+        &mut self,
+        result: &ToolResult,
+        codecs: &Codecs,
+    ) -> Result<Option<ToolCall>, Failure> {
+        let (id, call) = self.calls.finish(result)?;
+        self.messages
+            .push(answer(&id, codecs.outcome(&call, result.outcome())?));
+        Ok(self.calls.start_next())
     }
 }
 
-fn append_exchange(
-    messages: &mut Vec<Value>,
-    wire: &WireCall,
-    text: &str,
-    call: &ToolCall,
-    outcome: &ToolOutcome,
-    codecs: &Codecs,
-) -> Result<(), Failure> {
-    let content = codecs.outcome(call, outcome)?.to_string();
-    messages.push(json!({
-        "role": "assistant",
-        "content": text,
-        "tool_calls": [{
+/// Where compatible endpoints put the reasoning of an assistant message.
+pub(crate) const REASONING: &str = "reasoning_content";
+
+/// The names that Chat Completions accepts.
+fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+fn request(text: &str, calls: &[WireCall]) -> Value {
+    let calls = calls.iter().map(|wire| {
+        json!({
             "id": wire.id,
             "type": "function",
             "function": {"name": wire.name, "arguments": wire.arguments}
-        }]
-    }));
-    messages.push(json!({
-        "role": "tool",
-        "tool_call_id": wire.id,
-        "content": content
-    }));
-    Ok(())
+        })
+    });
+    json!({"role": "assistant", "content": text, "tool_calls": calls.collect::<Vec<_>>()})
+}
+
+fn answer(id: &str, outcome: Value) -> Value {
+    json!({"role": "tool", "tool_call_id": id, "content": outcome.to_string()})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use phenix_agent::{
-        ToolInvocation, ToolValue,
+        ToolInvocation, ToolOutcome, ToolValue,
         conversation::{ToolExchange, TurnRecord},
         tools::ToolDescriptor,
     };
     use phenix_graph::ContractValue;
     use phenix_provider_json::{Codec, text};
     use std::collections::BTreeMap;
+
+    fn accept(turn: &mut Turn, name: &str, arguments: &str) -> Option<ToolCall> {
+        let call = WireCall {
+            id: "call_1".into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        };
+        let answer = Answer {
+            calls: vec![call],
+            text: "thinking".into(),
+            ..Default::default()
+        };
+        turn.accept(answer).unwrap()
+    }
+
+    fn content(message: &Value) -> Value {
+        serde_json::from_str(message["content"].as_str().unwrap()).unwrap()
+    }
+
+    fn done(call: ToolCall) -> ToolResult {
+        ToolInvocation::new(call).complete(ToolOutcome::Succeeded {
+            output: ToolValue::new(&42_i64),
+        })
+    }
 
     fn fixture() -> (Codecs, ModelContext) {
         let mut codecs = Codecs::new();
@@ -289,77 +289,102 @@ mod tests {
             ],
             ..Default::default()
         };
-        let turn = Turn::new("continue", &[], &context, &Codecs::new()).unwrap();
+        let mut turn = Turn::new("continue", &[], &context, &Codecs::new()).unwrap();
         assert_eq!(turn.messages[0]["role"], "user");
         assert_eq!(turn.messages[0]["content"], context.recovery[0]);
-        assert!(turn.exchange.declarations().is_empty());
-        assert!(
-            turn.exchange
-                .accept(
-                    WireCall {
-                        id: "retry".into(),
-                        name: "removed".into(),
-                        arguments: "{}".into(),
-                    },
-                    String::new()
-                )
-                .is_err()
-        );
+        assert!(turn.declarations().is_empty());
+        assert_eq!(accept(&mut turn, "removed", "{}"), None);
     }
 
     #[test]
     fn selected_tool_and_correlated_feedback_roundtrip() {
         let (codecs, context) = fixture();
         let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
-        assert_eq!(turn.exchange.declarations().len(), 2);
-        let call = turn
-            .exchange
-            .accept(
-                WireCall {
-                    id: "call_1".into(),
-                    name: "tool_1".into(),
-                    arguments: json!({"value": "query"}).to_string(),
-                },
-                "thinking".into(),
-            )
-            .unwrap();
+        assert_eq!(turn.declarations().len(), 2);
+        let call = accept(&mut turn, "tool_1", r#"{"value":"query"}"#).unwrap();
         assert_eq!(call.environment, "remote");
         assert_eq!(call.name, "lookup");
         assert_eq!(call.arguments.as_text(), Some("query"));
-        let result = ToolInvocation::new(call).complete(ToolOutcome::Succeeded {
-            output: ToolValue::new(&42_i64),
-        });
-        turn.feedback(&result, &codecs).unwrap();
+        let result = done(call);
+        assert_eq!(turn.feedback(&result, &codecs).unwrap(), None);
         assert_eq!(turn.messages[1]["tool_calls"][0]["id"], "call_1");
         assert_eq!(turn.messages[2]["tool_call_id"], "call_1");
-        let content: Value =
-            serde_json::from_str(turn.messages[2]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(content["output"], 42);
+        assert_eq!(content(&turn.messages[2])["output"], 42);
         assert!(turn.feedback(&result, &codecs).is_err());
     }
 
     #[test]
-    fn rejects_unselected_or_malformed_calls() {
+    fn malformed_calls_do_not_run_and_the_model_learns_why() {
         let (codecs, context) = fixture();
-        let turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
-        for (name, arguments) in [
-            ("tool_99", r#"{"value":"query"}"#),
-            ("tool_0", r#"{"value":1}"#),
-            ("tool_0", r#"{"value":"query","other":1}"#),
+        for (name, arguments, reason) in [
+            ("tool_99", r#"{"value":"query"}"#, "tool_1 (remote/lookup)"),
+            ("local/lookup", r#"{"value":"query"}"#, "Unknown tool"),
+            ("tool_0", r#"{"value":1}"#, "expected a string"),
+            (
+                "tool_0",
+                r#"{"value":"query","other":1}"#,
+                "only `value`. Its arguments must match this JSON schema: {",
+            ),
+            ("tool_0", r#"{"value":"#, "not valid JSON"),
         ] {
-            assert!(
-                turn.exchange
-                    .accept(
-                        WireCall {
-                            id: "call".into(),
-                            name: name.into(),
-                            arguments: arguments.into(),
-                        },
-                        String::new(),
-                    )
-                    .is_err()
-            );
+            let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
+            assert_eq!(accept(&mut turn, name, arguments), None);
+            let [_, request, answer] = &turn.messages[..] else {
+                panic!("{:?}", turn.messages);
+            };
+            // What the next request repeats must be acceptable to endpoints.
+            let function = &request["tool_calls"][0]["function"];
+            assert!(valid_name(function["name"].as_str().unwrap()));
+            serde_json::from_str::<Value>(function["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(answer["tool_call_id"], "call_1");
+            let failure = content(answer)["failure"].as_str().unwrap().to_owned();
+            assert!(failure.contains(reason), "{failure}");
+            // The model can correct it, but not try forever.
+            assert!(accept(&mut turn, "tool_0", r#"{"value":"query"}"#).is_some());
         }
+        let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
+        for _ in 0..2 {
+            assert_eq!(accept(&mut turn, "tool_99", "{}"), None);
+        }
+        let answer = Answer {
+            calls: vec![WireCall::default()],
+            ..Default::default()
+        };
+        assert!(turn.accept(answer).is_err());
+    }
+
+    #[test]
+    fn calls_of_one_answer_run_one_after_the_other() {
+        let (codecs, context) = fixture();
+        let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
+        let call = |id: &str, name: &str| WireCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: r#"{"value":"query"}"#.into(),
+        };
+        let answer = Answer {
+            calls: vec![call("a", "tool_1"), call("a", "tool_9"), call("", "tool_0")],
+            reasoning_text: "because".into(),
+            ..Default::default()
+        };
+        let first = turn.accept(answer).unwrap().unwrap();
+        assert_eq!(first.environment, "remote");
+        let second = turn.feedback(&done(first), &codecs).unwrap().unwrap();
+        assert_eq!(second.environment, "local");
+        assert_eq!(turn.feedback(&done(second), &codecs).unwrap(), None);
+        assert_eq!(turn.messages[1]["reasoning_content"], "because");
+        let requested: BTreeSet<_> = turn.messages[1]["tool_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["id"].as_str().unwrap())
+            .collect();
+        let answered: BTreeSet<_> = turn.messages[2..]
+            .iter()
+            .map(|message| message["tool_call_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(requested.len(), 3);
+        assert_eq!(requested, answered);
     }
 
     #[test]
@@ -413,17 +438,7 @@ mod tests {
             ..Default::default()
         };
         let mut turn = Turn::new("next", &[], &context, &codecs).unwrap();
-        let call = turn
-            .exchange
-            .accept(
-                WireCall {
-                    id: "call_integer".into(),
-                    name: "tool_0".into(),
-                    arguments: r#"{"value":1}"#.into(),
-                },
-                String::new(),
-            )
-            .unwrap();
+        let call = accept(&mut turn, "tool_0", r#"{"value":1}"#).unwrap();
         let result = ToolInvocation::new(call).complete(ToolOutcome::Failed {
             output: None,
             reason: "denied".into(),
@@ -477,8 +492,8 @@ mod tests {
             }],
         });
         context.tools.clear();
-        let turn = Turn::new("next", &[], &context, &codecs).unwrap();
-        assert!(turn.exchange.declarations().is_empty());
+        let mut turn = Turn::new("next", &[], &context, &codecs).unwrap();
+        assert!(turn.declarations().is_empty());
         assert_eq!(turn.messages[2]["tool_call_id"], "history_0_0");
         let function = &turn.messages[1]["tool_calls"][0]["function"];
         let args: Value = serde_json::from_str(function["arguments"].as_str().unwrap()).unwrap();
@@ -486,18 +501,10 @@ mod tests {
         let reply: Value =
             serde_json::from_str(turn.messages[2]["content"].as_str().unwrap()).unwrap();
         assert_eq!(reply["output"], "archived-42");
-        let historical_name = function["name"].as_str().unwrap();
-        assert!(
-            turn.exchange
-                .accept(
-                    WireCall {
-                        id: "new_call".into(),
-                        name: historical_name.into(),
-                        arguments: r#"{"value":"query"}"#.into(),
-                    },
-                    String::new()
-                )
-                .is_err()
+        let historical_name = &function["name"].as_str().unwrap().to_owned();
+        assert_eq!(
+            accept(&mut turn, historical_name, r#"{"value":"query"}"#),
+            None
         );
     }
 }
