@@ -206,6 +206,21 @@ or `~/.local/state/phenix/fbp-managed`. Only one process can own this
 directory at a time. Both FBP presets share this account registry. The older
 default launcher has separate credentials.
 
+### Agents in a chat
+
+The managed and Advanced previews let a chat start other sessions on the models you
+can use; see [Agents and reviews](../agent/packages/phenix-agent-cli/README.md#agents-and-reviews).
+They have no files unless you name a Git project before you start the editor:
+
+```sh
+export PHENIX_AGENT_PROJECT=/absolute/project
+export PHENIX_AGENT_CHECKS='test=["cargo","test"]'
+```
+
+Agents then read this project without asking you for each file, and change it only in
+private worktrees. Every line of `PHENIX_AGENT_CHECKS` is a command that runs code
+they wrote with your permissions.
+
 ### Advanced FBP on Linux
 
 Select `phenix-ai-nvim-fbp-advanced` for the P2 harness. Start Neovim in

@@ -650,7 +650,8 @@ Remove an entry from `plugins.json` to remove the feature. `options` of
 `session.agents` limits what one chat can start: `sessions` in total, `running` at
 the same time, `turns` that you did not start for each agent, and `tokens` of all
 agents together, without cached input. `rounds` of `session.review` is the default
-round limit. Your own messages are never limited.
+round limit. Your own messages are never limited, and `--max-tool-calls` and similar
+options do not apply to agents.
 
 An agent is an ordinary session. `session/list` names its parent, and `session/load`
 opens it, also while it works. You can write to it; the chat that started it gets

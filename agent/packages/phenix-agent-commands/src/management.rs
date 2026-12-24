@@ -685,7 +685,12 @@ impl Host {
         let parts = sessions.service.extend(&info, parts).map_err(failed)?;
         let confined = !parts.outside_effects;
         tools.local = parts.compose(&mut composition);
-        let limits = sessions.limits;
+        // An agent works without the user, so its own limits apply instead.
+        let limits = if binding.started.is_some() {
+            TurnLimits::default()
+        } else {
+            sessions.limits
+        };
         let host = chat_host(
             ChatModel {
                 plugins: self.plugins,
