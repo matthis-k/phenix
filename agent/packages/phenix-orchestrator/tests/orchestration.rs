@@ -362,11 +362,13 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
     assert_eq!(branches.lines().count(), 1);
 
     let helper = test.child("helper").id;
+    let (sender, done) = mpsc::channel();
+    let send = move |_| sender.send(()).unwrap();
     test.service
-        .send(&helper, Message::user("hi"), |_| {})
+        .send(&helper, Message::user("hi"), send)
         .unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
     // The note waits, so it does not start a turn of its own.
-    test.wait(|| test.child("helper").state == State::Idle);
     assert!(test.turns.recv_timeout(Duration::from_millis(200)).is_err());
     test.write("and?");
     let (messages, answer) = test.turn();
