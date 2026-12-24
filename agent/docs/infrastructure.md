@@ -36,7 +36,8 @@ covers lock merging. See [its usage](../packages/phenix-agent-cli/README.md#sele
 
 ## What runs when
 
-The required CI builds every flake check for a pull request and for `dev`. For
+The required CI builds the flake checks that a pull request affects, and runs
+again on `main` after the merge. For
 the paths they touch, pull requests also run `agent-loom.yml` (concurrency
 models) and `agent-provider-sdk.yml`. `agent-live-provider.yml` sends one real
 request after a push to `main`. The benchmarks in `packages/phenix-graphs` have

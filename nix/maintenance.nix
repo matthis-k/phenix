@@ -3,11 +3,6 @@ _: {
   perSystem =
     { pkgs, lib, ... }:
     let
-      # The former CI library keeps its own formatting until it is removed.
-      legacy = [
-        "ci/lib"
-        "ci/tests"
-      ];
       maintenance = pkgs.writeShellApplication {
         name = "phenix-maintenance";
         runtimeInputs = [
@@ -19,19 +14,18 @@ _: {
         ];
         text = ''
           cd "$(git rev-parse --show-toplevel)"
-          mapfile -d "" files < <(git ls-files -z -- '*.nix' ${toString (map (dir: "':!${dir}'") legacy)})
-          statix_options=(${toString (map (dir: "--ignore '${dir}/**'") legacy)})
+          mapfile -d "" files < <(git ls-files -z -- '*.nix')
           deadnix_options=(--no-lambda-arg --no-lambda-pattern-names)
           failed=0
           case "''${1-}" in
             check)
               nixfmt --check "''${files[@]}" || failed=1
-              statix check "''${statix_options[@]}" || failed=1
+              statix check || failed=1
               deadnix --fail "''${deadnix_options[@]}" "''${files[@]}" || failed=1
               actionlint || failed=1
               ;;
             fix)
-              statix fix "''${statix_options[@]}"
+              statix fix
               deadnix --edit "''${deadnix_options[@]}" "''${files[@]}"
               nixfmt "''${files[@]}"
               ;;

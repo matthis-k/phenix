@@ -1,5 +1,5 @@
 # Boots a VM and logs in. PRs run it for changes to the greeter and the lock
-# screen; a relock runs it once, after the merge to dev.
+# screen; a relock runs it once, after the merge.
 name: Desktop login VM
 
 on:
@@ -15,7 +15,7 @@ on:
       - "desktop/modules/nixos/phenix-*.nix"
       - "desktop/modules/lib/lock-idle-config.nix"
   push:
-    branches: [dev]
+    branches: [main]
     paths:
       - ".github/workflows/desktop-login-vm.yml"
       - "desktop/configs/phenix-greeter/**"

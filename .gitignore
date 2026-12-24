@@ -11,6 +11,7 @@
 result
 result-*
 target/
+__pycache__/
 source/
 
 # Diagnostics and temporary migration state

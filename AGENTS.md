@@ -4,7 +4,7 @@
 
 - Answer questions directly. Before filing, search open and closed issues and PRs here and in the former repository of the affected folder. Reuse the matching thread.
 - Report bugs and feature requests as the [shared guide](CONTRIBUTING.md#from-report-to-acceptance) describes. Keep issues open until acceptance on `main`.
-- Follow the [lifecycle](ci/docs/lifecycle.md) for branches, PRs and promotion. Merge only with delegated authority.
+- Branch from `main` and open PRs against it, as [Branches and releases](CONTRIBUTING.md#branches-and-releases) describes. Merge only with delegated authority.
 
 ## Working here
 
