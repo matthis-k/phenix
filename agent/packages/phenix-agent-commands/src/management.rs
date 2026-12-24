@@ -1,4 +1,4 @@
-//! Native account grants for the ACP management host. A selector supplied
+//! Native account grants for the management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{
     ChatModel, ChatTools, LocalFiles, advanced,
@@ -12,17 +12,14 @@ use phenix_agent::{
     harness::{Composition, Environment},
 };
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
-use phenix_frontend_acp::{
-    AccountSelector, Composed, Management, ManagementError, ManagementResult, SessionAction,
-    StoredSessions, UsageQuery,
-};
 use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
     sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
 };
 use phenix_sessions::{
-    Agent, Factory, Info, ModelInfo, NewSession, Parts, Project, Service, State,
+    AccountSelector, Agent, Composed, Factory, Info, Management, ModelInfo, NewSession, Parts,
+    Project, Refusal, Service, SessionAction, State, StoredSessions, UsageQuery,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -39,6 +36,7 @@ use zeroize::Zeroizing;
 pub const WORKTREES: &str = "worktrees";
 
 type LaunchError = Box<dyn Error + Send + Sync>;
+type Granted<T> = Result<T, Refusal>;
 
 struct Grant {
     selector: AccountSelector,
@@ -191,11 +189,11 @@ fn anonymous_offer(model: &Model) -> Value {
 
 // The ACP client distinguishes removal from local storage and
 // confirmation by the issuer. Never report a remote sign-out on failure.
-fn sign_out_result(confirmed: bool) -> ManagementResult<Value> {
+fn sign_out_result(confirmed: bool) -> Granted<Value> {
     if confirmed {
         Ok(json!({"ok":true}))
     } else {
-        Err(ManagementError::invalid_params().data(json!({
+        Err(Refusal::invalid(json!({
             "format":"phenix.provider.error.v1","code":"RemoteRevocationUnconfirmed",
         })))
     }
@@ -204,17 +202,15 @@ fn sign_out_result(confirmed: bool) -> ManagementResult<Value> {
 #[test]
 fn unconfirmed_remote_sign_out_is_an_explicit_warning() {
     assert_eq!(sign_out_result(true).unwrap()["ok"], true);
-    let response = serde_json::to_value(sign_out_result(false).unwrap_err()).unwrap();
-    assert_eq!(response["data"]["code"], "RemoteRevocationUnconfirmed");
+    let refusal = sign_out_result(false).unwrap_err();
+    assert_eq!(refusal.data["code"], "RemoteRevocationUnconfirmed");
 }
 
 #[test]
 fn account_problems_name_a_category_without_provider_text() {
     use phenix_graph::Failure;
     use phenix_provider_sse::Error as Transport;
-    let data = |failure: Failure| {
-        serde_json::to_value(provider_problem(&failure)).unwrap()["data"].clone()
-    };
+    let data = |failure: Failure| provider_problem(&failure).data;
     let transport = |error: Transport<std::convert::Infallible>| {
         data(Failure::external(format!("OpenAI {error}"), error))
     };
@@ -227,8 +223,8 @@ fn account_problems_name_a_category_without_provider_text() {
     let other = data(Failure::application_message("secret detail"));
     assert_eq!(other["reason"], "Response");
     assert!(!other.to_string().contains("secret"));
-    let locked = serde_json::to_value(credential_problem(SecretError::Unavailable)).unwrap();
-    assert_eq!(locked["data"]["reason"], "CredentialStore");
+    let locked = credential_problem(SecretError::Unavailable);
+    assert_eq!(locked.data["reason"], "CredentialStore");
 }
 
 /// Unknown values are null. `reported` tells an account without limits from a
@@ -251,35 +247,35 @@ fn usage_report(status: Option<ProviderStatus>) -> Value {
     json!({"reported": true, "observed_at": status.observed_at, "windows": windows})
 }
 
-fn denied() -> ManagementError {
-    ManagementError::invalid_params().data("account not authorized by launcher")
+fn denied() -> Refusal {
+    Refusal::invalid("account not authorized by launcher")
 }
 
-fn unavailable() -> ManagementError {
-    ManagementError::invalid_params().data(json!({
+fn unavailable() -> Refusal {
+    Refusal::invalid(json!({
         "format": "phenix.provider.error.v1", "code": "Unavailable",
     }))
 }
 
-fn sign_in_required() -> ManagementError {
-    ManagementError::invalid_params().data(json!({
+fn sign_in_required() -> Refusal {
+    Refusal::invalid(json!({
         "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
     }))
 }
 
 /// `reason` names a fixed category that a client can explain. Provider
 /// responses and credentials never appear here.
-fn unavailable_because(reason: &str, status: Option<u32>) -> ManagementError {
+fn unavailable_because(reason: &str, status: Option<u32>) -> Refusal {
     let mut data = json!({
         "format": "phenix.provider.error.v1", "code": "Unavailable", "reason": reason,
     });
     if let Some(status) = status {
         data["status"] = json!(status);
     }
-    ManagementError::invalid_params().data(data)
+    Refusal::invalid(data)
 }
 
-fn credential_problem(error: SecretError) -> ManagementError {
+fn credential_problem(error: SecretError) -> Refusal {
     match error {
         SecretError::OAuthExchangeFailed => unavailable_because("TokenRefresh", None),
         _ => unavailable_because("CredentialStore", None),
@@ -287,7 +283,7 @@ fn credential_problem(error: SecretError) -> ManagementError {
 }
 
 /// Explain a failed account request to the provider, or a failed key import.
-fn provider_problem(mut error: &(dyn Error + 'static)) -> ManagementError {
+fn provider_problem(mut error: &(dyn Error + 'static)) -> Refusal {
     use phenix_provider_sse::Error as Transport;
     loop {
         if let Some(secret) = error.downcast_ref::<SecretError>() {
@@ -408,7 +404,7 @@ impl Host {
     ) -> Result<Self, LaunchError> {
         if specs.is_empty() && anonymous_specs.is_empty() {
             return Err(io::Error::other(
-                "managed ACP requires an account or anonymous model grant",
+                "managed sessions require an account or anonymous model grant",
             )
             .into());
         }
@@ -501,7 +497,7 @@ impl Host {
         self.sessions = Some(sessions);
     }
 
-    fn sessions(&self) -> ManagementResult<&Sessions> {
+    fn sessions(&self) -> Granted<&Sessions> {
         self.sessions.as_ref().ok_or_else(denied)
     }
 
@@ -511,12 +507,7 @@ impl Host {
             .map(|_| binding::Preset::AdvancedProjectV1)
     }
 
-    fn take_attempt(
-        &mut self,
-        provider: &str,
-        connection: &str,
-        id: &str,
-    ) -> ManagementResult<Attempt> {
+    fn take_attempt(&mut self, provider: &str, connection: &str, id: &str) -> Granted<Attempt> {
         let attempt = self.attempt.as_ref().ok_or_else(denied)?;
         if attempt.selector.provider_id != provider
             || attempt.selector.connection_id != connection
@@ -547,14 +538,14 @@ impl Host {
         });
     }
 
-    fn grant(&self, selector: &AccountSelector) -> ManagementResult<&Grant> {
+    fn grant(&self, selector: &AccountSelector) -> Granted<&Grant> {
         self.grants
             .iter()
             .find(|grant| &grant.selector == selector)
             .ok_or_else(denied)
     }
 
-    fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
+    fn pinned_source(grant: &Grant) -> Granted<Arc<PinnedSecret>> {
         if let Some(session) = &grant.session {
             let (enrollment, source) = session
                 .pin()
@@ -578,7 +569,7 @@ impl Host {
         &self,
         grant: &Grant,
         source: Arc<PinnedSecret>,
-    ) -> ManagementResult<ProviderInstance> {
+    ) -> Granted<ProviderInstance> {
         // Keys pin exact bytes. OAuth pins a verified enrollment across refreshes.
         // Loading first tells a credential problem from a provider problem.
         source.load().map_err(credential_problem)?;
@@ -612,7 +603,7 @@ impl Host {
         self.sessions.is_some()
     }
 
-    fn anonymous_instance(&self, model: &Model) -> ManagementResult<ProviderInstance> {
+    fn anonymous_instance(&self, model: &Model) -> Granted<ProviderInstance> {
         if !self.anonymous.contains(model) {
             return Err(denied());
         }
@@ -622,7 +613,7 @@ impl Host {
     }
 
     /// For a connection without an account in Phenix. Null values are unknown.
-    fn readiness(&self, provider: &str, connection: &str) -> ManagementResult<Value> {
+    fn readiness(&self, provider: &str, connection: &str) -> Granted<Value> {
         let model = self
             .anonymous
             .iter()
@@ -641,7 +632,7 @@ impl Host {
         })
     }
 
-    fn select(&self, selection: Value) -> ManagementResult<(Model, Access, ProviderInstance)> {
+    fn select(&self, selection: Value) -> Granted<(Model, Access, ProviderInstance)> {
         if selection.get("anonymous").is_none() {
             return self.select_account(selection);
         }
@@ -657,10 +648,7 @@ impl Host {
         ))
     }
 
-    fn select_account(
-        &self,
-        mut selection: Value,
-    ) -> ManagementResult<(Model, Access, ProviderInstance)> {
+    fn select_account(&self, mut selection: Value) -> Granted<(Model, Access, ProviderInstance)> {
         let object = selection.as_object_mut().ok_or_else(denied)?;
         let profile_id = object
             .remove("profile_id")
@@ -703,7 +691,7 @@ impl Host {
         conversation: phenix_agent::conversation::Conversation,
         binding: &Binding,
         instance: ProviderInstance,
-    ) -> ManagementResult<Composed> {
+    ) -> Granted<Composed> {
         let composed = self.build(id, conversation, binding, &instance)?;
         self.activate(id, instance);
         Ok(composed)
@@ -722,7 +710,7 @@ impl Host {
         conversation: phenix_agent::conversation::Conversation,
         binding: &Binding,
         instance: &ProviderInstance,
-    ) -> ManagementResult<Composed> {
+    ) -> Granted<Composed> {
         let sessions = self.sessions()?;
         let model = &binding.model;
         let info = describe(id, binding);
@@ -783,7 +771,7 @@ impl Host {
         id: &str,
         binding: &Binding,
         instance: ProviderInstance,
-    ) -> ManagementResult<Composed> {
+    ) -> Granted<Composed> {
         let path = session_database(&self.sessions()?.root, SessionAction::Create, id)
             .map_err(|_| unavailable())?;
         let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
@@ -821,7 +809,7 @@ impl Host {
     }
 
     /// Authorize a stored binding again.
-    fn bound_instance(&self, binding: &Binding) -> ManagementResult<ProviderInstance> {
+    fn bound_instance(&self, binding: &Binding) -> Granted<ProviderInstance> {
         let model = &binding.model;
         let (profile_id, enrollment) = match &binding.access {
             Access::Anonymous => return self.anonymous_instance(model),
@@ -1076,7 +1064,7 @@ impl Management for Host {
         self.sessions.is_some()
     }
 
-    fn providers(&mut self) -> ManagementResult<Value> {
+    fn providers(&mut self) -> Granted<Value> {
         let descriptions = providers::descriptions(self.plugins).map_err(|_| unavailable())?;
         let mut entries = Vec::new();
         for provider in descriptions.as_array().ok_or_else(unavailable)? {
@@ -1106,7 +1094,7 @@ impl Management for Host {
         Ok(json!({"revision": 1, "providers": entries}))
     }
 
-    fn capabilities(&mut self) -> ManagementResult<Value> {
+    fn capabilities(&mut self) -> Granted<Value> {
         let profiles: Vec<_> = self
             .grants
             .iter()
@@ -1124,7 +1112,7 @@ impl Management for Host {
         Ok(json!({"profiles": profiles}))
     }
 
-    fn status(&mut self, provider: &str, connection: &str) -> ManagementResult<Value> {
+    fn status(&mut self, provider: &str, connection: &str) -> Granted<Value> {
         let profiles: Vec<_> = self
             .grants
             .iter()
@@ -1156,12 +1144,7 @@ impl Management for Host {
         Ok(status)
     }
 
-    fn auth_begin(
-        &mut self,
-        provider: &str,
-        connection: &str,
-        method: &str,
-    ) -> ManagementResult<Value> {
+    fn auth_begin(&mut self, provider: &str, connection: &str, method: &str) -> Granted<Value> {
         let grant = self
             .grants
             .iter()
@@ -1188,17 +1171,12 @@ impl Management for Host {
         Ok(json!({"OpenBrowser":{"attempt_id":id,"url":url}}))
     }
 
-    fn auth_cancel(
-        &mut self,
-        provider: &str,
-        connection: &str,
-        id: &str,
-    ) -> ManagementResult<Value> {
+    fn auth_cancel(&mut self, provider: &str, connection: &str, id: &str) -> Granted<Value> {
         self.take_attempt(provider, connection, id)?;
         Ok(json!("Cancelled"))
     }
 
-    fn auth_poll(&mut self, provider: &str, connection: &str, id: &str) -> ManagementResult<Value> {
+    fn auth_poll(&mut self, provider: &str, connection: &str, id: &str) -> Granted<Value> {
         let mut attempt = self.take_attempt(provider, connection, id)?;
         let saved = match attempt.pending.poll() {
             Ok(Progress::Waiting) => {
@@ -1234,7 +1212,7 @@ impl Management for Host {
         account: AccountSelector,
         cursor: Option<&str>,
         limit: usize,
-    ) -> ManagementResult<Value> {
+    ) -> Granted<Value> {
         let grant = self.grant(&account)?;
         let offset = if let Some(cursor) = cursor {
             let (revision, offset) = cursor.split_once(':').ok_or_else(denied)?;
@@ -1249,7 +1227,7 @@ impl Management for Host {
         } else {
             let source = Self::pinned_source(grant)?;
             let instance = self.verified_instance(grant, source.clone())?;
-            let result = (|| -> ManagementResult<Vec<Value>> {
+            let result = (|| -> Granted<Vec<Value>> {
                 let mut models = Vec::new();
                 for protocol in grant.factory.protocol_ids() {
                     let catalog = instance
@@ -1295,11 +1273,7 @@ impl Management for Host {
         }))
     }
 
-    fn import(
-        &mut self,
-        account: AccountSelector,
-        secret: Zeroizing<String>,
-    ) -> ManagementResult<Value> {
+    fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>) -> Granted<Value> {
         let grant = self.grant(&account)?;
         if grant.session.is_some() {
             return Err(denied());
@@ -1319,11 +1293,9 @@ impl Management for Host {
                 self.invalidate(&account.profile_id);
                 Ok(json!({"ok": true}))
             }
-            CredentialVerification::Rejected => {
-                Err(ManagementError::invalid_params().data(json!({
-                    "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
-                })))
-            }
+            CredentialVerification::Rejected => Err(Refusal::invalid(json!({
+                "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
+            }))),
             CredentialVerification::Unsupported => Err(unavailable()),
         }
     }
@@ -1336,12 +1308,7 @@ impl Management for Host {
         self.anonymous.iter().map(anonymous_offer).collect()
     }
 
-    fn create_session(
-        &mut self,
-        id: &str,
-        cwd: &Path,
-        selection: Value,
-    ) -> ManagementResult<Composed> {
+    fn create_session(&mut self, id: &str, cwd: &Path, selection: Value) -> Granted<Composed> {
         let (model, access, instance) = self.select(selection)?;
         let binding = Binding::new(id, cwd, model, access, self.preset()).map_err(|_| denied())?;
         self.create(id, &binding, instance)
@@ -1357,7 +1324,7 @@ impl Management for Host {
         self.sessions.is_some()
     }
 
-    fn list_sessions(&self, cwd: &Path, cursor: Option<&str>) -> ManagementResult<StoredSessions> {
+    fn list_sessions(&self, cwd: &Path, cursor: Option<&str>) -> Granted<StoredSessions> {
         const PAGE: usize = 32;
         let ids = session_ids(&self.sessions()?.root).map_err(|_| unavailable())?;
         // The cursor is an opaque ID, never a path to open.
@@ -1384,7 +1351,7 @@ impl Management for Host {
         Ok((result, next))
     }
 
-    fn load_session(&mut self, id: &str, cwd: &Path) -> ManagementResult<Composed> {
+    fn load_session(&mut self, id: &str, cwd: &Path) -> Granted<Composed> {
         let root = &self.sessions()?.root;
         let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
@@ -1400,7 +1367,7 @@ impl Management for Host {
         self.sessions.is_some()
     }
 
-    fn session_usage(&self, id: &str) -> ManagementResult<UsageQuery> {
+    fn session_usage(&self, id: &str) -> Granted<UsageQuery> {
         let instance = self.instances.get(id).ok_or_else(denied)?.clone();
         let (plugins, limits) = (self.plugins, self.limits);
         Ok(Box::new(move || {
@@ -1415,12 +1382,7 @@ impl Management for Host {
         self.sessions.is_some()
     }
 
-    fn switch_session(
-        &mut self,
-        id: &str,
-        cwd: &Path,
-        selection: Value,
-    ) -> ManagementResult<Composed> {
+    fn switch_session(&mut self, id: &str, cwd: &Path, selection: Value) -> Granted<Composed> {
         let root = &self.sessions()?.root;
         let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
@@ -1437,7 +1399,7 @@ impl Management for Host {
         Ok(composed)
     }
 
-    fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
+    fn revoke(&mut self, account: AccountSelector) -> Granted<Value> {
         let grant = self.grant(&account)?;
         if let Some(session) = grant.session.clone() {
             self.invalidate(&account.profile_id);

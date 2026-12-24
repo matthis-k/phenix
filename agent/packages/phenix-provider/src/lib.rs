@@ -177,7 +177,13 @@ impl RequestAuthentication for ApiKey {
         let key = credential
             .ok_or_else(|| fail("provider credential required"))?
             .load()
-            .map_err(|error| Failure::application_message(error.to_string()))?;
+            .map_err(|error| {
+                // Names the reason only, never the source or its value.
+                ModelProblem::detailed(
+                    "The credential cannot be used",
+                    [error.to_string().as_str()],
+                )
+            })?;
         if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(fail("invalid provider credential"));
         }

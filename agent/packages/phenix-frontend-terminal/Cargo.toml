@@ -1,0 +1,8 @@
+[package]
+name = "phenix-frontend-terminal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+phenix-kernel = { path = "../phenix-kernel" }
+phenix-sessions = { path = "../phenix-sessions" }

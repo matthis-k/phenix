@@ -14,33 +14,34 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
         transport::serve_on(
             &Service::new(),
             true,
-            |_| Ok("workspace".into()),
-            move |_, _, _| {
-                let started = started.clone();
-                let gate = gate.clone();
-                let history = memory_history();
-                let host = harness::compose(
-                    |_| MockModel {
-                        tool_by_prompt: [("wait".into(), "wait".into())].into(),
-                        ..Default::default()
-                    },
-                    Environment::new().with_tool(Tool::new("wait", move |_: String| {
-                        started.send(()).map_err(|e| e.to_string())?;
-                        gate.lock()
-                            .unwrap()
-                            .recv_timeout(Duration::from_secs(15))
-                            .map_err(|e| e.to_string())?;
-                        Ok("released".to_owned())
-                    })),
-                    BTreeMap::new(),
-                    Composition {
-                        extensions: vec![history.extension()],
-                        ..Default::default()
-                    },
-                )?;
-                Ok(Agent::new(host, history, TurnLimits::default()))
+            Source::Preselected {
+                workspace: &|_| Ok("workspace".into()),
+                compose: &mut move |_, _, _| {
+                    let started = started.clone();
+                    let gate = gate.clone();
+                    let history = memory_history();
+                    let host = harness::compose(
+                        |_| MockModel {
+                            tool_by_prompt: [("wait".into(), "wait".into())].into(),
+                            ..Default::default()
+                        },
+                        Environment::new().with_tool(Tool::new("wait", move |_: String| {
+                            started.send(()).map_err(|e| e.to_string())?;
+                            gate.lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(15))
+                                .map_err(|e| e.to_string())?;
+                            Ok("released".to_owned())
+                        })),
+                        BTreeMap::new(),
+                        Composition {
+                            extensions: vec![history.extension()],
+                            ..Default::default()
+                        },
+                    )?;
+                    Ok(Agent::new(host, history, TurnLimits::default()))
+                },
             },
-            None,
             move |_| {
                 let sink = futures::sink::unfold(outgoing, |sender, line: String| async move {
                     sender.send(line).map_err(io::Error::other)?;
@@ -148,7 +149,7 @@ use phenix_graph::{
     ComponentDef, ContractValue, Process, ProcessContext, ProcessEmission, Step,
     ValidatedResourceSet, Value,
 };
-use phenix_sessions::{Agent, Feed, Service, ToolApproval};
+use phenix_sessions::{Agent, Feed, Service, Source, ToolApproval};
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
