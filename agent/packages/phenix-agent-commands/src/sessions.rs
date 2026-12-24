@@ -1,15 +1,21 @@
 //! Preselected journals bind before their conversation is exposed to a frontend.
-use super::{LocalFiles, binding};
+use super::binding;
+use phenix_agent::local::grant::file_key;
+#[cfg(unix)]
+use phenix_agent::local::grant::object_key;
+#[cfg(not(unix))]
+use phenix_agent::local::grant::path_key;
 use phenix_agent::{
     ImagesCodec,
     conversation::{Conversation, ConversationCodec, PartsCodec},
 };
+use phenix_sessions::Grants;
 use phenix_storage::{
     Address, Codec, Error as StorageError, Grant, Operation, Registry, Schema, Scope,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{error::Error, fs::File, io, path::Path};
+use std::{error::Error, io, path::Path};
 
 type LaunchError = Box<dyn Error + Send + Sync>;
 
@@ -23,20 +29,9 @@ pub(super) struct Binding {
 }
 
 impl Binding {
-    pub fn new(
-        session: &str,
-        workspace: String,
-        model: binding::Model,
-        files: &LocalFiles,
-    ) -> Self {
+    pub fn new(session: &str, workspace: String, model: binding::Model, grants: &Grants) -> Self {
         // Store a deterministic digest rather than paths or command arguments.
-        let grants = serde_json::to_vec(&(
-            files.workspace.is_some(),
-            files.writable,
-            &files.files,
-            &files.commands,
-        ))
-        .expect("string maps serialize");
+        let grants = grants.identity().to_string();
         Self {
             session: session.into(),
             workspace,
@@ -70,34 +65,6 @@ impl Codec for BindingCodec {
     }
 }
 
-#[cfg(unix)]
-fn object_key(metadata: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!("file:{}:{}", metadata.dev(), metadata.ino())
-}
-
-#[cfg(not(unix))]
-fn path_key(path: &Path) -> io::Result<String> {
-    Ok(format!(
-        "path:{}",
-        path.canonicalize()?
-            .to_str()
-            .ok_or_else(|| io::Error::other("non-UTF8 grant path"))?
-    ))
-}
-
-pub(super) fn file_key(file: &File, _path: &Path) -> io::Result<String> {
-    #[cfg(unix)]
-    {
-        Ok(object_key(&file.metadata()?))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        path_key(_path)
-    }
-}
-
 fn directory_key(path: &Path) -> io::Result<String> {
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_dir() {
@@ -111,26 +78,30 @@ fn directory_key(path: &Path) -> io::Result<String> {
     path_key(path)
 }
 
-impl LocalFiles {
-    pub fn workspace_key(&self, cwd: Option<&Path>, named: Option<&str>) -> io::Result<String> {
-        let host = match &self.workspace {
-            Some(root) => Some(file_key(root, Path::new("."))?),
-            None if named.is_some() => Some(directory_key(Path::new("."))?),
-            None => None,
-        };
-        let presented = cwd.map(directory_key).transpose()?;
-        if let (Some(host), Some(client)) = (&host, &presented)
-            && host != client
-        {
-            return Err(io::Error::other(
-                "requested workspace differs from the launcher workspace",
-            ));
-        }
-        match (named, host.or(presented)) {
-            (Some(id), _) => Ok(format!("project:{id}")),
-            (None, Some(key)) => Ok(key),
-            (None, None) => directory_key(Path::new(".")),
-        }
+/// Identifies the workspace of a session. The client's directory must be the
+/// granted one.
+pub(super) fn workspace_key(
+    grants: &Grants,
+    cwd: Option<&Path>,
+    named: Option<&str>,
+) -> io::Result<String> {
+    let host = match grants.directory() {
+        Some(directory) => Some(file_key(directory.root, Path::new("."))?),
+        None if named.is_some() => Some(directory_key(Path::new("."))?),
+        None => None,
+    };
+    let presented = cwd.map(directory_key).transpose()?;
+    if let (Some(host), Some(client)) = (&host, &presented)
+        && host != client
+    {
+        return Err(io::Error::other(
+            "requested workspace differs from the launcher workspace",
+        ));
+    }
+    match (named, host.or(presented)) {
+        (Some(id), _) => Ok(format!("project:{id}")),
+        (None, Some(key)) => Ok(key),
+        (None, None) => directory_key(Path::new(".")),
     }
 }
 
@@ -198,4 +169,20 @@ pub(super) fn history(
         return Err(io::Error::other("session identity, workspace, provider, model or tool grants differ from the stored binding").into());
     }
     Ok(conversation)
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_client_must_present_the_granted_workspace() {
+    let root = std::env::temp_dir().join(format!("phenix-workspace-key-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("source"), "").unwrap();
+    let link = root.join("alias");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let grants = crate::fixture_grants(&["--workspace", root.to_str().unwrap()]);
+    let key = |path: &Path| workspace_key(&grants, Some(path), None);
+    assert_eq!(key(&link).unwrap(), key(&root).unwrap());
+    assert!(key(&root.join("source")).is_err());
+    assert!(key(Path::new("/")).is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }
