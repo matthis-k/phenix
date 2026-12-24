@@ -125,16 +125,29 @@ provider abstraction.
 ### Plugin manifest
 
 `plugins.json` selects the plugins compiled into the launcher. It is an object
-keyed by plugin name. Each value is either `plugin`, a Rust entry point that can
-contribute anything, or `provider`, data for one provider. No entry is required,
-and an empty object is valid. The order of entries does not matter.
+keyed by plugin name. The launcher itself only loads plugins and runs the
+subcommands they contribute. An empty object is valid and leaves just `--help`.
+The order of entries does not matter.
 
-An endpoint that speaks an existing protocol is data:
+Each plugin names a Rust function (`entry`) and the Cargo package that owns it.
+Add the package to this crate's dependencies. The function returns a
+`Result<impl PluginInstance, _>`:
+
+```json
+{
+  "provider.example": { "package": "example-provider", "entry": "example_provider::definition" }
+}
+```
+
+With `options`, the function receives them as JSON text. A provider that speaks
+an existing protocol needs no Rust, only options for `phenix_provider::declared`:
 
 ```json
 {
   "provider.example": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "example",
       "endpoint": "https://api.example.com/v1",
       "auth": "bearer",
@@ -158,25 +171,35 @@ An endpoint that speaks an existing protocol is data:
 - `responses` takes no options. It is the ChatGPT account variant, not a general
   Responses adapter.
 
-A `plugin` entry names a `fn() -> Result<impl PluginInstance, Failure>` and the
-Cargo package that owns it. Add the package to this crate's dependencies:
-
-```json
-{
-  "provider.example": {
-    "plugin": { "package": "example-provider", "entry": "example_provider::definition" }
-  }
-}
-```
-
 A plugin offers a provider by contributing a `ProviderDefinition`, and a protocol
 by contributing a `ProtocolFactory`. A provider that is only useful with its own
 protocol can embed it with `ProtocolDefinition::new`.
 
 Unknown keys fail the build. Invalid endpoints, unknown protocol options, missing
-or ambiguous protocols and duplicate provider IDs fail when the plugins load; run `phenix-agent provider list` to check them.
+or ambiguous protocols, duplicate provider IDs and duplicate commands fail when
+the plugins load. The Nix build loads them once; with Cargo, run `phenix-agent --help`.
 Durable sessions are bound to the provider ID, so changing it prevents their
 restore.
+
+### Add a subcommand
+
+A plugin adds a subcommand by contributing a `phenix_launcher::Command`, which
+wraps an ordinary Clap command. It can use the builder API, or derived `Args` and
+`Subcommand` types through `with_args` and `with_subcommands`:
+
+```rust
+pub fn command() -> Result<Command, Infallible> {
+    let clap = clap::Command::new("example").about("Greet someone");
+    Ok(Command::with_args(clap, |args: ExampleArgs, _plugins| {
+        println!("Hello {}", args.name);
+        Ok(ExitCode::SUCCESS)
+    }))
+}
+```
+
+Run it with `phenix-agent example --name you`. Two plugins cannot provide the
+same command or alias. `run`, `provider`, `credential` and `recovery` are
+added this way by the `command.*` plugins.
 
 ### Select plugins with Nix
 
@@ -187,22 +210,20 @@ manifest to the one to build. Use ordinary attribute set operations:
 phenix-agent.override {
   plugins =
     defaults:
-    lib.getAttrs [ "protocols.basic" "provider.openai" "provider.openrouter" ] defaults
+    lib.getAttrs [ "command.run" "protocols.basic" "provider.openai" ] defaults
     // {
       "provider.example" = {
-        plugin = {
-          src = inputs.example-provider;
-          package = "example-provider";
-          entry = "example_provider::definition";
-        };
+        src = inputs.example-provider;
+        package = "example-provider";
+        entry = "example_provider::definition";
       };
     };
 }
 ```
 
 Use `defaults: removeAttrs defaults [ "provider.zai" ]` to drop one plugin, or
-`_: { }` for none. A data entry has the same fields as in `plugins.json` and
-needs no `src`.
+`_: { }` for none. Entries have the same fields as in `plugins.json`. A package
+from this repository needs no `src`.
 
 `src` is the crate's root, for a package outside this repository. The build:
 
@@ -214,9 +235,9 @@ needs no `src`.
   fields from a Cargo workspace, and Phenix crates in target-specific tables
   are not replaced.
 
-Outside plugins are trusted native code. Dropping `provider.openai` removes the
-provider but still compiles its package, which holds the Chat Completions
-adapter and ChatGPT sign-in.
+Outside plugins are trusted native code. Only the packages of selected plugins
+and their dependencies are compiled. `command.run` depends on the OpenAI package
+for ChatGPT sign-in.
 
 ### Default providers
 
