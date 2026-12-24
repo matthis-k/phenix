@@ -19,7 +19,6 @@ impl<'a> PlanningBudget<'a> {
             #[cfg(test)]
             ancestor_cells: 0,
             #[cfg(test)]
-            #[cfg(test)]
             posting_owners: 0,
         };
         if *result.used > result.limit {

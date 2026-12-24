@@ -32,11 +32,11 @@
 //!
 //! # Planning limits
 //!
-//! Composition planning has a `PlanningLimits { max_units: 1_000_000 }` default. Set the allowance with `composer.set_planning_limits(...)` before an
-//! update. Large valid registries can require a larger finite allowance.
+//! Composition planning has a `PlanningLimits { max_units: 1_000_000 }` default.
+//! Set the allowance with `composer.set_planning_limits(...)` before an update. Large valid registries can require a larger finite allowance.
 //!
 //! Units reserve logical planning operations/storage and symbolic query/copy/scan
-//! bytes before work. Ancestor rows their full
+//! bytes before work. Ancestor rows reserve their full
 //! logical Boolean length, and generated paths their bytes before allocation.
 //! Explicit predicate operands and possible diagnostic copies are preflighted;
 //! internal BTree comparison multiplicity is excluded. Reservations are conservative
