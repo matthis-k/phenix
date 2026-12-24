@@ -1,5 +1,5 @@
 //! What a plugin can add to sessions.
-use crate::{Info, Service};
+use crate::{Info, Service, TurnResult};
 use phenix_agent::{
     harness::{Composition, Environment, Extension},
     model::context::Skill,
@@ -25,6 +25,15 @@ pub struct Parts {
     /// Set this when a tool can change something that a later turn cannot
     /// inspect. An interrupted call then waits for the user's review.
     pub outside_effects: bool,
+}
+
+/// A turn that just ended. The session starts no other one yet.
+pub struct Finished<'a> {
+    /// The user wrote one of its messages.
+    pub by_user: bool,
+    pub result: &'a TurnResult,
+    /// Whether the user stopped the session, also after the turn.
+    pub cancelled: &'a dyn Fn() -> bool,
 }
 
 const SKILLS: &str = "session-skills";
@@ -66,6 +75,9 @@ pub trait SessionPlugin: Send + Sync {
     fn extend(&self, _context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
         Ok(parts)
     }
+
+    /// Runs on the session's thread and may block.
+    fn finished(&self, _context: &Context, _turn: &Finished) {}
 }
 
 /// Contributes a [`SessionPlugin`]. It is itself a loadable plugin.

@@ -15,6 +15,36 @@
     "package": "phenix-agent-commands",
     "entry": "phenix_agent_commands::recovery"
   },
+  "session.agents": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::agents",
+    "requires": [
+      "command.run"
+    ],
+    "options": {
+      "sessions": 16,
+      "running": 4,
+      "turns": 60,
+      "tokens": 5000000
+    }
+  },
+  "session.review": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::review",
+    "requires": [
+      "command.run"
+    ],
+    "options": {
+      "rounds": 6
+    }
+  },
+  "session.log": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::log",
+    "requires": [
+      "command.run"
+    ]
+  },
   "protocols.basic": {
     "package": "phenix-provider-openai",
     "entry": "phenix_provider_openai::protocols"

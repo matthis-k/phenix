@@ -724,6 +724,33 @@ impl Host {
         self.compose(id, conversation, binding, instance)
     }
 
+    /// Describe a stored session and give it a title, if this host may open it.
+    fn stored_session(&self, id: &str, cwd: &Path) -> Option<(Info, String)> {
+        let root = &self.sessions.as_ref()?.root;
+        let path = session_database(root, SessionAction::Load, id).ok()?;
+        let binding = binding::read(&open_history(&path).ok()?.0).ok()??;
+        if !binding.matches(id, cwd, self.preset()) {
+            return None;
+        }
+        let model = &binding.model;
+        let visible = match &binding.access {
+            Access::Anonymous => self.anonymous.contains(model),
+            Access::Account { profile_id, .. } => self
+                .grant(&AccountSelector {
+                    provider_id: model.provider_id.clone(),
+                    connection_id: model.connection_id.clone(),
+                    profile_id: profile_id.clone(),
+                })
+                .is_ok(),
+        };
+        let info = describe(id, &binding);
+        let title = info
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("{} / {}  ({id})", model.provider_id, model.model_id));
+        visible.then_some((info, title))
+    }
+
     /// Authorize a stored binding again.
     fn bound_instance(&self, binding: &Binding) -> ManagementResult<ProviderInstance> {
         let model = &binding.model;
@@ -810,7 +837,6 @@ impl Host {
     }
 
     fn start(&mut self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
-        let refused = |_| "the model or its account is not available".to_owned();
         let (model, access, instance) = match &session.model {
             Some(name) => {
                 let (_, selection) = self
@@ -862,6 +888,7 @@ fn describe(id: &str, binding: &Binding) -> Info {
         info.parent = Some(started.parent.clone());
         info.name = Some(started.name.clone());
         info.kind = started.kind.clone();
+        info.files = (&started.files).into();
         info.state = State::Stopped;
     }
     info
@@ -880,9 +907,11 @@ fn agent_files(
         (StartedFiles::None, _) => Ok(tools),
         // The option may be absent when a stored session is opened again.
         (_, None) => Err(io::Error::other("no project was granted").into()),
-        (StartedFiles::Project, Some(project)) => {
-            crate::workspace_environment(tools, &crate::open_grant(project, true)?, None)
-        }
+        (StartedFiles::Project, Some(project)) => crate::workspace_environment(
+            tools,
+            &crate::open_grant(project, true)?,
+            crate::WriteAccess::No,
+        ),
         (StartedFiles::Worktree(path), Some(_)) => {
             let worktrees = sessions.root.join(WORKTREES);
             if path.parent() != Some(&worktrees) {
@@ -891,10 +920,33 @@ fn agent_files(
             // A removed worktree leaves the conversation readable.
             std::fs::create_dir_all(path)?;
             let (service, id) = (sessions.service.clone(), id.to_owned());
-            let writer: crate::Permission = Box::new(move || service.is_writer(&id));
-            crate::workspace_environment(tools, &crate::open_grant(path, true)?, Some(writer))
+            let writer = crate::WriteAccess::Worktree(Box::new(move || service.is_writer(&id)));
+            crate::workspace_environment(tools, &crate::open_grant(path, true)?, writer)
         }
     }
+}
+
+/// Tell a plugin no more than that.
+fn refused<E>(_: E) -> String {
+    "the session, its model or its account is not available".into()
+}
+
+/// Stored sessions, newest first. IDs contain the creation time followed by
+/// the process sequence number.
+fn session_ids(root: &Path) -> io::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let parts: Vec<_> = name.split('-').collect();
+        if let ["s", _, stamp, seq] = parts.as_slice()
+            && let (Ok(stamp), Ok(seq)) = (stamp.parse::<u128>(), seq.parse::<u64>())
+        {
+            ids.push((stamp, seq, name.to_owned()));
+        }
+    }
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(ids.into_iter().map(|(_, _, id)| id).collect())
 }
 
 /// The host as the session service uses it.
@@ -913,6 +965,25 @@ impl Factory for Starter {
 
     fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
         self.host()?.start(id, session)
+    }
+
+    fn stored(&self, parent: &str) -> Result<Vec<Info>, String> {
+        let host = self.host()?;
+        let sessions = host.sessions().map_err(refused)?;
+        let mut ids = session_ids(&sessions.root).map_err(refused)?;
+        ids.reverse();
+        let infos = ids
+            .iter()
+            .filter_map(|id| host.stored_session(id, Path::new(".")))
+            .map(|(info, _)| info);
+        Ok(infos
+            .filter(|info| info.parent.as_deref() == Some(parent))
+            .collect())
+    }
+
+    fn load(&self, id: &str) -> Result<(Agent, Info), String> {
+        let loaded = self.host()?.load_session(id, Path::new("."));
+        loaded.map_err(refused)
     }
 }
 
@@ -1197,25 +1268,12 @@ impl Management for Host {
 
     fn list_sessions(&self, cwd: &Path, cursor: Option<&str>) -> ManagementResult<StoredSessions> {
         const PAGE: usize = 32;
-        let root = &self.sessions()?.root;
-        // Session IDs contain the creation timestamp followed by the process
-        // sequence number. The cursor is an opaque ID, never a path to open.
-        let mut ids = Vec::new();
-        for entry in std::fs::read_dir(root).map_err(|_| unavailable())? {
-            let name = entry.map_err(|_| unavailable())?.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let parts: Vec<_> = name.split('-').collect();
-            if let ["s", _, stamp, seq] = parts.as_slice()
-                && let (Ok(stamp), Ok(seq)) = (stamp.parse::<u128>(), seq.parse::<u64>())
-            {
-                ids.push((stamp, seq, name.to_owned()));
-            }
-        }
-        ids.sort_unstable_by(|a, b| b.cmp(a));
+        let ids = session_ids(&self.sessions()?.root).map_err(|_| unavailable())?;
+        // The cursor is an opaque ID, never a path to open.
         let start = match cursor {
             Some(id) => {
                 ids.iter()
-                    .position(|entry| entry.2 == id)
+                    .position(|known| known == id)
                     .ok_or_else(denied)?
                     + 1
             }
@@ -1223,39 +1281,8 @@ impl Management for Host {
         };
         let mut result = Vec::new();
         let mut next = None;
-        for (index, (_, _, id)) in ids.iter().enumerate().skip(start) {
-            let Ok(path) = session_database(root, SessionAction::Load, id) else {
-                continue;
-            };
-            let Ok((registry, _)) = open_history(&path) else {
-                continue;
-            };
-            let Ok(Some(binding)) = binding::read(&registry) else {
-                continue;
-            };
-            if !binding.matches(id, cwd, self.preset()) {
-                continue;
-            }
-            let info = describe(id, &binding);
-            let model = binding.model;
-            let visible = match binding.access {
-                Access::Anonymous => self.anonymous.contains(&model),
-                Access::Account { profile_id, .. } => self
-                    .grant(&AccountSelector {
-                        provider_id: model.provider_id.clone(),
-                        connection_id: model.connection_id.clone(),
-                        profile_id,
-                    })
-                    .is_ok(),
-            };
-            if !visible {
-                continue;
-            }
-            let title = info
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("{} / {}  ({id})", model.provider_id, model.model_id));
-            result.push((info, title));
+        for (index, id) in ids.iter().enumerate().skip(start) {
+            result.extend(self.stored_session(id, cwd));
             if result.len() == PAGE {
                 if index + 1 < ids.len() {
                     next = Some(id.clone())

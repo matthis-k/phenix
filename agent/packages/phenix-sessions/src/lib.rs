@@ -13,7 +13,7 @@ mod service;
 mod turn;
 
 pub use approval::ToolApproval;
-pub use plugin::{Context, Parts, SessionExtension, SessionPlugin, plugins};
+pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};
 pub use service::{
     Factory, Files, Info, Limits, Listener, Message, ModelInfo, NewSession, Origin, Project,
     Reservation, Service, Setup, State,

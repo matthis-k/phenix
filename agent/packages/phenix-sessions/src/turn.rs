@@ -42,7 +42,7 @@ pub struct Stats {
     pub failed_tools: u64,
     pub last_input_tokens: Option<u64>,
     pub last_output_tokens: Option<u64>,
-    /// Sum over every model response of the turn.
+    /// Sum over every model response of the turn, without cached input.
     pub tokens: Option<u64>,
     pub elapsed: Duration,
 }
@@ -410,10 +410,13 @@ impl Progress {
     }
 }
 
-/// Tokens of one response, if the provider reported any.
+/// Tokens of one response without cached input, if the provider reported any.
 pub(crate) fn tokens(report: &ProviderReport) -> Option<u64> {
     let usage = report.status.usage.as_ref()?;
-    match (usage.input_tokens, usage.output_tokens) {
+    let input = usage
+        .input_tokens
+        .map(|input| input.saturating_sub(usage.cached_input_tokens.unwrap_or(0)));
+    match (input, usage.output_tokens) {
         (None, None) => None,
         (input, output) => Some(input.unwrap_or(0).saturating_add(output.unwrap_or(0))),
     }

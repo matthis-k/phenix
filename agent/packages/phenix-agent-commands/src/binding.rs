@@ -76,6 +76,16 @@ impl From<&Files> for StartedFiles {
     }
 }
 
+impl From<&StartedFiles> for Files {
+    fn from(files: &StartedFiles) -> Self {
+        match files {
+            StartedFiles::None => Self::None,
+            StartedFiles::Project => Self::Project,
+            StartedFiles::Worktree(path) => Self::Worktree(path.clone()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preset {
     AdvancedProjectV1,

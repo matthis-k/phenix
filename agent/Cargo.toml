@@ -10,6 +10,7 @@ members = [
   "packages/phenix-agent-cli",
   "packages/phenix-agent-commands",
   "packages/phenix-launcher",
+  "packages/phenix-orchestrator",
   "packages/phenix-frontend-acp",
   "packages/phenix-sessions",
   "packages/phenix-credentials",

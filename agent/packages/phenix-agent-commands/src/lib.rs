@@ -198,11 +198,12 @@ impl LocalFiles {
     fn environment(&self) -> Result<Environment, Box<dyn Error + Send + Sync>> {
         let mut environment = Environment::new();
         if let Some(root) = &self.workspace {
-            environment = workspace_environment(
-                environment,
-                root,
-                self.writable.then(|| Box::new(|| true) as _),
-            )?;
+            let write = if self.writable {
+                WriteAccess::Files
+            } else {
+                WriteAccess::No
+            };
+            environment = workspace_environment(environment, root, write)?;
             if !self.commands.is_empty() {
                 environment = command_environment(environment, root, &self.commands)?;
             }
@@ -223,14 +224,20 @@ impl LocalFiles {
     }
 }
 
-/// Decides at each change whether it may happen.
-type Permission = Box<dyn Fn() -> bool + Send + Sync>;
+enum WriteAccess {
+    No,
+    /// Create and edit files in a directory of the user.
+    Files,
+    /// Also create directories and delete files, while the check permits it.
+    /// Only for a worktree of this program.
+    Worktree(Box<dyn Fn() -> bool + Send + Sync>),
+}
 
 #[cfg(target_os = "linux")]
 fn workspace_environment(
     environment: Environment,
     root: &File,
-    write: Option<Permission>,
+    write: WriteAccess,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
     let workspace = Workspace::new(root.try_clone()?).map_err(io::Error::other)?;
@@ -240,14 +247,25 @@ fn workspace_environment(
         ReadWorkspace,
         BTreeMap::from([(READ.into(), resources.clone()), (LIST.into(), resources)]),
     );
-    let Some(write) = write else {
-        return Ok(environment);
+    use phenix_agent::local::workspace::edit::{
+        CREATE, EDIT, EditableWorkspace, REMOVE, WRITABLE, remove_tool,
     };
-    use phenix_agent::local::workspace::edit::{CREATE, EDIT, EditableWorkspace, WRITABLE};
-    let editable = EditableWorkspace::new(root.try_clone()?)
-        .map_err(io::Error::other)?
-        .while_permitted(write);
+    let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
+    let (editable, removes) = match write {
+        WriteAccess::No => return Ok(environment),
+        WriteAccess::Files => (editable, false),
+        WriteAccess::Worktree(check) => (editable.while_permitted(check), true),
+    };
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
+    let environment = if removes {
+        environment.with_plugin(
+            "phenix-tools.env.local.workspace-remove",
+            remove_tool(),
+            BTreeMap::from([(REMOVE.into(), resources.clone())]),
+        )
+    } else {
+        environment
+    };
     Ok(environment
         .with_plugin(
             "phenix-tools.env.local.workspace-edit",
@@ -265,7 +283,7 @@ fn workspace_environment(
 fn workspace_environment(
     _: Environment,
     _: &File,
-    _: Option<Permission>,
+    _: WriteAccess,
 ) -> Result<Environment, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("workspace grants require Linux openat2").into())
 }
