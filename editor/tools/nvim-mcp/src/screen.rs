@@ -144,6 +144,30 @@ impl Screen {
         Some(())
     }
 
+    /// A part of the screen as a screen of its own, as far as it is visible.
+    pub fn part(&self, [column, row, width, height]: [usize; 4]) -> Screen {
+        let (left, top) = (column.min(self.width), row.min(self.height));
+        let (right, bottom) = ((left + width).min(self.width), (top + height).min(self.height));
+        let cells = (top..bottom).flat_map(|row| self.row(row)[left..right].iter().cloned());
+        let (x, y) = self.cursor;
+        let inside = (left..right).contains(&x) && (top..bottom).contains(&y);
+        Screen {
+            width: right - left,
+            height: bottom - top,
+            cells: cells.collect(),
+            cursor: if inside {
+                (x - left, y - top)
+            } else {
+                (usize::MAX, usize::MAX)
+            },
+            mode: self.mode.clone(),
+            styles: self.styles.clone(),
+            foreground: self.foreground,
+            background: self.background,
+            drawn: self.drawn,
+        }
+    }
+
     fn row(&self, row: usize) -> &[Cell] {
         &self.cells[row * self.width..(row + 1) * self.width]
     }
@@ -242,6 +266,16 @@ mod tests {
         let mut down = screen(&["a", "b", "c", "d"]);
         scroll(&mut down, 1, 4, -1);
         assert_eq!(down.text(), "a\nb\nb\nc");
+    }
+
+    #[test]
+    fn a_part_ends_at_the_edge_and_keeps_the_cursor_only_inside() {
+        let mut screen = screen(&["abcdef", "ghijkl", "mnopqr"]);
+        screen.redraw(&[event("grid_cursor_goto", vec![1.into(), 1.into(), 4.into()])]);
+        let part = screen.part([3, 1, 9, 2]);
+        assert_eq!((part.text().as_str(), part.cursor), ("jkl\npqr", (1, 0)));
+        assert_ne!(screen.part([0, 0, 2, 2]).cursor, (0, 0));
+        assert_eq!(screen.part([50, 50, 2, 2]).text(), "");
     }
 
     #[test]
