@@ -1,11 +1,11 @@
 mod support;
 use phenix_graph::{
     Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::host::{Candidate, Generation, KernelHost, LifecycleError};
-use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, InputEvent, Key, Producer};
+use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, InputEvent, Producer};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar, StagedPlugin};
 use std::sync::{
     Arc, Barrier, Mutex,
@@ -114,15 +114,7 @@ impl PluginInstance for Plugin {
 }
 
 fn prepare(host: &KernelHost, stages: Vec<StagedPlugin>) -> Candidate {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("clock", "source"),
-        [
-            Footprint::Component("clock".into()),
-            Footprint::InputExport("tick".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     host.prepare(
         stages,
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),

@@ -166,17 +166,12 @@ impl PluginInstance for Plugin {
     }
 }
 
-pub fn options(n: usize, previews: bool, dense: bool) -> BuildOptions {
+pub fn options(n: usize, previews: bool) -> BuildOptions {
     let mut options = BuildOptions::default();
     for i in 0..n {
         let key = Key::new("q3", format!("c{i:04}"));
         options.inspect_network.insert(key.clone());
-        options.composition.entry(key).or_default().grants = patch(i, dense, 0).footprints();
-        options
-            .composition
-            .get_mut(&Key::new("q3", format!("c{i:04}")))
-            .unwrap()
-            .priority = i as i64;
+        options.priorities.insert(key, i as i64);
         if previews {
             options.imports.selections.insert(
                 Key::new("q3", format!("self{i:04}")),
@@ -202,7 +197,7 @@ pub fn build(n: usize, previews: bool, dense: bool, configure: fn(&mut BuildOpti
         revision: 1,
         counts: counts.clone(),
     })];
-    let mut options = options(n, previews, dense);
+    let mut options = options(n, previews);
     configure(&mut options);
     let mut kernel = Kernel::build_with_options(
         "q3",
@@ -270,7 +265,7 @@ pub fn rebuild(n: usize, previews: bool, configure: fn(&mut BuildOptions)) {
             host.plugins().prepare_reload(&key, plugin)
         }
         .unwrap();
-        let mut options = options(n, previews, false);
+        let mut options = options(n, previews);
         configure(&mut options);
         let candidate = host
             .prepare(

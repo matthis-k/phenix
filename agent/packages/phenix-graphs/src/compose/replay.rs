@@ -1,7 +1,7 @@
 //! Replay a selected attempt without publishing registry or topology state.
 
 use super::planning::SelectedPlan;
-use super::{ComposeError, ConnectionKey, Edit, Footprint, InvalidEditReason, Registration};
+use super::{ComposeError, ConnectionKey, Edit, InvalidEditReason, Registration};
 use crate::Interface;
 use crate::component::{Body, ComponentDef};
 use crate::interface::InterfacePhase;
@@ -192,18 +192,6 @@ fn replay(
                     })
                 })?;
             let capacity = network.connections[index].capacity;
-            for key in [
-                ConnectionKey::new(predecessor.clone(), input.clone()),
-                ConnectionKey::new(output.clone(), anchor.to.clone()),
-            ] {
-                let footprint = Footprint::Connection(key);
-                if !registration.grants.contains(&footprint) {
-                    return Err(ComposeError::Unauthorized {
-                        registration: registration.id.clone(),
-                        footprint,
-                    });
-                }
-            }
             network.connections.remove(index);
             network.connections.push(ConnectionDef {
                 from: predecessor,
@@ -421,7 +409,7 @@ fn add_nested(
 }
 
 /// Copy-on-write replacement through explicit *immediate-child* seams. A
-/// root-level host grant never bypasses a composite author's private boundary.
+/// root-level write never bypasses a composite author's private boundary.
 fn replace_nested(
     network: &mut NetworkDef,
     path: &str,
@@ -560,7 +548,6 @@ mod tests {
                         [],
                         0,
                         GraphOrigin::default(),
-                        patch.footprints(),
                         patch
                     )])
                     .unwrap_err(),

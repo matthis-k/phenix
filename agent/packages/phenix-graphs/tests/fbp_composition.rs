@@ -70,7 +70,6 @@ fn reg(id: &str, deps: &[&str], priority: i64, edits: Vec<Edit>) -> Registration
         deps.iter().map(|s| (*s).into()),
         priority,
         GraphOrigin::default(),
-        patch.footprints(),
         patch,
     )
 }
@@ -286,18 +285,12 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
             },
             edit,
         ]);
-        let mut grants = patch.footprints();
-        grants.insert(Footprint::Connection(ConnectionKey::new(
-            port("b", "out"),
-            port("scratch", "in"),
-        )));
         let error = composer
             .register([Registration::new(
                 "bad",
                 ["keeper".into()],
                 0,
                 GraphOrigin::default(),
-                grants,
                 patch,
             )])
             .unwrap_err();
@@ -706,14 +699,7 @@ fn plugin_a_add_b_extend_c_replace_opposite_body_and_revoke() {
         path: "a".into(),
         definition: composite(),
     }]);
-    let c = Registration::new(
-        "C",
-        ["B".into()],
-        0,
-        c_origin.clone(),
-        patch.footprints(),
-        patch,
-    );
+    let c = Registration::new("C", ["B".into()], 0, c_origin.clone(), patch);
     for registrations in [vec![a.clone(), b.clone(), c.clone()], vec![c, a, b]] {
         let mut composer = Composer::new(empty()).unwrap();
         composer.register(registrations).unwrap();
@@ -909,7 +895,7 @@ fn replacement_and_unrelated_rewire_do_not_conflict_or_touch_incidents() {
     );
 }
 
-fn splice(id: &str, dependencies: &[&str], predecessor: &str) -> Registration {
+fn splice(id: &str, dependencies: &[&str]) -> Registration {
     let patch = NetworkPatch::new([
         add(id),
         Edit::Splice {
@@ -918,17 +904,11 @@ fn splice(id: &str, dependencies: &[&str], predecessor: &str) -> Registration {
             output: port(id, "out"),
         },
     ]);
-    let mut grants = patch.footprints();
-    grants.extend([
-        Footprint::Connection(key(predecessor, id)),
-        Footprint::Connection(key(predecessor, "b")),
-    ]);
     Registration::new(
         id,
         dependencies.iter().map(|s| (*s).into()),
         0,
         GraphOrigin::default(),
-        grants,
         patch,
     )
 }
@@ -937,7 +917,7 @@ fn splice(id: &str, dependencies: &[&str], predecessor: &str) -> Registration {
 fn splice_chains_keep_original_anchor_capacity_and_dependency_order() {
     let mut composer = Composer::new(base()).unwrap();
     composer
-        .register([splice("z", &["x"], "x"), splice("x", &[], "a")])
+        .register([splice("z", &["x"]), splice("x", &[])])
         .unwrap();
     assert_eq!(
         composer.current().network().connections(),
@@ -954,7 +934,7 @@ fn splice_chains_keep_original_anchor_capacity_and_dependency_order() {
 #[test]
 fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection() {
     let mut composer = Composer::new(base()).unwrap();
-    composer.register([splice("x", &[], "a")]).unwrap();
+    composer.register([splice("x", &[])]).unwrap();
     let published = composer.current().clone();
     let patch = NetworkPatch::new([
         add("z"),
@@ -965,8 +945,6 @@ fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection
             output: port("z", "out"),
         },
     ]);
-    let mut grants = patch.footprints();
-    grants.insert(Footprint::Connection(key("x", "z")));
     assert_eq!(
         composer
             .register([Registration::new(
@@ -974,7 +952,6 @@ fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection
                 ["x".into()],
                 0,
                 GraphOrigin::default(),
-                grants,
                 patch
             )])
             .unwrap_err(),
@@ -1001,17 +978,10 @@ fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection
 #[test]
 fn independent_splices_are_ambiguous_even_with_priorities() {
     let mut composer = Composer::new(base()).unwrap();
-    let y = splice("y", &[], "a");
-    let high = Registration::new(
-        "y",
-        [],
-        99,
-        GraphOrigin::default(),
-        y.grants().clone(),
-        y.patch().clone(),
-    );
+    let y = splice("y", &[]);
+    let high = Registration::new("y", [], 99, GraphOrigin::default(), y.patch().clone());
     assert!(matches!(
-        composer.register([splice("x", &[], "a"), high]),
+        composer.register([splice("x", &[]), high]),
         Err(ComposeError::Conflict { .. })
     ));
 }
@@ -1021,7 +991,7 @@ fn generated_splice_edges_conflict_with_explicit_writes() {
     let mut composer = Composer::new(base()).unwrap();
     assert!(matches!(
         composer.register([
-            splice("x", &[], "a"),
+            splice("x", &[]),
             reg("other", &[], 0, vec![Edit::Connect(edge("a", "x"))])
         ]),
         Err(ComposeError::Conflict { .. })
@@ -1071,34 +1041,6 @@ fn final_compile_checks_all_fanout_targets_and_source_contracts() {
         assert!(composer.current().network().interface().inputs().is_empty());
         assert!(composer.current().network().source_starts().is_empty());
     }
-}
-
-#[test]
-fn splice_generated_edges_require_separate_explicit_grants() {
-    let patch = NetworkPatch::new([
-        add("x"),
-        Edit::Splice {
-            anchor: key("a", "b"),
-            input: port("x", "in"),
-            output: port("x", "out"),
-        },
-    ]);
-    let registration = Registration::new(
-        "x",
-        [],
-        0,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    );
-    let mut composer = Composer::new(base()).unwrap();
-    assert!(
-        matches!(composer.register([registration]), Err(ComposeError::Unauthorized { footprint: Footprint::Connection(edge), .. }) if edge == key("a", "x"))
-    );
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "b")]
-    );
 }
 
 #[test]

@@ -8,18 +8,14 @@ use model::context::ModelContext;
 use phenix_graph::{
     ComponentDef, Contract, ContractValue, Failure as GraphFailure, Interface, NetworkError,
     PortDef, Process, ProcessContext, ProcessEmission, ProcessFactory, Step, Value,
-    compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     network::{ConnectionDef, PortPath},
     runtime::{PolicyDeclaration, Readiness, ReadinessPolicy, ReadinessSnapshot},
 };
 use phenix_kernel::{CandidateArtifacts, ContractDefinition, Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroUsize,
-    sync::Arc,
-};
-use tools::{bind_tools, declare_tools, named_edges, named_grants, named_router, tool_port};
+use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc};
+use tools::{bind_tools, declare_tools, named_edges, named_router, tool_port};
 
 pub mod conversation;
 pub mod diagnostics;
@@ -580,48 +576,6 @@ impl PluginInstance for AgentLoop {
         })
         .register(registrar)
     }
-}
-
-/// Exact host grants for the configured graph; names are not authority by themselves.
-pub fn loop_grants(model: &str, tools: &BTreeMap<String, String>) -> Vec<Footprint> {
-    let mut grants = vec![
-        Footprint::Component(TOOL_INVOCATION.into()),
-        Footprint::Connection(ConnectionKey::new(
-            port(model, "tool"),
-            port(TOOL_INVOCATION, "input"),
-        )),
-        Footprint::Component(TOOL_ROUTER.into()),
-        Footprint::Connection(ConnectionKey::new(
-            port(TOOL_INVOCATION, "output"),
-            port(TOOL_ROUTER, "input"),
-        )),
-        Footprint::Component(TOOL_FEEDBACK.into()),
-        Footprint::Connection(ConnectionKey::new(
-            port(TOOL_INVOCATION, "output"),
-            port(TOOL_FEEDBACK, "expected"),
-        )),
-        Footprint::Connection(ConnectionKey::new(
-            port(TOOL_ROUTER, UNAVAILABLE),
-            port(TOOL_FEEDBACK, "input"),
-        )),
-        Footprint::Connection(ConnectionKey::new(
-            port(TOOL_FEEDBACK, "output"),
-            port(model, "input"),
-        )),
-        Footprint::Component(PROMPT_ADAPTER.into()),
-        Footprint::Connection(ConnectionKey::new(
-            port(PROMPT_ADAPTER, "output"),
-            port(model, "input"),
-        )),
-        Footprint::InputExport(PROMPT.into()),
-        Footprint::OutputExport(EVENTS.into()),
-        Footprint::Connection(ConnectionKey::new(
-            port(TOOL_ROUTER, "env-local"),
-            port(LOCAL_ROUTER, "input"),
-        )),
-    ];
-    grants.extend(named_grants(LOCAL_ROUTER, tools));
-    grants
 }
 
 /// Check the complete shape and claim when defining a provider component.

@@ -3,7 +3,7 @@ mod support;
 use phenix_graph::{
     BoundDeclaration, CaptureHandle, ComponentDef, IngressHandle, InputKey, NetworkError,
     OutputKey, Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     connection::ConnectionError,
     process::LocalProcessDispatcher,
     runtime::{RequestError, RequestFailurePolicy, RequestQueuePolicy},
@@ -89,16 +89,6 @@ fn options(queue: RequestQueuePolicy, failure: RequestFailurePolicy) -> BuildOpt
     let mut options = BuildOptions::default();
     options.execution.request_queue_policy = queue;
     options.execution.request_failure_policy = failure;
-    support::grant(
-        &mut options,
-        Key::new("fixture", "main"),
-        [
-            Footprint::Component("worker".into()),
-            Footprint::InputExport("input".into()),
-            Footprint::OutputExport("output".into()),
-            Footprint::OutputExport("alias".into()),
-        ],
-    );
     options
 }
 struct Handles {
@@ -396,15 +386,7 @@ fn preview_endpoints_never_become_final_authority() {
             .register(into)
         }
     }
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("preview", "main"),
-        [
-            Footprint::Component("provider".into()),
-            Footprint::InputExport("input".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     let kernel = Kernel::build_with_options(
         "preview",
         [support::snapshot("preview", Preview(escaped.clone()))],
@@ -495,15 +477,6 @@ fn final_bound_source_and_wakes_keep_actual_session_request_authority() {
             options.execution.auto_start_sources = false;
             options.execution.request_queue_policy = queue;
             options.execution.request_failure_policy = failure;
-            support::grant(
-                &mut options,
-                Key::new("source", "main"),
-                [
-                    Footprint::Component("source".into()),
-                    Footprint::Source("source".into()),
-                    Footprint::OutputExport("output".into()),
-                ],
-            );
             let mut handles = None;
             let candidate = host
                 .prepare(

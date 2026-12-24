@@ -27,7 +27,7 @@ fn attempt(
         revision: 1,
         counts: counts.clone(),
     });
-    let mut options = cases::options(n, previews, false);
+    let mut options = cases::options(n, previews);
     options.planning_limits = PlanningLimits { max_units: limit };
     (
         Kernel::build_with_options(
@@ -140,7 +140,7 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let candidate = host
         .prepare(
             vec![stage],
-            cases::options(4, true, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            cases::options(4, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "initial",
             |_| Ok(()),
         )
@@ -149,7 +149,7 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let epoch = old.epoch();
     let revision = host.plugins().snapshot(&key).unwrap().revision();
     let stage = host.plugins().prepare_reload(&key, plugin(2)).unwrap();
-    let mut options = cases::options(4, true, false);
+    let mut options = cases::options(4, true);
     options.planning_limits = PlanningLimits { max_units: 0 };
     assert!(matches!(
         host.prepare(
@@ -167,7 +167,7 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let candidate = host
         .prepare(
             vec![stage],
-            cases::options(4, true, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            cases::options(4, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "retry",
             |_| Ok(()),
         )
@@ -184,7 +184,7 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
         ComponentDef, GraphOrigin, NetworkBuilder,
         compose::{Composer, Edit, NetworkPatch, Registration},
     };
-    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Key};
+    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution};
     use phenix_plugin::{Failure, PluginInstance, Registrar};
     use std::sync::atomic::AtomicUsize;
     fn patches() -> [NetworkPatch; 2] {
@@ -220,14 +220,7 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
         .instance()
         .load(&key, Prefix(called.clone()))
         .unwrap();
-    let mut options = BuildOptions::default();
-    for (i, patch) in patches().into_iter().enumerate() {
-        options
-            .composition
-            .entry(Key::new("prefix", format!("c{i}")))
-            .or_default()
-            .grants = patch.footprints();
-    }
+    let options = BuildOptions::default();
     assert!(matches!(
         Kernel::build_with_options(
             "prefix",
@@ -240,14 +233,7 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
     let mut batch = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
     batch
         .register(patches().into_iter().enumerate().map(|(i, patch)| {
-            Registration::new(
-                i.to_string(),
-                [],
-                0,
-                GraphOrigin::default(),
-                patch.footprints(),
-                patch,
-            )
+            Registration::new(i.to_string(), [], 0, GraphOrigin::default(), patch)
         }))
         .unwrap();
     assert_eq!(batch.current().compiled().processes().len(), 1);
@@ -279,8 +265,8 @@ fn recovery_attempt(limit: usize) -> (Result<Kernel, ResolutionError>, Arc<recov
 fn later_preview_and_post_prepare_main_denials_preserve_exact_cleanup_order() {
     // Whole-build boundaries include five preceding main admissions. Both
     // failures belong to s, on opposite sides of its preparation callback.
-    const PREVIEW_COMPLETE: usize = 8_714;
-    const MAIN_COMPLETE: usize = 12_023;
+    const PREVIEW_COMPLETE: usize = 7_529;
+    const MAIN_COMPLETE: usize = 10_362;
     for (limit, prepared_count) in [
         (PREVIEW_COMPLETE - 1, 5),
         (PREVIEW_COMPLETE, 6),

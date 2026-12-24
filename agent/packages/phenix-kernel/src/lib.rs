@@ -1,6 +1,6 @@
-//! Host-authorized native network composition and persistent producer lifecycle.
+//! Native network composition and persistent producer lifecycle.
 //!
-//! The kernel resolves plugin contributions, builds host-authorized native network
+//! The kernel resolves plugin contributions, builds the network from their
 //! patches, and leases a persistent `NetworkSession` without holding the ownership
 //! mutex through plugin callbacks. Contending Kernel session access fails fast.
 //! It adds no scheduler or legacy execution adapter. Native Rust plugins are not a sandbox or a dynamic ABI.
@@ -47,16 +47,15 @@
 //! `bind_import(id)` scoped projection, never a raw compiled topology or mutable
 //! candidate/builder. It may construct its own definitions or an owned patch. Replay
 //! is exclusively native `Composer` work. Self-imports are checked against a compiled,
-//! host-authorized preview of the static patch; they cannot certify fabricated shapes.
+//! preview of the static patch; they cannot certify fabricated shapes.
 //!
 //! Host `BuildOptions` contains `imports: ImportPolicy`, `execution: SessionOptions`
-//! and `composition: BTreeMap<Key, CompositionPolicy>`.
+//! and `priorities: BTreeMap<Key, i64>`. Enabling a contribution approves its writes.
 //! Host `inspect_network: BTreeSet<Key>` is a separate default-deny read grant.
 //! A preparation callback may call `inspect_network()` only with an exact host
 //! grant; this preserves trusted compiled exports without exposing all topology
-//! to ordinary declared-import consumers. Each `CompositionPolicy` has
-//! `grants: BTreeSet<Footprint>` and `priority: i64`. Missing policy grants no writes.
-//! Grants and priorities are host decisions, never fields in plugin patch payloads.
+//! to ordinary declared-import consumers.
+//! Priorities are host decisions, never fields in plugin patch payloads.
 //! Host `selection_limits: phenix_graph::compose::SelectionLimits` defaults to
 //! `max_work: 1_000_000`. The budget applies independently to each `Composer` update
 //! and each self-import preview, not to the total kernel build. Incremental
@@ -99,7 +98,7 @@
 //! Each producing contribution receives an exact child `GraphOrigin` within its
 //! leased plugin revision. Final validation uses `compiled.inspect(path).origin`,
 //! `compiled.check_implementation(path, &contract)` and the native contract catalog.
-//! An origin is provenance, not write authority or a code lease.
+//! An origin is provenance, not a code lease.
 //!
 //! `ResolvedImport::bind(&CompiledNetwork) -> Result<BoundComponent<'_>, NetworkError>`
 //! uses the actual native path/checker and returns only contract-visible ports.
@@ -506,7 +505,7 @@ impl CandidateContext<'_> {
     }
 
     /// Connect an imported preview output to a newly authored symbolic input.
-    /// The composer validates the destination and the host's exact write grant.
+    /// The composer validates the destination.
     pub fn connect_bound_output<T>(
         &self,
         from: &phenix_graph::BoundOutput<T>,
@@ -613,10 +612,10 @@ impl ImportSpec {
 
 /// Declarative composer authoring. Register the composer and its offers/imports
 /// together; producer and consumer identities are derived from the registrar.
-/// This builder carries no write grants or mutable candidate access.
+/// This builder has no mutable candidate access.
 ///
 /// Stage an ordinary native patch with the same registration path used for
-/// composers with offers/imports. The host still grants writes and builds it:
+/// composers with offers/imports. The host still builds it:
 /// ```
 /// use phenix_graph::{ComponentDef, compose::{Edit, NetworkPatch}};
 /// use phenix_kernel::Contribution;
@@ -683,7 +682,7 @@ impl Contribution {
     /// Register a component and its checked contract offer as one declaration.
     /// The host may place a single offered definition at an explicit path.
     /// Adding a preparation callback or another offer fixes the declared paths.
-    /// Placement supplies no grants. Final contract and origin checks still apply.
+    /// Final contract and origin checks still apply.
     pub fn offered_component(
         id: impl Into<String>,
         path: impl Into<String>,
@@ -896,16 +895,16 @@ pub struct ImportPolicy {
     pub deny: BTreeSet<(Key, Key)>,
 }
 
-/// Trusted import selection, exact composition grants and native session options.
+/// Trusted import selection, composition limits and native session options.
 #[derive(Default)]
 pub struct BuildOptions {
     pub imports: ImportPolicy,
     /// Explicit paths by offer identity. Only enabled, placeable offers accept
-    /// overrides. Writes and resources must be granted at the resulting path.
+    /// overrides. Resources must be granted at the resulting path.
     pub component_placements: BTreeMap<Key, String>,
     /// Exact contributions to prepare and compose. None selects every registered
     /// contribution; Some selects only these keys. Dependencies must also be
-    /// selected explicitly. Selection never supplies write or resource grants.
+    /// selected explicitly. Selection never supplies resource grants.
     /// Offers and requirements of inactive contributions are unavailable.
     /// An explicitly selected contribution is never skipped: if a conflicting
     /// contribution with a higher priority would defeat it, the build fails.
@@ -918,10 +917,10 @@ pub struct BuildOptions {
     pub planning_limits: PlanningLimits,
     /// Native session options. The kernel adds its mandatory guards and snapshot leases.
     pub execution: SessionOptions,
-    /// Trusted exact write authority, keyed by contribution identity. No implicit grants.
-    pub composition: BTreeMap<Key, CompositionPolicy>,
+    /// Which of two conflicting contributions wins. Missing entries are zero.
+    pub priorities: BTreeMap<Key, i64>,
     /// Exact contributions allowed to inspect the entire compiled candidate
-    /// during preparation. Empty by default; distinct from graph write grants.
+    /// during preparation. Empty by default.
     pub inspect_network: BTreeSet<Key>,
 }
 
@@ -941,12 +940,6 @@ impl BuildOptions {
         self.execution.dispatcher = dispatcher;
         self
     }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct CompositionPolicy {
-    pub grants: BTreeSet<Footprint>,
-    pub priority: i64,
 }
 
 /// Why a host-selected offer is not eligible for an import.

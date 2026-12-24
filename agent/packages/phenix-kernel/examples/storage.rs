@@ -2,10 +2,8 @@ use phenix_graph::{
     Value, component::ComponentDef, compose::NetworkPatch, network::NetworkBuilder,
     process::LocalProcessDispatcher,
 };
-pub(crate) use scoped_storage::support;
-#[allow(dead_code)]
-#[path = "scoped_storage.rs"]
-mod scoped_storage;
+#[path = "support/mod.rs"]
+pub(crate) mod support;
 use phenix_kernel::{
     BuildOptions, CandidateArtifacts, Contribution, InputEvent, Kernel, Key, Producer,
 };
@@ -284,21 +282,7 @@ pub fn build(sqlite: bool, capacity: usize) -> Result<Demo, String> {
             },
         )
         .map_err(|e| e.to_string())?;
-    let mut options = BuildOptions::default();
-    support::allow(
-        &mut options,
-        "counter",
-        "module",
-        "counter",
-        "write_counter",
-    );
-    support::allow(
-        &mut options,
-        "observer",
-        "observer",
-        "observe",
-        "storage_changed",
-    );
+    let options = BuildOptions::default();
     let kernel = Kernel::build_with_options(
         "storage",
         plugins.snapshots(),
@@ -329,6 +313,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         demo.kernel.run_steps(64)?;
         assert_eq!(demo.observed.lock().unwrap().len(), 1);
     }
-    scoped_storage::run()?;
     Ok(())
 }

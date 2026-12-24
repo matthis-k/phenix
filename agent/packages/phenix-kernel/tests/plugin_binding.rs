@@ -53,14 +53,7 @@ fn kernel_offer_binds_only_to_its_plugin_revision_and_exact_producer() {
             sibling: false,
         };
         let mut plugins = catalog.instance();
-        let mut options = BuildOptions::default();
-        support::grant(
-            &mut options,
-            Key::new("provider", "main"),
-            [phenix_graph::compose::Footprint::Component(
-                "service".into(),
-            )],
-        );
+        let options = BuildOptions::default();
         let snapshot = plugins.load(&key, config.clone()).unwrap();
         let kernel = Kernel::build_with_options(
             "host",
@@ -117,14 +110,7 @@ fn kernel_offer_binds_only_to_its_plugin_revision_and_exact_producer() {
             &compiled,
         )
         .unwrap();
-        let mut options = BuildOptions::default();
-        support::grant(
-            &mut options,
-            Key::new("provider", "sibling"),
-            [phenix_graph::compose::Footprint::Component(
-                "service".into(),
-            )],
-        );
+        let options = BuildOptions::default();
         let sibling = plugins
             .load(
                 &key,

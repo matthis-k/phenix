@@ -204,7 +204,6 @@ impl Spec {
             self.deps.clone(),
             self.priority,
             self.origin.clone(),
-            self.writes().iter().map(Write::native),
             NetworkPatch::new(self.ops.iter().map(|op| op.native(definitions))),
         )
     }
@@ -858,48 +857,10 @@ fn two_model_toggle_and_zero_model_odd_ring_reject_registration_atomically() {
 }
 
 #[test]
-fn authority_and_global_conflicts_precede_zero_or_multiple_selection_models() {
+fn global_conflicts_precede_zero_or_multiple_selection_models() {
     for specs in [toggle(), odd_ring()] {
         for reverse in [false, true] {
             let mut h = Harness::new([A, B]);
-            let published = h.composer.current().clone();
-            let binding = published
-                .compiled()
-                .bind("a", &contract())
-                .unwrap()
-                .output::<i64>("out")
-                .unwrap();
-            let unauthorized = Spec::new(
-                "unauthorized",
-                &[],
-                100,
-                vec![Op::Output("unauthorized-export", "a")],
-            );
-            let mut batch: Vec<_> = specs.iter().map(|s| s.native(&h.definitions)).collect();
-            batch.push(Registration::new(
-                &unauthorized.id,
-                [],
-                unauthorized.priority,
-                unauthorized.origin.clone(),
-                [],
-                unauthorized.native(&h.definitions).patch().clone(),
-            ));
-            if reverse {
-                batch.reverse();
-            }
-            assert_eq!(
-                h.composer.register(batch).unwrap_err(),
-                ComposeError::Unauthorized {
-                    registration: unauthorized.id.clone(),
-                    footprint: Write::Output("unauthorized-export").native(),
-                }
-            );
-            binding.resolve(h.composer.current().compiled()).unwrap();
-            h.check();
-            for spec in specs.iter().chain([&unauthorized]) {
-                assert!(h.composer.revoke(&spec.id).unwrap().is_empty());
-            }
-
             let mut equal = specs.clone();
             equal.extend([
                 Spec::new("equal-one", &[], 30, vec![Op::Output("global", "a")]),
@@ -1207,88 +1168,5 @@ fn fixed_seed_ordered_splices_match_reference_topology_and_noncommuting_arithmet
             assert!(!h.register(unordered, reverse));
             assert!(h.registry.is_empty());
         }
-    }
-}
-
-#[test]
-fn missing_exact_grant_rejects_whole_batch_and_preserves_generation_and_provenance() {
-    for missing in [
-        Write::Node("c"),
-        Write::Edge(("a", "c")),
-        Write::Input("alias"),
-        Write::Output("alias"),
-        Write::Edge(("x", "y")),
-    ] {
-        let mut h = Harness::new([A, B]);
-        h.register(
-            vec![Spec::new("existing", &[], 0, vec![Op::Put("a", B, false)])],
-            false,
-        );
-        let before = h.composer.current().clone();
-        let binding = before
-            .compiled()
-            .bind("a", &contract())
-            .unwrap()
-            .output::<i64>("out")
-            .unwrap();
-        let spec = Spec::new(
-            "unauthorized",
-            &[],
-            5,
-            vec![
-                Op::Put("c", A, true),
-                Op::Wire(("a", "c"), true),
-                Op::Input("alias", "c"),
-                Op::Output("alias", "c"),
-            ],
-        );
-        let splice = Spec::new(
-            "splices",
-            &[],
-            0,
-            vec![
-                Op::Put("x", A, true),
-                Op::Put("y", B, true),
-                Op::Splice("x", "a"),
-                Op::Splice("y", "x"),
-            ],
-        );
-        let bad = if missing == Write::Edge(("x", "y")) {
-            &splice
-        } else {
-            &spec
-        };
-        let grants: Vec<_> = bad
-            .writes()
-            .iter()
-            .filter(|w| **w != missing)
-            .map(Write::native)
-            .collect();
-        let registration = Registration::new(
-            &bad.id,
-            [],
-            bad.priority,
-            bad.origin.clone(),
-            grants,
-            bad.native(&h.definitions).patch().clone(),
-        );
-        let innocent = Spec::new("innocent", &[], 0, vec![Op::Output("innocent", "b")]);
-        assert!(
-            matches!(h.composer.register([innocent.native(&h.definitions), registration]), Err(ComposeError::Unauthorized { footprint, .. }) if footprint == missing.native())
-        );
-        binding.resolve(h.composer.current().compiled()).unwrap();
-        h.check();
-        assert_eq!(
-            h.composer
-                .current()
-                .compiled()
-                .inspect("a")
-                .unwrap()
-                .declared_origin,
-            before.compiled().inspect("a").unwrap().declared_origin
-        );
-        assert!(h.composer.revoke(&bad.id).unwrap().is_empty());
-        assert!(h.composer.revoke("innocent").unwrap().is_empty());
-        h.revoke("existing");
     }
 }

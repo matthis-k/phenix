@@ -63,22 +63,6 @@ fn node_and_module_offers_require_final_claimed_units_and_valid_host_selection()
             Some("late"),
         ] {
             let mut options = BuildOptions::default();
-            support::grant(
-                &mut options,
-                Key::new("provider", "main"),
-                [phenix_graph::compose::Footprint::Component(
-                    "service".into(),
-                )],
-            );
-            if failure == Some("late") {
-                support::grant(
-                    &mut options,
-                    Key::new("provider", "late"),
-                    [phenix_graph::compose::Footprint::Component(
-                        "service".into(),
-                    )],
-                );
-            }
             let snapshot = support::snapshot(
                 "provider",
                 Plugin {
@@ -173,22 +157,6 @@ fn offers_cannot_launder_foreign_nodes_modules_or_replacement_generations() {
                 Key::new("provider", "request"),
                 Key::new("provider", "offer"),
             );
-            support::grant(
-                &mut options,
-                Key::new("provider", "main"),
-                [phenix_graph::compose::Footprint::Component(
-                    "service".into(),
-                )],
-            );
-            if replace {
-                support::grant(
-                    &mut options,
-                    Key::new("foreign", "patch"),
-                    [phenix_graph::compose::Footprint::Component(
-                        "service".into(),
-                    )],
-                );
-            }
             plugins
                 .load(
                     &provider,
@@ -217,8 +185,7 @@ fn offers_cannot_launder_foreign_nodes_modules_or_replacement_generations() {
 }
 
 #[test]
-fn placement_requires_an_enabled_single_definition_and_an_exact_write_grant() {
-    use phenix_graph::compose::Footprint;
+fn placement_requires_an_enabled_single_definition() {
     use phenix_kernel::{ConfigurationError, Contribution, ResolutionError};
     struct Provider;
     impl PluginInstance for Provider {
@@ -245,27 +212,21 @@ fn placement_requires_an_enabled_single_definition_and_an_exact_write_grant() {
         }
     }
     let snapshot = support::snapshot("provider", Provider);
-    let build = |enable: &str, place: &str, grant: &str| {
-        let mut options = BuildOptions {
+    let build = |enable: &str, place: &str| {
+        let options = BuildOptions {
             enabled_contributions: Some([Key::new("provider", enable)].into()),
             component_placements: [(Key::new("provider", place), "target".into())].into(),
             ..Default::default()
         };
-        support::grant(
-            &mut options,
-            Key::new("provider", enable),
-            [Footprint::Component(grant.into())],
-        );
         Kernel::build_with_options("placement", [snapshot.clone()], options)
     };
-    let kernel = build("movable", "movable", "target").unwrap();
+    let kernel = build("movable", "movable").unwrap();
     assert!(kernel.compiled().inspect("target").is_ok());
     assert!(kernel.compiled().inspect("movable").is_err());
-    assert!(build("movable", "movable", "movable").is_err());
     assert!(
-        matches!(build("movable", "prepared", "target"), Err(ResolutionError::Invalid(cause)) if matches!(*cause, ConfigurationError::UnknownOffer { .. }))
+        matches!(build("movable", "prepared"), Err(ResolutionError::Invalid(cause)) if matches!(*cause, ConfigurationError::UnknownOffer { .. }))
     );
     assert!(
-        matches!(build("prepared", "prepared", "target"), Err(ResolutionError::Invalid(cause)) if matches!(*cause, ConfigurationError::FixedPlacement { .. }))
+        matches!(build("prepared", "prepared"), Err(ResolutionError::Invalid(cause)) if matches!(*cause, ConfigurationError::FixedPlacement { .. }))
     );
 }

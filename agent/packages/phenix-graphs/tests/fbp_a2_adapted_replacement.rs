@@ -2,7 +2,7 @@
 use phenix_graph::{
     CompiledNetwork, ComponentDef, ContractValue, Failure, GraphOrigin, Interface, PortDef, Schema,
     Value,
-    compose::{ComposeError, Composer, Edit, Footprint, NetworkPatch, Registration},
+    compose::{ComposeError, Composer, Edit, NetworkPatch, Registration},
     contract::Contract,
     interface::{InterfaceError, InterfacePhase, InterfaceReason},
     network::{NetworkBuilder, NetworkDef, NetworkError},
@@ -401,7 +401,6 @@ fn replacement(path: &str, definition: Arc<ComponentDef>) -> Registration {
         [],
         0,
         GraphOrigin::default().child(),
-        [Footprint::Component(path.into())],
         NetworkPatch::new([Edit::Replace {
             path: path.into(),
             definition,
@@ -579,7 +578,6 @@ fn versioned_facade_replaces_real_feedback_provider_and_restores_without_mutatin
                 ["upgrade".into()],
                 0,
                 GraphOrigin::default().child(),
-                [Footprint::Component(PROVIDER.into())],
                 NetworkPatch::new([Edit::Replace {
                     path: PROVIDER.into(),
                     definition: provider(true, &effects),
@@ -707,7 +705,6 @@ fn handed_old_generation_tool_job_finishes_original_request_after_rejection_and_
                 ["upgrade".into()],
                 0,
                 GraphOrigin::default().child(),
-                [Footprint::Component(PROVIDER.into())],
                 NetworkPatch::new([Edit::Replace {
                     path: PROVIDER.into(),
                     definition: provider(true, &effects),

@@ -646,8 +646,7 @@ impl SqlResource {
 /// Absolute XDG environment overrides take precedence over HOME defaults.
 /// Relative overrides are ignored. Runtime storage is optional. Directory policy
 /// uses `<class-base>/phenix/{users,projects,sessions}/<stable-id>`.
-/// The storage-plugin host bridge provisions private SQLite paths; this type only
-/// computes directory policy.
+/// This type only computes directory policy.
 #[derive(Clone)]
 pub struct XdgPaths {
     pub config: PathBuf,

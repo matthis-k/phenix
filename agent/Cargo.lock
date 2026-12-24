@@ -1879,6 +1879,23 @@ dependencies = [
 name = "phenix-agent-cli"
 version = "0.1.0"
 dependencies = [
+ "phenix-agent",
+ "phenix-agent-commands",
+ "phenix-launcher",
+ "phenix-orchestrator",
+ "phenix-provider",
+ "phenix-provider-claude-code",
+ "phenix-provider-openai",
+ "phenix-provider-openrouter",
+ "phenix-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phenix-agent-commands"
+version = "0.1.0"
+dependencies = [
  "clap",
  "phenix-agent",
  "phenix-credentials",
@@ -1886,13 +1903,14 @@ dependencies = [
  "phenix-frontend-acp",
  "phenix-graph",
  "phenix-kernel",
+ "phenix-launcher",
  "phenix-plugin",
  "phenix-provider",
- "phenix-provider-claude-code",
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-provider-openrouter",
  "phenix-provider-sse",
+ "phenix-sessions",
  "phenix-storage",
  "rustix",
  "serde",
@@ -1938,7 +1956,7 @@ dependencies = [
  "phenix-agent",
  "phenix-graph",
  "phenix-kernel",
- "phenix-plugin",
+ "phenix-sessions",
  "phenix-storage",
  "serde",
  "serde_json",
@@ -1960,9 +1978,33 @@ dependencies = [
  "phenix-graph",
  "phenix-plugin",
  "phenix-storage",
- "phenix-storage-graph",
- "phenix-storage-plugin",
  "tempfile",
+]
+
+[[package]]
+name = "phenix-launcher"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "phenix-plugin",
+]
+
+[[package]]
+name = "phenix-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "phenix-agent",
+ "phenix-graph",
+ "phenix-kernel",
+ "phenix-launcher",
+ "phenix-plugin",
+ "phenix-provider-json",
+ "phenix-sessions",
+ "phenix-storage",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1980,6 +2022,7 @@ dependencies = [
  "phenix-graph",
  "phenix-plugin",
  "phenix-provider-json",
+ "serde",
  "serde_json",
  "url",
  "uuid",
@@ -2060,31 +2103,22 @@ name = "phenix-schema"
 version = "0.1.0"
 
 [[package]]
+name = "phenix-sessions"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-kernel",
+ "phenix-plugin",
+ "phenix-storage",
+ "serde_json",
+]
+
+[[package]]
 name = "phenix-storage"
 version = "0.1.0"
 dependencies = [
  "phenix-schema",
  "rusqlite",
-]
-
-[[package]]
-name = "phenix-storage-graph"
-version = "0.1.0"
-dependencies = [
- "phenix-graph",
- "phenix-kernel",
- "phenix-plugin",
- "phenix-storage",
- "phenix-storage-plugin",
-]
-
-[[package]]
-name = "phenix-storage-plugin"
-version = "0.1.0"
-dependencies = [
- "libc",
- "phenix-plugin",
- "phenix-storage",
 ]
 
 [[package]]

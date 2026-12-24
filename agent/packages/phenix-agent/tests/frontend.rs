@@ -3,16 +3,16 @@
 use phenix_agent::{
     AgentContracts, AgentEvent, AgentLoop, CONTRACTS_PLUGIN, EVENTS, LOOP_PLUGIN, MODEL_CONTRACT,
     PROMPT, PROMPT_CONTRACT,
-    environment::{EnvironmentRoutes, environment_grants, environment_tool_import},
+    environment::{EnvironmentRoutes, environment_tool_import},
     mock::{self, MockModel, MockTool, acp},
 };
 use phenix_graph::{
     ComponentDef, InputKey, OutputKey,
-    compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     network::{ConnectionDef, PortPath},
     runtime::RequestStatus,
 };
-use phenix_kernel::{CandidateArtifacts, CompositionPolicy, Contribution, Key, host::KernelHost};
+use phenix_kernel::{CandidateArtifacts, Contribution, Key, host::KernelHost};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -155,27 +155,6 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
             Key::new(mock::MODEL_PLUGIN, "model"),
         ),
     ]);
-    options.composition.insert(
-        Key::new(FRONTEND, "main"),
-        CompositionPolicy {
-            grants: [
-                Footprint::Component(DECODE.into()),
-                Footprint::Component(ENCODE.into()),
-                Footprint::Connection(ConnectionKey::new(
-                    port(DECODE, "output"),
-                    port("agent-prompt", "input"),
-                )),
-                Footprint::Connection(ConnectionKey::new(
-                    port(mock::MODEL_PATH, "events"),
-                    port(ENCODE, "input"),
-                )),
-                Footprint::InputExport(INPUT.into()),
-                Footprint::OutputExport(OUTPUT.into()),
-            ]
-            .into(),
-            ..Default::default()
-        },
-    );
     if with_acp {
         stages.push(host.plugins().prepare_load(&acp_key, ()).unwrap());
         options.imports.allow.as_mut().unwrap().extend([
@@ -188,15 +167,6 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
                 Key::new(mock::MODEL_PLUGIN, "model"),
             ),
         ]);
-        options.composition.insert(
-            Key::new(acp::PLUGIN, "main"),
-            CompositionPolicy {
-                grants: acp::grants("agent-prompt", mock::MODEL_PATH)
-                    .into_iter()
-                    .collect(),
-                ..Default::default()
-            },
-        );
     }
     if extended {
         stages.push(
@@ -224,28 +194,6 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
             Key::new(ENVIRONMENT, environment_tool_import("remote", "lookup")),
             Key::new(REMOTE, "tool"),
         ));
-        options.composition.insert(
-            Key::new(REMOTE, "main"),
-            CompositionPolicy {
-                grants: [Footprint::Component(REMOTE_PATH.into())].into(),
-                ..Default::default()
-            },
-        );
-        options.composition.insert(
-            Key::new(ENVIRONMENT, "main"),
-            CompositionPolicy {
-                grants: environment_grants(
-                    &[(
-                        "remote".into(),
-                        [("lookup".into(), REMOTE_PATH.into())].into(),
-                    )]
-                    .into(),
-                )
-                .into_iter()
-                .collect(),
-                ..Default::default()
-            },
-        );
     }
     let candidate = host
         .prepare(stages, options, "frontend", |_| Ok(()))

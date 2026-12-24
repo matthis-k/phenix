@@ -144,10 +144,6 @@ impl<'a> PlanningBudget<'a> {
             self.text(dependency)?;
             self.charge(1)?;
         }
-        for grant in &registration.grants {
-            self.footprint(grant)?;
-            self.charge(1)?;
-        }
         Ok(())
     }
 }

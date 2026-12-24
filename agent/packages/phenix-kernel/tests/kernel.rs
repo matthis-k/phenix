@@ -1,7 +1,7 @@
 mod support;
 use phenix_graph::{
     Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::{
         ActivationJob, DispatchResult, LocalProcessDispatcher, ProcessDispatcher,
         ProcessExecutionGuard,
@@ -124,17 +124,7 @@ fn snapshots(
     start_fail: bool,
     log: &Log,
 ) -> (Vec<phenix_plugin::PluginSnapshot>, BuildOptions) {
-    let mut options = BuildOptions::default();
-    for owner in ["alpha", "beta"] {
-        support::grant(
-            &mut options,
-            Key::new(owner, "main"),
-            [
-                Footprint::Component(owner.into()),
-                Footprint::InputExport(owner.into()),
-            ],
-        );
-    }
+    let options = BuildOptions::default();
     let mut catalog = PluginCatalog::new();
     let key = catalog.register("alpha", |p: Plugin| Ok(p)).unwrap();
     let other = catalog.register("beta", |p: Plugin| Ok(p)).unwrap();
@@ -431,15 +421,7 @@ fn driver_kernel(
     let mut catalog = PluginCatalog::new();
     let key = catalog.register("driver", |p: DriverPlugin| Ok(p)).unwrap();
     let mut plugins = catalog.instance();
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("driver", "driver"),
-        [
-            Footprint::Component("sink".into()),
-            Footprint::InputExport("run".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     plugins
         .load(
             &key,
@@ -540,15 +522,7 @@ fn open_ingress_driver_kernel(
         }
     }
     let mut snapshots: Vec<_> = snapshots.into_iter().collect();
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("driver-open-input", "open"),
-        [
-            Footprint::Component("open-sink".into()),
-            Footprint::InputExport("input".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     snapshots.push(support::snapshot("driver-open-input", OpenIngress));
     Kernel::build_with_options(
         name,

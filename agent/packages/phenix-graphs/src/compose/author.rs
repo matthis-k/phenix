@@ -1,5 +1,5 @@
 //! Typed symbolic patch authoring. These declarations are not compiled handles
-//! or grants. The canonical composer checks the completed topology and authority.
+//! and the canonical composer checks the completed topology.
 //!
 //! ```compile_fail
 //! use phenix_graph::compose::PatchBuilder;
@@ -89,7 +89,7 @@ pub struct PatchMap<A, B> {
 }
 
 /// Collects ordinary edits with an explicit, overridable queue capacity.
-/// No candidate or authority is retained by the builder.
+/// No candidate is retained by the builder.
 pub struct PatchBuilder {
     edits: Vec<Edit>,
     capacity: NonZeroUsize,
