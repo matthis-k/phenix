@@ -658,6 +658,25 @@ impl Host {
         binding: &Binding,
         instance: ProviderInstance,
     ) -> ManagementResult<Composed> {
+        let composed = self.build(id, conversation, binding, &instance)?;
+        self.activate(id, instance);
+        Ok(composed)
+    }
+
+    /// Withdraw the authority of the session's previous composition.
+    fn activate(&mut self, id: &str, instance: ProviderInstance) {
+        if let Some(previous) = self.instances.insert(id.into(), instance) {
+            previous.revoke();
+        }
+    }
+
+    fn build(
+        &self,
+        id: &str,
+        conversation: phenix_agent::conversation::Conversation,
+        binding: &Binding,
+        instance: &ProviderInstance,
+    ) -> ManagementResult<Composed> {
         let sessions = self.sessions()?;
         let model = &binding.model;
         let info = describe(id, binding);
@@ -694,7 +713,7 @@ impl Host {
         let host = chat_host(
             ChatModel {
                 plugins: self.plugins,
-                instance: &instance,
+                instance,
                 model,
                 limits: self.limits,
             },
@@ -702,9 +721,6 @@ impl Host {
             composition,
         )
         .map_err(failed)?;
-        if let Some(previous) = self.instances.insert(id.into(), instance) {
-            previous.revoke();
-        }
         let agent = Agent::new(host, conversation, limits)
             .with_unavailability_check(crate::upstream_unavailable);
         let agent = match approval {
@@ -1357,8 +1373,12 @@ impl Management for Host {
             .filter(|stored| stored.binding().matches(id, cwd, self.preset()))
             .ok_or_else(denied)?;
         let (model, access, instance) = self.select(selection)?;
-        let binding = stored.rebind(model, access).map_err(|_| unavailable())?;
-        self.compose(id, conversation, &binding, instance)
+        let binding = stored.rebound(model, access);
+        // A failure up to the stored change leaves the old model usable.
+        let composed = self.build(id, conversation, &binding, &instance)?;
+        stored.store(&binding).map_err(|_| unavailable())?;
+        self.activate(id, instance);
+        Ok(composed)
     }
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {

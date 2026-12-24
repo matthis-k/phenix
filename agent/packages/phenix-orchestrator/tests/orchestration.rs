@@ -362,11 +362,13 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
     assert_eq!(branches.lines().count(), 1);
 
     let helper = test.child("helper").id;
+    let (sender, done) = mpsc::channel();
+    let send = move |_| sender.send(()).unwrap();
     test.service
-        .send(&helper, Message::user("hi"), |_| {})
+        .send(&helper, Message::user("hi"), send)
         .unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
     // The note waits, so it does not start a turn of its own.
-    test.wait(|| test.child("helper").state == State::Idle);
     assert!(test.turns.recv_timeout(Duration::from_millis(200)).is_err());
     test.write("and?");
     let (messages, answer) = test.turn();
@@ -564,13 +566,13 @@ fn stopping_one_reviewer_ends_the_review() {
     // Let the turn begin, so that the stop is not taken for one before it.
     thread::sleep(Duration::from_millis(100));
     test.service.stop(&test.child("halt-1-one").id);
-    test.wait(|| {
-        test.service.info(MAIN).unwrap().queued == 0 && {
-            !test.service.is_writer(&test.child("halt-1-one").id)
-        }
-    });
+    // The note about it waits for the user's next message. It is quiet, so
+    // nothing tells when it is there.
     assert!(test.turns.recv_timeout(Duration::from_millis(300)).is_err());
-    test.write("what happened");
-    let (messages, _) = test.turn();
-    assert!(messages[0].prompt.text.contains("was stopped in round"));
+    test.wait(|| {
+        test.write("what happened");
+        let (messages, _) = test.turn();
+        messages.len() == 2 && messages[0].prompt.text.contains("was stopped in round")
+    });
+    assert!(!test.service.is_writer(&test.child("halt-1-one").id));
 }

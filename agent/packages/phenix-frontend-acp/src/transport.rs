@@ -555,9 +555,10 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                         Some(selection) => host.switch_session(&id, &request.cwd, selection)?,
                         None => host.load_session(&id, &request.cwd)?,
                     };
-                    replay()?;
+                    // The old composition has no authority any more, so replace it
+                    // even if the replay fails.
                     reservation.replace(session, info.model);
-                    Ok(())
+                    replay()
                 })();
                 let _ = reply.respond_with_result(result.map(|()| LoadSessionResponse::new()));
             }
