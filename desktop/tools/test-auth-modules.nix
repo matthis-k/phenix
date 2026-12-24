@@ -104,6 +104,14 @@ let
       };
     }
   ];
+  keyring = eval [
+    flake.nixosModules.phenixKeyring
+    {
+      programs.phenix-keyring.enable = true;
+      xdg.portal.enable = true;
+    }
+  ];
+  withoutKeyring = eval [ flake.nixosModules.phenixKeyring ];
   standaloneUnit = standalone.systemd.user.services.phenix-lock;
   initialSession = automatic.services.greetd.settings.initial_session;
   defaultCommand = standalone.services.greetd.settings.default_session.command;
@@ -149,4 +157,13 @@ assert !(override.systemd.user.services ? phenix-hyprlock);
 assert builtins.any (
   check: !check.assertion && lib.hasInfix "initial_session" check.message
 ) conflictingLogin.assertions;
+assert !withoutKeyring.services.oo7.enable;
+assert keyring.services.oo7.enable && !keyring.services.gnome.gnome-keyring.enable;
+assert keyring.security.pam.services.login.oo7.enable;
+# Without this, oo7 opens GNOME's dialog instead of ours.
+assert keyring.systemd.user.services.oo7-daemon.environment.XDG_CURRENT_DESKTOP == "KDE";
+# A general portals.conf would hide the portals Hyprland selects, such as screen sharing.
+assert !(keyring.environment.etc ? "xdg/xdg-desktop-portal/portals.conf");
+assert lib.hasInfix "default=hyprland;gtk"
+  keyring.environment.etc."xdg/xdg-desktop-portal/hyprland-portals.conf".text;
 "Auth modules: standalone, opt-in defaults, main options, separate PAM, and Hyprland preset choices passed"

@@ -170,6 +170,27 @@
                 bash configs/phenix-shell/tests/run-headless-overview.sh ${packages.phenix-shell-profiled}
             '';
 
+        secret-prompt =
+          test "secret-prompt"
+            [
+              pkgs.bash
+              pkgs.dbus
+              pkgs.grim
+              pkgs.jq
+              pkgs.oo7
+              pkgs.sway
+              pkgs.systemd
+              pkgs.wtype
+              packages.phenix-keyring-unlock
+            ]
+            ''
+              export XDG_DATA_DIRS=${packages.phenix-secret-prompt}/share XDG_DATA_HOME="$TMPDIR/data"
+              ${dbusSession} bash tools/secret-prompt/test.sh \
+                ${import ./lib/oo7-server.nix pkgs.oo7-server}/libexec/oo7-daemon "$TMPDIR/secret-prompt"
+              mkdir "$out"
+              cp "$TMPDIR"/secret-prompt/*.png "$out"
+            '';
+
         tray-render = test "tray-render" [ pkgs.python3 ] ''
           python3 configs/phenix-shell/components/tests/render-tray.py "$TMPDIR/tray" \
             --quickshell ${packages.quickshell}/bin/quickshell
