@@ -28,6 +28,10 @@ local function await_fold(lnum)
   end, 10), "no fold appeared at line " .. lnum)
 end
 
+-- The real Lua server would replace the treesitter folds under test as soon as
+-- it attaches, and it needs seconds to answer with its own.
+vim.lsp.enable("lua_ls", false)
+
 -- Treesitter: the first and the closing line, coloured as code.
 local lua_buf = open("lua", { "local function f(x)", "  if x then", "    return 1", "  end", "end" })
 await_fold(1)
@@ -227,4 +231,5 @@ end
 for _, buf in ipairs({ lua_buf, short, full, top, jumped }) do
   vim.api.nvim_buf_delete(buf, { force = true })
 end
+vim.lsp.enable("lua_ls", true)
 print("phenix-folds regressions passed")

@@ -1,6 +1,6 @@
 //! Bounded HTTP/SSE adaptation; graph scheduling and tool dispatch stay outside.
 use crate::{
-    Limits, fail,
+    Limits, fail, problem,
     tools::{Exchange, WireCall},
 };
 use phenix_agent::model::{
@@ -147,6 +147,7 @@ struct Decoder {
     usage: Option<Usage>,
     responses: bool,
     reasoning: Vec<Value>,
+    items: Vec<Value>,
 }
 
 impl Decoder {
@@ -161,6 +162,7 @@ impl Decoder {
             usage: None,
             responses: false,
             reasoning: vec![],
+            items: vec![],
         }
     }
 
@@ -192,11 +194,16 @@ impl Decoder {
     }
 
     fn frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
+        if self.responses {
+            // The completed response is authoritative. Nothing can follow it.
+            return if self.done || data == "[DONE]" {
+                Ok(None)
+            } else {
+                self.response_frame(data)
+            };
+        }
         if self.done {
             return Err(fail("OpenAI data after terminal marker"));
-        }
-        if self.responses {
-            return self.response_frame(data);
         }
         if data == "[DONE]" {
             if !self.stopped {
@@ -281,9 +288,13 @@ impl Decoder {
 
     fn response_frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
         use super::responses::{Event, event};
-        match event(data, &self.text)? {
+        match event(data, &self.text, &self.items)? {
             Event::Ignore => Ok(None),
             Event::Delta(text) => Ok(Some(text)),
+            Event::Item(item) => {
+                self.items.push(item);
+                Ok(None)
+            }
             Event::Complete {
                 call,
                 reasoning,
@@ -301,7 +312,10 @@ impl Decoder {
     fn finish(&mut self) -> Result<Completed, Failure> {
         self.parser.finish();
         if !self.utf8_tail.is_empty() || !self.done || self.parser.next_event().is_some() {
-            return Err(fail("incomplete OpenAI event stream"));
+            return Err(match self.responses {
+                true => problem::unreadable("no completed response").into(),
+                false => fail("incomplete OpenAI event stream"),
+            });
         }
         Ok(Completed {
             status: ProviderStatus {
@@ -345,7 +359,8 @@ fn run(
     let mut decoder = Decoder::new(1024 * 1024);
     decoder.responses = matches!(protocol, super::Wire::Responses);
     let headers: Vec<_> = authorization.iter().map(|value| value.as_str()).collect();
-    post(
+    let mut refusal = Vec::new();
+    let sent = post(
         Request {
             endpoint,
             body,
@@ -353,6 +368,7 @@ fn run(
             timeout: limits.timeout,
             response_bytes: limits.response_bytes,
         },
+        &mut refusal,
         || {
             cancelled.load(Ordering::Acquire)
                 || activation.as_ref().is_some_and(Cancellation::is_cancelled)
@@ -364,9 +380,19 @@ fn run(
                     .map_err(|_| fail("OpenAI stream consumer disconnected"))
             })
         },
-    )
-    .map_err(|error| match error {
+    );
+    sent.map_err(|error| match error {
         TransportError::Consumer(failure) => failure,
+        TransportError::Status(status) => {
+            match problem::refused(status, &refusal, decoder.responses) {
+                Some(problem) => problem.into(),
+                None => Failure::external(format!("OpenAI {error}"), error),
+            }
+        }
+        TransportError::Transfer if decoder.responses => problem::BROKEN.into(),
+        TransportError::ContentType(received) => {
+            problem::unreadable(received.as_deref().unwrap_or("no content type")).into()
+        }
         other => Failure::external(format!("OpenAI {other}"), other),
     })?;
     decoder.finish()
@@ -510,5 +536,50 @@ mod tests {
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Complete))));
         assert!(stream.next().is_none());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_request_is_explained_from_its_error_code() {
+        use phenix_agent::model::ModelProblem;
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            while !request.ends_with(b"{}") {
+                let read = socket.read(&mut chunk).unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let body =
+                r#"{"error":{"code":"unsupported_value","param":"input","message":"secret"}}"#;
+            write!(
+                socket,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let error = run(
+            &endpoint,
+            &[],
+            b"{}",
+            (Limits::default(), crate::Wire::Responses),
+            sync_channel(1).0,
+            Default::default(),
+            None,
+        )
+        .err()
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            ModelProblem::from_error(&error).unwrap().message(),
+            "The provider refused the request (HTTP 400, unsupported_value, input)."
+        );
     }
 }

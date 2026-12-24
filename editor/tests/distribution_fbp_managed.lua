@@ -47,18 +47,23 @@ if advanced then
 else
   assert(caps.management.advanced == nil and caps.harness == nil)
 end
-local original_select = vim.ui.select
-local selected = 0
-vim.ui.select = function(items, opts, cb)
-  assert(opts.title == (advanced and "Phenix Advanced · project reads ask first" or "Phenix chat") and #items == 5)
-  assert(items[1].anonymous == true and items[1].provider_id == "ovhcloud-anonymous")
-  assert(items[1].model_id == "Olala-v1.0-mini-7A1B")
-  selected = selected + 1
-  cb(items[1])
+-- Choose with the picker's own keys: enter the folder, then its only model.
+local function enter(label)
+  local row
+  assert(vim.wait(5000, function()
+    if vim.bo.filetype ~= "phenix-tree" then return false end
+    for index, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+      if vim.startswith(vim.trim(line), label) then row = index return true end
+    end
+  end, 15), "picker does not offer " .. label)
+  vim.api.nvim_win_set_cursor(0, { row, 0 })
+  vim.fn.maparg("<CR>", "n", false, true).callback()
 end
-local id = assert(await(runtime.new_session).session_id)
-assert(selected == 1)
-vim.ui.select = original_select
+local id = assert(await(function(cb)
+  runtime.new_session(cb)
+  enter("OVHcloud/")
+  enter("Olala-v1.0-mini-7A1B")
+end).session_id)
 runtime.disconnect()
 local listed = await(runtime.list_sessions)
 assert(not listed.partial and #listed.sessions == 1 and listed.sessions[1].session_id == id)
