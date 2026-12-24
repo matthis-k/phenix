@@ -31,6 +31,11 @@ _: {
         });
       };
       fonts = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+      gstreamer = lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" [
+        pkgs.gst_all_1.gstreamer
+        pkgs.gst_all_1.gst-plugins-base
+        pkgs.pipewire
+      ];
       accessibility = "${pkgs.at-spi2-core}/share/dbus-1/services";
     in
     {
@@ -43,6 +48,7 @@ _: {
           pkgs.dbus
           pkgs.glib
           pkgs.grim
+          pkgs.gst_all_1.gstreamer
           pkgs.libnotify
           pkgs.procps
           sway
@@ -51,9 +57,16 @@ _: {
           if [ ! -e /etc/fonts/fonts.conf ]; then
             export FONTCONFIG_FILE="''${FONTCONFIG_FILE:-${fonts}}"
           fi
+          export GST_PLUGIN_SYSTEM_PATH_1_0=${gstreamer}
+          export GST_REGISTRY_FORK=no
           exec ${lib.getExe server} --shell ${lib.getExe self'.packages.phenix-shell} \
             --accessibility ${accessibility} "$@"
         '';
+      };
+      # Real Hyprland with its portal, which needs a graphics device.
+      packages.phenix-share-vm = import ../tools/shell-mcp/tests/share-vm.nix {
+        inherit pkgs;
+        inherit (self'.packages) shell-mcp;
       };
       checks = lib.optionalAttrs (system == "x86_64-linux") {
         # Every kind of input with a small shell, then the Phenix shell. The

@@ -119,7 +119,9 @@ impl Session {
                 None => starting.pause("the compositor").await?,
             }
         };
-        let input = Input::connect(&display, launch.size)?;
+        let mut input = Input::connect(&display, launch.size)?;
+        // Away from everything that reacts to the mouse.
+        input.move_to((launch.size.0 / 2, launch.size.1 - 1))?;
         let bus = format!("unix:path={}", starting.run.join("bus").display());
         let reader = Reader::connect(&bus)
             .await

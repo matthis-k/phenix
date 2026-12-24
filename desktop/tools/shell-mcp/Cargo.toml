@@ -11,6 +11,7 @@ description = "Lets an agent use and look at the Phenix desktop shell"
 [dependencies]
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+png = "0.18"
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

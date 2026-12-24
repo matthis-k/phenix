@@ -58,6 +58,26 @@ pub enum Direction {
     Right,
 }
 
+impl From<MouseButton> for Button {
+    fn from(button: MouseButton) -> Self {
+        match button {
+            MouseButton::Left => Self::Left,
+            MouseButton::Middle => Self::Middle,
+            MouseButton::Right => Self::Right,
+        }
+    }
+}
+
+pub fn wheel(direction: Direction, times: Option<u8>) -> (Axis, i32) {
+    let times = i32::from(times.unwrap_or(1));
+    match direction {
+        Direction::Up => (Axis::VerticalScroll, -times),
+        Direction::Down => (Axis::VerticalScroll, times),
+        Direction::Left => (Axis::HorizontalScroll, -times),
+        Direction::Right => (Axis::HorizontalScroll, times),
+    }
+}
+
 /// A place on the screen: `at`, or the middle of the element called `name`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -131,7 +151,7 @@ pub struct Log {
     lines: Option<usize>,
 }
 
-fn failed(message: impl Into<String>) -> CallToolResult {
+pub fn failed(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
 
@@ -186,11 +206,7 @@ async fn step(session: &mut Session, step: &Step) -> Result<(), String> {
         Step::Type { text: typed } => session.input().await.press(&text(typed)?),
         Step::Click { on, button } => {
             let at = place(session, on).await?;
-            let button = match button.unwrap_or(MouseButton::Left) {
-                MouseButton::Left => Button::Left,
-                MouseButton::Middle => Button::Middle,
-                MouseButton::Right => Button::Right,
-            };
+            let button = button.map_or(Button::Left, Button::from);
             session.input().await.click(at, button)
         }
         Step::Hover { on } => {
@@ -203,13 +219,7 @@ async fn step(session: &mut Session, step: &Step) -> Result<(), String> {
         }
         Step::Scroll { on, direction, times } => {
             let at = place(session, on).await?;
-            let times = i32::from(times.unwrap_or(1));
-            let (axis, notches) = match direction {
-                Direction::Up => (Axis::VerticalScroll, -times),
-                Direction::Down => (Axis::VerticalScroll, times),
-                Direction::Left => (Axis::HorizontalScroll, -times),
-                Direction::Right => (Axis::HorizontalScroll, times),
-            };
+            let (axis, notches) = wheel(*direction, *times);
             session.input().await.scroll(at, axis, notches)
         }
         Step::WaitFor { shown, gone, seconds } => {

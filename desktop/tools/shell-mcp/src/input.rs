@@ -17,7 +17,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboar
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 
-/// A key stays down, and the mouse rests, about as long as with a quick person.
+/// The mouse rests about as long as with a quick person.
 const PRESS: Duration = Duration::from_millis(12);
 /// One notch of a mouse wheel, in the unit of the protocol.
 const NOTCH: f64 = 15.0;
@@ -107,6 +107,27 @@ const KEYS: [(&str, &str); 24] = [
 pub struct Chord {
     modifiers: Vec<usize>,
     symbol: String,
+}
+
+impl Chord {
+    /// The modifiers, in the bits of XKB's fixed order.
+    pub fn mask(&self) -> u32 {
+        self.modifiers
+            .iter()
+            .fold(0, |mask, &modifier| mask | MODIFIERS[modifier].mask)
+    }
+
+    /// The character, or XKB's name of the key.
+    pub fn key(&self) -> String {
+        let code = self
+            .symbol
+            .strip_prefix('U')
+            .and_then(|code| u32::from_str_radix(code, 16).ok());
+        match code.and_then(char::from_u32) {
+            Some(c) => c.into(),
+            None => self.symbol.clone(),
+        }
+    }
 }
 
 fn character(c: char) -> Result<String, String> {
@@ -220,6 +241,7 @@ pub struct Input {
 }
 
 impl Input {
+    /// `size` is that of all screens together.
     pub fn connect(socket: &Path, size: (u32, u32)) -> Result<Self, String> {
         let failed = |e: String| format!("the compositor refused a keyboard and mouse: {e}");
         let stream = UnixStream::connect(socket).map_err(|e| failed(e.to_string()))?;
@@ -240,8 +262,11 @@ impl Input {
         };
         // Without a keymap the seat has no keyboard, and nothing can take the focus.
         input.use_keys(&[])?;
-        input.move_to((size.0 / 2, size.1 - 1))?;
         Ok(input)
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
     }
 
     fn time(&self) -> u32 {
@@ -273,6 +298,15 @@ impl Input {
 
     /// Press keys one after the other.
     pub fn press(&mut self, chords: &[Chord]) -> Result<(), String> {
+        self.press_while(chords, &mut || Ok(()))
+    }
+
+    /// The same, but ask before each key whether to go on.
+    pub fn press_while(
+        &mut self,
+        chords: &[Chord],
+        allowed: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut rest = chords;
         while !rest.is_empty() {
             // As many presses as one keymap has keys for.
@@ -289,6 +323,7 @@ impl Input {
             }
             self.use_keys(&symbols)?;
             for chord in &rest[..taken] {
+                allowed()?;
                 let key = symbols.iter().position(|symbol| *symbol == chord.symbol);
                 self.strike(&chord.modifiers, key.unwrap_or_default() + MODIFIERS.len())?;
             }
@@ -304,9 +339,8 @@ impl Input {
             mask |= MODIFIERS[modifier].mask;
             self.keyboard.modifiers(mask, 0, 0, 0);
         }
+        // Both at once: a busy compositor would otherwise let the key repeat.
         self.key(key, true);
-        self.sync()?;
-        sleep(PRESS);
         self.key(key, false);
         for &modifier in modifiers.iter().rev() {
             self.key(modifier, false);
@@ -349,6 +383,11 @@ impl Input {
 
     pub fn click(&mut self, at: (u32, u32), button: Button) -> Result<(), String> {
         self.move_to(at)?;
+        self.press_button(button)
+    }
+
+    /// Click where the mouse is.
+    pub fn press_button(&mut self, button: Button) -> Result<(), String> {
         self.button(button, true)?;
         self.button(button, false)
     }
