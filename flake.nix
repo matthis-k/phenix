@@ -4,11 +4,9 @@
   nixConfig = {
     extra-substituters = [
       "https://hyprland.cachix.org"
-      "https://nix-community.cachix.org"
     ];
     extra-trusted-public-keys = [
       "hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc="
-      "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
     ];
   };
 
@@ -62,9 +60,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Keeps its own nixpkgs so that nix-community's binary cache applies.
+    # Built from our nixpkgs: Neovim loads plugin libraries, and one built
+    # against a newer glibc than Neovim's may fail to load.
     neovim-nightly = {
       url = "github:nix-community/neovim-nightly-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };
     plugins-pick-resession-nvim = {
