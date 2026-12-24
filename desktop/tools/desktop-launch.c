@@ -31,12 +31,23 @@ static GAppLaunchContext *new_launch_context(void) {
     return g_object_new(phenix_launch_context_get_type(), NULL);
 }
 
+// GIO launches over the shared session bus without waiting for the message to
+// leave. Exiting right after the launch would lose it, so hold the bus from
+// before the launch and send what is queued. Without a bus, nothing is queued.
+static int finish_launch(GDBusConnection *bus) {
+    g_autoptr(GError) error = NULL;
+    if (!bus || g_dbus_connection_flush_sync(bus, NULL, &error)) return 0;
+    fprintf(stderr, "%s\n", error->message);
+    return 1;
+}
+
 static int open_location(const char *location) {
     g_autoptr(GFile) file = g_file_new_for_commandline_arg(location);
     g_autofree char *uri = g_file_get_uri(file);
     g_autoptr(GAppLaunchContext) context = new_launch_context();
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     g_autoptr(GError) error = NULL;
-    if (g_app_info_launch_default_for_uri(uri, context, &error)) return 0;
+    if (g_app_info_launch_default_for_uri(uri, context, &error)) return finish_launch(bus);
     fprintf(stderr, "%s\n", error->message);
     return 1;
 }
@@ -161,6 +172,7 @@ int main(int argc, char **argv) {
     }
 
     g_autoptr(GAppLaunchContext) context = new_launch_context();
+    g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     if (argc == 3) {
         const char *const *actions = g_desktop_app_info_list_actions(app);
         if (!g_strv_contains(actions, argv[2])) {
@@ -175,5 +187,5 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    return 0;
+    return finish_launch(bus);
 }
