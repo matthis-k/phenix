@@ -20,7 +20,7 @@ return scenario("choose a model before sending", {
   look({ window = 0 }),
 
   -- Into a folder and back.
-  keys("j<CR>"),
+  keys("gg<CR>"),
   wait_for({ type = "window", title = "Choose a model / OVHcloud" }),
   expect({ type = "text", text = "..", window = 0 }),
   look({ window = 0 }),
