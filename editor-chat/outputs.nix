@@ -119,7 +119,9 @@ in
             exec ${phenix-ai-fbp.packages.${system}.phenix-agent}/bin/phenix-agent run \
               --frontend acp --profile ${profile} ${grants} --credential-store auto "''${agents[@]}" \
               --grant-provider openrouter/api --grant-provider openai/api \
-              --grant-provider openai/chatgpt --session-root "$root" \
+              --grant-provider openai/chatgpt --grant-provider opencode-go/api \
+              --grant-provider anthropic/api \
+              --session-root "$root" \
               --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B \
               --grant-anonymous-model claude-code/local/claude-code/sonnet \
               --grant-anonymous-model claude-code/local/claude-code/opus \

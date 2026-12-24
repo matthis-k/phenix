@@ -26,7 +26,10 @@ handlers.initialize = function()
   return { protocolVersion = 1, agentCapabilities = { loadSession = true, _meta = meta } }
 end
 handlers["_phenix/credentials/capabilities"] = function() return { profiles = {} } end
-handlers["_phenix/providers/list"] = function() return { revision = 1, providers = {} } end
+handlers["_phenix/providers/list"] = function()
+  return { revision = 1, providers = { { id = "claude-code", connections = {
+    { id = "local", label = "Claude plan" } } } } }
+end
 handlers["session/new"] = function() return { sessionId = "s-1" } end
 handlers["_phenix/session/usage"] = function(params)
   assert(params.session_id == "s-1")
@@ -65,7 +68,7 @@ local function start(value)
   assert(vim.wait(1000, function() return runtime.status().connection == "ready" end, 5))
   vim.cmd("Phenix model")
   assert(vim.wait(1000, tree.open, 5))
-  tree.pick("Claude Code", "sonnet")
+  tree.pick("Claude plan", "sonnet")
   shows("sonnet")
 end
 local function resize(width)
@@ -151,8 +154,8 @@ assert(group == "Comment" and not urgent)
 -- A limit that was reset since the report is unknown, not still reached.
 assert(summary({ percent("5h", 0, -60) }) == nil)
 -- Limits of other models do not matter to this one.
-assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude Code / sonnet") == nil)
-assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude Code / opus") == "DiagnosticError")
+assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude plan / sonnet") == nil)
+assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude plan / opus") == "DiagnosticError")
 _, texts = summary({ { label = "month", unit = "usd-cents", remaining = 1750 } })
 assert(texts[1] == "month $17.50 left", texts[1])
 

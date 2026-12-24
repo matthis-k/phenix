@@ -66,7 +66,7 @@ runtime.cancel_authentication = function(identity, attempt, callback)
   callback({ kind = "cancelled" }, nil)
 end
 ui.pending = function(title, on_cancel)
-  assert(title:find("openai", 1, true))
+  assert(title:lower():find("openai", 1, true))
   cancel_view = on_cancel
   return { close = function() closed = closed + 1 end }
 end

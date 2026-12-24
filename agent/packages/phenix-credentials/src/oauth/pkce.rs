@@ -3,7 +3,7 @@
 //! OAuth issuers select their own endpoints, scopes, client registration and
 //! token/identity verification policies. PKCE, state and nonce generation are
 //! not provider-specific behavior.
-use openidconnect::{CsrfToken, Nonce, PkceCodeChallenge};
+use oauth2::{CsrfToken, PkceCodeChallenge};
 use zeroize::Zeroize;
 
 /// The caller retains the freshly generated verifier only for this attempt.
@@ -28,8 +28,8 @@ impl GeneratedPkce {
         );
         let nonce = format!(
             "{}{}",
-            Nonce::new_random().secret(),
-            Nonce::new_random().secret()
+            CsrfToken::new_random().secret(),
+            CsrfToken::new_random().secret()
         );
         Self {
             state,

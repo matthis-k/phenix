@@ -149,6 +149,7 @@ an existing protocol needs no Rust, only options for `phenix_provider::declared`
     "entry": "phenix_provider::declared",
     "options": {
       "id": "example",
+      "label": "Example API",
       "endpoint": "https://api.example.com/v1",
       "auth": "bearer",
       "protocol": {
@@ -159,6 +160,7 @@ an existing protocol needs no Rust, only options for `phenix_provider::declared`
 }
 ```
 
+- `label` names what a request draws from. Clients show it. It is optional.
 - `auth` is `"bearer"`, `"anonymous"` or `{ "header": "x-api-key" }`.
 - `protocol` maps protocol IDs to their options. A loaded plugin must offer each one.
 - The connection ID is always `api`.
@@ -171,8 +173,9 @@ an existing protocol needs no Rust, only options for `phenix_provider::declared`
 - `responses` takes no options. It is the ChatGPT account variant, not a general
   Responses adapter.
 
-A connection takes a pasted key unless its provider adds its own sign-in with
-`ConnectionDefinition::with_sign_in`, as the ChatGPT connection does.
+A connection takes a pasted key. Its provider can add a browser sign-in with
+`ConnectionDefinition::with_sign_in`: either one that replaces the key, as for
+ChatGPT, or one that issues a key, as for OpenRouter.
 
 A plugin offers a provider by contributing a `ProviderDefinition`, and a protocol
 by contributing a `ProtocolFactory`. A provider that is only useful with its own
@@ -290,17 +293,30 @@ phenix-agent run --frontend acp --profile local --provider deepseek \
   --credential env:DEEPSEEK_API_KEY --session-root /private/session-root
 ```
 
-OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
+OpenAI Responses and Gemini GenerateContent remain distinct
 protocol work, not new endpoint declarations. ChatGPT subscription auth requires
 its own supported login lifecycle. xAI's current Responses interface is a
 target of the Responses adapter rather than adding a new legacy integration.
+
+### Claude with an API key
+
+The `anthropic` provider uses the Messages API with a key from the Claude
+Console. It bills that organization, never a Claude plan. Anthropic reports no
+usage limits for such a key.
+
+```sh
+phenix-agent run --frontend terminal --profile local --provider anthropic \
+  --connection api --protocol messages --model claude-opus-5-6 \
+  --credential env:ANTHROPIC_API_KEY --database :memory:
+```
 
 ### Claude through Claude Code
 
 The `claude-code` provider runs your installed Claude Code (`claude -p`) once per
 turn. Claude Code signs in and contacts Anthropic itself. Phenix never sees
-the credential, so the connection counts as anonymous. Install Claude Code, run
-`claude` in a terminal and sign in first. Phenix does not offer that sign-in:
+the credential, so the connection counts as anonymous. Install Claude Code and run
+`claude auth login` in a terminal first. Managed clients learn from
+`claude auth status` whether that is done. Phenix does not offer that sign-in:
 [Anthropic does not permit it in third-party applications](https://code.claude.com/docs/en/legal-and-compliance).
 
 ```sh
@@ -367,6 +383,8 @@ OpenRouter uses its authenticated current-key endpoint, not the public model
 catalog. A successful response is an observation about the credential at that
 moment, not model entitlement or a persistent login state. HTTP 401 is a
 credential rejection; transport failures and other HTTP errors remain errors.
+OpenCode Go reads the subscription's usage, because its model catalog is public.
+HTTP 403 there means that the key has no active Go subscription.
 Providers without a declared verification method report unsupported. No
 inference request, credential mutation or retry is performed.
 
@@ -488,6 +506,12 @@ URLs. The environment variable names above are launcher choices, not implicit
 credential lookup. Select models compatible with the shared sequential Chat
 Completions tool and SSE format. No support for Responses or Messages native
 protocols is implied. Live calls and billing-source behavior need verification.
+
+OpenCode Go requires an ID for each conversation (`x-opencode-session`). Phenix
+sends a pseudonym that stays the same when a managed conversation is reopened,
+never its own session name. A provider asks for this with
+`ConnectionDefinition::with_conversation_header`.
+
 See https://opencode.ai/docs/console/api/inference/ and
 https://opencode.ai/docs/console/go/ for current API details.
 
@@ -713,6 +737,11 @@ journal to the new model and replays the history. The new provider receives the
 earlier conversation, including approved project reads, with the next prompt. A
 running turn is never interrupted: the request fails with "this session is busy".
 
+### Models that read images
+
+`_phenix/providers/models` returns `images` for each model: whether prompts can
+contain images, or null if the provider does not say.
+
 ### Read usage limits
 
 `_phenix/session/usage` with a `session_id` reports how much the account of that
@@ -734,6 +763,7 @@ not opt in, so its usage is unknown.
 | --- | --- |
 | Claude Code | Plan limits, as in its `/usage` |
 | OpenRouter | Budgets of the API key, not the credit balance |
+| OpenCode Go | 5-hour, weekly and monthly allowance of the subscription |
 
 ChatGPT documents no way to read usage. When it refuses a prompt because of a
 limit, the error data has `"usage_limit": true`.

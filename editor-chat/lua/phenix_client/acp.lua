@@ -922,6 +922,7 @@ function Backend:call(op, args, callback)
           -- prose. Even a malformed error.message may echo the submitted key.
           finish(callback, nil, {
             kind = err.kind, code = err.code, provider_code = err.provider_code,
+            reason = err.reason, status = err.status,
             message = err.provider_code == "AuthenticationRequired" and "Provider rejected the key. Check it in :Phenix auth."
               or err.provider_code == "Unavailable" and "Check the provider connection. If you use a desktop keyring, unlock it."
               or "Phenix credential operation rejected",

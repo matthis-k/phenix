@@ -49,6 +49,10 @@
     "package": "phenix-provider-openai",
     "entry": "phenix_provider_openai::protocols"
   },
+  "provider.anthropic": {
+    "package": "phenix-provider-anthropic",
+    "entry": "phenix_provider_anthropic::definition"
+  },
   "provider.claude-code": {
     "package": "phenix-provider-claude-code",
     "entry": "phenix_provider_claude_code::definition"
@@ -75,6 +79,7 @@
     ],
     "options": {
       "id": "opencode-zen",
+      "label": "OpenCode Zen",
       "endpoint": "https://opencode.ai/inference",
       "auth": "bearer",
       "protocol": {
@@ -86,22 +91,11 @@
     }
   },
   "provider.opencode-go": {
-    "package": "phenix-provider",
-    "entry": "phenix_provider::declared",
+    "package": "phenix-provider-opencode",
+    "entry": "phenix_provider_opencode::go",
     "requires": [
       "protocols.basic"
-    ],
-    "options": {
-      "id": "opencode-go",
-      "endpoint": "https://opencode.ai/inference/go",
-      "auth": "bearer",
-      "protocol": {
-        "chat-completions": {
-          "route": "openai/v1/chat/completions",
-          "catalog": "v1/models"
-        }
-      }
-    }
+    ]
   },
   "provider.deepseek": {
     "package": "phenix-provider",
@@ -111,6 +105,7 @@
     ],
     "options": {
       "id": "deepseek",
+      "label": "DeepSeek API",
       "endpoint": "https://api.deepseek.com",
       "auth": "bearer",
       "protocol": {
@@ -129,6 +124,7 @@
     ],
     "options": {
       "id": "groq",
+      "label": "Groq API",
       "endpoint": "https://api.groq.com/openai/v1",
       "auth": "bearer",
       "protocol": {
@@ -147,6 +143,7 @@
     ],
     "options": {
       "id": "gemini",
+      "label": "Gemini API",
       "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
       "auth": "bearer",
       "protocol": {
@@ -165,6 +162,7 @@
     ],
     "options": {
       "id": "mistral",
+      "label": "Mistral API",
       "endpoint": "https://api.mistral.ai/openai/v1",
       "auth": "bearer",
       "protocol": {
@@ -182,6 +180,7 @@
     ],
     "options": {
       "id": "together",
+      "label": "Together API",
       "endpoint": "https://api.together.ai/v1",
       "auth": "bearer",
       "protocol": {
@@ -199,6 +198,7 @@
     ],
     "options": {
       "id": "cerebras",
+      "label": "Cerebras API",
       "endpoint": "https://api.cerebras.ai/v1",
       "auth": "bearer",
       "protocol": {
@@ -216,6 +216,7 @@
     ],
     "options": {
       "id": "zai",
+      "label": "Z.ai API",
       "endpoint": "https://api.z.ai/api/paas/v4",
       "auth": "bearer",
       "protocol": {
@@ -233,6 +234,7 @@
     ],
     "options": {
       "id": "ovhcloud-anonymous",
+      "label": "OVHcloud",
       "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
       "auth": "anonymous",
       "protocol": {

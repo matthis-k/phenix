@@ -355,7 +355,7 @@ function M.new_session(callback)
     end
     local capabilities = client:capabilities() or {}
     if (capabilities.management or {}).managed_session_selection == true then
-      choose_managed(client, nil, function(selection, problem, label)
+      choose_managed(client, nil, function(selection, problem, label, images)
         if retired_reply(client, callback) then return end
         if revision ~= state.active_revision then
           settled(nil, { kind = "superseded", message = "A newer session selection replaced this one" })
@@ -366,7 +366,9 @@ function M.new_session(callback)
             if failure then
               require("phenix_nvim.managed_selection").forget(client)
             elseif result then
-              state.models[result.session_id] = { label = label, selection = selection }
+              state.models[result.session_id] = {
+                label = label, selection = selection, images = images,
+              }
             end
             settled(result, failure)
           end)
@@ -452,7 +454,7 @@ local function switch_model(client, session_id, callback)
     return true
   end
   if busy() then return end
-  choose_managed(client, session_id, function(selection, problem, label)
+  choose_managed(client, session_id, function(selection, problem, label, images)
     if retired_reply(client, callback) then return end
     if problem then finish(nil, problem); return end
     if busy() then return end
@@ -461,7 +463,7 @@ local function switch_model(client, session_id, callback)
         if failure then
           require("phenix_nvim.managed_selection").forget(client)
         else
-          state.models[session_id] = { label = label, selection = selection }
+          state.models[session_id] = { label = label, selection = selection, images = images }
         end
         done(result, failure)
       end)
@@ -835,6 +837,12 @@ local function granted_accounts(capabilities)
   return { capabilities }
 end
 
+-- A provider without a name of its own leaves it to its connections.
+local function provider_name(provider, connection)
+  if provider.label and provider.label ~= provider.id then return provider.label end
+  return connection.label and (connection.label:gsub(" API$", "")) or provider.id
+end
+
 -- Provider registration is not authentication; combine the installed
 -- catalog with the exact admitted credential identities. No provider is
 -- inferred to be usable simply because its name is in the catalog.
@@ -847,6 +855,7 @@ function M.list_authentication_methods(callback)
     client:list_providers(function(page, problem)
       if retired_reply(client, callback) then return end
       if problem then if callback then callback(nil, problem) end; return end
+      require("phenix_nvim.managed_selection").learn(page)
       client:credential_capabilities(function(granted, denial)
         if retired_reply(client, callback) then return end
         -- A failed capability query is *no* API-key authority, not a failed
@@ -866,7 +875,7 @@ function M.list_authentication_methods(callback)
                       if not seen[key] then
                         seen[key] = true
                         methods[#methods + 1] = {
-                          provider_id = provider.id, provider_name = provider.label,
+                          provider_id = provider.id, provider_name = provider_name(provider, connection),
                           connection_id = connection.id, connection_name = connection.label,
                           method_id = method.id, label = method.label, kind = method.kind,
                           environment_variable = method.environment_variable,
@@ -899,7 +908,7 @@ function M.list_authentication_methods(callback)
                 if not seen[key] then
                   seen[key] = true
                   methods[#methods + 1] = {
-                    provider_id = provider.id, provider_name = provider.label,
+                    provider_id = provider.id, provider_name = provider_name(provider, connection),
                     connection_id = connection.id, connection_name = connection.label,
                     method_id = method.id, label = method.label, kind = method.kind,
                     authenticated = false, profiles = {},
@@ -1078,6 +1087,8 @@ function M.authenticate(identity, secret, callback)
         identity.profile_id, secret, function(stored, import_problem)
           if retired_reply(client, callback) then return end
           if import_problem then
+            import_problem.message =
+              require("phenix_nvim.managed_selection").explain_key(identity, import_problem)
             if callback then callback(nil, import_problem) end
             return
           end
