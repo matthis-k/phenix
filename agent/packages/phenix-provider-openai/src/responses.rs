@@ -38,7 +38,6 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
     }
     let mut body = json!({"model":model,"store":false,"stream":true,"input":input});
     let declarations: Vec<_> = turn
-        .exchange
         .declarations()
         .into_iter()
         .map(|mut entry| {
@@ -85,7 +84,7 @@ pub(super) enum Event {
     /// One finished output item.
     Item(Value),
     Complete {
-        call: Option<WireCall>,
+        calls: Vec<WireCall>,
         reasoning: Vec<Value>,
         usage: Option<Usage>,
     },
@@ -132,7 +131,7 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
     if response["status"] != "completed" || !response["error"].is_null() {
         return Err(unreadable("response status"));
     }
-    let mut call = None;
+    let mut calls = vec![];
     let mut reasoning = vec![];
     let mut final_text = String::new();
     let output = match &response["output"] {
@@ -142,7 +141,7 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
     };
     for item in output {
         match item["type"].as_str() {
-            Some("function_call") if call.is_none() && item["namespace"] == NAMESPACE => {
+            Some("function_call") if item["namespace"] == NAMESPACE => {
                 let field = |key: &str| {
                     item[key]
                         .as_str()
@@ -156,10 +155,10 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
                 {
                     return Err(unreadable("function_call"));
                 }
-                call = Some(WireCall {
+                calls.push(WireCall {
                     id: field("call_id")?,
                     name: field("name")?,
-                    arguments: field("arguments")?,
+                    arguments: item["arguments"].as_str().unwrap_or_default().into(),
                 });
             }
             Some("reasoning") => {
@@ -187,12 +186,12 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
     if final_text != text {
         return Err(unreadable("text differs from stream"));
     }
-    if call.is_none() && text.is_empty() {
+    if calls.is_empty() && text.is_empty() {
         return Err(unreadable("no text"));
     }
     let usage = &response["usage"];
     Ok(Event::Complete {
-        call,
+        calls,
         reasoning,
         usage: usage.is_object().then(|| Usage {
             input_tokens: usage["input_tokens"].as_u64(),
@@ -207,7 +206,7 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
 mod tests {
     use super::*;
     #[test]
-    fn only_a_single_completed_selected_namespace_call_can_run() {
+    fn only_completed_selected_namespace_calls_can_run() {
         let call = json!({"type":"function_call","namespace":"phenix","name":"tool_0","call_id":"c","arguments":"{}"});
         let terminal = |items: Value| {
             json!({"type":"response.completed","response":{"status":"completed","output":items}})
@@ -215,9 +214,12 @@ mod tests {
         };
         assert!(matches!(
             event(&terminal(json!([call])), "", &[]).unwrap(),
-            Event::Complete { call: Some(_), .. }
+            Event::Complete { calls, .. } if calls.len() == 1
         ));
-        assert!(event(&terminal(json!([call, call])), "", &[]).is_err());
+        assert!(matches!(
+            event(&terminal(json!([call, call])), "", &[]).unwrap(),
+            Event::Complete { calls, .. } if calls.len() == 2
+        ));
         assert!(event(&terminal(json!([call])), "omitted text", &[]).is_err());
         let mut forged = call;
         forged["namespace"] = json!("other");
@@ -265,7 +267,7 @@ mod tests {
             let end = json!({"type":"response.completed","response":response}).to_string();
             assert!(matches!(
                 event(&end, "ok", std::slice::from_ref(&item)),
-                Ok(Event::Complete { call: None, .. })
+                Ok(Event::Complete { calls, .. }) if calls.is_empty()
             ));
             assert!(event(&end, "other", std::slice::from_ref(&item)).is_err());
             assert!(event(&end, "ok", &[]).is_err());

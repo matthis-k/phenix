@@ -4,7 +4,7 @@
 
 use phenix_agent::{
     ModelInput,
-    model::{Model, ModelBackend, ModelProfile, ModelStream},
+    model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
 };
 use phenix_graph::Failure;
 use phenix_plugin::{PluginInstance, Registrar};
@@ -14,7 +14,13 @@ use phenix_provider::{
 use phenix_provider_json::Codecs;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 mod catalog;
 mod chatgpt;
@@ -56,8 +62,8 @@ impl ChatCompletions {
     }
 
     /// Some compatible endpoints reject even `parallel_tool_calls: false`.
-    /// Omit the field for those declarations. The decoder still enforces a
-    /// single sequential call, regardless of provider defaults.
+    /// Omit the field for those declarations. Models can request several tools
+    /// at once either way; they run one after the other.
     pub fn without_parallel_tool_calls_parameter(mut self) -> Self {
         self.send_parallel_tool_calls = false;
         self
@@ -208,6 +214,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
     {
         return Err(fail("invalid OpenAI model configuration"));
     }
+    let mark_reasoning = Arc::new(AtomicBool::new(false));
     Ok(Model::new(
         format!("{provider}-model"),
         // Adapter capabilities do not prove capabilities of the selected
@@ -222,6 +229,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
             },
             limits,
             codecs: codecs.clone(),
+            mark_reasoning: mark_reasoning.clone(),
             turn: None,
         },
     ))
@@ -235,7 +243,9 @@ struct Backend {
     authorize: Authorize,
     limits: Limits,
     codecs: Codecs,
-    turn: Option<tools::Turn>,
+    /// Learned from a refusal, so that later turns avoid it.
+    mark_reasoning: Arc<AtomicBool>,
+    turn: Option<stream::SharedTurn>,
 }
 
 impl ModelBackend for Backend {
@@ -247,49 +257,79 @@ impl ModelBackend for Backend {
     ) -> Result<ModelStream, Failure> {
         match input {
             ModelInput::Prompt(prompt) => {
-                self.turn = Some(tools::Turn::new(
+                self.turn = Some(Arc::new(Mutex::new(tools::Turn::new(
                     &prompt.text,
                     &prompt.images,
                     &prompt.context,
                     &self.codecs,
-                )?);
+                )?)));
             }
             ModelInput::ToolResult(result) => {
-                self.turn
-                    .as_mut()
-                    .ok_or_else(|| fail("tool feedback without OpenAI turn"))?
-                    .feedback(&result, &self.codecs)?;
+                let turn = self
+                    .turn
+                    .as_ref()
+                    .ok_or_else(|| fail("tool feedback without OpenAI turn"))?;
+                if let Some(next) = stream::lock(turn).feedback(&result, &self.codecs)? {
+                    return Ok(Box::new(std::iter::once(Ok(ModelOutput::Tool(next)))));
+                }
             }
         }
-        let turn = self.turn.as_ref().expect("active turn");
-        let body = match &self.protocol {
-            Wire::Chat(chat) => chat.request(&profile.model, turn, self.limits)?,
-            Wire::Responses => responses::request(&profile.model, turn, self.limits)?,
+        let turn = self.turn.as_ref().expect("active turn").clone();
+        let request = {
+            let (turn, protocol) = (turn.clone(), self.protocol.clone());
+            let (model, limits) = (profile.model.clone(), self.limits);
+            let (authorize, mark) = (self.authorize.clone(), self.mark_reasoning.clone());
+            move || {
+                let turn = stream::lock(&turn);
+                let body = match &protocol {
+                    Wire::Chat(chat) => {
+                        chat.request(&model, &turn, limits, mark.load(Ordering::Relaxed))?
+                    }
+                    Wire::Responses => responses::request(&model, &turn, limits)?,
+                };
+                drop(turn);
+                let headers = authorize()
+                    .map_err(|error| match protocol {
+                        Wire::Chat(_) => error,
+                        // A plan token is renewed here, so this can fail at any turn.
+                        Wire::Responses => problem::NO_TOKEN.into(),
+                    })?
+                    .into_headers();
+                Ok((headers, body))
+            }
         };
-        let headers = (self.authorize)()
-            .map_err(|error| match self.protocol {
-                Wire::Chat(_) => error,
-                // A plan token is renewed here, so this can fail at any turn.
-                Wire::Responses => problem::NO_TOKEN.into(),
-            })?
-            .into_headers();
-        stream::start(
-            self.endpoint.clone(),
-            headers,
-            body,
-            self.limits,
-            turn.exchange.clone(),
-            cancellation,
-            self.protocol.clone(),
-        )
+        let call = stream::Call {
+            endpoint: self.endpoint.clone(),
+            request: Box::new(request),
+            mark_reasoning: self.mark_reasoning.clone(),
+            limits: self.limits,
+            protocol: self.protocol.clone(),
+        };
+        stream::start(call, turn, cancellation)
     }
 }
 
 impl ChatCompletions {
-    fn request(&self, model: &str, turn: &tools::Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+    /// `mark_reasoning` says where earlier reasoning is missing: Phenix keeps
+    /// it only within a turn.
+    fn request(
+        &self,
+        model: &str,
+        turn: &tools::Turn,
+        limits: Limits,
+        mark_reasoning: bool,
+    ) -> Result<Vec<u8>, Failure> {
+        let mut messages = turn.messages.clone();
+        if mark_reasoning {
+            for message in &mut messages {
+                if message["role"] == "assistant" && message[tools::REASONING].is_null() {
+                    message[tools::REASONING] = "(not stored)".into();
+                }
+            }
+        }
         let mut body = json!({
             "model": model,
-            "messages": turn.messages,
+            "messages": messages,
             "stream": true,
             "stream_options": {"include_usage": true},
             "n": 1,
@@ -297,7 +337,7 @@ impl ChatCompletions {
         if let Some(tokens) = limits.completion_tokens {
             body["max_completion_tokens"] = json!(tokens);
         }
-        let declarations = turn.exchange.declarations();
+        let declarations = turn.declarations();
         if !declarations.is_empty() {
             body["tools"] = json!(declarations);
             if self.send_parallel_tool_calls {
@@ -336,7 +376,7 @@ mod tests {
         let turn = tools::Turn::new("second", &[], &context, &Codecs::new()).unwrap();
         let protocol = ChatCompletions::default();
         let bytes = protocol
-            .request("example", &turn, Limits::default())
+            .request("example", &turn, Limits::default(), false)
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(body.get("max_completion_tokens").is_none());
@@ -348,6 +388,7 @@ mod tests {
                     completion_tokens: Some(17),
                     ..Default::default()
                 },
+                false,
             )
             .unwrap();
         assert_eq!(
@@ -369,6 +410,7 @@ mod tests {
                         request_bytes: Some(1),
                         ..Default::default()
                     },
+                    false,
                 )
                 .is_err()
         );
@@ -390,7 +432,7 @@ mod tests {
         let turn = tools::Turn::new("", &[image], &context, &Codecs::new()).unwrap();
         let url = "data:image/png;base64,AQID";
         let chat = ChatCompletions::default()
-            .request("example", &turn, Limits::default())
+            .request("example", &turn, Limits::default(), false)
             .unwrap();
         let chat: Value = serde_json::from_slice(&chat).unwrap();
         let part = json!({"type": "image_url", "image_url": {"url": url}});

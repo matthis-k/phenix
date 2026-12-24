@@ -37,6 +37,11 @@ impl Response {
         self.send(Ok(ModelOutput::Delta(text)))
     }
 
+    /// Report one request of a response that needs several.
+    pub fn status(&self, status: ProviderStatus) -> Result<(), Failure> {
+        self.send(Ok(ModelOutput::Status(status)))
+    }
+
     fn send(&self, item: Item) -> Result<(), Failure> {
         self.sender
             .send(item)

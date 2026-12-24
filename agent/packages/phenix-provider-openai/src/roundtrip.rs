@@ -299,6 +299,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                             ..Default::default()
                         },
                         codecs: codecs.clone(),
+                        mark_reasoning: Default::default(),
                         turn: None,
                     },
                 ))
@@ -333,6 +334,130 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         )));
         assert_eq!(events.last(), Some(&AgentEvent::Completed));
     }
+}
+
+/// The model asks for a tool wrongly, corrects itself with two calls at once,
+/// and its provider insists on the reasoning of an earlier turn.
+#[test]
+fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
+    use phenix_agent::{
+        ToolCall, ToolInvocation, ToolOutcome, ToolValue, TurnPrompt,
+        conversation::TurnRecord,
+        model::{ModelOutput, context::ModelContext},
+        tools::ToolDescriptor,
+    };
+    use phenix_graph::ContractValue;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1/x", listener.local_addr().unwrap());
+    let call = |index: u64, name: &str, arguments: &str| json!({"index":index,"id":format!("call_{index}"),"type":"function","function":{"name":name,"arguments":arguments}});
+    let answers = [
+        vec![
+            delta(
+                json!({"reasoning_content":"hm","tool_calls":[call(0, "lookup", "{")]}),
+                Value::Null,
+            ),
+            delta(json!({}), json!("tool_calls")),
+        ],
+        vec![
+            delta(
+                json!({"tool_calls":[call(0, "tool_0", r#"{"value":"a"}"#), call(1, "tool_0", r#"{"value":"b"}"#)]}),
+                Value::Null,
+            ),
+            delta(json!({}), json!("tool_calls")),
+        ],
+        vec![delta(json!({"content":"done"}), json!("stop"))],
+    ];
+    let server = thread::spawn(move || {
+        let (mut refused, _) = listener.accept().unwrap();
+        let mut requests = vec![read_request(&mut refused, "fixture-key")];
+        let error =
+            json!({"error":{"message":"The `reasoning_content` must be passed back"}}).to_string();
+        write!(refused, "HTTP/1.1 400 Bad\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{error}", error.len()).unwrap();
+        for answer in answers {
+            let (mut socket, _) = listener.accept().unwrap();
+            requests.push(read_request(&mut socket, "fixture-key"));
+            reply(&mut socket, &answer);
+        }
+        requests
+    });
+    let mut codecs = Codecs::new();
+    codecs.register(phenix_provider_json::text()).unwrap();
+    let mut backend = Backend {
+        protocol: Wire::Chat(ChatCompletions::default()),
+        endpoint,
+        authorize: fixture_authorize(Arc::new(MemorySecret::new(Zeroizing::new(
+            "fixture-key".into(),
+        )))),
+        limits: Limits {
+            timeout: Some(Duration::from_secs(5)),
+            ..Default::default()
+        },
+        codecs,
+        mark_reasoning: Default::default(),
+        turn: None,
+    };
+    let descriptor = ToolDescriptor {
+        name: "lookup".into(),
+        description: "Lookup".into(),
+        arguments: String::schema(),
+        result: String::schema(),
+    };
+    let context = ModelContext {
+        tools: [("local".into(), [("lookup".into(), descriptor)].into())].into(),
+        history: vec![TurnRecord {
+            prompt: "hi".into(),
+            images: vec![],
+            assistant: "hello".into(),
+            tools: vec![],
+        }],
+        ..Default::default()
+    };
+    let mut input = ModelInput::Prompt(TurnPrompt {
+        text: "go".into(),
+        images: vec![],
+        context: context.into(),
+    });
+    let mut ran = vec![];
+    loop {
+        let profile = ModelProfile::new("fixture", "fixture");
+        let output = backend
+            .respond(input, &profile, None)
+            .unwrap()
+            .last()
+            .unwrap()
+            .unwrap();
+        let ModelOutput::Tool(call) = output else {
+            break;
+        };
+        let call: ToolCall = call;
+        let query = call.arguments.as_text().unwrap().to_owned();
+        input =
+            ModelInput::ToolResult(ToolInvocation::new(call).complete(ToolOutcome::Succeeded {
+                output: ToolValue::new(&format!("found {query}")),
+            }));
+        ran.push(query);
+    }
+    assert_eq!(ran, ["a", "b"]);
+    let requests = server.join().unwrap();
+    assert!(
+        requests[0]["messages"][1]
+            .get("reasoning_content")
+            .is_none()
+    );
+    let last = requests[3]["messages"].as_array().unwrap();
+    assert_eq!(last[1]["reasoning_content"], "(not stored)");
+    assert_eq!(last[3]["reasoning_content"], "hm");
+    assert_eq!(last[3]["tool_calls"][0]["function"]["arguments"], "{}");
+    assert!(
+        last[4]["content"]
+            .as_str()
+            .unwrap()
+            .contains("tool_0 (local/lookup)")
+    );
+    assert_eq!(last[5]["tool_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(last[6]["tool_call_id"], "call_0");
+    assert!(last[7]["content"].as_str().unwrap().contains("found b"));
 }
 
 #[test]
@@ -384,6 +509,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                         ..Default::default()
                     },
                     codecs: Codecs::new(),
+                    mark_reasoning: Default::default(),
                     turn: None,
                 },
             )

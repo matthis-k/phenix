@@ -14,6 +14,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
+mod calls;
+pub use calls::{Calls, Rejection, ToolRequest, tool_name};
+
 #[cfg(target_os = "linux")]
 pub mod workspace;
 
@@ -51,7 +54,10 @@ impl Codec {
     pub fn serde<T: ContractValue + Serialize + DeserializeOwned>(json_schema: Value) -> Self {
         Self::new::<T>(
             json_schema,
-            |value| serde_json::from_value(value).map_err(|_| fail("invalid JSON tool arguments")),
+            |value| {
+                serde_json::from_value(value)
+                    .map_err(|error| fail(format!("invalid tool arguments ({error})")))
+            },
             |value| {
                 serde_json::to_value(value).map_err(|_| fail("tool result JSON encoding failed"))
             },

@@ -299,10 +299,18 @@ the same explicit host selection, account/instance lifecycle, credential source
 and native model contribution. The terminal and ACP launchers use the same
 inventory.
 
+If a model requests several tools in one answer, they run one after the other. A
+request that Phenix cannot use, such as an unknown tool or wrong arguments, does
+not run. The model learns why and can correct it. After three such answers in a
+row, the turn fails.
+
+A model's reasoning is returned to its provider within the turn, but not stored.
+Some providers refuse a conversation without it. Later requests then say that it
+is missing.
+
 The API connections use Chat Completions. The managed ChatGPT connection uses Responses. Live interoperability remains unverified.
-In particular, reasoning continuation, parallel tool calls, provider-specific
-request parameters, usage reporting and native protocol support require separate
-acceptance. A catalog lists observations, not executable offers.
+In particular, provider-specific request parameters, usage reporting and native
+protocol support require separate acceptance. A catalog lists observations, not executable offers.
 
 Providers without a `catalog` use explicit model IDs until their discovery format
 and route are validated. Mistral's endpoint is a public preview. Gemini's compatibility endpoint is beta and does not replace
@@ -459,11 +467,10 @@ phenix-agent run --frontend acp --profile local --provider openrouter \
   --credential env:OPENROUTER_API_KEY --session-root /private/session-root
 ```
 
-The same bounded sequential text/tool SSE adapter is reused, with a fixed
-OpenRouter HTTPS endpoint and distinct provider identity. Select a compatible
-model; reasoning-state replay, parallel tool calls and alternate protocols
-are not supported by this adapter. Use a separate session root when switching
-provider configuration. Endpoint and request format reference:
+The same bounded text/tool SSE adapter is reused, with a fixed OpenRouter HTTPS
+endpoint and distinct provider identity. Select a compatible model; alternate
+protocols are not supported by this adapter. Use a separate session root when
+switching provider configuration. Endpoint and request format reference:
 https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request
 Live provider calls have not been exercised in CI.
 
@@ -538,7 +545,7 @@ phenix-agent run --frontend acp --profile local --provider opencode-zen \
 
 These commands use the current Console inference URLs, not the older Zen
 URLs. The environment variable names above are launcher choices, not implicit
-credential lookup. Select models compatible with the shared sequential Chat
+credential lookup. Select models compatible with the shared Chat
 Completions tool and SSE format. No support for Responses or Messages native
 protocols is implied. Live calls and billing-source behavior need verification.
 

@@ -1,5 +1,5 @@
 //! Bounded HTTP/SSE adaptation; graph scheduling and tool dispatch stay outside.
-use crate::{fail, problem, turn::Exchange};
+use crate::{problem, turn::Turn};
 use anthropic::{
     streaming::MessageAccumulator,
     types::messages::{ContentBlockDelta, Message, MessageStreamEvent, StopReason},
@@ -15,37 +15,56 @@ use phenix_provider::{
 };
 use phenix_provider_sse::{Error as TransportError, Request, post};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
 const FRAME_BYTES: usize = 1024 * 1024;
 
+pub(crate) type SharedTurn = Arc<Mutex<Turn>>;
+
+pub(crate) fn lock(turn: &SharedTurn) -> MutexGuard<'_, Turn> {
+    turn.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ask until the model answers or requests a usable tool. It sees why its
+/// other requests were rejected. `request` returns headers and body for the
+/// turn so far.
 pub(crate) fn start(
     endpoint: String,
-    headers: Vec<Zeroizing<String>>,
-    body: Vec<u8>,
+    request: impl Fn() -> Result<(Vec<Zeroizing<String>>, Vec<u8>), Failure> + Send + 'static,
     limits: Limits,
-    exchange: Arc<Exchange>,
+    turn: SharedTurn,
     activation: Option<Cancellation>,
 ) -> Result<ModelStream, Failure> {
     stream("anthropic-sse", activation, move |response| {
-        let message = receive(&endpoint, &headers, &body, limits, response)?;
-        let status = ProviderStatus {
-            usage: Some(usage(&message)),
-            ..Default::default()
-        };
-        let end = match message.stop_reason {
-            Some(StopReason::EndTurn | StopReason::StopSequence) => ModelOutput::Complete,
-            Some(StopReason::ToolUse) => ModelOutput::Tool(exchange.accept(message)?),
-            Some(StopReason::MaxTokens) => return Err(problem::CUT_OFF.into()),
-            Some(StopReason::Refusal) => return Err(problem::REFUSED.into()),
-            Some(StopReason::ModelContextWindowExceeded) => return Err(problem::TOO_LONG.into()),
-            other => {
-                let reason = other.as_ref().map_or("no stop reason", StopReason::as_str);
-                return Err(problem::unreadable(reason).into());
+        loop {
+            let (headers, body) = request()?;
+            let message = receive(&endpoint, &headers, &body, limits, response)?;
+            let status = ProviderStatus {
+                usage: Some(usage(&message)),
+                ..Default::default()
+            };
+            match message.stop_reason {
+                Some(StopReason::EndTurn | StopReason::StopSequence) => {
+                    return Ok((status, ModelOutput::Complete));
+                }
+                Some(StopReason::ToolUse) => {
+                    if let Some(call) = lock(&turn).accept(message)? {
+                        return Ok((status, ModelOutput::Tool(call)));
+                    }
+                    response.status(status)?;
+                }
+                Some(StopReason::MaxTokens) => return Err(problem::CUT_OFF.into()),
+                Some(StopReason::Refusal) => return Err(problem::REFUSED.into()),
+                Some(StopReason::ModelContextWindowExceeded) => {
+                    return Err(problem::TOO_LONG.into());
+                }
+                other => {
+                    let reason = other.as_ref().map_or("no stop reason", StopReason::as_str);
+                    return Err(problem::unreadable(reason).into());
+                }
             }
-        };
-        Ok((status, end))
+        }
     })
 }
 
@@ -98,7 +117,12 @@ fn receive(
         TransportError::ContentType(received) => {
             problem::unreadable(received.as_deref().unwrap_or("no content type")).into()
         }
-        other => Failure::external(format!("Anthropic {other}"), other),
+        TransportError::Limit => problem::unreadable("response too large").into(),
+        // Callers can tell a temporary outage from a fault.
+        other if other.upstream_unavailable() => {
+            Failure::external(format!("Anthropic {other}"), other)
+        }
+        other => problem::broken(&other.to_string()).into(),
     })?;
     decoder.finish()
 }
@@ -123,7 +147,7 @@ impl Decoder {
     ) -> Result<(), Failure> {
         self.parser.feed(bytes);
         if self.parser.overflows() != 0 {
-            return Err(fail("Anthropic SSE frame exceeds byte limit"));
+            return Err(problem::unreadable("event too large").into());
         }
         while let Some(frame) = self.parser.next_event() {
             let value: Value = serde_json::from_str(&frame.data)
