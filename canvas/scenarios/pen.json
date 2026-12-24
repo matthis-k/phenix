@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "pen",
+  "description": "Drawing, hovering and the barrel eraser. Ported from canvas-input-pen.",
+  "steps": [
+    {"do": "tool", "tool": "phenix.ink.pen"},
+    {"do": "pen", "hover": true, "points": [[500, 300], [520, 310]]},
+    {"do": "expect", "note": "hovering shows the cursor and draws nothing", "state": {"objects.count": 0, "hover": true}},
+    {"do": "pen", "points": [[400, 300, 0.2], [500, 320, 0.5], [620, 340, 0.9]], "tilt": [15, 20]},
+    {"do": "expect", "note": "one stroke, one object", "state": {"objects.count": 1, "objects.painted": 1, "drawing": false, "error": ""}},
+    {"do": "pen", "points": [[24, 300], [24, 700]]},
+    {"do": "expect", "note": "the pen does not draw through the dock", "state": {"objects.count": 1}},
+    {"do": "tool", "tool": "phenix.ink.pen"},
+    {"do": "pen", "button": "barrel", "points": [[500, 280], [500, 360]]},
+    {"do": "expect", "note": "the barrel button erases and keeps the pen selected", "state": {"objects.count": 0, "tool": "phenix.ink.pen"}},
+    {"do": "pen", "points": [[400, 500], [620, 540]]},
+    {"do": "expect", "note": "the next stroke draws again", "state": {"objects.count": 1, "tool": "phenix.ink.pen"}}
+  ]
+}

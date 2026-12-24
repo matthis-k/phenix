@@ -1,0 +1,2 @@
+[dependencies]
+canvas-core = ["canvas-app", "canvas-standard", "canvas-geometry", "canvas-ink", "canvas-layers", "canvas-media", "canvas-navigation", "canvas-diagram", "canvas-text", "canvas-wireframe", "canvas-selection", "canvas-table", "phenix-agent*", "phenix-graph", "phenix-kernel"]

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "phenix.canvas.wheel",
+    "slot": "tool-popup",
+    "capability": "canvas.surface.wheel",
+    "component": "qrc:/qt/qml/Phenix/Canvas/WheelPresenter.qml"
+  },
+  {
+    "id": "example.canvas.sidebar",
+    "slot": "sidebar",
+    "capability": "canvas.surface.sidebar",
+    "component": "file:///ABSOLUTE/PATH/TO/Sidebar.qml"
+  }
+]

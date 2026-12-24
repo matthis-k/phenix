@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "undo-redo",
+  "description": "Keyboard history and canceling a stroke. Ported from canvas-input-keyboard.",
+  "steps": [
+    {"do": "tool", "tool": "phenix.ink.pen"},
+    {"do": "mouse", "points": [[400, 300], [600, 340]]},
+    {"do": "expect", "note": "left drag draws", "state": {"objects.count": 1, "objects.painted": 1, "can_undo": true}},
+    {"do": "key", "key": "Ctrl+Z"},
+    {"do": "expect", "note": "Ctrl+Z undoes", "state": {"objects.count": 0, "can_undo": false, "can_redo": true}},
+    {"do": "key", "key": "Ctrl+Y"},
+    {"do": "expect", "note": "Ctrl+Y redoes", "state": {"objects.count": 1, "can_redo": false}},
+    {"do": "key", "key": "Space", "press": "down"},
+    {"do": "mouse", "points": [[500, 500], [600, 560]]},
+    {"do": "key", "key": "Space", "press": "up"},
+    {"do": "expect", "note": "Space and drag pans without drawing", "state": {
+      "objects.count": 1, "view.offset.x": {"near": 100, "within": 1}, "view.offset.y": {"near": 60, "within": 1}, "tool": "phenix.ink.pen"}},
+    {"do": "click", "control": "undoButton"},
+    {"do": "expect", "note": "the undo button undoes too", "state": {"objects.count": 0}}
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "touch",
+  "description": "Finger panning, tap commands, pinch and optional finger drawing. Ported from canvas-input-touch.",
+  "steps": [
+    {"do": "tool", "tool": "phenix.ink.pen"},
+    {"do": "touch", "fingers": [[[500, 300], [600, 340]]]},
+    {"do": "expect", "note": "a finger pans and does not draw", "state": {"objects.count": 0, "view.offset.x": {"at_least": 50}, "view.scale": 1}},
+    {"do": "mouse", "points": [[400, 500], [600, 520]]},
+    {"do": "touch", "fingers": [[[500, 300]], [[560, 300]]]},
+    {"do": "expect", "note": "a two-finger tap undoes", "state": {"objects.count": 0, "can_redo": true}},
+    {"do": "touch", "fingers": [[[500, 300]], [[560, 300]], [[620, 300]]]},
+    {"do": "expect", "note": "a three-finger tap redoes", "state": {"objects.count": 1, "view.scale": 1}},
+    {"do": "touch", "fingers": [[[600, 400], [500, 400]], [[700, 400], [800, 400]]]},
+    {"do": "expect", "note": "a pinch zooms without drawing", "state": {"objects.count": 1, "view.scale": {"at_least": 1.5}}},
+    {"do": "click", "control": "fingerDrawButton"},
+    {"do": "touch", "fingers": [[[700, 600], [900, 640]]]},
+    {"do": "expect", "note": "finger drawing is optional", "state": {"objects.count": 2, "drawing": false}}
+  ]
+}
