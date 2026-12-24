@@ -48,14 +48,18 @@ end
 local function seen(prompt)
   local rendered = projection()
   if not rendered then return false end
-  local users, response, tools = 0, false, 0
+  -- The fake model speaks before and after its tool call.
+  local users, tools, answers = 0, 0, {}
   for _, key in ipairs(rendered.order) do
     local node = rendered.nodes[key]
     if node.role == "user" and node.text == prompt then users = users + 1 end
-    if node.role == "assistant" and node.text == "fake: " .. prompt .. prompt then response = true end
+    if node.role == "assistant" then
+      answers[node.execution_id or key] = (answers[node.execution_id or key] or "") .. node.text
+    end
     if node.kind == "tool" then tools = tools + 1 end
   end
-  return users == 1 and response and tools >= (prompt == second and 2 or 1)
+  return users == 1 and vim.list_contains(vim.tbl_values(answers), "fake: " .. prompt .. prompt)
+    and tools >= (prompt == second and 2 or 1)
 end
 for _, prompt in ipairs({ first, second }) do
   sidebar.focus_compose(surface)
