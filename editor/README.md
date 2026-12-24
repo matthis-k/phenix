@@ -212,13 +212,16 @@ Providers that you can use come first. `<leader>pn` opens an empty chat, and
 Next to the model, the window bar shows how much of your Claude Code plan, OpenCode
 Go subscription or OpenRouter budget is left and when it resets. `:Phenix usage` lists every limit.
 
+Each folder is one way to pay, with its own sign-in and models:
+
 | Folder | Setup |
 | --- | --- |
-| ChatGPT | Choose **Sign in with ChatGPT** in the folder. Finish in a browser on the same host. The models of your plan then appear. |
-| Claude Code | Install Claude Code, run `claude` in a terminal and sign in. |
-| OpenAI API | Choose **Enter an API key** in the folder. This uses API billing. |
+| Anthropic API | Choose **Enter an API key** in the folder. This uses API billing, not a Claude plan. |
+| ChatGPT plan | Choose **Sign in with ChatGPT** in the folder. Finish in a browser on the same host. The models of your plan then appear. |
+| Claude plan | Install Claude Code and run `claude auth login` in a terminal. |
+| OpenAI API | Choose **Enter an API key** in the folder. This uses API billing, not a ChatGPT plan. |
 | OpenCode Go | Choose **Enter an API key** in the folder. The key comes from the OpenCode Console and needs a Go subscription. |
-| OpenRouter | Choose **Enter an API key** in the folder. Provider charges can apply. |
+| OpenRouter | Choose **Sign in with OpenRouter** or **Enter an API key** in the folder. Provider charges can apply. |
 | OVHcloud | Nothing. The model is remote and rate limited. Send only non-sensitive text. |
 
 No provider environment variables are required. The selected provider
