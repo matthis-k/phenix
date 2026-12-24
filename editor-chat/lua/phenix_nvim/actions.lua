@@ -88,7 +88,7 @@ end
 function M.reference_picker()
   context.pick_reference(function(item, error)
     if error ~= nil then
-      util.notify(vim.inspect(error), vim.log.levels.ERROR)
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
       return
     end
     if item ~= nil then
@@ -276,12 +276,28 @@ function M.new_session(callback)
   create_session(target_surface(), callback)
 end
 
+---Show an empty chat. A host that fixes a model per conversation creates it
+---on the first send or with `:Phenix model`, so opening one asks nothing.
+function M.empty_session()
+  local surface = target_surface()
+  runtime.leave_session(function(left, problem)
+    if problem ~= nil then
+      util.notify(problem.message or vim.inspect(problem), vim.log.levels.ERROR)
+    elseif not left then
+      create_session(surface)
+    elseif surface ~= nil then
+      sidebar.bind_session(nil, surface)
+      sidebar.focus_compose(surface)
+    end
+  end)
+end
+
 function M.close_session()
   local surface = target_surface()
   local session_id = surface and surface.session_id or runtime.active_session()
   sessions.close(session_id, function(_, error)
     if error ~= nil then
-      util.notify(vim.inspect(error), vim.log.levels.ERROR)
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
       return
     end
     if surface ~= nil then
@@ -294,7 +310,7 @@ function M.choose_session()
   local surface = target_surface()
   sessions.choose(function(session_id, error)
     if error ~= nil then
-      util.notify(vim.inspect(error), vim.log.levels.ERROR)
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
       return
     end
     if surface ~= nil and session_id ~= nil then
@@ -584,7 +600,7 @@ local function start_authentication(method, secret, callback)
   end)
 end
 
-local function authenticate_method(method, callback)
+function M.authenticate_method(method, callback)
   if authentication_identity(method) == nil then
     finish_authentication(callback, nil, {
       kind = "invalid_input",
@@ -648,6 +664,11 @@ local function authenticate_method(method, callback)
       finish_authentication(callback, nil, {
         kind = "denied", message = "No credential source is authorized for this profile",
       })
+      return
+    end
+    -- A question with one answer only costs a key press.
+    if #options == 1 and options[1] == "Enter API key" then
+      request_secret(named)
       return
     end
     auth_ui.select(options, { prompt = provider .. " API key source" }, function(choice)
@@ -775,7 +796,7 @@ local function choose_authentication_method(methods, prompt, callback)
     return
   end
   if #methods == 1 then
-    authenticate_method(methods[1], callback)
+    M.authenticate_method(methods[1], callback)
     return
   end
   local picker_generation = auth_generation
@@ -786,7 +807,7 @@ local function choose_authentication_method(methods, prompt, callback)
     if picker_generation ~= auth_generation or method == nil then
       return
     end
-    authenticate_method(method, callback)
+    M.authenticate_method(method, callback)
   end)
 end
 
@@ -1044,7 +1065,7 @@ end
 local function apply_model_selection(item, provider_name)
   runtime.select(item.id, function(result, error)
     if error ~= nil then
-      util.notify(vim.inspect(error), vim.log.levels.ERROR)
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
       return
     end
     local label = (provider_name or item.provider) .. " / " .. item.model
@@ -1169,7 +1190,7 @@ local function continue_provider_selection(provider, provider_name, generation)
       return
     end
     if error ~= nil then
-      util.notify(vim.inspect(error), vim.log.levels.ERROR)
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
       return
     end
     local models = filter_models(model_selections(result), "provider", provider)
@@ -1211,7 +1232,7 @@ function M.choose_selection()
       return
     end
     if auth_error ~= nil then
-      util.notify(vim.inspect(auth_error), vim.log.levels.ERROR)
+      util.notify(auth_error.message or vim.inspect(auth_error), vim.log.levels.ERROR)
       return
     end
 
@@ -1220,7 +1241,7 @@ function M.choose_selection()
         return
       end
       if error ~= nil then
-        util.notify(vim.inspect(error), vim.log.levels.ERROR)
+        util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
         return
       end
 
@@ -1257,7 +1278,7 @@ function M.choose_selection()
               end
               if auth_problem ~= nil then
                 if auth_problem.kind ~= "cancelled" and auth_problem.kind ~= "pending" then
-                  util.notify(vim.inspect(auth_problem), vim.log.levels.ERROR)
+                  util.notify(auth_problem.message or vim.inspect(auth_problem), vim.log.levels.ERROR)
                 end
                 return
               end
