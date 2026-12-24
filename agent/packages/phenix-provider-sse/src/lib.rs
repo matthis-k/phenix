@@ -23,7 +23,8 @@ pub enum Error<E> {
     /// Known connectivity failure or timeout before a valid response body.
     Unavailable,
     Status(u32),
-    ContentType,
+    /// The media type received, if any. Untrusted provider text.
+    ContentType(Option<String>),
     Cancelled,
     Limit,
     Consumer(E),
@@ -37,7 +38,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
             Self::PartialTimeout => write!(f, "HTTP deadline elapsed after response body began"),
             Self::Unavailable => write!(f, "HTTP endpoint unavailable before response body"),
             Self::Status(status) => write!(f, "HTTP status {status}"),
-            Self::ContentType => write!(f, "response has an unexpected content type"),
+            Self::ContentType(_) => write!(f, "response has an unexpected content type"),
             Self::Cancelled => write!(f, "HTTP transfer cancelled"),
             Self::Limit => write!(f, "HTTP response exceeds byte limit"),
             Self::Consumer(error) => write!(f, "{error}"),
@@ -65,8 +66,24 @@ struct Transfer<C, W, E> {
     failure: Option<Error<E>>,
     status: u32,
     expected_type: &'static str,
-    matching_type: bool,
+    media_type: Option<String>,
     received_body: bool,
+    refusal: Vec<u8>,
+}
+
+const EVENT_STREAM: &str = "text/event-stream";
+/// Enough for a structured error; longer bodies are cut.
+const REFUSAL_BYTES: usize = 16 * 1024;
+
+impl<C, W, E> Transfer<C, W, E> {
+    /// ChatGPT plan inference streams events without naming a type. Consumers
+    /// validate every frame, so only a contradicting type is an error.
+    fn matching_type(&self) -> bool {
+        match self.media_type.as_deref() {
+            Some(received) => received == self.expected_type,
+            None => self.expected_type == EVENT_STREAM,
+        }
+    }
 }
 
 impl<C, W, E> Handler for Transfer<C, W, E>
@@ -82,14 +99,14 @@ where
                 .nth(1)
                 .and_then(|status| status.parse().ok())
                 .unwrap_or(0);
-            self.matching_type = false;
+            self.media_type = None;
         } else if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-type")
         {
-            self.matching_type = value
+            self.media_type = value
                 .split(';')
                 .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case(self.expected_type));
+                .map(|value| value.trim().to_ascii_lowercase());
         }
         true
     }
@@ -100,10 +117,13 @@ where
             return Ok(0);
         }
         if !(200..300).contains(&self.status) {
-            return Ok(0);
+            let room = REFUSAL_BYTES - self.refusal.len();
+            let kept = bytes.len().min(room);
+            self.refusal.extend_from_slice(&bytes[..kept]);
+            return Ok(kept);
         }
-        if !self.matching_type {
-            self.failure = Some(Error::ContentType);
+        if !self.matching_type() {
+            self.failure = Some(Error::ContentType(self.media_type.take()));
             return Ok(0);
         }
         if let Some(left) = &mut self.remaining {
@@ -132,12 +152,15 @@ where
 /// trusted host/provider code, not model or client input. The HTTP scheme
 /// is accepted only for explicit loopback test transports by caller policy.
 /// This layer does not interpret SSE frames or retry a failed request.
+/// With [`Error::Status`], `refusal` holds the start of the response body. It is
+/// untrusted provider text: read known fields, never show or log it.
 pub fn post<E>(
     request: Request<'_>,
+    refusal: &mut Vec<u8>,
     cancelled: impl Fn() -> bool,
     receive: impl FnMut(&[u8]) -> Result<(), E>,
 ) -> Result<(), Error<E>> {
-    exchange(request, true, "text/event-stream", cancelled, receive)
+    exchange(request, Some(refusal), EVENT_STREAM, cancelled, receive)
 }
 
 /// Fetch a JSON document from a trusted provider endpoint. Reuses the same
@@ -150,7 +173,7 @@ pub fn get_json(
         return Err(Error::Configuration);
     }
     let mut body = Vec::new();
-    exchange(request, false, "application/json", cancelled, |bytes| {
+    exchange(request, None, "application/json", cancelled, |bytes| {
         body.extend_from_slice(bytes);
         Ok(())
     })?;
@@ -159,7 +182,7 @@ pub fn get_json(
 
 fn exchange<E>(
     request: Request<'_>,
-    post: bool,
+    post: Option<&mut Vec<u8>>,
     expected_type: &'static str,
     cancelled: impl Fn() -> bool,
     receive: impl FnMut(&[u8]) -> Result<(), E>,
@@ -178,12 +201,13 @@ fn exchange<E>(
         failure: None,
         status: 0,
         expected_type,
-        matching_type: false,
+        media_type: None,
         received_body: false,
+        refusal: Vec::new(),
     });
     let configured = (|| -> Result<(), curl::Error> {
         handle.url(request.endpoint)?;
-        if post {
+        if post.is_some() {
             handle.post(true)?;
             handle.post_fields_copy(request.body)?;
         } else {
@@ -200,7 +224,7 @@ fn exchange<E>(
         }
         handle.progress(true)?;
         let mut headers = List::new();
-        if post {
+        if post.is_some() {
             headers.append("Content-Type: application/json")?;
         }
         headers.append(&format!("Accept: {expected_type}"))?;
@@ -221,18 +245,21 @@ fn exchange<E>(
     }
     let status = handle.get_ref().status;
     if status >= 300 {
+        if let Some(refusal) = post {
+            *refusal = std::mem::take(&mut handle.get_mut().refusal);
+        }
         return Err(Error::Status(status));
     }
     result.map_err(|error| {
         classify_transfer_error(
             &error,
             status,
-            handle.get_ref().matching_type,
+            handle.get_ref().matching_type(),
             handle.get_ref().received_body,
         )
     })?;
-    if !(200..300).contains(&status) || !handle.get_ref().matching_type {
-        return Err(Error::ContentType);
+    if !(200..300).contains(&status) || !handle.get_ref().matching_type() {
+        return Err(Error::ContentType(handle.get_mut().media_type.take()));
     }
     Ok(())
 }
@@ -275,7 +302,7 @@ mod tests {
         for error in [
             Error::<std::convert::Infallible>::Transfer,
             Error::Configuration,
-            Error::ContentType,
+            Error::ContentType(None),
             Error::Limit,
             Error::Cancelled,
         ] {
@@ -302,6 +329,59 @@ mod tests {
     }
 
     #[test]
+    fn an_unnamed_stream_is_read_and_a_contradicting_type_is_named() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let request = |header: &'static str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 1024];
+                while !request.ends_with(b"{}") {
+                    let read = socket.read(&mut chunk).unwrap();
+                    assert!(read > 0);
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\n{header}Content-Length: 4\r\n\r\ndata"
+                )
+                .unwrap();
+            });
+            let mut received = Vec::new();
+            let result = post(
+                Request {
+                    endpoint: &endpoint,
+                    body: b"{}",
+                    headers: &[],
+                    timeout: Some(Duration::from_secs(5)),
+                    response_bytes: Some(128),
+                },
+                &mut Vec::new(),
+                || false,
+                |bytes| -> Result<(), std::convert::Infallible> {
+                    received.extend_from_slice(bytes);
+                    Ok(())
+                },
+            );
+            server.join().unwrap();
+            (result, received)
+        };
+        for header in ["", "Content-Type: Text/Event-Stream; charset=utf-8\r\n"] {
+            let (result, received) = request(header);
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(received, b"data");
+        }
+        let (result, received) = request("Content-Type: text/html; charset=utf-8\r\n");
+        assert!(matches!(result, Err(Error::ContentType(Some(kind))) if kind == "text/html"));
+        assert!(received.is_empty());
+    }
+
+    #[test]
     fn cancellation_before_transport_never_invokes_consumer() {
         let result = post(
             Request {
@@ -311,6 +391,7 @@ mod tests {
                 timeout: Some(Duration::from_secs(1)),
                 response_bytes: Some(128),
             },
+            &mut Vec::new(),
             || true,
             |_| -> Result<(), ()> { panic!("cancelled transport invoked consumer") },
         );

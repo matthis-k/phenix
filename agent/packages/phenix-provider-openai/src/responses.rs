@@ -2,7 +2,7 @@
 //! bindings, typed feedback and bounded SSE transport from Chat Completions.
 //! <https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference>
 use super::{
-    fail,
+    fail, problem,
     tools::{Turn, WireCall},
 };
 use phenix_agent::model::status::Usage;
@@ -64,6 +64,8 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
 pub(super) enum Event {
     Ignore,
     Delta(String),
+    /// One finished output item.
+    Item(Value),
     Complete {
         call: Option<WireCall>,
         reasoning: Vec<Value>,
@@ -71,32 +73,56 @@ pub(super) enum Event {
     },
 }
 
-/// Stream text immediately. Only the authoritative completed output can
-/// trigger a tool. Partial arguments, failures and unsupported tools cannot.
-pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
-    let invalid = || fail("invalid or unsuccessful Responses stream");
-    let frame: Value = serde_json::from_str(data).map_err(|_| invalid())?;
-    match frame["type"].as_str().ok_or_else(invalid)? {
+/// Stream text immediately. Only a completed response can trigger a tool.
+/// Plan inference may complete without repeating its output, so `items` holds
+/// what the stream finished before. Partial arguments, failures and
+/// unsupported tools cannot.
+pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Failure> {
+    let unreadable = |what: &str| Failure::from(problem::unreadable(what));
+    let frame: Value = serde_json::from_str(data).map_err(|_| unreadable("event"))?;
+    let kind = frame["type"]
+        .as_str()
+        .ok_or_else(|| unreadable("event type"))?;
+    match kind {
         "response.output_text.delta" | "response.refusal.delta" => {
             return Ok(Event::Delta(
-                frame["delta"].as_str().ok_or_else(invalid)?.into(),
+                frame["delta"]
+                    .as_str()
+                    .ok_or_else(|| unreadable(kind))?
+                    .into(),
             ));
         }
+        "response.output_item.done" => return Ok(Event::Item(frame["item"].clone())),
         "response.completed" => {}
         "response.failed" | "response.incomplete" | "response.cancelled" | "error" => {
-            return Err(invalid());
+            // Failed responses nest the error; `error` events carry it directly.
+            let error = [
+                &frame["response"]["error"],
+                &frame["response"]["incomplete_details"],
+                &frame["error"],
+                &frame,
+            ]
+            .into_iter()
+            .find(|error| error.is_object())
+            .unwrap_or(&Value::Null);
+            return Err(problem::failed(kind, error).into());
         }
-        kind if kind.starts_with("response.") => return Ok(Event::Ignore),
-        _ => return Err(invalid()),
+        // Only `response.completed` ends a turn, so other events are harmless.
+        _ => return Ok(Event::Ignore),
     }
     let response = &frame["response"];
     if response["status"] != "completed" || !response["error"].is_null() {
-        return Err(invalid());
+        return Err(unreadable("response status"));
     }
     let mut call = None;
     let mut reasoning = vec![];
     let mut final_text = String::new();
-    for item in response["output"].as_array().ok_or_else(invalid)? {
+    let output = match &response["output"] {
+        Value::Array(output) if !output.is_empty() => output,
+        Value::Array(_) | Value::Null => items,
+        _ => return Err(unreadable("output")),
+    };
+    for item in output {
         match item["type"].as_str() {
             Some("function_call") if call.is_none() && item["namespace"] == NAMESPACE => {
                 let field = |key: &str| {
@@ -104,13 +130,13 @@ pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
-                        .ok_or_else(invalid)
+                        .ok_or_else(|| unreadable("function_call"))
                 };
                 if item["status"]
                     .as_str()
                     .is_some_and(|status| status != "completed")
                 {
-                    return Err(invalid());
+                    return Err(unreadable("function_call"));
                 }
                 call = Some(WireCall {
                     id: field("call_id")?,
@@ -125,20 +151,26 @@ pub(super) fn event(data: &str, text: &str) -> Result<Event, Failure> {
                 }
             }
             Some("message") if item["role"] == "assistant" => {
-                for part in item["content"].as_array().ok_or_else(invalid)? {
+                for part in item["content"]
+                    .as_array()
+                    .ok_or_else(|| unreadable("message"))?
+                {
                     let field = match part["type"].as_str() {
                         Some("output_text") => "text",
                         Some("refusal") => "refusal",
-                        _ => return Err(invalid()),
+                        other => return Err(unreadable(other.unwrap_or("message"))),
                     };
-                    final_text.push_str(part[field].as_str().ok_or_else(invalid)?);
+                    final_text.push_str(part[field].as_str().ok_or_else(|| unreadable(field))?);
                 }
             }
-            _ => return Err(invalid()),
+            other => return Err(unreadable(other.unwrap_or("output item"))),
         }
     }
-    if final_text != text || (call.is_none() && text.is_empty()) {
-        return Err(invalid());
+    if final_text != text {
+        return Err(unreadable("text differs from stream"));
+    }
+    if call.is_none() && text.is_empty() {
+        return Err(unreadable("no text"));
     }
     let usage = &response["usage"];
     Ok(Event::Complete {
@@ -164,16 +196,61 @@ mod tests {
                 .to_string()
         };
         assert!(matches!(
-            event(&terminal(json!([call])), "").unwrap(),
+            event(&terminal(json!([call])), "", &[]).unwrap(),
             Event::Complete { call: Some(_), .. }
         ));
-        assert!(event(&terminal(json!([call, call])), "").is_err());
-        assert!(event(&terminal(json!([call])), "omitted text").is_err());
+        assert!(event(&terminal(json!([call, call])), "", &[]).is_err());
+        assert!(event(&terminal(json!([call])), "omitted text", &[]).is_err());
         let mut forged = call;
         forged["namespace"] = json!("other");
-        assert!(event(&terminal(json!([forged])), "").is_err());
+        assert!(event(&terminal(json!([forged])), "", &[]).is_err());
         for kind in ["response.failed", "response.incomplete", "error"] {
-            assert!(event(&json!({"type":kind}).to_string(), "").is_err());
+            assert!(event(&json!({"type":kind}).to_string(), "", &[]).is_err());
+        }
+        assert!(matches!(
+            event(r#"{"type":"keepalive"}"#, "", &[]),
+            Ok(Event::Ignore)
+        ));
+    }
+
+    #[test]
+    fn known_failures_tell_the_user_what_to_do() {
+        use phenix_agent::model::ModelProblem;
+        let limit = json!({"code":"subscription_sharing_usage_limit_exceeded","message":"secret"});
+        for frame in [
+            json!({"type":"response.failed","response":{"status":"failed","error":limit}}),
+            json!({"type":"error","error":limit}),
+            json!({"type":"error","code":limit["code"]}),
+        ] {
+            let error = event(&frame.to_string(), "", &[]).err().unwrap();
+            assert_eq!(ModelProblem::from_error(&error), Some(&problem::PLAN_LIMIT));
+        }
+        let unknown = json!({"type":"response.failed","response":{"error":{"code":"odd_code","message":"secret prose"}}});
+        let error = event(&unknown.to_string(), "", &[]).err().unwrap();
+        let shown = ModelProblem::from_error(&error).unwrap().message();
+        assert!(shown.contains("response.failed, odd_code"), "{shown}");
+        assert!(!shown.contains("secret"));
+    }
+
+    #[test]
+    fn a_completed_response_may_rely_on_its_streamed_items() {
+        let message = json!({"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":"ok"}]});
+        let done = json!({"type":"response.output_item.done","item":message}).to_string();
+        let Ok(Event::Item(item)) = event(&done, "ok", &[]) else {
+            panic!("missing item")
+        };
+        for response in [
+            json!({"status":"completed","output":[]}),
+            json!({"status":"completed"}),
+        ] {
+            let end = json!({"type":"response.completed","response":response}).to_string();
+            assert!(matches!(
+                event(&end, "ok", std::slice::from_ref(&item)),
+                Ok(Event::Complete { call: None, .. })
+            ));
+            assert!(event(&end, "other", std::slice::from_ref(&item)).is_err());
+            assert!(event(&end, "ok", &[]).is_err());
         }
     }
 }

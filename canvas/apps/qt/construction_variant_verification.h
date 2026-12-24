@@ -166,10 +166,20 @@ static bool constructionVariantsTest(QQuickWindow *window, CanvasItem *canvas,
               "nine grouped entries in Guides")||!capture("01-grouped-sidebar"))return false;
     click(guides->mapToScene({guides->width()/2,guides->height()/2}));
 
+    // The canvas stays disabled until the previous wheel has closed. On a busy
+    // machine that takes longer than one settle.
+    const auto openPopup=[&](QPointF at){
+        QElapsedTimer waited;waited.start();
+        while(!canvas->requestToolPopup(at)){
+            if(waited.elapsed()>5000)return false;
+            settle();
+        }
+        return true;
+    };
     const auto choose=[&](const char *from,const char *target,const char *snapshot=nullptr,
                             const char *key="__tool_variant",bool keepOpen=false){
         canvas->activate(from);settle();
-        if(!canvas->requestToolPopup({604,443})){
+        if(!openPopup({604,443})){
             std::fprintf(stderr,"Could not open %s popup\n",from);return false;
         }
         settle();
@@ -448,14 +458,14 @@ static bool constructionVariantsTest(QQuickWindow *window, CanvasItem *canvas,
     }
     if(!check(threeOperations&&panel.value("values").toMap().value("sectors").toInt()==2,
         "symmetry half-turn is a two-sector rotation, not a fourth mode"))return false;
-    if(!canvas->requestToolPopup({604,443})||!capture("08-two-sector-symmetry"))return false;
+    if(!openPopup({604,443})||!capture("08-two-sector-symmetry"))return false;
     if(auto *popup=find("radialQuickSettings"))QMetaObject::invokeMethod(popup,"close",Qt::DirectConnection);
     settle();
 
     constexpr auto polygon="phenix.geometry.construct.polygon";
     constexpr auto regular="phenix.geometry.construct.regular-polygon";
     canvas->activate(rect);settle();
-    if(!canvas->requestToolPopup({975,377}))return check(false,"Polygon settings open");
+    if(!openPopup({975,377}))return check(false,"Polygon settings open");
     settle();
     auto *polyWheel=find("radialQuickSettings");
     auto *polyInput=qobject_cast<QQuickItem*>(find("radialSectorInput"));
