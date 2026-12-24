@@ -1,3 +1,7 @@
+-- What the two parts of a chat say about themselves. The transcript's bar is
+-- about the session: its tab, what it does, its agents. The prompt's bar is
+-- about the next message: the model, what pays for it, how much of that is
+-- left, and what goes along. Nothing is in both.
 local runtime = require("phenix_nvim.runtime")
 local session_title = require("phenix_nvim.session_title")
 local usage = require("phenix_nvim.usage")
@@ -6,16 +10,17 @@ local M = {}
 local attached = {}
 local stop_listener
 
+local LEVELS = { ok = "DiagnosticOk", low = "DiagnosticWarn", reached = "DiagnosticError" }
+
+-- A piece of a bar is { text, highlight group }, as in the title of a window.
+---@alias phenix.BarPart { [1]: string, [2]: string }
+
 local function valid(win)
   return win ~= nil and vim.api.nvim_win_is_valid(win)
 end
 
-local function escape(value)
-  return tostring(value or ""):gsub("%%", "%%%%")
-end
-
 local function short(value, limit)
-  value = tostring(value or "")
+  value = vim.trim(tostring(value or ""):gsub("[%c%s]+", " "))
   if vim.fn.strdisplaywidth(value) <= limit then
     return value
   end
@@ -26,146 +31,149 @@ local function segment(group, text)
   if text == nil or text == "" then
     return ""
   end
-  return "%#" .. group .. "#" .. escape(text) .. "%#WinBar#"
+  return "%#" .. group .. "#" .. text:gsub("%%", "%%%%") .. "%#WinBar#"
 end
 
-local function connection(status)
+local function format(parts)
+  return table.concat(vim.tbl_map(function(part) return segment(part[2], part[1]) end, parts))
+end
+
+local function width_of(parts)
+  local width = 0
+  for _, part in ipairs(parts) do width = width + vim.fn.strdisplaywidth(part[1]) end
+  return width
+end
+
+---Items with a dot between them.
+local function joined(items)
+  local parts = {}
+  for _, item in ipairs(items) do
+    if #parts > 0 then table.insert(parts, { " · ", "Comment" }) end
+    table.insert(parts, item)
+  end
+  return parts
+end
+
+---The first pair of a left and a right side that fits, on one row of `width`.
+---@param choices { [1]: phenix.BarPart[], [2]: phenix.BarPart[] }[] the best one first
+local function row(choices, width)
+  for index, choice in ipairs(choices) do
+    local left, right = choice[1], choice[2]
+    local gap = width - 2 - width_of(left) - width_of(right)
+    if gap >= (#left > 0 and #right > 0 and 2 or 0) or index == #choices then
+      local parts = { { " ", "WinBar" } }
+      vim.list_extend(parts, left)
+      table.insert(parts, { (" "):rep(math.max(1, gap)), "WinBar" })
+      vim.list_extend(parts, right)
+      table.insert(parts, { " ", "WinBar" })
+      return parts
+    end
+  end
+end
+
+-- A chat without a session has only the connection.
+local function status_of(surface)
+  local status = runtime.status(surface.session_id)
+  if surface.session_id == nil then
+    return { connection = status.connection, error = status.error }
+  end
+  return status
+end
+
+local BLOCKS = { ["sign-in"] = "sign-in needed", review = "review needed" }
+
+---What the session does, and why it does not go on.
+---@return string group, string text, string? reason
+local function activity(status)
+  local agent = status.agent or {}
   if status.connection == "failed" then
-    return "DiagnosticError", "× failed"
-  end
-  if status.connection == "connecting" then
+    local problem = status.error
+    return "DiagnosticError", "× blocked", type(problem) == "table" and problem.message or problem
+  elseif status.connection == "connecting" then
     return "DiagnosticWarn", "◌ connecting"
+  elseif status.connection ~= "ready" then
+    return "Comment", "○ not connected"
+  elseif status.asks then
+    return "DiagnosticInfo", "◆ waiting for you"
+  elseif status.usage ~= nil and status.usage.refused and status.execution_state ~= "running" then
+    -- The prompt's bar says which limit and until when.
+    return "DiagnosticError", "× blocked"
+  elseif agent.state == "blocked" then
+    return "DiagnosticError", "× blocked", BLOCKS[agent.blocked] or agent.problem
+  elseif agent.state == "waiting" then
+    return "DiagnosticWarn", "◌ waiting for a free slot"
+  elseif agent.state == "stopping" or agent.state == "switching" then
+    return "DiagnosticWarn", agent.state == "stopping" and "◌ stopping" or "◌ switching model"
+  elseif status.execution_state == "running" then
+    return "DiagnosticWarn", "◌ working"
+  elseif status.execution_state == "failed" or agent.last == "failed" then
+    return "DiagnosticError", "× last turn failed", agent.problem
+  elseif status.execution_state == "stopped" or agent.last == "stopped" then
+    return "Comment", "○ stopped"
   end
-  if status.connection == "ready" then
-    return "DiagnosticOk", "● ready"
-  end
-  return "Comment", "○ " .. tostring(status.connection or "offline")
+  return "DiagnosticOk", "● ready"
 end
 
-local function surface_is_active(surface, status)
-  return surface == nil or surface.session_id == nil or surface.session_id == status.session_id
+-- The other sessions that this one started. The state that needs the user
+-- most is the one worth a place.
+local function agents(session_id)
+  local count, asking, blocked, running = 0, 0, 0, 0
+  for _, agent in pairs(session_id and runtime.workers and runtime.workers(session_id) or {}) do
+    if agent.state ~= "stopped" and agent.state ~= "stored" then
+      count = count + 1
+      if agent.asking then asking = asking + 1
+      elseif agent.state == "blocked" then blocked = blocked + 1
+      elseif agent.state == "running" then running = running + 1 end
+    end
+  end
+  local function part(number, suffix, group)
+    return { string.format("%d %s%s", number, number == 1 and "agent" or "agents", suffix), group }
+  end
+  if asking > 0 then return part(asking, asking == 1 and " waits for you" or " wait for you", "DiagnosticInfo") end
+  if blocked > 0 then return part(blocked, " blocked", "DiagnosticError") end
+  if running > 0 then return part(running, " running", "DiagnosticWarn") end
+  return count > 0 and part(count, "", "Comment") or nil
 end
 
-local function execution(status, surface)
-  if not surface_is_active(surface, status) then
-    return nil, nil
-  end
-  local value = status.execution_state
-  if value == "running" or value == "pending" then
-    return "DiagnosticWarn", value
-  end
-  if value == "failed" then
-    return "DiagnosticError", "failed"
-  end
-  if value == "cancelled" then
-    return "Comment", "cancelled"
-  end
-  if status.session_id ~= nil and status.settled ~= false then
-    return "DiagnosticOk", "settled"
-  end
-  return nil, nil
-end
-
-local function surface_width(surface)
-  return surface and valid(surface.transcript_win)
-    and vim.api.nvim_win_get_width(surface.transcript_win) or vim.o.columns
-end
-
-local function session_label(status, surface)
-  local id = status.session_id
-  if surface ~= nil then
-    id = surface.session_id
-  end
-  if id == nil then
-    return nil
-  end
-  local limit = math.max(12, math.min(28, surface_width(surface) - 46))
-  return short(session_title.title(id), limit)
-end
-
-local function model_label(status, surface)
-  if not surface_is_active(surface, status) then
-    return nil
-  end
-  local value = status.model_name or status.model_id
-  if value == nil or value == "" then
-    return nil
-  end
-  -- "ChatGPT / GPT 6.1 Sol": in a narrow window the model matters more.
-  local width = surface_width(surface)
-  if width < 80 then value = value:match(" / ([^/].*)$") or value end
-  return short(value, width < 60 and 20 or 40)
-end
-
-local function routing_label(status, surface)
-  if not surface_is_active(surface, status) then
-    return nil
-  end
-  local value = status.routing_profile_name or status.routing_profile_id
-  if value == nil or value == "" then
-    return nil
-  end
-  return "route " .. short(value, 22)
-end
-
-local function displayed_width(value)
-  value = value:gsub("%%#.-#", ""):gsub("%%%d*@.-@", ""):gsub("%%X", ""):gsub("%%%%", "%%")
-  return vim.fn.strdisplaywidth(value)
-end
-
--- The longest wording that fits, also without the `spare` cells of a less
--- useful item. The second result tells whether that item must go. Without room,
--- a limit that is close or reached still shows, and the left side is cut.
-local function usage_label(status, surface, room, spare)
-  if not surface_is_active(surface, status) then return nil end
-  local group, texts, urgent = usage.summary(status.usage, status.model_name, os.time())
-  for _, text in ipairs(texts) do
-    local width = vim.fn.strdisplaywidth(text)
-    if width <= room + spare then return segment(group, text), width > room end
-  end
-  if urgent then return segment(group, texts[#texts]), spare > 0 end
-end
-
-local function context_count(surface)
-  local count = 0
-  local document = surface and surface.compose
-  for _ in pairs(document and document.items or {}) do
-    count = count + 1
-  end
-  return count
+local function clickable(surface, index, value)
+  return string.format("%%%d@v:lua.PhenixChatTab@", surface.id * 1000 + index) .. value .. "%X"
 end
 
 -- One tab per chat of the window: its number, its title and what it does.
 local function tab(surface, index, chat, title_width)
-  local title = chat.session_id ~= nil and session_title.title(chat.session_id) or "new chat"
-  if vim.fn.strdisplaywidth(title) > title_width then
-    title = vim.fn.strcharpart(title, 0, math.max(1, title_width - 1)) .. "…"
-  end
+  local title = short(chat.session_id ~= nil and session_title.title(chat.session_id) or "new chat",
+    title_width)
   local current = chat == surface.deck.current
-  local state = chat.session_id ~= nil and runtime.status(chat.session_id).execution_state or nil
-  local group, glyph = nil, nil
-  if state == "running" then
-    group, glyph = "DiagnosticWarn", "◌"
-  elseif state == "failed" then
-    group, glyph = "DiagnosticError", "×"
-  elseif chat.unread then
-    group, glyph = "DiagnosticInfo", "●"
+  local parts = { { string.format(" %d %s ", index, title), current and "TabLineSel" or "WinBar" } }
+  -- The right side says it for the shown chat.
+  if not current then
+    local status = chat.session_id ~= nil and runtime.status(chat.session_id) or {}
+    local glyph = status.asks and { "◆ ", "DiagnosticInfo" }
+      or status.execution_state == "running" and { "◌ ", "DiagnosticWarn" }
+      or (status.execution_state == "failed" or status.agent and status.agent.state == "blocked")
+        and { "× ", "DiagnosticError" }
+      or chat.unread and { "● ", "DiagnosticInfo" }
+    if glyph then table.insert(parts, glyph) end
   end
-  return string.format("%%%d@v:lua.PhenixChatTab@", surface.id * 1000 + index)
-    .. segment(current and "TabLineSel" or "WinBar", string.format(" %d %s ", index, title))
-    .. (glyph and ""
-      .. segment(group, glyph .. " ") or "")
-    .. "%X"
+  table.insert(parts, { "│", "Comment" })
+  return clickable(surface, index, format(parts)), width_of(parts)
 end
 
 ---Click on a tab: show its chat. The middle button takes it out of the window.
+---The place behind the last tab opens a new chat.
 function _G.PhenixChatTab(id, _, button)
-  local surface = require("phenix_nvim.sidebar").surface_by_id(math.floor(id / 1000))
+  local sidebar = require("phenix_nvim.sidebar")
+  local surface = sidebar.surface_by_id(math.floor(id / 1000))
   if surface == nil then
     return
   end
   vim.schedule(function()
-    require("phenix_nvim.sidebar").cycle_chat(0, surface, id % 1000)
+    if id % 1000 == 0 then
+      sidebar.focus_compose(surface)
+      require("phenix_nvim.actions").empty_session()
+      return
+    end
+    sidebar.cycle_chat(0, surface, id % 1000)
     if button == "m" then
       require("phenix_nvim.actions").close_session()
     end
@@ -180,135 +188,151 @@ local function tabs(surface, room)
     if chat == surface.deck.current then shown = index end
   end
   -- Long titles shrink first, then the tabs far from the shown one go.
-  for _, width in ipairs({ 24, 16, 10 }) do
-    local parts = {}
-    for index, chat in ipairs(chats) do parts[index] = tab(surface, index, chat, width) end
-    local value = table.concat(parts)
-    if displayed_width(value) <= room then return value end
+  for _, title_width in ipairs({ 24, 16, 10 }) do
+    local parts, total = {}, 3
+    for index, chat in ipairs(chats) do
+      local value, width = tab(surface, index, chat, title_width)
+      parts[index], total = value, total + width
+    end
+    if total <= room then
+      return table.concat(parts) .. clickable(surface, 0, segment("Comment", " + ")), total
+    end
   end
   local first, last = shown, shown
-  local value = tab(surface, shown, chats[shown], math.max(6, math.min(16, room - 10)))
+  local value, total = tab(surface, shown, chats[shown], math.max(6, math.min(16, room - 10)))
   local grown = true
   while grown do
     grown = false
     for _, side in ipairs({ -1, 1 }) do
       local index = side < 0 and first - 1 or last + 1
       if chats[index] ~= nil then
-        local part = tab(surface, index, chats[index], 10)
-        local wider = side < 0 and part .. value or value .. part
-        if displayed_width(wider) + 4 <= room then
-          value, grown = wider, true
+        local part, width = tab(surface, index, chats[index], 10)
+        if total + width + 4 <= room then
+          value, total, grown = side < 0 and part .. value or value .. part, total + width, true
           if side < 0 then first = index else last = index end
         end
       end
     end
   end
-  return (first > 1 and segment("Comment", "‹ ") or "") .. value
-    .. (last < #chats and segment("Comment", " ›") or "")
+  if first > 1 then value, total = segment("Comment", "‹ ") .. value, total + 2 end
+  if last < #chats then value, total = value .. segment("Comment", " ›"), total + 2 end
+  return value, total
 end
 
-local function transcript_value(surface)
-  local status = runtime.status(surface and surface.session_id or nil)
-  local connection_group, connection_text = connection(status)
-  local execution_group, execution_text = execution(status, surface)
-  local several = surface ~= nil and surface.deck ~= nil and #surface.deck.chats > 1
-  local parts = { several and "" or segment("Title", " Phenix ") }
-  -- A working connection is not worth space that the model or the tabs need.
-  if status.connection ~= "ready"
-    or not several and (status.session_id == nil or surface_width(surface) >= 60) then
-    table.insert(parts, " ")
-    table.insert(parts, segment(connection_group, connection_text))
-  end
-  local session = not several and session_label(status, surface) or nil
-  if several then
-    -- A tab shows what its chat does.
-    execution_text = nil
-  end
-  if session ~= nil then
-    table.insert(parts, "  ·  ")
-    table.insert(parts, segment("Identifier", session))
-  end
-  local execution_at
-  if execution_text ~= nil then
-    table.insert(parts, "  ·  " .. segment(execution_group, execution_text))
-    execution_at = #parts
-  end
-
-  local right = {}
-  local model = model_label(status, surface)
-  local routing = routing_label(status, surface)
-  if model ~= nil then
-    table.insert(right, segment("Special", model))
-  end
-  if routing ~= nil then
-    table.insert(right, segment("Comment", routing))
-  end
-  -- Separator, edges and a gap to the left side.
-  local taken = displayed_width(table.concat(parts) .. table.concat(right, "  ·  ")) + 8
-  -- That nothing is running is not worth space that a limit needs.
-  local spare = execution_text == "settled" and displayed_width(parts[execution_at]) or 0
-  local limits, crowded = usage_label(status, surface, surface_width(surface) - taken, spare)
-  if limits ~= nil then
-    table.insert(right, limits)
-    if crowded then table.remove(parts, execution_at) end
-  end
-  if several then
-    local room = surface_width(surface) - displayed_width(table.concat(right, "  ·  ")) - 3
-    -- The model has to go where two tabs would not fit beside it.
-    -- Only a limit that is close or reached stays.
-    if room < 28 then
-      local group, texts, urgent = usage.summary(status.usage, status.model_name, os.time())
-      right = urgent and surface_is_active(surface, status) and { segment(group, texts[#texts]) } or {}
-      room = surface_width(surface) - displayed_width(right[1] or "") - 3
-    end
-    table.insert(parts, 2, tabs(surface, room - displayed_width(table.concat(parts))))
-  end
-  if #right > 0 then
-    table.insert(parts, "%=")
-    table.insert(parts, " ")
-    table.insert(parts, table.concat(right, "  ·  "))
-    table.insert(parts, " ")
-  end
-  return table.concat(parts)
-end
-
-local function worker_count(session_id)
-  local count, running = 0, 0
-  for _, agent in pairs(runtime.workers ~= nil and runtime.workers(session_id) or {}) do
-    if agent.state ~= "stopped" then
-      count = count + 1
-      if agent.state == "running" then running = running + 1 end
+local function transcript_value(surface, width)
+  local status = status_of(surface)
+  local group, text, reason = activity(status)
+  local workers = agents(surface.session_id)
+  local plain = { text, group }
+  local choices = {}
+  if reason ~= nil and reason ~= "" then
+    for _, limit in ipairs({ 60, 30, 16 }) do
+      table.insert(choices, joined({ { text .. ": " .. short(reason, limit), group }, workers }))
     end
   end
-  return count, running
+  table.insert(choices, joined({ plain, workers }))
+  table.insert(choices, { plain })
+  -- The shown tab and, if there are more, a second one.
+  local needed = #surface.deck.chats > 1 and 28 or 14
+  for index, right in ipairs(choices) do
+    local room = width - width_of(right) - 2
+    if room >= needed or index == #choices then
+      if room < needed and text == "● ready" then right, room = {}, width end
+      local value, used = tabs(surface, room)
+      return value .. (" "):rep(math.max(1, width - used - width_of(right) - 1)) .. format(right)
+    end
+  end
 end
 
-local function compose_value(surface)
-  local count = context_count(surface)
-  local parts = { segment("Title", " Prompt ") }
-  if count > 0 then
-    table.insert(parts, "  ·  ")
-    table.insert(parts, segment("Comment", string.format("%d attached", count)))
+local function counted(count, word)
+  return { string.format("%d %s%s", count, word, count == 1 and "" or "s"), "WinBar" }
+end
+
+---@return phenix.BarPart[] meter with `cells` cells, or nothing if the share is unknown
+local function meter(limit, cells)
+  if limit.share == nil or cells == 0 then return {} end
+  -- Empty and full are exact: any rest shows, and so does any use.
+  local full = math.floor(limit.share * cells + 0.5)
+  if limit.share > 0 then full = math.max(1, full) end
+  if limit.share < 1 then full = math.min(cells - 1, full) end
+  return { { ("▰"):rep(full), LEVELS[limit.level] },
+    { ("▱"):rep(cells - full), limit.level == "reached" and LEVELS.reached or "Comment" },
+    { " ", "WinBar" } }
+end
+
+local function model_row(status, limit, width)
+  local provider, model = (status.model_name or ""):match("^(.-) / ([^/].*)$")
+  model = model or status.model_name
+  local name = model and model ~= "" and { short(model, 40), "Special" } or { "Prompt", "Title" }
+  local billed = joined({ name, provider and { short(provider, 24), "Comment" } })
+  if limit == nil or limit.label == nil then
+    return row({ { billed, {} }, { { name }, {} },
+      { { { short(name[1], width - 3), name[2] } }, {} } }, width)
   end
-  local status = runtime.status(surface and surface.session_id or nil)
-  if (status.queued or 0) > 0 then
-    table.insert(parts, "  ·  ")
-    table.insert(parts, segment("DiagnosticWarn", string.format("%d waiting", status.queued)))
+  local group = LEVELS[limit.level]
+  local function left(cells, text)
+    return vim.list_extend(meter(limit, cells), { { text, group } })
   end
-  local workers, running = worker_count(surface and surface.session_id)
-  if workers > 0 and status.connection == "ready" then
-    table.insert(parts, "%=")
-    table.insert(parts, segment(running > 0 and "DiagnosticWarn" or "Comment", string.format(
-      "%d %s · %d running ", workers, workers == 1 and "sub-session" or "sub-sessions", running)))
+  local long = limit.label .. " " .. limit.left
+  local choices = {
+    { billed, left(10, long) }, { billed, left(5, long) }, { billed, left(5, limit.left) },
+    { { name }, left(5, limit.left) }, { { name }, left(0, limit.left) },
+  }
+  -- Without room, a limit that is close or reached matters more than the full name.
+  if limit.level ~= "ok" then
+    local room = width - 4 - vim.fn.strdisplaywidth(limit.left)
+    table.insert(choices, { { { short(name[1], room), name[2] } }, left(0, limit.left) })
+  else
+    table.insert(choices, { { { short(name[1], width - 3), name[2] } }, {} })
   end
-  if status.connection ~= "ready" then
-    local group, text = connection(status)
-    table.insert(parts, "%=")
-    table.insert(parts, " ")
-    table.insert(parts, segment(group, text))
-    table.insert(parts, " ")
+  return row(choices, width)
+end
+
+local function next_message_row(surface, status, limit, width)
+  local references, images = 0, 0
+  for _, item in pairs(surface.compose and surface.compose.items or {}) do
+    if item.kind == "image" then images = images + 1 else references = references + 1 end
   end
-  return table.concat(parts)
+  local queued = (status.queued or 0) > 0 and { status.queued .. " queued", "DiagnosticWarn" } or nil
+  local goes_along = {}
+  if references > 0 then table.insert(goes_along, counted(references, "reference")) end
+  if images > 0 then table.insert(goes_along, counted(images, "image")) end
+  if queued then table.insert(goes_along, queued) end
+  local along = joined(goes_along)
+  if limit ~= nil and limit.level == "reached" then
+    local group = LEVELS.reached
+    local what = (limit.label and limit.label .. " limit" or "Usage limit") .. " reached"
+    local when = limit.reset and " · resets " .. limit.reset or ""
+    local texts = { what .. when .. " · :Phenix model to switch", what .. when,
+      limit.reset and "limit until " .. limit.reset or "limit reached" }
+    local choices = {}
+    for _, text in ipairs(texts) do table.insert(choices, { { { text, group } }, along }) end
+    for _, text in ipairs(texts) do table.insert(choices, { { { text, group } }, {} }) end
+    return row(choices, width)
+  end
+  local reset = limit and limit.reset
+    and { { "resets " .. limit.reset, limit.level == "low" and LEVELS.low or "Comment" } } or {}
+  if #along == 0 and #reset == 0 then return nil end
+  return row({ { along, reset }, { queued and { queued } or {}, reset }, { {}, reset }, { along, {} } },
+    width)
+end
+
+---@return phenix.BarPart[][] rows one or two
+local function prompt_rows(surface, width)
+  local status = status_of(surface)
+  local limit = usage.summary(status.usage, status.model_name, os.time())
+  return { model_row(status, limit, width), next_message_row(surface, status, limit, width) }
+end
+
+---The row above the prompt's window bar, if there is enough for two.
+---@return table[]? title for `nvim_win_set_config`
+function M.prompt_title(surface, width)
+  local rows = prompt_rows(surface, width)
+  -- Neovim starts a title one cell in, which is the space that a row begins with.
+  -- The colors lie on the background of the bar below.
+  return rows[2] and vim.tbl_map(function(part)
+    return { part[1], { "WinBar", part[2] } }
+  end, vim.list_slice(rows[1], 2)) or nil
 end
 
 local function refresh_window(win, view)
@@ -316,7 +340,22 @@ local function refresh_window(win, view)
     attached[win] = nil
     return
   end
-  vim.wo[win].winbar = view.role == "compose" and compose_value(view.surface) or transcript_value(view.surface)
+  local width = vim.api.nvim_win_get_width(win)
+  local value
+  if view.role == "compose" then
+    local rows = prompt_rows(view.surface, width)
+    -- Placing the window is not free, and the state changes with every word.
+    local title = rows[2] and format(rows[1]) or ""
+    if title ~= view.title then
+      view.title = title
+      view.place()
+    end
+    -- A very low window has no title. There the model matters most.
+    value = format(vim.api.nvim_win_get_config(win).title and rows[2] or rows[1])
+  else
+    value = transcript_value(view.surface, width)
+  end
+  if vim.wo[win].winbar ~= value then vim.wo[win].winbar = value end
 end
 
 local function maybe_stop_listener()
@@ -333,12 +372,18 @@ function M.refresh()
   maybe_stop_listener()
 end
 
-function M.attach(transcript, compose, surface)
+---After a change of what the draft in this window has attached.
+function M.refresh_prompt(win)
+  if attached[win] ~= nil then refresh_window(win, attached[win]) end
+end
+
+---@param place fun() puts the prompt's window where it belongs, with `M.prompt_title`
+function M.attach(transcript, compose, surface, place)
   if valid(transcript) then
     attached[transcript] = { role = "transcript", surface = surface }
   end
   if valid(compose) then
-    attached[compose] = { role = "compose", surface = surface }
+    attached[compose] = { role = "compose", surface = surface, place = place }
   end
   if stop_listener == nil and next(attached) ~= nil then
     stop_listener = runtime.on_event(function(kind)

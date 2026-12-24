@@ -170,7 +170,8 @@ local function agent_info(value)
     return type(item) == "string" and item ~= "" and not item:find("%c") and item or nil
   end
   local info = { parent = text("parent"), name = text("name"), state = text("state"),
-    model = text("model"), problem = type(value.problem) == "string" and value.problem or nil }
+    model = text("model"), problem = type(value.problem) == "string" and value.problem or nil,
+    blocked = text("blocked"), last = text("last"), asking = value.asking == true }
   info.queued = count(value.queued) and value.queued or 0
   return info
 end

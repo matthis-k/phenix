@@ -40,6 +40,8 @@ A session that an orchestrator started opens like any other: you see what it did
 
 If the agent queues prompts, you can send the next one during an answer. It shows as `Waiting` until its turn. If a turn fails, its prompt comes back to the compose window, unless you began another one.
 
+The bar above the transcript shows the open chats, what this one does (ready, working, waiting for you, or blocked and why) and how many agents it has. Click `+` for another chat.
+
 `<C-w>k` and `<C-w>j` go between the transcript and the prompt.
 
 ## References
@@ -58,14 +60,21 @@ Model identity is read from ACP session configuration; `:Phenix model` selects f
 
 ## Usage limits
 
-The window bar shows, next to the model, the limit that this model reaches first:
-how much is left and when it resets. It turns to a warning at 20% left and to an
-error when the limit is reached. A narrow window shortens the text and drops it
-first, unless the limit is close or reached. `:Phenix usage` lists every limit.
+Above the prompt stands what your next message uses:
+
+```text
+ sonnet · Claude plan                      ▰▰▰▰▱▱▱▱▱▱ week 40% left
+ 1 reference · 1 image · 2 queued                  resets Sat 05:00
+```
+
+The meter shows the limit that this model reaches first. It turns to a warning at
+20% left. At the limit the second row says so, with the reset time. A narrow
+window drops the less important parts first. `:Phenix usage` lists every limit.
 
 Only providers that report their usage appear here: Claude Code (plan limits),
-OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT offers no such report, so the bar shows
-only "usage limit reached" after ChatGPT refuses a prompt, without a reset time.
+OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT
+offers no such report, so the row says only "Usage limit reached" after ChatGPT
+refuses a prompt, without a reset time.
 Phenix reads the numbers when a chat opens and after an answer, at most once a
 minute.
 

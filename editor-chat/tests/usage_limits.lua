@@ -1,4 +1,4 @@
--- Usage limits from the ACP answer to the window bar.
+-- Usage limits from the ACP answer to the two rows above the prompt.
 vim.env.TZ = "UTC"
 local META = "io.github.matthis-k.phenix-ai/"
 local handlers, process, asked = {}, nil, 0
@@ -53,9 +53,14 @@ local function percent(label, remaining, seconds, model)
     remaining = remaining, resets_at = seconds and now + seconds or vim.NIL, model = model or vim.NIL }
 end
 local function transcript() return require("phenix_nvim.sidebar").current_surface().transcript_win end
-local function bar()
+local function session_bar()
   local win = transcript()
   return vim.api.nvim_eval_statusline(vim.wo[win].winbar, { winid = win, use_winbar = true }).str
+end
+local function bar()
+  local win = require("phenix_nvim.sidebar").current_surface().compose_win
+  local title = vim.tbl_map(function(part) return part[1] end, vim.api.nvim_win_get_config(win).title or {})
+  return table.concat(title) .. "\n" .. vim.api.nvim_eval_statusline(vim.wo[win].winbar, { winid = win, use_winbar = true }).str
 end
 local function shows(text)
   assert(vim.wait(1000, function() return bar():find(text, 1, true) end, 5), text .. " in " .. bar())
@@ -72,8 +77,13 @@ local function start(value)
   shows("sonnet")
 end
 local function resize(width)
-  vim.api.nvim_win_set_width(transcript(), width)
-  require("phenix_nvim.winbar").refresh()
+  local surface = require("phenix_nvim.sidebar").current_surface()
+  vim.api.nvim_win_call(surface.host_win, function() vim.cmd("vertical resize " .. width) end)
+  require("phenix_nvim.sidebar").reconcile()
+  assert(vim.wait(1000, function() return vim.api.nvim_win_get_width(surface.compose_win) == width end, 5))
+  for _, row in ipairs(vim.split(bar(), "\n")) do
+    assert(vim.fn.strdisplaywidth(row) <= width, row)
+  end
   return bar()
 end
 
@@ -83,14 +93,22 @@ start({ reported = true, observed_at = now, windows = {
   { label = "broken" },
 } })
 shows("40% left")
-resize(100)
-shows("week 40% left · resets " .. os.date("%a %H:%M", now + 86400 * 2))
+local reset = "resets " .. os.date("%a %H:%M", now + 86400 * 2)
+local wide = resize(100)
+for _, text in ipairs({ "sonnet · Claude plan", "▰▰▰▰▱▱▱▱▱▱ week 40% left", reset }) do
+  assert(wide:find(text, 1, true), text .. " in " .. wide)
+end
+-- Nothing is in both bars.
+for _, text in ipairs({ "sonnet", "left", "resets" }) do
+  assert(not session_bar():find(text, 1, true), session_bar())
+end
+assert(session_bar():find("● ready", 1, true) and not wide:find("ready", 1, true), session_bar())
 assert(asked == 1)
--- Less room: first without "settled", then shorter, then not at all.
-assert(resize(120):find("settled", 1, true) and bar():find("resets", 1, true), bar())
-assert(not resize(78):find("settled", 1, true) and bar():find("resets", 1, true), bar())
-assert(not resize(60):find("resets", 1, true) and bar():find("40% left", 1, true), bar())
-assert(not resize(35):find("left", 1, true) and bar():find("sonnet", 1, true), bar())
+-- Less room: a shorter meter, then no plan, then no limit.
+assert(resize(45):find("Claude plan", 1, true) and bar():find(" ▰▰▱▱▱ ", 1, true), bar())
+assert(not resize(25):find("Claude plan", 1, true) and bar():find("40% left", 1, true), bar())
+assert(not resize(14):find("left", 1, true) and bar():find("sonnet", 1, true), bar())
+resize(100)
 vim.cmd("Phenix usage")
 assert(vim.wait(1000, function() return notice and notice:find("Opus week: limit reached", 1, true) end))
 assert(notice:find("5h: 66% left", 1, true) and notice:find("As of", 1, true), notice)
@@ -117,8 +135,9 @@ handlers["session/prompt"] = function()
     format = "phenix.basic.error.v1", code = "ModelFailed", message = "A limit" } }
 end
 prompt()
-shows("usage limit reached")
-assert(not bar():find("reset", 1, true))
+shows("Usage limit reached")
+assert(session_bar():find("× blocked", 1, true), session_bar())
+assert(not bar():find("resets", 1, true))
 vim.cmd("Phenix usage")
 assert(vim.wait(1000, function() return notice:find("does not report usage limits", 1, true) end), notice)
 handlers["session/prompt"] = function() return { stopReason = "end_turn" } end
@@ -131,38 +150,45 @@ start({})
 prompt()
 assert(asked == 0)
 
--- Wording from long to short.
+-- Which limit counts, and how it reads.
 local function summary(windows, model)
   for _, window in ipairs(windows) do
     if window.model == vim.NIL then window.model = nil end
   end
-  local group, texts, urgent = usage.summary({ windows = windows }, model, now)
-  return group, texts, urgent == true
+  return usage.summary({ windows = windows }, model, now)
 end
 local soon = os.date("%H:%M", now + 60)
 if os.date("%F", now) ~= os.date("%F", now + 60) then soon = os.date("%a %H:%M", now + 60) end
-local group, texts, urgent = summary({ percent("5h", 0, 60), percent("week", 50, 600) })
-assert(group == "DiagnosticError" and urgent)
-assert(vim.deep_equal(texts, { "5h limit reached · resets " .. soon, "limit until " .. soon }))
+assert(vim.deep_equal(summary({ percent("5h", 0, 60), percent("week", 50, 600) }),
+  { level = "reached", label = "5h", left = "0% left", share = 0, reset = soon }))
 -- Two reached limits: the later reset decides.
-_, texts = summary({ percent("week", 0, 86400 * 9), percent("5h", 0, 60) })
-assert(texts[2] == "limit until " .. os.date("%d %b", now + 86400 * 9), texts[2])
-group, texts, urgent = summary({ percent("5h", 20, 60) })
-assert(group == "DiagnosticWarn" and urgent and texts[3] == "20% left")
-group, _, urgent = summary({ percent("5h", 21, 60) })
-assert(group == "Comment" and not urgent)
+assert(summary({ percent("week", 0, 86400 * 9), percent("5h", 0, 60) }).reset
+  == os.date("%d %b", now + 86400 * 9))
+assert(summary({ percent("5h", 20, 60) }).level == "low")
+assert(summary({ percent("5h", 21, 60) }).level == "ok")
 -- A limit that was reset since the report is unknown, not still reached.
 assert(summary({ percent("5h", 0, -60) }) == nil)
 -- Limits of other models do not matter to this one.
 assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude plan / sonnet") == nil)
-assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude plan / opus") == "DiagnosticError")
-_, texts = summary({ { label = "month", unit = "usd-cents", remaining = 1750 } })
-assert(texts[1] == "month $17.50 left", texts[1])
+assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude plan / opus").level == "reached")
+-- An amount without a size has no share, so it gets no meter.
+local money = summary({ { label = "month", unit = "usd-cents", remaining = 1750 } })
+assert(money.left == "$17.50 left" and money.share == nil and money.level == "ok")
 
--- A reached limit stays even in a narrow window.
+-- A meter is empty or full only if the limit is.
 reported = true
+start({ reported = true, observed_at = now, windows = { percent("week", 1, 86400 * 2) } })
+resize(100)
+shows("▰▱▱▱▱▱▱▱▱▱ week 1% left")
+start({ reported = true, observed_at = now, windows = { percent("week", 99, 86400 * 2) } })
+resize(100)
+shows("▰▰▰▰▰▰▰▰▰▱ week 99% left")
+
+-- At the limit a line above the prompt says so, also in a narrow window.
 start({ reported = true, observed_at = now, windows = { percent("week", 0, 86400 * 2) } })
-assert(resize(35):find("limit until", 1, true), bar())
+assert(resize(100):find("\n week limit reached · resets " .. os.date("%a %H:%M", now + 86400 * 2)
+  .. " · :Phenix model to switch", 1, true), bar())
+assert(resize(25):find("\n limit until", 1, true), bar())
 runtime.disconnect()
-print("Usage limits show next to the model")
+print("Usage limits show above the prompt")
 vim.cmd("qa!")
