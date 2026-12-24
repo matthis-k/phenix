@@ -1,0 +1,1035 @@
+//! The open sessions of one process, their queues and their limits.
+use crate::{
+    Agent, Context, Event, Feed, Finished, Outcome, Parts, Problem, ProblemKind, SessionPlugin,
+    TurnResult, turn::tokens,
+};
+use phenix_agent::{
+    UserPrompt,
+    conversation::{Conversation, PromptPart, PromptSender},
+    frontend::worker::JobWorker,
+};
+use phenix_graph::network::CompiledNetwork;
+use phenix_kernel::{CallbackError, host::Generation};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io,
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Who wrote a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    User,
+    /// Another session, by ID and name.
+    Session {
+        id: String,
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub origin: Origin,
+    pub prompt: UserPrompt,
+    /// Start a turn. Otherwise the message waits for the next one.
+    pub wake: bool,
+}
+
+/// Between the messages of one prompt.
+const SEPARATOR: &str = "\n\n";
+
+impl Message {
+    pub fn user(prompt: impl Into<UserPrompt>) -> Self {
+        Self {
+            origin: Origin::User,
+            prompt: prompt.into(),
+            wake: true,
+        }
+    }
+
+    pub fn from_session(id: &str, name: &str, prompt: impl Into<UserPrompt>) -> Self {
+        Self {
+            origin: Origin::Session {
+                id: id.into(),
+                name: name.into(),
+            },
+            prompt: prompt.into(),
+            wake: true,
+        }
+    }
+
+    pub fn quiet(mut self) -> Self {
+        self.wake = false;
+        self
+    }
+
+    /// The prompt the model sees for one turn.
+    pub(crate) fn join(messages: &[Self]) -> UserPrompt {
+        let texts: Vec<_> = messages.iter().map(|m| &*m.prompt.text).collect();
+        UserPrompt {
+            text: texts.join(SEPARATOR),
+            images: messages
+                .iter()
+                .flat_map(|message| message.prompt.images.iter().cloned())
+                .collect(),
+        }
+    }
+
+    /// What [`Message::split`] needs to undo `join`. Nothing for one message of
+    /// the user.
+    pub(crate) fn parts(messages: &[Self]) -> Vec<PromptPart> {
+        if let [message] = messages
+            && message.origin == Origin::User
+        {
+            return Vec::new();
+        }
+        messages
+            .iter()
+            .map(|message| PromptPart {
+                sender: match &message.origin {
+                    Origin::User => None,
+                    Origin::Session { id, name } => Some(PromptSender {
+                        id: id.clone(),
+                        name: name.clone(),
+                    }),
+                },
+                text_bytes: message.prompt.text.len() as u64,
+                images: message.prompt.images.len() as u64,
+            })
+            .collect()
+    }
+
+    /// The messages of a stored prompt. Parts that do not fit the prompt are
+    /// ignored, and the whole prompt counts as the user's.
+    pub fn split(prompt: UserPrompt, parts: &[PromptPart]) -> Vec<Self> {
+        Self::try_split(&prompt, parts).unwrap_or_else(|| vec![Self::user(prompt)])
+    }
+
+    fn try_split(prompt: &UserPrompt, parts: &[PromptPart]) -> Option<Vec<Self>> {
+        let (mut text, mut images) = (&*prompt.text, &*prompt.images);
+        let mut messages = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                text = text.strip_prefix(SEPARATOR)?;
+            }
+            let (own, rest) = text.split_at_checked(usize::try_from(part.text_bytes).ok()?)?;
+            let (pictures, others) = images.split_at_checked(usize::try_from(part.images).ok()?)?;
+            (text, images) = (rest, others);
+            let prompt = UserPrompt {
+                text: own.into(),
+                images: pictures.to_vec(),
+            };
+            messages.push(match &part.sender {
+                Some(sender) => Self::from_session(&sender.id, &sender.name, prompt),
+                None => Self::user(prompt),
+            });
+        }
+        (!messages.is_empty() && text.is_empty() && images.is_empty()).then_some(messages)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Running,
+    /// The last turn failed.
+    Failed,
+    /// Stopped by the user or its parent. A new message starts it again.
+    Stopped,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub id: String,
+    pub parent: Option<String>,
+    pub name: Option<String>,
+    /// Set by the plugin that started the session, for its own use.
+    pub kind: Option<String>,
+    /// `provider / model`, for display.
+    pub model: Option<String>,
+    pub files: Files,
+    pub state: State,
+    /// Why the last turn failed.
+    pub problem: Option<String>,
+    /// Messages that wait for a turn.
+    pub queued: usize,
+    /// Tokens used in this process, without cached input, as far as the
+    /// provider reports them.
+    pub tokens: u64,
+}
+
+impl Info {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            parent: None,
+            name: None,
+            kind: None,
+            model: None,
+            files: Files::None,
+            state: State::Idle,
+            problem: None,
+            queued: 0,
+            tokens: 0,
+        }
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+}
+
+/// Limits on the sessions that one session starts. They do not limit messages
+/// that the user writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Sessions started in total.
+    pub sessions: usize,
+    /// Sessions running at the same time. Others wait.
+    pub running: usize,
+    /// Turns of one session that were not started by the user.
+    pub turns: usize,
+    /// Tokens of all started sessions together.
+    pub tokens: u64,
+}
+
+/// A model that a new session can use. The ID is opaque to plugins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub id: String,
+    pub label: String,
+}
+
+/// Which files a started session may use.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Files {
+    #[default]
+    None,
+    /// Read the granted project.
+    Project,
+    /// Read this worktree of the project, and change it while the session is the
+    /// writer; see [`Service::set_writer`].
+    Worktree(PathBuf),
+}
+
+#[derive(Clone, Debug)]
+pub struct NewSession {
+    pub parent: String,
+    pub name: String,
+    pub kind: Option<String>,
+    /// `None` uses the parent's model.
+    pub model: Option<String>,
+    pub files: Files,
+}
+
+/// The host's side of starting sessions. It decides which accounts, models and
+/// files exist. Calls may block on the network.
+pub trait Factory: Send + Sync {
+    fn models(&self) -> Result<Vec<ModelInfo>, String>;
+    /// Compose and store a session. Returns the model for display.
+    fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, String), String>;
+    /// Stored sessions that `parent` started, oldest first.
+    fn stored(&self, _parent: &str) -> Result<Vec<Info>, String> {
+        Ok(Vec::new())
+    }
+    /// Compose a stored session again.
+    fn load(&self, _id: &str) -> Result<(Agent, Info), String> {
+        Err("this program cannot open stored sessions".into())
+    }
+}
+
+/// A Git project that started sessions may work on.
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub path: PathBuf,
+    /// Fixed commands that check a worktree, by name.
+    pub checks: BTreeMap<String, Vec<String>>,
+}
+
+/// What the host gives the service, once.
+pub struct Setup {
+    pub factory: Box<dyn Factory>,
+    pub plugins: Vec<Arc<dyn SessionPlugin>>,
+    pub project: Option<Project>,
+    /// Private directory for plugin data.
+    pub directory: PathBuf,
+}
+
+/// Follows every session. Methods run on session threads and must not block,
+/// except for [`Listener::ask`]. They may call the service.
+pub trait Listener: Send + Sync {
+    /// Events of one session arrive in order.
+    fn event(&self, _session: &str, _event: &Event) {}
+    /// A session was opened or changed its state, queue or model. Do not call
+    /// the service from here.
+    fn changed(&self, _session: &Info) {}
+    /// The user or a parent stopped this session, running or not.
+    fn stopped(&self, _session: &str) {}
+    /// A plugin recorded a fact worth analyzing later.
+    fn record(&self, _record: &serde_json::Value) {}
+    /// Ask the user about a tool call. `None` if this listener cannot.
+    fn ask(
+        &self,
+        _session: &str,
+        _call: &str,
+        _title: &str,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        None
+    }
+}
+
+/// Receives the result of the turn that a message was part of.
+type Done = Box<dyn FnOnce(TurnResult) + Send>;
+
+struct Queued {
+    message: Message,
+    done: Option<Done>,
+}
+
+const RUN: u8 = 0;
+const CANCEL: u8 = 1;
+const OVER_BUDGET: u8 = 2;
+
+struct Entry {
+    info: Info,
+    queue: VecDeque<Queued>,
+    running: Option<Arc<AtomicU8>>,
+    /// The user started the running turn.
+    by_user: bool,
+    reserved: bool,
+    /// Counts stops, so that a start in progress can notice one.
+    stops: u64,
+    /// Turns that the user did not start.
+    turns: usize,
+    history: Conversation,
+    agent: Arc<Mutex<Agent>>,
+    /// Beside the agent, which a running turn keeps locked.
+    generation: Weak<Generation>,
+    feed: Arc<Feed>,
+}
+
+impl Entry {
+    fn info(&self) -> Info {
+        Info {
+            queued: self.queue.iter().filter(|q| q.message.wake).count(),
+            ..self.info.clone()
+        }
+    }
+
+    fn stop(&mut self) -> VecDeque<Queued> {
+        if let Some(signal) = &self.running {
+            signal.store(CANCEL, Ordering::Release);
+        }
+        self.info.state = State::Stopped;
+        self.stops += 1;
+        std::mem::take(&mut self.queue)
+    }
+}
+
+#[derive(Default)]
+struct Table {
+    sessions: BTreeMap<String, Entry>,
+    limits: Option<Limits>,
+    /// Children of a session that are being created.
+    starting: BTreeMap<String, usize>,
+    writers: BTreeSet<String>,
+}
+
+impl Table {
+    fn children<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a Entry> {
+        self.sessions
+            .values()
+            .filter(move |entry| entry.info.parent.as_deref() == Some(parent))
+    }
+
+    fn over_budget(&self, parent: &str) -> bool {
+        self.limits.is_some_and(|limits| {
+            self.children(parent).map(|e| e.info.tokens).sum::<u64>() >= limits.tokens
+        })
+    }
+
+    /// Whether the next turn of this session may start now.
+    fn ready(&self, id: &str) -> bool {
+        let Some(entry) = self.sessions.get(id) else {
+            return false;
+        };
+        if entry.reserved || !entry.queue.iter().any(|queued| queued.message.wake) {
+            return false;
+        }
+        let from_user = |queued: &Queued| queued.message.origin == Origin::User;
+        match (&entry.info.parent, self.limits) {
+            (Some(parent), Some(limits)) if !entry.queue.iter().any(from_user) => {
+                self.children(parent)
+                    .filter(|e| e.running.is_some())
+                    .count()
+                    < limits.running
+            }
+            _ => true,
+        }
+    }
+}
+
+struct Shared {
+    table: Mutex<Table>,
+    wake: Condvar,
+    listeners: RwLock<Vec<Arc<dyn Listener>>>,
+    /// Keeps `changed` calls in the order of the changes.
+    announcing: Mutex<()>,
+    setup: OnceLock<Setup>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    closed: AtomicBool,
+    started_at: u128,
+    next: AtomicU64,
+}
+
+const MAX_SESSIONS: usize = 64;
+const MAX_QUEUE: usize = 32;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Cheap to clone. All clones are the same service.
+#[derive(Clone)]
+pub struct Service(Arc<Shared>);
+
+impl Default for Service {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Keeps an idle session from starting a turn.
+pub struct Reservation {
+    service: Service,
+    id: String,
+}
+
+impl Reservation {
+    /// Continue the session with another composition of the same journal.
+    pub fn replace(&self, agent: Agent, model: Option<String>) {
+        let mut table = lock(&self.service.0.table);
+        if let Some(entry) = table.sessions.get_mut(&self.id) {
+            entry.history = agent.history().clone();
+            entry.generation = agent.generation();
+            *lock(&entry.agent) = agent;
+            if model.is_some() {
+                entry.info.model = model;
+            }
+        }
+        drop(table);
+        self.service.announce(&self.id);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(entry) = lock(&self.service.0.table).sessions.get_mut(&self.id) {
+            entry.reserved = false;
+        }
+        self.service.0.wake.notify_all();
+    }
+}
+
+impl Service {
+    pub fn new() -> Self {
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        Self(Arc::new(Shared {
+            table: Mutex::default(),
+            wake: Condvar::new(),
+            listeners: RwLock::default(),
+            announcing: Mutex::default(),
+            setup: OnceLock::new(),
+            threads: Mutex::default(),
+            closed: AtomicBool::new(false),
+            started_at,
+            next: AtomicU64::new(0),
+        }))
+    }
+
+    /// Let sessions start others, and start the session plugins.
+    pub fn configure(&self, setup: Setup) -> Result<(), CallbackError> {
+        self.0
+            .setup
+            .set(setup)
+            .map_err(|_| io::Error::other("the session service is already configured"))?;
+        for plugin in &self.setup().expect("just set").plugins {
+            plugin.start(self)?;
+        }
+        Ok(())
+    }
+
+    fn setup(&self) -> Option<&Setup> {
+        self.0.setup.get()
+    }
+
+    pub fn has_plugins(&self) -> bool {
+        self.setup().is_some_and(|setup| !setup.plugins.is_empty())
+    }
+
+    pub fn project(&self) -> Option<&Project> {
+        self.setup()?.project.as_ref()
+    }
+
+    pub fn directory(&self) -> Option<&PathBuf> {
+        Some(&self.setup()?.directory)
+    }
+
+    pub fn models(&self) -> Result<Vec<ModelInfo>, String> {
+        self.setup()
+            .ok_or("this program cannot start sessions")?
+            .factory
+            .models()
+    }
+
+    /// Let every session plugin add its parts to a session being composed.
+    pub fn extend(&self, session: &Info, mut parts: Parts) -> Result<Parts, CallbackError> {
+        if let Some(setup) = self.setup() {
+            let context = Context {
+                service: self,
+                session,
+            };
+            for plugin in &setup.plugins {
+                parts = plugin.extend(&context, parts)?;
+            }
+        }
+        Ok(parts)
+    }
+
+    pub fn listen(&self, listener: Arc<dyn Listener>) {
+        self.0
+            .listeners
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(listener);
+    }
+
+    fn listeners(&self) -> Vec<Arc<dyn Listener>> {
+        self.0
+            .listeners
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn record(&self, record: &serde_json::Value) {
+        for listener in self.listeners() {
+            listener.record(record);
+        }
+    }
+
+    fn announce(&self, id: &str) {
+        let _order = lock(&self.0.announcing);
+        let Some(info) = self.info(id) else { return };
+        for listener in self.listeners() {
+            listener.changed(&info);
+        }
+    }
+
+    pub fn set_limits(&self, limits: Limits) {
+        lock(&self.0.table).limits = Some(limits);
+        self.0.wake.notify_all();
+    }
+
+    pub fn limits(&self) -> Option<Limits> {
+        lock(&self.0.table).limits
+    }
+
+    /// A fresh session ID. IDs sort by process start and then by age.
+    pub fn next_id(&self) -> String {
+        let next = self.0.next.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("s-{}-{}-{next}", std::process::id(), self.0.started_at)
+    }
+
+    pub fn info(&self, id: &str) -> Option<Info> {
+        lock(&self.0.table).sessions.get(id).map(Entry::info)
+    }
+
+    /// Look at the network that the turns of a session run on. A running turn
+    /// does not delay it.
+    pub fn inspect<T>(&self, id: &str, look: impl FnOnce(&CompiledNetwork) -> T) -> Option<T> {
+        let generation = lock(&self.0.table).sessions.get(id)?.generation.upgrade()?;
+        Some(look(generation.compiled()))
+    }
+
+    /// The sessions that `parent` started, oldest first.
+    pub fn children(&self, parent: &str) -> Vec<Info> {
+        let table = lock(&self.0.table);
+        let mut children: Vec<_> = table.children(parent).map(Entry::info).collect();
+        children.sort_by_key(|info| {
+            let mut parts = info
+                .id
+                .rsplitn(3, '-')
+                .map(|part| part.parse().unwrap_or(0));
+            let next: u128 = parts.next().unwrap_or(0);
+            (parts.next().unwrap_or(0), next)
+        });
+        children
+    }
+
+    pub fn at_capacity(&self) -> bool {
+        lock(&self.0.table).sessions.len() >= MAX_SESSIONS
+    }
+
+    /// Whether this session may change its worktree now.
+    pub fn is_writer(&self, id: &str) -> bool {
+        lock(&self.0.table).writers.contains(id)
+    }
+
+    /// How often this session was stopped since it was opened.
+    pub fn stops(&self, id: &str) -> Option<u64> {
+        lock(&self.0.table)
+            .sessions
+            .get(id)
+            .map(|entry| entry.stops)
+    }
+
+    /// The session need not be open.
+    pub fn set_writer(&self, id: &str, writer: bool) {
+        let mut table = lock(&self.0.table);
+        if writer {
+            table.writers.insert(id.into());
+        } else {
+            table.writers.remove(id);
+        }
+    }
+
+    /// Sessions that `parent` started, oldest first, also those that are stored
+    /// but not open.
+    pub fn started_by(&self, parent: &str) -> Result<Vec<Info>, String> {
+        let open = self.children(parent);
+        let setup = self.setup().ok_or("this program cannot start sessions")?;
+        let mut sessions = setup.factory.stored(parent)?;
+        sessions.retain(|stored| !open.iter().any(|info| info.id == stored.id));
+        sessions.extend(open);
+        Ok(sessions)
+    }
+
+    /// Find a session that `parent` started, and open it if it is only stored.
+    pub fn find(&self, parent: &str, name: &str) -> Result<Info, String> {
+        let named = |sessions: Vec<Info>| {
+            let mut found = sessions.into_iter().rev();
+            found.find(|info| info.name.as_deref() == Some(name))
+        };
+        if let Some(info) = named(self.children(parent)) {
+            return Ok(info);
+        }
+        let stored = named(self.started_by(parent)?).ok_or_else(|| format!("no agent {name:?}"))?;
+        let setup = self.setup().ok_or("this program cannot start sessions")?;
+        let (agent, info) = setup.factory.load(&stored.id)?;
+        // A client may have opened it in the meantime.
+        if self.info(&stored.id).is_none() {
+            self.open(info.clone(), agent)?;
+        }
+        Ok(info)
+    }
+
+    /// Add a composed session and give it a thread.
+    pub fn open(&self, info: Info, agent: Agent) -> Result<(), String> {
+        let id = info.id.clone();
+        let feed = Arc::new(Feed::new({
+            // The session thread owns the service, not the other way around.
+            let (shared, id) = (Arc::downgrade(&self.0), id.clone());
+            move |event| {
+                if let Some(shared) = shared.upgrade() {
+                    Self(shared).observe(&id, event);
+                }
+            }
+        }));
+        let worker = JobWorker::new().map_err(|error| error.to_string())?;
+        {
+            let mut table = lock(&self.0.table);
+            if self.0.closed.load(Ordering::Acquire) {
+                return Err("the program is closing".into());
+            }
+            if table.sessions.len() >= MAX_SESSIONS {
+                return Err("too many open sessions".into());
+            }
+            if table.sessions.contains_key(&id) {
+                return Err("this session is already open".into());
+            }
+            let entry = Entry {
+                info,
+                queue: VecDeque::new(),
+                running: None,
+                by_user: false,
+                reserved: false,
+                stops: 0,
+                turns: 0,
+                history: agent.history().clone(),
+                generation: agent.generation(),
+                agent: Arc::new(Mutex::new(agent)),
+                feed,
+            };
+            table.sessions.insert(id.clone(), entry);
+        }
+        let (service, session) = (self.clone(), id.clone());
+        let thread = thread::Builder::new()
+            .name("phenix-session".into())
+            .spawn(move || service.drive(&session, worker));
+        match thread {
+            Ok(thread) => lock(&self.0.threads).push(thread),
+            Err(error) => {
+                lock(&self.0.table).sessions.remove(&id);
+                return Err(error.to_string());
+            }
+        }
+        self.announce(&id);
+        Ok(())
+    }
+
+    /// Start a session for `session.parent`, which must be open.
+    pub fn start(&self, session: &NewSession) -> Result<Info, String> {
+        let setup = self.setup().ok_or("this program cannot start sessions")?;
+        let parent = &session.parent;
+        let stops = {
+            let mut table = lock(&self.0.table);
+            let entry = table
+                .sessions
+                .get(parent)
+                .ok_or("the parent session is not open")?;
+            if entry.info.parent.is_some() {
+                return Err("a started session cannot start others".into());
+            }
+            let stops = entry.stops;
+            let starting = table.starting.get(parent).copied().unwrap_or(0);
+            if let Some(limits) = table.limits {
+                if table.children(parent).count() + starting >= limits.sessions {
+                    return Err(format!("limit of {} agents reached", limits.sessions));
+                }
+                if table.over_budget(parent) {
+                    return Err(budget_reached(limits));
+                }
+            }
+            *table.starting.entry(parent.clone()).or_default() += 1;
+            stops
+        };
+        let id = self.next_id();
+        let started = setup
+            .factory
+            .create(&id, session)
+            .and_then(|(agent, model)| {
+                let info = Info {
+                    parent: Some(parent.clone()),
+                    name: Some(session.name.clone()),
+                    kind: session.kind.clone(),
+                    model: Some(model),
+                    files: session.files.clone(),
+                    ..Info::new(&id)
+                };
+                self.open(info.clone(), agent).map(|()| info)
+            });
+        let stopped = {
+            let mut table = lock(&self.0.table);
+            if let Some(count) = table.starting.get_mut(parent) {
+                *count -= 1;
+            }
+            table.sessions.get(parent).is_none_or(|e| e.stops != stops)
+        };
+        if stopped && started.is_ok() {
+            self.stop(&id);
+            return Err("the parent session was stopped".into());
+        }
+        started
+    }
+
+    /// Queue a message. `done` runs once: after the turn, or when the session
+    /// is stopped first.
+    pub fn send(
+        &self,
+        id: &str,
+        message: Message,
+        done: impl FnOnce(TurnResult) + Send + 'static,
+    ) -> Result<(), String> {
+        {
+            let mut guard = lock(&self.0.table);
+            if self.0.closed.load(Ordering::Acquire) {
+                return Err("the program is closing".into());
+            }
+            let table = &mut *guard;
+            let entry = table.sessions.get(id).ok_or("unknown session")?;
+            if entry.queue.len() >= MAX_QUEUE {
+                return Err("too many messages are waiting".into());
+            }
+            if let (Some(parent), Some(limits)) = (&entry.info.parent, table.limits)
+                && message.origin != Origin::User
+            {
+                if table.over_budget(parent) {
+                    return Err(budget_reached(limits));
+                }
+                if entry.turns >= limits.turns {
+                    return Err(format!("limit of {} turns reached", limits.turns));
+                }
+            }
+            let entry = table.sessions.get_mut(id).expect("checked above");
+            entry.queue.push_back(Queued {
+                message,
+                done: Some(Box::new(done)),
+            });
+        }
+        self.0.wake.notify_all();
+        self.announce(id);
+        Ok(())
+    }
+
+    /// Stop this session's turn, drop its waiting messages and do the same for
+    /// every session it started.
+    pub fn stop(&self, id: &str) {
+        let mut dropped = Vec::new();
+        let ids: Vec<_> = {
+            let mut table = lock(&self.0.table);
+            let ids: Vec<_> = std::iter::once(id.to_owned())
+                .chain(table.children(id).map(|entry| entry.info.id.clone()))
+                .collect();
+            for id in &ids {
+                if let Some(entry) = table.sessions.get_mut(id) {
+                    dropped.extend(entry.stop());
+                    // An ordinary chat is idle after its turn is cancelled.
+                    if entry.info.parent.is_none() {
+                        entry.info.state = State::Idle;
+                    }
+                }
+            }
+            ids
+        };
+        self.0.wake.notify_all();
+        for queued in dropped {
+            settle(queued, &TurnResult::ended(Outcome::Cancelled));
+        }
+        for id in ids {
+            self.announce(&id);
+            for listener in self.listeners() {
+                listener.stopped(&id);
+            }
+        }
+    }
+
+    /// Keep the session idle while the host composes it again. `None` if a turn
+    /// is running or about to run.
+    pub fn reserve(&self, id: &str) -> Option<Reservation> {
+        let mut table = lock(&self.0.table);
+        let entry = table.sessions.get_mut(id)?;
+        if entry.running.is_some() || entry.reserved || !entry.queue.is_empty() {
+            return None;
+        }
+        entry.reserved = true;
+        Some(Reservation {
+            service: self.clone(),
+            id: id.into(),
+        })
+    }
+
+    /// Show a session's past to a new client: the journal, and the events of the
+    /// unfinished turn. Later events reach the listeners after `show` returns,
+    /// so nothing is lost or repeated.
+    pub fn replay<T>(
+        &self,
+        id: &str,
+        show: impl FnOnce(&Conversation, Option<&[Event]>) -> T,
+    ) -> Option<T> {
+        let (history, feed) = {
+            let table = lock(&self.0.table);
+            let entry = table.sessions.get(id)?;
+            (entry.history.clone(), entry.feed.clone())
+        };
+        let live = feed.lock();
+        Some(show(&history, live.as_deref()))
+    }
+
+    /// Stop everything and wait for the session threads.
+    pub fn close(&self) -> Result<(), CallbackError> {
+        let dropped: Vec<_> = {
+            let mut table = lock(&self.0.table);
+            self.0.closed.store(true, Ordering::Release);
+            table.sessions.values_mut().flat_map(Entry::stop).collect()
+        };
+        self.0.wake.notify_all();
+        for queued in dropped {
+            settle(queued, &TurnResult::ended(Outcome::Cancelled));
+        }
+        let threads = std::mem::take(&mut *lock(&self.0.threads));
+        let mut panicked = false;
+        for thread in threads {
+            panicked |= thread.join().is_err();
+        }
+        if panicked {
+            return Err(io::Error::other("a session thread panicked").into());
+        }
+        Ok(())
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::Acquire)
+    }
+
+    /// Runs under the session's feed lock.
+    fn observe(&self, id: &str, event: &Event) {
+        if let Event::Report(report) = event
+            && let Some(tokens) = tokens(report)
+        {
+            let mut table = lock(&self.0.table);
+            let mut parent = None;
+            if let Some(entry) = table.sessions.get_mut(id) {
+                entry.info.tokens = entry.info.tokens.saturating_add(tokens);
+                parent = entry.info.parent.clone();
+            }
+            if let Some(parent) = parent
+                && table.over_budget(&parent)
+            {
+                for entry in table.children(&parent).filter(|entry| !entry.by_user) {
+                    if let Some(signal) = &entry.running {
+                        let _ = signal.compare_exchange(
+                            RUN,
+                            OVER_BUDGET,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                    }
+                }
+            }
+        }
+        for listener in self.listeners() {
+            listener.event(id, event);
+        }
+    }
+
+    /// The messages of the next turn: every waiting message from other
+    /// sessions, up to the first one from the user. Quiet messages join it.
+    fn next_turn(&self, id: &str) -> Option<(Vec<Queued>, Arc<AtomicU8>)> {
+        let mut table = lock(&self.0.table);
+        loop {
+            if self.0.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            if table.ready(id) {
+                break;
+            }
+            table = self
+                .0
+                .wake
+                .wait(table)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let entry = table.sessions.get_mut(id)?;
+        let mut batch: Vec<Queued> = Vec::new();
+        while let Some(queued) = entry.queue.pop_front() {
+            let user = queued.message.origin == Origin::User;
+            if user && batch.iter().any(|queued| queued.message.wake) {
+                entry.queue.push_front(queued);
+                break;
+            }
+            batch.push(queued);
+            if user {
+                break;
+            }
+        }
+        entry.by_user = batch.iter().any(|q| q.message.origin == Origin::User);
+        entry.turns += usize::from(!entry.by_user);
+        let signal = Arc::new(AtomicU8::new(RUN));
+        entry.running = Some(signal.clone());
+        entry.info.state = State::Running;
+        entry.info.problem = None;
+        Some((batch, signal))
+    }
+
+    /// Let the plugins act on a finished turn before the next one starts.
+    fn finished(
+        &self,
+        id: &str,
+        batch: &[Queued],
+        result: &TurnResult,
+        cancelled: &dyn Fn() -> bool,
+    ) {
+        let (Some(setup), Some(session)) = (self.setup(), self.info(id)) else {
+            return;
+        };
+        let context = Context {
+            service: self,
+            session: &session,
+        };
+        let turn = Finished {
+            by_user: batch.iter().any(|q| q.message.origin == Origin::User),
+            result,
+            cancelled,
+        };
+        for plugin in &setup.plugins {
+            plugin.finished(&context, &turn);
+        }
+    }
+
+    fn drive(&self, id: &str, mut worker: JobWorker) {
+        while let Some((batch, signal)) = self.next_turn(id) {
+            self.announce(id);
+            let (agent, feed) = {
+                let table = lock(&self.0.table);
+                let entry = &table.sessions[id];
+                (entry.agent.clone(), entry.feed.clone())
+            };
+            let messages = batch.iter().map(|q| q.message.clone()).collect();
+            let cancelled = || signal.load(Ordering::Acquire) != RUN;
+            let mut ask = |call: &str, title: &str| {
+                self.listeners()
+                    .iter()
+                    .find_map(|listener| listener.ask(id, call, title, &cancelled))
+                    .unwrap_or(false)
+            };
+            let mut result = lock(&agent).turn(messages, &mut worker, &feed, &cancelled, &mut ask);
+            if result.outcome == Outcome::Cancelled
+                && signal.load(Ordering::Acquire) == OVER_BUDGET
+                && let Some(limits) = self.limits()
+            {
+                let problem = Problem::new(ProblemKind::Limit, budget_reached(limits));
+                result.outcome = Outcome::Failed(problem);
+            }
+            feed.end(&result);
+            self.finished(id, &batch, &result, &cancelled);
+            if let Some(entry) = lock(&self.0.table).sessions.get_mut(id) {
+                entry.running = None;
+                if let Outcome::Failed(problem) = &result.outcome {
+                    entry.info.problem = Some(problem.message.clone());
+                }
+                if entry.info.state == State::Running {
+                    entry.info.state = match result.outcome {
+                        Outcome::Complete | Outcome::Cancelled => State::Idle,
+                        Outcome::Failed(_) => State::Failed,
+                    };
+                }
+            }
+            self.0.wake.notify_all();
+            self.announce(id);
+            for queued in batch {
+                settle(queued, &result);
+            }
+        }
+    }
+}
+
+fn settle(queued: Queued, result: &TurnResult) {
+    if let Some(done) = queued.done {
+        done(result.clone());
+    }
+}
+
+fn budget_reached(limits: Limits) -> String {
+    format!("limit of {} tokens reached", limits.tokens)
+}

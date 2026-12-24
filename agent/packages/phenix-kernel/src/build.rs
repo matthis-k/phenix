@@ -367,8 +367,8 @@ impl Kernel {
         let mut planning_used = 0;
         let snapshots: Vec<_> = snapshots.into_iter().collect();
         // Composition can temporarily inspect every candidate revision, but
-        // emitted packets and detached graph handles must retain only selected
-        // executable owners. Never pin defeated snapshots in their leases.
+        // emitted packets and detached graph handles must retain only owners
+        // of enabled contributions.
         let host_lease = options.execution.lease.take();
         let preparation_lease: Arc<dyn Send + Sync> =
             Arc::new((host_lease.clone(), snapshots.clone()));
@@ -411,7 +411,6 @@ impl Kernel {
             .map_err(|cause| ResolutionError::Compilation { cause })?;
         let mut composer = Composer::new(base)
             .map_err(|cause| ResolutionError::CompositionSetup(Box::new(cause)))?;
-        composer.set_selection_limits(options.selection_limits);
         composer.set_planning_limits(options.planning_limits);
         let registration_ids: BTreeMap<_, _> = keys
             .iter()
@@ -420,7 +419,6 @@ impl Kernel {
             .collect();
         let empty_imports = BTreeMap::new();
         for (key, contribution) in keys.iter().zip(&leases) {
-            let authority = options.composition.get(key).cloned().unwrap_or_default();
             let static_patch = || match &contribution.body {
                 StaticBody::Patch(patch) => patch.clone(),
                 StaticBody::Component { offer, definition } => {
@@ -429,7 +427,7 @@ impl Kernel {
                 }
             };
             // A self-import may bind the immutable static payload, never a made-up
-            // interface. The same host grants and origin checks govern this preview.
+            // interface. The same origin checks govern this preview.
             let preview = if imports
                 .get(key)
                 .is_some_and(|entries| entries.values().any(|import| import.producer == *key))
@@ -441,16 +439,13 @@ impl Kernel {
                             cause: Box::new(cause),
                         }
                     })?;
-                preview.set_selection_limits(options.selection_limits);
                 preview.set_planning_limits(options.planning_limits);
                 preview
                     .register_with_planning_usage(
                         [Registration::new(
                             "self",
                             [],
-                            authority.priority,
                             origins[key].clone(),
-                            authority.grants.clone(),
                             static_patch(),
                         )],
                         &mut planning_used,
@@ -501,9 +496,7 @@ impl Kernel {
                         dependencies[key]
                             .iter()
                             .map(|dependency| registration_ids[dependency].clone()),
-                        authority.priority,
                         origins[key].clone(),
-                        authority.grants,
                         patch,
                     )],
                     &mut planning_used,
@@ -537,30 +530,14 @@ impl Kernel {
                     },
                 })?;
         }
-        let active = composer.current().active();
-        let selected: BTreeSet<_> = keys
-            .iter()
-            .filter(|key| active.contains(&registration_ids[*key]))
-            .cloned()
-            .collect();
-        if options.enabled_contributions.is_some() && selected.len() != keys.len() {
-            keys.retain(|key| !selected.contains(key));
-            return Err(ResolutionError::Defeated(keys));
-        }
-        let selected_owners: BTreeSet<_> = selected.iter().map(|key| key.owner.as_str()).collect();
+        let owners: BTreeSet<_> = keys.iter().map(|key| key.owner.as_str()).collect();
         let execution_snapshots: Vec<_> = snapshots
             .iter()
-            .filter(|snapshot| selected_owners.contains(snapshot.name()))
+            .filter(|snapshot| owners.contains(snapshot.name()))
             .cloned()
             .collect();
         let code_lease: Arc<dyn Send + Sync> = Arc::new((host_lease, execution_snapshots));
         let compiled = composer.current().compiled().with_lease(code_lease.clone());
-        artifacts.retain(|key, _| selected.contains(key));
-        let (keys, leases): (Vec<_>, Vec<_>) = keys
-            .into_iter()
-            .zip(leases)
-            .filter(|(key, _)| selected.contains(key))
-            .unzip();
         // Check all registered definitions against all compiled claims and
         // requests, including units with no offer or selected requirement.
         compiled

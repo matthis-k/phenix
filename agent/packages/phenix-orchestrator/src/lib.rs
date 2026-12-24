@@ -1,0 +1,44 @@
+//! Session plugins that let one session direct others.
+//!
+//! - [`agents`] gives every session that the user opened tools to start
+//!   sessions on other models, write to them and stop them.
+//! - [`review`] lets two models work on one change: both assess it, one writes,
+//!   the other reviews, and they swap until both approve the same commit.
+//! - [`log`] records what the sessions do, and adds a command that shows where
+//!   work was done twice.
+//!
+//! Each is one entry in the program's plugin list and works without the others.
+//! Sessions never talk to each other directly: this program passes messages on.
+mod agents;
+mod checks;
+mod git;
+mod log;
+mod review;
+mod tools;
+
+use phenix_launcher::Error;
+use phenix_plugin::{Failure, PluginInstance, Registrar};
+use phenix_sessions::SessionExtension;
+
+pub fn agents(options: &str) -> Result<impl PluginInstance + use<>, Error> {
+    let plugin = agents::Agents::new(serde_json::from_str(options)?);
+    Ok(SessionExtension::new("agents", plugin))
+}
+
+pub fn review(options: &str) -> Result<impl PluginInstance + use<>, Error> {
+    let plugin = review::Reviews::new(serde_json::from_str(options)?);
+    Ok(SessionExtension::new("review", plugin))
+}
+
+struct LogPlugin(SessionExtension);
+
+impl PluginInstance for LogPlugin {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
+        self.0.contribute(registrar)?;
+        registrar.add(log::command())
+    }
+}
+
+pub fn log() -> Result<impl PluginInstance, Error> {
+    Ok(LogPlugin(SessionExtension::new("log", log::Log)))
+}

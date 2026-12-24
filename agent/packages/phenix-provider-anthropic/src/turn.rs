@@ -1,10 +1,12 @@
 //! One turn as Messages API content: names, argument envelopes and feedback.
 use crate::fail;
 use anthropic::types::messages::{
-    ContentBlock, ContentBlockParam, Message, MessageParam, TextBlockParam, Tool, ToolInputSchema,
-    ToolResultBlockParam, ToolUnion, ToolUseBlockParam,
+    Base64ImageSource, Base64ImageSourceMediaType, ContentBlock, ContentBlockParam, Message,
+    MessageParam, TextBlockParam, Tool, ToolInputSchema, ToolResultBlockParam, ToolUnion,
+    ToolUseBlockParam,
 };
-use phenix_agent::{ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
+use base64::prelude::{BASE64_STANDARD, Engine};
+use phenix_agent::{PromptImage, ToolCall, ToolOutcome, ToolResult, model::context::ModelContext};
 use phenix_graph::Failure;
 use phenix_provider_json::{Binding, Codecs};
 use serde_json::json;
@@ -86,6 +88,7 @@ pub(crate) struct Turn {
 impl Turn {
     pub(crate) fn new(
         prompt: &str,
+        images: &[PromptImage],
         context: &ModelContext,
         codecs: &Codecs,
     ) -> Result<Self, Failure> {
@@ -102,7 +105,7 @@ impl Turn {
         let mut messages: Vec<_> = context.recovery.iter().map(MessageParam::user).collect();
         let mut historical_names = BTreeMap::new();
         for (turn_index, turn) in context.history.iter().enumerate() {
-            messages.push(MessageParam::user(&turn.prompt));
+            messages.push(user(&turn.prompt, &turn.images));
             let mut position = 0;
             for (index, tool) in turn.tools.iter().enumerate() {
                 let next = usize::try_from(tool.position)
@@ -147,7 +150,7 @@ impl Turn {
                 messages.push(MessageParam::assistant(rest));
             }
         }
-        messages.push(MessageParam::user(prompt));
+        messages.push(user(prompt, images));
         Ok(Self {
             instructions,
             messages,
@@ -177,6 +180,22 @@ impl Turn {
             .push(answer(&id, &call, result.outcome(), codecs)?);
         Ok(())
     }
+}
+
+fn user(text: &str, images: &[PromptImage]) -> MessageParam {
+    if images.is_empty() {
+        return MessageParam::user(text);
+    }
+    let mut content = visible(text);
+    content.extend(images.iter().map(|image| {
+        ContentBlockParam::image(
+            Base64ImageSource::builder()
+                .data(BASE64_STANDARD.encode(image.data()))
+                .media_type(Base64ImageSourceMediaType::from_raw(image.mime_type()))
+                .build(),
+        )
+    }));
+    MessageParam::user(content)
 }
 
 /// The API rejects blank text.

@@ -29,16 +29,7 @@ fn main() -> Result<(), phenix_kernel::CallbackError> {
     let key = catalog.register("increment", |_: ()| Ok(Increment))?;
     let mut plugins = catalog.instance();
     plugins.load(&key, ())?;
-    let mut options = BuildOptions::default();
-    support::allow(&mut options, "increment", "main", "increment", "request");
-    options
-        .composition
-        .get_mut(&phenix_kernel::Key::new("increment", "main"))
-        .unwrap()
-        .grants
-        .insert(phenix_graph::compose::Footprint::OutputExport(
-            "reply".into(),
-        ));
+    let options = BuildOptions::default();
     let mut kernel = Kernel::build_with_options(
         "example",
         plugins.snapshots(),

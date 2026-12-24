@@ -1,5 +1,6 @@
 //! Durable attempt evidence. A missing outcome means unknown, never rollback.
 use super::{Conversation, ToolCall, ToolExchange, ToolOutcome, TurnRecord};
+use crate::{ImagesCodec, PromptImage, UserPrompt};
 use phenix_graph::ContractValue;
 use phenix_storage::{Codec, Error, Result, Revision, Revisioned, Schema};
 use std::sync::{
@@ -48,6 +49,48 @@ impl Codec for ConversationCodec {
     }
 }
 
+/// One of the messages that make up a prompt.
+#[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
+#[contract(schema = "agent.conversation.prompt-part")]
+pub struct PromptPart {
+    /// ID and name of the session that sent it, or nothing for the user.
+    pub sender: Option<PromptSender>,
+    pub text_bytes: u64,
+    pub images: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
+#[contract(schema = "agent.conversation.prompt-sender")]
+pub struct PromptSender {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
+#[contract(schema = "agent.conversation.prompt-parts")]
+pub struct PromptParts {
+    pub parts: Vec<PromptPart>,
+}
+
+/// Stores the parts of one prompt beside its journal record, which keeps its
+/// schema.
+pub struct PartsCodec;
+impl Codec for PartsCodec {
+    type Value = PromptParts;
+    fn schema(&self) -> Schema {
+        PromptParts::schema()
+    }
+    fn encode(&self, value: &PromptParts) -> Result<Vec<u8>> {
+        Ok(value.encode())
+    }
+    fn decode(&self, bytes: &[u8]) -> Result<PromptParts> {
+        PromptParts::decode(bytes).map_err(|cause| Error::CodecCause {
+            summary: "decode prompt parts",
+            cause: Box::new(cause),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Recovery {
     pub index: usize,
@@ -60,13 +103,17 @@ pub struct Recovery {
 #[derive(Default)]
 pub struct ConversationHistory {
     pub turns: Vec<TurnRecord>,
+    /// The recorded parts of the prompt of each turn in `turns`. Empty when
+    /// nothing was recorded, so the user wrote all of it.
+    pub parts: Vec<Vec<PromptPart>>,
     pub recoveries: Vec<Recovery>,
 }
 
 impl TurnAttempt {
-    fn into_completed(self) -> TurnRecord {
+    fn into_completed(self, images: Vec<PromptImage>) -> TurnRecord {
         TurnRecord {
             prompt: self.prompt,
+            images,
             assistant: self.assistant,
             tools: self
                 .tools
@@ -147,6 +194,41 @@ impl Conversation {
         Ok(())
     }
 
+    fn images(&self, index: usize) -> Result<Vec<PromptImage>> {
+        let Some(address) = &self.images else {
+            return Ok(Vec::new());
+        };
+        let images = self
+            .session
+            .get(address, &index.to_string(), &ImagesCodec)?;
+        Ok(images.unwrap_or_default())
+    }
+
+    fn parts(&self, index: usize) -> Result<Vec<PromptPart>> {
+        let Some(address) = &self.parts else {
+            return Ok(Vec::new());
+        };
+        let stored = self.session.get(address, &index.to_string(), &PartsCodec)?;
+        Ok(stored.map(|stored| stored.parts).unwrap_or_default())
+    }
+
+    /// Called before the record at `index` exists, so a record never lacks its
+    /// images. An attempt that failed in between may have left other ones.
+    fn store_images(&self, index: usize, images: &Vec<PromptImage>) -> Result<()> {
+        let Some(address) = &self.images else {
+            return if images.is_empty() {
+                Ok(())
+            } else {
+                Err(invalid("this conversation does not accept images"))
+            };
+        };
+        if images.is_empty() && self.images(index)?.is_empty() {
+            return Ok(());
+        }
+        self.session
+            .put(address, &index.to_string(), images, &ImagesCodec)
+    }
+
     /// Return the next contiguous index and validate every visited attempt.
     fn scan(
         &self,
@@ -170,12 +252,12 @@ impl Conversation {
 
     fn visit_history(
         &self,
-        mut complete: impl FnMut(TurnAttempt),
+        mut complete: impl FnMut(usize, TurnRecord) -> Result<()>,
         mut interrupted: impl FnMut(Recovery),
     ) -> Result<()> {
         self.scan(|index, record| {
             if record.value.complete {
-                complete(record.value);
+                complete(index, record.value.into_completed(self.images(index)?))?;
             } else {
                 interrupted(Recovery {
                     index,
@@ -192,7 +274,11 @@ impl Conversation {
     pub fn read_history(&self) -> Result<ConversationHistory> {
         let mut history = ConversationHistory::default();
         self.visit_history(
-            |record| history.turns.push(record.into_completed()),
+            |index, record| {
+                history.parts.push(self.parts(index)?);
+                history.turns.push(record);
+                Ok(())
+            },
             |r| history.recoveries.push(r),
         )?;
         Ok(history)
@@ -200,7 +286,13 @@ impl Conversation {
 
     pub fn load(&self) -> Result<Vec<TurnRecord>> {
         let mut turns = Vec::new();
-        self.visit_history(|record| turns.push(record.into_completed()), |_| {})?;
+        self.visit_history(
+            |_, record| {
+                turns.push(record);
+                Ok(())
+            },
+            |_| {},
+        )?;
         Ok(turns)
     }
 
@@ -208,7 +300,7 @@ impl Conversation {
     /// outcome stays unknown after review. Callers must never retry it implicitly.
     pub fn recoveries(&self) -> Result<Vec<Recovery>> {
         let mut recoveries = Vec::new();
-        self.visit_history(|_| {}, |r| recoveries.push(r))?;
+        self.visit_history(|_, _| Ok(()), |r| recoveries.push(r))?;
         Ok(recoveries)
     }
 
@@ -290,6 +382,7 @@ impl Conversation {
             review: None,
         };
         self.validate_attempt(&record)?;
+        self.store_images(index, &turn.images)?;
         self.session.compare_exchange(
             &self.address,
             &index.to_string(),
@@ -302,7 +395,7 @@ impl Conversation {
 
     pub(super) fn start_attempt(
         &self,
-        prompt: String,
+        prompt: UserPrompt,
         max_tool_calls: Option<usize>,
     ) -> Result<Arc<Active>> {
         let mut slot = self.active.lock().map_err(|_| Error::Poisoned)?;
@@ -314,7 +407,7 @@ impl Conversation {
             return Err(invalid("conversation capacity exhausted"));
         }
         let record = TurnAttempt {
-            prompt,
+            prompt: prompt.text,
             assistant: String::new(),
             tools: Vec::new(),
             complete: false,
@@ -323,6 +416,7 @@ impl Conversation {
             review: Some("Interrupted before any tool dispatch.".into()),
         };
         self.validate_attempt(&record)?;
+        self.store_images(index, &prompt.images)?;
         let revision = self.session.compare_exchange(
             &self.address,
             &index.to_string(),
@@ -369,6 +463,20 @@ struct State {
 }
 
 impl Active {
+    pub fn record_parts(&self, parts: Vec<PromptPart>) -> Result<()> {
+        let history = &self.conversation;
+        let address = history
+            .parts
+            .as_ref()
+            .ok_or_else(|| invalid("this conversation does not keep prompt parts"))?;
+        history.session.put(
+            address,
+            &self.index.to_string(),
+            &PromptParts { parts },
+            &PartsCodec,
+        )
+    }
+
     fn save(&self, state: &mut State) -> Result<()> {
         self.conversation.validate_attempt(&state.record)?;
         state.revision = self.conversation.session.compare_exchange(

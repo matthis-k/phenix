@@ -107,8 +107,17 @@ in
             umask 077
             root="''${XDG_STATE_HOME:-$HOME/.local/state}/phenix/fbp-managed"
             mkdir -p -- "$root"
+            # Agents may use a project only if the user names it. They do not
+            # ask for each file, and a check runs code that they wrote.
+            agents=()
+            if [ -n "''${PHENIX_AGENT_PROJECT:-}" ]; then
+              agents+=(--agent-project "$PHENIX_AGENT_PROJECT")
+              while IFS= read -r check; do
+                [ -z "$check" ] || agents+=(--agent-check "$check")
+              done <<< "''${PHENIX_AGENT_CHECKS:-}"
+            fi
             exec ${phenix-ai-fbp.packages.${system}.phenix-agent}/bin/phenix-agent run \
-              --frontend acp --profile ${profile} ${grants} --credential-store auto \
+              --frontend acp --profile ${profile} ${grants} --credential-store auto "''${agents[@]}" \
               --grant-provider openrouter/api --grant-provider openai/api \
               --grant-provider openai/chatgpt --grant-provider opencode-go/api \
               --grant-provider anthropic/api \
@@ -117,7 +126,7 @@ in
               --grant-anonymous-model claude-code/local/claude-code/sonnet \
               --grant-anonymous-model claude-code/local/claude-code/opus \
               --grant-anonymous-model claude-code/local/claude-code/haiku \
-              --provider-timeout-seconds 120
+              --provider-timeout-seconds 600
           '';
         };
       fbpManagedLauncher = mkFbpLauncher "managed" "";

@@ -45,9 +45,17 @@ impl ModelBackend for CommandBackend {
         _: &ModelProfile,
         _: Option<phenix_graph::process::Cancellation>,
     ) -> Result<ModelStream, Failure> {
-        let ModelInput::Prompt(TurnPrompt { text: prompt, .. }) = input else {
+        let ModelInput::Prompt(TurnPrompt {
+            text: prompt,
+            images,
+            ..
+        }) = input
+        else {
             return Err(failure("command text model does not support tool feedback"));
         };
+        if !images.is_empty() {
+            return Err(failure("command text model does not support images"));
+        }
         if prompt.len() > self.max_prompt_bytes {
             return Err(failure("model prompt exceeds byte limit"));
         }

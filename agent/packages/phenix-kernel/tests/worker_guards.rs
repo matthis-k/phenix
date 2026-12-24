@@ -3,7 +3,7 @@ mod support;
 use phenix_graph::{
     Interface, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     connection::ConnectionError,
     process::{
         ActivationJob, DispatchResult, LocalProcessDispatcher, Process, ProcessContext,
@@ -12,8 +12,8 @@ use phenix_graph::{
     runtime::SessionState,
 };
 use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Key,
-    Producer, ProducerError,
+    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Producer,
+    ProducerError,
 };
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{
@@ -152,14 +152,6 @@ impl PluginInstance for WorkerPlugin {
 fn check_worker_reentry(mode: Mode) {
     let probe = Probe::default();
     let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("worker", "worker"),
-        [
-            Footprint::Component("worker".into()),
-            Footprint::Source("worker".into()),
-        ],
-    );
     options.execution.execution_guards.push(Arc::new(Guard {
         probe: probe.clone(),
         name: "application",
@@ -304,14 +296,6 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
                 let independent_before = independent_probe.attempts.lock().unwrap().len();
                 let probe = Probe::default();
                 let mut options = BuildOptions::default();
-                support::grant(
-                    &mut options,
-                    Key::new("worker", "worker"),
-                    [
-                        Footprint::Component("worker".into()),
-                        Footprint::Source("worker".into()),
-                    ],
-                );
                 options.execution.execution_guards.push(Arc::new(ExitGuard(
                     probe.clone(),
                     independent_probe.clone(),
@@ -492,14 +476,6 @@ impl PluginInstance for AdmissionPlugin {
 fn retained_wrong_type_admission_error_and_value_pin_application_and_plugin_code() {
     let drops = Drops::default();
     let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("admission", "producer"),
-        [
-            Footprint::Component("sink".into()),
-            Footprint::InputExport("input".into()),
-        ],
-    );
     options.execution.lease = Some(Arc::new(ApplicationLease(drops.application.clone())));
     let snapshot = support::snapshot("admission", AdmissionPlugin(drops.clone()));
     let mut kernel = Kernel::build_with_options(

@@ -1,7 +1,5 @@
 #[path = "../benches/support/composition_cases.rs"]
 mod cases;
-#[path = "../benches/support/recovery_case.rs"]
-mod recovery;
 use phenix_graph::{
     compose::{ComposeError, PlanningLimits},
     process::LocalProcessDispatcher,
@@ -23,11 +21,10 @@ fn attempt(
     let snapshot = cases::snapshot(cases::Plugin {
         n,
         previews,
-        dense: false,
         revision: 1,
         counts: counts.clone(),
     });
-    let mut options = cases::options(n, previews, false);
+    let mut options = cases::options(n, previews);
     options.planning_limits = PlanningLimits { max_units: limit };
     (
         Kernel::build_with_options(
@@ -59,11 +56,10 @@ fn minimum(n: usize, previews: bool) -> usize {
 }
 
 #[test]
-fn default_success_envelope_real_prefixes_previews_dense_priorities_and_rebuilds() {
+fn default_success_envelope_real_prefixes_previews_and_rebuilds() {
     for n in [16, 32] {
-        cases::build(n, false, false, |_| {});
-        cases::build(n, true, false, |_| {});
-        cases::build(n, false, true, |_| {});
+        cases::build(n, false, |_| {});
+        cases::build(n, true, |_| {});
     }
     cases::rebuild(16, true, |_| {});
     let preview32 = minimum(32, true);
@@ -132,7 +128,6 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let plugin = |revision| cases::Plugin {
         n: 4,
         previews: true,
-        dense: false,
         revision,
         counts: counts.clone(),
     };
@@ -140,7 +135,7 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let candidate = host
         .prepare(
             vec![stage],
-            cases::options(4, true, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            cases::options(4, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "initial",
             |_| Ok(()),
         )
@@ -149,7 +144,7 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let epoch = old.epoch();
     let revision = host.plugins().snapshot(&key).unwrap().revision();
     let stage = host.plugins().prepare_reload(&key, plugin(2)).unwrap();
-    let mut options = cases::options(4, true, false);
+    let mut options = cases::options(4, true);
     options.planning_limits = PlanningLimits { max_units: 0 };
     assert!(matches!(
         host.prepare(
@@ -167,7 +162,7 @@ fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_r
     let candidate = host
         .prepare(
             vec![stage],
-            cases::options(4, true, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            cases::options(4, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "retry",
             |_| Ok(()),
         )
@@ -184,7 +179,7 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
         ComponentDef, GraphOrigin, NetworkBuilder,
         compose::{Composer, Edit, NetworkPatch, Registration},
     };
-    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Key};
+    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution};
     use phenix_plugin::{Failure, PluginInstance, Registrar};
     use std::sync::atomic::AtomicUsize;
     fn patches() -> [NetworkPatch; 2] {
@@ -220,14 +215,7 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
         .instance()
         .load(&key, Prefix(called.clone()))
         .unwrap();
-    let mut options = BuildOptions::default();
-    for (i, patch) in patches().into_iter().enumerate() {
-        options
-            .composition
-            .entry(Key::new("prefix", format!("c{i}")))
-            .or_default()
-            .grants = patch.footprints();
-    }
+    let options = BuildOptions::default();
     assert!(matches!(
         Kernel::build_with_options(
             "prefix",
@@ -239,79 +227,11 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
     assert_eq!(called.load(Ordering::SeqCst), 1);
     let mut batch = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
     batch
-        .register(patches().into_iter().enumerate().map(|(i, patch)| {
-            Registration::new(
-                i.to_string(),
-                [],
-                0,
-                GraphOrigin::default(),
-                patch.footprints(),
-                patch,
-            )
-        }))
+        .register(
+            patches().into_iter().enumerate().map(|(i, patch)| {
+                Registration::new(i.to_string(), [], GraphOrigin::default(), patch)
+            }),
+        )
         .unwrap();
     assert_eq!(batch.current().compiled().processes().len(), 1);
-}
-
-#[test]
-fn actual_kernel_recovers_suppressed_prerequisite_dependent_and_exact_owners() {
-    for groups in [1, 4] {
-        for previews in [false, true] {
-            recovery::run(groups, previews, |_| {});
-        }
-    }
-}
-
-fn recovery_attempt(limit: usize) -> (Result<Kernel, ResolutionError>, Arc<recovery::Trace>) {
-    let (snapshots, mut options, trace) = recovery::fixture(1, true);
-    options.planning_limits = PlanningLimits { max_units: limit };
-    (
-        Kernel::build_with_options(
-            "phase-limit",
-            snapshots,
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-        ),
-        trace,
-    )
-}
-
-#[test]
-fn later_preview_and_post_prepare_main_denials_preserve_exact_cleanup_order() {
-    // Whole-build boundaries include five preceding main admissions. Both
-    // failures belong to s, on opposite sides of its preparation callback.
-    const PREVIEW_COMPLETE: usize = 8_714;
-    const MAIN_COMPLETE: usize = 12_023;
-    for (limit, prepared_count) in [
-        (PREVIEW_COMPLETE - 1, 5),
-        (PREVIEW_COMPLETE, 6),
-        (MAIN_COMPLETE - 1, 6),
-    ] {
-        let (result, trace) = recovery_attempt(limit);
-        let error = result.err().expect("cumulative scope must reject");
-        assert!(
-            matches!(&error, ResolutionError::Composition { contribution, .. } if *contribution == phenix_kernel::Key::new(recovery::owner(0, 5), "main")),
-            "{error:?}"
-        );
-        assert_eq!(
-            error.source().unwrap().downcast_ref::<ComposeError>(),
-            Some(&ComposeError::PlanningBudgetExceeded { limit })
-        );
-        let prepared: Vec<_> = (0..prepared_count).map(|s| recovery::owner(0, s)).collect();
-        assert_eq!(trace.owners("prepare"), prepared);
-        assert!(trace.owners("activate").is_empty());
-        assert!(trace.owners("effect").is_empty());
-        assert!(trace.owners("static_effect").is_empty());
-        trace.assert_released(1, &prepared);
-        // A scalar planning error must not keep any owning revision/code alive.
-        assert_eq!(trace.owners("revision").len(), 6);
-        assert_eq!(trace.owners("code").len(), 6);
-        drop(error);
-    }
-    for limit in [MAIN_COMPLETE, MAIN_COMPLETE + 1_000] {
-        let (result, trace) = recovery_attempt(limit);
-        drop(result.unwrap());
-        let prepared: Vec<_> = (0..6).map(|s| recovery::owner(0, s)).collect();
-        assert_eq!(trace.owners("prepare"), prepared);
-        trace.assert_released(1, &prepared);
-    }
 }

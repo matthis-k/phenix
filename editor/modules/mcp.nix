@@ -47,6 +47,10 @@
           python3 ${../tools/nvim-mcp/tests/session.py} --phenix ${lib.getExe self'.packages.nvim-mcp}
           touch "$out"
         '';
+        # What a person can do with the editor. The result holds the pictures.
+        scenarios = pkgs.runCommand "phenix-nvim-scenarios" { } ''
+          ${lib.getExe self'.packages.nvim-mcp} play --artifacts "$out" ${../scenarios}
+        '';
       };
     };
 }

@@ -18,9 +18,11 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod declared;
 pub mod response;
 pub mod sign_in;
 mod usage;
+pub use declared::declared;
 pub use usage::{UsageReporter, units_left, unix_time};
 
 fn fail(message: &str) -> Failure {

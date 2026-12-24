@@ -3,11 +3,11 @@ mod support;
 use phenix_graph::{
     Interface, PortDef, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::{HandoffError, LocalProcessDispatcher, Process, ProcessContext, Step},
 };
 use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, Contribution, Key,
+    BuildOptions, CandidateArtifacts, Contribution,
     host::{Candidate, Generation, KernelHost, LifecycleError},
 };
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar, StagedPlugin};
@@ -282,15 +282,7 @@ fn prepare(
     stage: StagedPlugin,
     bind: impl FnOnce(&phenix_kernel::host::Binding<'_>) -> Result<(), phenix_kernel::CallbackError>,
 ) -> Result<Candidate, LifecycleError> {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("counter", "counter"),
-        [
-            Footprint::Component("counter".into()),
-            Footprint::InputExport("increment".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     host.prepare(
         vec![stage],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),

@@ -137,12 +137,16 @@ impl ModelBackend for Backend {
     ) -> Result<ModelStream, Failure> {
         let paused = pause(&self.paused, None);
         let session = match input {
-            ModelInput::Prompt(TurnPrompt { text, context }) => {
+            ModelInput::Prompt(TurnPrompt {
+                text,
+                images,
+                context,
+            }) => {
                 drop(paused);
                 Session::start(
                     &self.executable,
                     &profile.model,
-                    prompt::render(&text, &context, &self.codecs)?,
+                    prompt::render(&text, &images, &context, &self.codecs)?,
                     self.codecs.bind(&context.tools)?,
                     self.limits,
                 )?

@@ -12,6 +12,7 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
     let gate = Arc::new(Mutex::new(gate));
     let server = std::thread::spawn(move || {
         transport::serve_on(
+            &Service::new(),
             true,
             |_| Ok("workspace".into()),
             move |_, _, _| {
@@ -33,11 +34,11 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
                     })),
                     BTreeMap::new(),
                     Composition {
-                        extensions: vec![history.extension(), extension()],
+                        extensions: vec![history.extension()],
                         ..Default::default()
                     },
                 )?;
-                Ok(Session::new(host, history, TurnLimits::default()))
+                Ok(Agent::new(host, history, TurnLimits::default()))
             },
             None,
             move |_| {
@@ -56,15 +57,20 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
         }
         client.try_send(Ok(frame.to_string())).unwrap();
     };
-    let reply = |id| loop {
-        let line = messages.recv_timeout(Duration::from_secs(5)).unwrap();
-        let msg: Json = serde_json::from_str(&line).unwrap();
-        if msg.get("id").is_some() {
-            assert_eq!(msg["id"], json!(id));
-            break msg;
+    let answer = |id| {
+        let mut updates = Vec::new();
+        loop {
+            let line = messages.recv_timeout(Duration::from_secs(5)).unwrap();
+            let msg: Json = serde_json::from_str(&line).unwrap();
+            if msg.get("id").is_some() {
+                assert_eq!(msg["id"], json!(id));
+                break (msg, updates);
+            }
+            assert_eq!(msg["method"], "session/update");
+            updates.push(msg["params"].clone());
         }
-        assert_eq!(msg["method"], "session/update");
     };
+    let reply = |id| answer(id).0;
     send(Some(1), "initialize", json!({"protocolVersion":1}));
     assert_eq!(reply(1)["result"]["protocolVersion"], 1);
     let mut open = |id| {
@@ -88,8 +94,8 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
         .iter()
         .map(|process| process["path"].as_str().unwrap())
         .collect();
-    assert!(paths.contains(&"acp-sdk-decode"), "{paths:?}");
-    assert_eq!(graph["inputs"][INPUT][0][0], "acp-sdk-decode", "{graph}");
+    let entry = graph["inputs"][PROMPT][0][0].as_str().unwrap();
+    assert!(paths.contains(&entry), "{graph}");
     for connection in graph["connections"].as_array().unwrap() {
         for end in ["from", "to"] {
             assert!(paths.contains(&connection[end][0].as_str().unwrap()));
@@ -101,28 +107,40 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
         json!({"sessionId": "s-0"}),
     );
     assert!(reply(9)["error"].is_object());
-    send(Some(5), "session/prompt", prompt(&a, "duplicate"));
-    assert!(reply(5)["error"].is_object());
+    send(Some(5), "session/prompt", prompt(&a, "waits"));
     send(
         Some(6),
         "session/load",
         json!({"sessionId":a,"cwd":"/","mcpServers":[]}),
     );
-    assert!(reply(6)["error"].is_object());
+    // The client joins the unfinished turn instead of being refused.
+    let (joined, updates) = answer(6);
+    assert!(joined["error"].is_null(), "{joined}");
+    let replayed = updates
+        .iter()
+        .filter(|update| update["_meta"][key!("replay")] == true);
+    let kinds: Vec<_> = replayed
+        .map(|u| u["update"]["sessionUpdate"].clone())
+        .collect();
+    assert_eq!(kinds, ["user_message_chunk", "tool_call"]);
     send(None, "session/cancel", json!({"sessionId":b}));
     send(Some(7), "session/prompt", prompt(&b, "fast"));
     assert_eq!(reply(7)["result"]["stopReason"], "end_turn");
     send(None, "session/cancel", json!({"sessionId":a}));
+    // Cancelling drops what waits, too.
+    assert_eq!(reply(5)["result"]["stopReason"], "cancelled");
     assert_eq!(reply(4)["result"]["stopReason"], "cancelled");
     release.send(()).unwrap();
     drop(client);
     server.join().unwrap().unwrap();
 }
 use phenix_agent::{
-    ToolInvocation,
-    conversation::ConversationCodec,
-    harness::{self, Composition, Environment},
+    AgentEvent, PROMPT, ToolInvocation,
+    conversation::{Conversation, ConversationCodec},
+    frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
+    harness::{self, Composition, Environment, Extension},
     mock::MockModel,
+    model::ModelProblem,
     tool_contract,
     tools::{Tool, ToolDescriptor},
 };
@@ -130,6 +148,7 @@ use phenix_graph::{
     ComponentDef, ContractValue, Process, ProcessContext, ProcessEmission, Step,
     ValidatedResourceSet, Value,
 };
+use phenix_sessions::{Agent, Feed, Service, ToolApproval};
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
@@ -218,9 +237,8 @@ fn replay_validates_late_records_before_exposing_any_history() {
     store
         .put(&address, "1", &reviewed, &ConversationCodec)
         .unwrap();
-    let mut session = session(channel().0);
-    session.history = Conversation::new(store.clone(), address.clone(), None, None);
-    let history = session.history.read_history().unwrap();
+    let conversation = Conversation::new(store.clone(), address.clone(), None, None);
+    let history = conversation.read_history().unwrap();
     assert_eq!(history.turns.len(), 1);
     assert_eq!(history.recoveries.len(), 1);
     assert_eq!(history.recoveries[0].index, 1);
@@ -234,17 +252,58 @@ fn replay_validates_late_records_before_exposing_any_history() {
         .unwrap();
     let mut notices = Vec::new();
     assert!(
-        session
-            .replay("test", |notice| {
-                notices.push(notice);
-                Ok(())
-            })
-            .is_err()
+        replay(&conversation, |notice| {
+            notices.push(notice);
+            Ok(())
+        })
+        .is_err()
     );
     assert!(notices.is_empty());
 }
 
-fn session(started: Sender<()>) -> Session {
+fn replay(
+    conversation: &Conversation,
+    mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
+) -> acp::Result<()> {
+    let history = conversation
+        .read_history()
+        .map_err(|_| internal("history load failed"))?;
+    Projection("test").history(history, &mut notify)
+}
+
+/// One prompt as an ACP client sees it, without a connection.
+trait Prompt {
+    fn prompt(
+        &mut self,
+        request: PromptRequest,
+        worker: &mut JobWorker,
+        cancelled: impl Fn() -> bool,
+        ask: impl FnMut(&str, &str) -> bool,
+        notify: impl FnMut(SessionNotification) -> acp::Result<()>,
+    ) -> acp::Result<PromptResponse>;
+}
+
+impl Prompt for Agent {
+    fn prompt(
+        &mut self,
+        request: PromptRequest,
+        worker: &mut JobWorker,
+        cancelled: impl Fn() -> bool,
+        mut ask: impl FnMut(&str, &str) -> bool,
+        mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
+    ) -> acp::Result<PromptResponse> {
+        let (sender, events) = channel();
+        let feed = Feed::new(move |event| sender.send(event.clone()).unwrap());
+        let message = decode(request)?;
+        let result = self.turn(vec![message], worker, &feed, &cancelled, &mut ask);
+        for event in events.try_iter() {
+            Projection("test").event(&event, false, &mut notify)?;
+        }
+        respond(result)
+    }
+}
+
+fn session(started: Sender<()>) -> Agent {
     let history = memory_history();
     let tool = Tool::from_component(
         ToolDescriptor {
@@ -276,12 +335,12 @@ fn session(started: Sender<()>) -> Session {
             ),
         BTreeMap::new(),
         Composition {
-            extensions: vec![history.extension(), extension()],
+            extensions: vec![history.extension()],
             ..Default::default()
         },
     )
     .unwrap();
-    Session::new(host, history, Default::default())
+    Agent::new(host, history, Default::default())
 }
 
 fn prompt() -> PromptRequest {
@@ -292,7 +351,7 @@ fn prompt() -> PromptRequest {
 fn external_tool_wake_completes_and_persists_acp_turn() {
     let (started, waiting) = channel();
     let mut session = session(started);
-    let generation = session.host.active().unwrap();
+    let generation = session.host().active().unwrap();
     let wake = generation
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
@@ -316,7 +375,7 @@ fn external_tool_wake_completes_and_persists_acp_turn() {
     assert!(notifier.join().unwrap());
     assert_eq!(response.unwrap().stop_reason, StopReason::EndTurn);
     assert_eq!(
-        session.history.load().unwrap()[0].assistant,
+        session.history().load().unwrap()[0].assistant,
         "mock: resumed"
     );
     assert!(
@@ -330,7 +389,7 @@ fn external_tool_wake_completes_and_persists_acp_turn() {
 fn native_conversation_waits_for_the_same_external_tool() {
     let (started, waiting) = channel();
     let session = session(started);
-    let generation = session.host.active().unwrap();
+    let generation = session.host().active().unwrap();
     let wake = generation
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
@@ -339,13 +398,14 @@ fn native_conversation_waits_for_the_same_external_tool() {
         std::thread::sleep(Duration::from_millis(30));
         wake.wake()
     });
-    let response = session
-        .history
-        .run_turn(&generation, "wait".into(), Default::default(), |_| {});
+    let response =
+        session
+            .history()
+            .run_turn(&generation, "wait".into(), Default::default(), |_| {});
     assert!(notifier.join().unwrap());
     response.unwrap();
     assert_eq!(
-        session.history.load().unwrap()[0].assistant,
+        session.history().load().unwrap()[0].assistant,
         "mock: resumed"
     );
 }
@@ -354,7 +414,7 @@ fn native_conversation_waits_for_the_same_external_tool() {
 fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() {
     let (started, waiting) = channel();
     let mut session = session(started);
-    let generation = session.host.active().unwrap();
+    let generation = session.host().active().unwrap();
     let stale_wake = generation
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
@@ -377,24 +437,23 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
     );
     let waiting = cancellation.join().unwrap();
     assert_eq!(response.unwrap().stop_reason, StopReason::Cancelled);
-    assert!(session.history.load().unwrap().is_empty());
+    assert!(session.history().load().unwrap().is_empty());
     assert!(!stale_wake.wake());
     assert!(
         session
             .prompt(prompt(), &mut worker, || false, |_, _| false, |_| Ok(()))
             .is_err()
     );
-    let recovery = session.history.recoveries().unwrap().remove(0);
+    let recovery = session.history().recoveries().unwrap().remove(0);
     assert!(recovery.attempt.tools[0].outcome.is_none());
-    let mut replay = Vec::new();
-    session
-        .replay("test", |notice| {
-            replay.push(serde_json::to_value(notice).unwrap());
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(replay.len(), 1);
-    let update = &replay[0]["update"];
+    let mut replayed = Vec::new();
+    replay(session.history(), |notice| {
+        replayed.push(serde_json::to_value(notice).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(replayed.len(), 1);
+    let update = &replayed[0]["update"];
     assert_eq!(update["messageId"], format!("recovery:{}", recovery.index));
     assert_eq!(update["_meta"][RECOVERY], true);
     assert!(
@@ -421,7 +480,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
             )
             .is_err()
     );
-    assert!(asked && session.history.require_recovered().is_err());
+    assert!(asked && session.history().require_recovered().is_err());
     let wake = generation
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
@@ -440,7 +499,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
     );
     assert!(notifier.join().unwrap());
     assert_eq!(response.unwrap().stop_reason, StopReason::EndTurn);
-    assert_eq!(session.history.load().unwrap().len(), 1);
+    assert_eq!(session.history().load().unwrap().len(), 1);
 }
 
 #[derive(Clone)]
@@ -469,18 +528,18 @@ fn streaming(
     model: impl phenix_agent::model::ModelBackend + Clone + Sync,
     observe: bool,
     limits: TurnLimits,
-) -> Session {
+) -> Agent {
     use phenix_agent::{
         diagnostics::Diagnostics,
         model::{Model, ModelProfile},
     };
     let history = memory_history();
-    let mut extensions = vec![history.extension(), extension()];
+    let mut extensions = vec![history.extension()];
     if observe {
         let logger = Diagnostics::new("log", |_| {});
         let policy = logger.clone();
         extensions.push(Extension::new("log", logger, move |options, model| {
-            policy.configure(options, "log", model.offer.clone(), &model.path);
+            policy.configure(options, "log", model.offer.clone());
             Ok(())
         }));
     }
@@ -500,7 +559,7 @@ fn streaming(
         },
     )
     .unwrap();
-    Session::new(host, history, limits)
+    Agent::new(host, history, limits)
 }
 
 #[test]
@@ -523,9 +582,9 @@ fn same_output_settles_across_chunking_observers_and_both_frontends() {
             );
             let mut native_text = String::new();
             session
-                .history
+                .history()
                 .run_turn(
-                    &session.host.active().unwrap(),
+                    &session.host().active().unwrap(),
                     "native".into(),
                     limits,
                     |e| {
@@ -555,7 +614,7 @@ fn same_output_settles_across_chunking_observers_and_both_frontends() {
                 .unwrap();
             assert_eq!(response.stop_reason, StopReason::EndTurn);
             assert_eq!(acp_text, output);
-            let records = session.history.load().unwrap();
+            let records = session.history().load().unwrap();
             assert_eq!(records.len(), 2);
             assert!(records.iter().all(|record| record.assistant == output));
         }
@@ -590,9 +649,9 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
     ] {
         let mut session = streaming(model, true, limit);
         let failure = session
-            .history
+            .history()
             .run_turn(
-                &session.host.active().unwrap(),
+                &session.host().active().unwrap(),
                 "native".into(),
                 limit,
                 |_| {},
@@ -609,7 +668,7 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
             )
             .unwrap_err();
         assert!(format!("{failure:?}").contains(&cause.to_string()));
-        assert!(session.history.load().unwrap().is_empty());
+        assert!(session.history().load().unwrap().is_empty());
     }
 }
 
@@ -706,6 +765,9 @@ fn default_acp_turn_persists_large_output_and_survives_long_quiet_streams() {
             )
             .unwrap();
         assert_eq!(answer.stop_reason, StopReason::EndTurn);
-        assert_eq!(session.history.load().unwrap()[0].assistant.len(), expected);
+        assert_eq!(
+            session.history().load().unwrap()[0].assistant.len(),
+            expected
+        );
     }
 }

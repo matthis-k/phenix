@@ -12,7 +12,7 @@
 - Add an upstream input in the root `flake.nix` and hand it to a folder in `nix/programs.nix`. Folders have no flake or lock file.
 - [Try a visible change](CONTRIBUTING.md#try-the-change-first) through the program's MCP server before running checks or pushing.
 - Build the affected `checks.x86_64-linux.<folder>-*` while iterating. Run `nix run .#phenix-maintenance -- check` before review.
-- `.github/workflows/ci.yml` is generated from `nix/maintenance.nix`. Every build and test in the gate is a flake check.
+- Every build and test in the gate is a flake check. CI runs only the checks whose inputs changed since they last passed; `ci/checks.py` picks them.
 - Keep logs, result links, caches and generated diagnostics out of commits.
 
 ## Code review

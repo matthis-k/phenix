@@ -3,7 +3,7 @@
 use phenix_graph::{
     GraphOrigin, Interface, PortDef,
     component::ComponentDef,
-    compose::{Composer, Edit, Footprint, NetworkPatch, Registration},
+    compose::{Composer, Edit, NetworkPatch, Registration},
     contract::Contract,
     network::{NetworkBuilder, NetworkError},
     process::{Process, ProcessContext, Step},
@@ -65,9 +65,7 @@ fn replayed_add_then_replace_retains_one_identical_obligation() {
         .register([Registration::new(
             "plugin",
             [],
-            0,
             origin,
-            [Footprint::Component("worker".into())],
             NetworkPatch::new([
                 Edit::Add {
                     path: "worker".into(),

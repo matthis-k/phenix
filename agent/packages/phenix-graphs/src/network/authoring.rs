@@ -544,17 +544,15 @@ impl NetworkBuilder {
         Ok(())
     }
     /// Mark an immediate child component as a deliberate, narrowly writable
-    /// replacement seam for later host-authorized composition. This grants
-    /// nothing by itself; exact path authorization is still required.
+    /// replacement seam for later composition.
     pub fn allow_replace(&mut self, child: &ComponentRef) -> Result<(), NetworkError> {
         self.check_component(child)?;
         self.replacement_points.insert(child.process.clone());
         Ok(())
     }
-    /// Author-owned opt-in to *internal* nested Add/Connect edits. This does
-    /// not grant any plugin authority: the host must separately approve each
-    /// exact component or edge footprint. Every enclosing composite must
-    /// opt in; existing replacement points do not imply extension authority.
+    /// Author-owned opt-in to *internal* nested Add/Connect edits. Every
+    /// enclosing composite must opt in; existing replacement points do not
+    /// allow extension.
     pub fn allow_extensions(&mut self) -> Result<(), NetworkError> {
         self.check_active()?;
         self.extensions_allowed = true;

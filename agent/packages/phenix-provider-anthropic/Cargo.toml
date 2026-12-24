@@ -7,6 +7,7 @@ edition = "2024"
 # Types of the official SDK only. Its HTTP client needs an async runtime and
 # would bypass Phenix's request authority, limits and cancellation.
 anthropic = { version = "=0.5.0", default-features = false }
+base64 = "0.22"
 phenix-agent = { path = "../phenix-agent" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }

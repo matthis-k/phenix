@@ -312,9 +312,7 @@ fn compose_replace() {
             Registration::new(
                 path.clone(),
                 [],
-                0,
                 GraphOrigin::default(),
-                [Footprint::Component(path.clone())],
                 NetworkPatch::new([Edit::Replace {
                     path,
                     definition: replacement.clone(),
@@ -332,7 +330,7 @@ fn compose_replace() {
 }
 
 /// Composer end-to-end planning and revocation on a reverse-lexical chain.
-/// The ADD variant also replays N real component writes and their exact grants.
+/// The ADD variant also replays N real component writes.
 /// Both include validation, selection, replay and compilation; these are not
 /// planner-only measurements.
 fn compose_reverse_dependency_chain<const N: usize, const ADD: bool>() {
@@ -350,18 +348,15 @@ fn compose_reverse_dependency_chain<const N: usize, const ADD: bool>() {
         } else {
             Vec::new()
         };
-        let (grants, patch) = if ADD {
-            (
-                vec![Footprint::Component(id.clone())],
-                NetworkPatch::new([Edit::Add {
-                    path: id.clone(),
-                    definition: definition.clone(),
-                }]),
-            )
+        let patch = if ADD {
+            NetworkPatch::new([Edit::Add {
+                path: id.clone(),
+                definition: definition.clone(),
+            }])
         } else {
-            (Vec::new(), NetworkPatch::new(Vec::<Edit>::new()))
+            NetworkPatch::new(Vec::<Edit>::new())
         };
-        Registration::new(id, dependencies, 0, GraphOrigin::default(), grants, patch)
+        Registration::new(id, dependencies, GraphOrigin::default(), patch)
     });
     composer.register(registrations).unwrap();
     assert_eq!(composer.current().active().len(), N);
@@ -396,9 +391,7 @@ fn compose_dependency_fan_in<const N: usize, const SKEWED: bool>() {
         Registration::new(
             path.clone(),
             dependencies,
-            0,
             GraphOrigin::default(),
-            [Footprint::Component(path.clone())],
             NetworkPatch::new([Edit::Add {
                 path,
                 definition: definition.clone(),
@@ -406,7 +399,7 @@ fn compose_dependency_fan_in<const N: usize, const SKEWED: bool>() {
         )
     });
     composer.register(registrations).unwrap();
-    assert_eq!(composer.current().active(), &(0..N).map(id).collect());
+    assert_eq!(&composer.current().active(), &(0..N).map(id).collect());
     assert_eq!(composer.current().compiled().processes().len(), N + 1);
     for index in 0..N {
         assert!(composer.current().compiled().inspect(&id(index)).is_ok());
@@ -419,7 +412,7 @@ fn compose_dependency_fan_in<const N: usize, const SKEWED: bool>() {
     let removed = composer.revoke(&id(1)).unwrap();
     assert_eq!(removed, std::iter::once(1).chain(join..N).map(id).collect());
     let remaining: BTreeSet<_> = std::iter::once(0).chain(2..join).map(id).collect();
-    assert_eq!(composer.current().active(), &remaining);
+    assert_eq!(&composer.current().active(), &remaining);
     assert_eq!(composer.current().compiled().processes().len(), join);
     for index in 0..N {
         assert_eq!(
@@ -436,8 +429,8 @@ fn compose_dependency_fan_in<const N: usize, const SKEWED: bool>() {
 }
 
 /// All pairs collide, but the first lexical pair must reject the batch atomically.
-/// This measures early rejection, not dense successful selection or solver search.
-fn compose_dense_equal_priority_conflict<const N: usize>() {
+/// This measures early rejection, not successful planning.
+fn compose_dense_conflict<const N: usize>() {
     assert!(N >= 2);
     let definition = Arc::new(ComponentDef::map(|v: i64| v));
     let mut builder = NetworkBuilder::new();
@@ -447,9 +440,7 @@ fn compose_dense_equal_priority_conflict<const N: usize>() {
         .register([Registration::new(
             "sentinel",
             [],
-            0,
             GraphOrigin::default(),
-            [],
             NetworkPatch::new([]),
         )])
         .unwrap();
@@ -458,9 +449,7 @@ fn compose_dense_equal_priority_conflict<const N: usize>() {
         Registration::new(
             format!("node{index:04}"),
             [],
-            0,
             GraphOrigin::default(),
-            [Footprint::Component("anchor".into())],
             NetworkPatch::new([Edit::Replace {
                 path: "anchor".into(),
                 definition: definition.clone(),
@@ -476,7 +465,7 @@ fn compose_dense_equal_priority_conflict<const N: usize>() {
         }
     );
     assert_eq!(
-        composer.current().active(),
+        &composer.current().active(),
         &BTreeSet::from(["sentinel".into()])
     );
     assert_eq!(composer.current().footprints().len(), 1);
@@ -522,9 +511,7 @@ fn q2_recomposition(leaves: usize) {
         let registration = Registration::new(
             "replacement",
             [],
-            0,
             GraphOrigin::default(),
-            [Footprint::Component("worker".into())],
             NetworkPatch::new([Edit::Replace {
                 path: "worker".into(),
                 definition: Arc::new(ComponentDef::map(|n: i64| n + 1)),
@@ -641,42 +628,9 @@ fn main() {
             "compose_skewed_add128_register_partial_revoke",
             compose_dependency_fan_in::<128, true>,
         ),
-        (
-            "compose_dense_equal64_reject",
-            compose_dense_equal_priority_conflict::<64>,
-        ),
-        (
-            "compose_dense_equal256_reject",
-            compose_dense_equal_priority_conflict::<256>,
-        ),
-        (
-            "compose_dense_equal1024_reject",
-            compose_dense_equal_priority_conflict::<1024>,
-        ),
-        ("q3_dense32", || {
-            composition_cases::dense(32, false, planning_policy::configure)
-        }),
-        ("q3_dense64", || {
-            composition_cases::dense(64, false, planning_policy::configure)
-        }),
-        ("q3_dense128", || {
-            composition_cases::dense(128, false, planning_policy::configure)
-        }),
-        ("q3_dense256", || {
-            composition_cases::dense(256, false, planning_policy::configure)
-        }),
-        ("q3_dense_reverse128", || {
-            composition_cases::dense(128, true, planning_policy::configure)
-        }),
-        ("q3_defeat4", || {
-            composition_cases::defeat(4, planning_policy::configure)
-        }),
-        ("q3_defeat16", || {
-            composition_cases::defeat(16, planning_policy::configure)
-        }),
-        ("q3_defeat32", || {
-            composition_cases::defeat(32, planning_policy::configure)
-        }),
+        ("compose_dense64_reject", compose_dense_conflict::<64>),
+        ("compose_dense256_reject", compose_dense_conflict::<256>),
+        ("compose_dense1024_reject", compose_dense_conflict::<1024>),
         ("q3_splices16", || {
             composition_cases::splices(16, planning_policy::configure)
         }),

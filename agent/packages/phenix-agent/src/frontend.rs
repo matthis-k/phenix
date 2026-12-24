@@ -2,7 +2,7 @@
 //! publication and recovery. A frontend owns admitted request lifetime and
 //! may dispatch owned jobs outside the session lease.
 
-use crate::{AgentEvent, EVENTS, PROMPT};
+use crate::{AgentEvent, EVENTS, PROMPT, UserPrompt};
 use phenix_graph::{
     CaptureHandle, IngressHandle, InputKey, OutputKey,
     connection::Packet,
@@ -80,12 +80,12 @@ enum TurnState {
 impl<'a> Turn<'a> {
     pub fn begin(
         generation: &'a Generation,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<Self, CallbackError> {
         let ingress = generation
             .compiled()
-            .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))?;
+            .bind_ingress(PROMPT, InputKey::<UserPrompt>::new(PROMPT))?;
         Self::begin_with(generation, &ingress, prompt, limits)
     }
 
@@ -298,7 +298,7 @@ impl Drop for Turn<'_> {
 /// drive Turn directly to service cancellation while waiting or executing.
 pub fn run_turn(
     generation: &Generation,
-    prompt: String,
+    prompt: UserPrompt,
     limits: TurnLimits,
     emit: impl FnMut(&AgentEvent),
 ) -> Result<(), CallbackError> {
@@ -309,7 +309,7 @@ pub fn run_turn(
 /// Both callbacks run outside the session lease.
 pub fn run_turn_observed(
     generation: &Generation,
-    prompt: String,
+    prompt: UserPrompt,
     limits: TurnLimits,
     observations: Vec<CaptureHandle>,
     mut emit: impl FnMut(&AgentEvent),

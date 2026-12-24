@@ -109,6 +109,7 @@ impl ModelBackend for Backend {
             ModelInput::Prompt(prompt) => {
                 self.turn = Some(turn::Turn::new(
                     &prompt.text,
+                    &prompt.images,
                     &prompt.context,
                     &self.codecs,
                 )?);
@@ -179,8 +180,36 @@ mod tests {
     }
 
     #[test]
+    fn images_follow_the_text_of_their_prompt() {
+        use phenix_agent::{PromptImage, conversation::TurnRecord};
+        let image = PromptImage::new("image/png", vec![1, 2, 3]).unwrap();
+        let context = phenix_agent::model::context::ModelContext {
+            history: vec![TurnRecord {
+                prompt: "look".into(),
+                images: vec![image.clone()],
+                assistant: "a cat".into(),
+                tools: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let turn = turn::Turn::new("", &[image], &context, &Codecs::new()).unwrap();
+        let body = request("claude-opus-5-6", &turn, Limits::default()).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let image = serde_json::json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}
+        });
+        let text = serde_json::json!({"type": "text", "text": "look"});
+        assert_eq!(
+            body["messages"][0]["content"],
+            serde_json::json!([text, image])
+        );
+        assert_eq!(body["messages"][2]["content"], serde_json::json!([image]));
+    }
+
+    #[test]
     fn limits_apply_to_the_request() {
-        let turn = turn::Turn::new("hello", &Default::default(), &Codecs::new()).unwrap();
+        let turn = turn::Turn::new("hello", &[], &Default::default(), &Codecs::new()).unwrap();
         let limits = |completion_tokens, request_bytes| Limits {
             completion_tokens,
             request_bytes,

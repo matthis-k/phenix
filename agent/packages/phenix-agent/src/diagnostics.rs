@@ -139,13 +139,7 @@ impl Diagnostics {
 
     /// Trusted host opt-in: select existing offers and grant exactly the
     /// observation edges and sink placements. No broad inspection grant.
-    pub fn configure(
-        &self,
-        options: &mut BuildOptions,
-        owner: &str,
-        model_offer: Key,
-        model_path: &str,
-    ) {
+    pub fn configure(&self, options: &mut BuildOptions, owner: &str, model_offer: Key) {
         for (import, offer) in [
             ("prompt", Key::new(LOOP_PLUGIN, "prompt")),
             ("model", model_offer),
@@ -157,15 +151,6 @@ impl Diagnostics {
             }
             options.imports.selections.insert(import, offer);
         }
-        options
-            .composition
-            .entry(Key::new(owner, "main"))
-            .or_default()
-            .grants
-            .extend(
-                self.patch(crate::PROMPT_ADAPTER, model_path, crate::TOOL_FEEDBACK)
-                    .footprints(),
-            );
     }
 }
 

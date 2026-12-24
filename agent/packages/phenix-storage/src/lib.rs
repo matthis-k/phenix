@@ -820,7 +820,7 @@ impl Registry {
     }
     /// Trusted host may install an erased backend supplied by a leased plugin
     /// contribution. The host must retain the provider's code/instance lease
-    /// until after the backend is dropped (see phenix-storage-plugin).
+    /// until after the backend is dropped.
     pub fn mount_boxed(&self, name: &str, backend: Box<dyn Backend>) -> Result<()> {
         self.mount_with(name, || Ok(backend))
     }

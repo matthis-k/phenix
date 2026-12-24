@@ -69,6 +69,8 @@ in
     { pkgs, system, ... }:
     {
       packages = flat "packages" system;
+      # Functions that build a program from a list of plugins.
+      legacyPackages = flat "legacyPackages" system;
       checks =
         prefixed "checks" system
         // lib.optionalAttrs (system == "x86_64-linux") {

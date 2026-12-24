@@ -62,18 +62,28 @@ let
     lockFile = ./Cargo.lock;
     allowBuiltinFetchGit = true;
   };
-  # Plugins of the packaged launcher; `override` replaces the selection.
+  catalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
+  # The plugins of this repository, for the list `mkPhenixAgent` takes. The ID
+  # "provider.groq" is `agentPlugins.provider.groq`.
+  agentPluginList = lib.mapAttrsToList (id: plugin: {
+    inherit id;
+    requires = plugin.requires or [ ];
+    parts.agent = removeAttrs plugin [ "requires" ];
+  }) catalog;
+  agentPlugins = lib.foldl' lib.recursiveUpdate { } (
+    map (plugin: lib.setAttrByPath (lib.splitString "." plugin.id) plugin) agentPluginList
+  );
   selectPlugins = import ./nix/agent-plugins.nix {
     inherit lib pkgs;
     manifests = workspaceManifests;
     lock = lib.importTOML ./Cargo.lock;
     launcher = "packages/phenix-agent-cli";
-    catalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
-    linked = [ "phenix-provider-openai" ];
+    inherit catalog;
   };
-  mkAgent =
+  # Only the listed plugins are compiled. An empty list is the launcher alone.
+  mkPhenixAgent = lib.makeOverridable (
     {
-      plugins ? (defaults: defaults),
+      plugins,
       release ? true,
     }:
     let
@@ -97,11 +107,10 @@ let
         mkdir -p "$out/bin"
         install -m755 target/${if release then "release" else "debug"}/phenix-agent "$out/bin/phenix-agent"
         # Loads every selected plugin, so an invalid one fails the build.
-        "$out/bin/phenix-agent" provider list
-        printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile local --provider fake --database :memory:
-        printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile advanced --provider fake --database :memory:
+        "$out/bin/phenix-agent" --help
       '';
-    };
+    }
+  );
   mkRust =
     {
       name,
@@ -110,7 +119,7 @@ let
       release ? false,
       installPhase ? "mkdir -p $out; touch $out/passed",
       # A build may replace member manifests, add member paths and edit
-      # the unpacked source; `mkAgent` uses this to select plugins.
+      # the unpacked source; `mkPhenixAgent` uses this to select plugins.
       manifests ? workspaceManifests,
       roots ? [ ],
       prepare ? "",
@@ -143,7 +152,12 @@ let
         cp ${manifest} "$sourceRoot/Cargo.toml"
         ${prepare}
       '';
-      nativeBuildInputs = [ pkgs.clippy ] ++ lib.optional (hasCurl || hasSqlite) pkgs.pkg-config;
+      nativeBuildInputs = [
+        pkgs.clippy
+        # Tests of worktrees.
+        pkgs.gitMinimal
+      ]
+      ++ lib.optional (hasCurl || hasSqlite) pkgs.pkg-config;
       buildInputs =
         lib.optionals hasCurl [
           pkgs.curl
@@ -173,10 +187,11 @@ let
   integrationPackages = lib.filter (
     name:
     lib.hasInfix "integration" name
-    || name == "phenix-storage-graph"
-    || name == "phenix-storage-plugin"
+    || name == "phenix-launcher"
+    || name == "phenix-orchestrator"
+    || name == "phenix-sessions"
     || name == "phenix-agent"
-    || name == "phenix-agent-cli"
+    || lib.hasPrefix "phenix-agent-" name
     || lib.hasPrefix "phenix-frontend-" name
     || lib.hasPrefix "phenix-credentials" name
     || name == "phenix-provider"
@@ -223,7 +238,7 @@ in
         "$out/bin/kernel-smoke"
       '';
     };
-    phenix-agent = lib.makeOverridable mkAgent { };
+    phenix-agent = mkPhenixAgent { plugins = agentPluginList; };
     phenix-ai-inspect = pkgs.writeShellApplication {
       name = "phenix-ai-inspect";
       text = ''
@@ -233,13 +248,39 @@ in
       '';
     };
   };
+  legacyPackages.${system} = { inherit mkPhenixAgent agentPlugins; };
   checks.${system} = {
     docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${./ci/check-doc-links.py} ${docSource}
       touch $out
     '';
     kernel-smoke = self.packages.${system}.kernel-smoke;
-    agent-cli = self.packages.${system}.phenix-agent;
+    agent-cli =
+      pkgs.runCommand "phenix-agent-smoke"
+        { nativeBuildInputs = [ self.packages.${system}.phenix-agent ]; }
+        ''
+          phenix-agent provider list
+          for profile in local advanced; do
+            printf 'smoke\n' | phenix-agent run --frontend terminal --profile "$profile" --provider fake --database :memory:
+          done
+          touch $out
+        '';
+    # Without plugins only the launcher itself is compiled.
+    agent-core =
+      let
+        agent = mkPhenixAgent {
+          release = false;
+          plugins = [ ];
+        };
+      in
+      pkgs.runCommand "phenix-agent-core" { nativeBuildInputs = [ agent ]; } ''
+        phenix-agent --help | tee help
+        grep "No plugin provides a command." help
+        # `! command` would not stop the build.
+        if phenix-agent run; then exit 1; fi
+        if grep -r phenix-graph ${agent}/bin; then exit 1; fi
+        touch $out
+      '';
     # Scenario files, and one MCP session, against the shipped executable.
     scenarios =
       pkgs.runCommand "phenix-ai-scenarios"
@@ -259,33 +300,60 @@ in
     # A trimmed selection plus one data and one Rust plugin from outside.
     agent-plugins =
       let
-        agent = self.packages.${system}.phenix-agent.override {
+        verification = entry: {
+          src = ./verification/agent-plugin;
+          package = "phenix-agent-plugin-verification";
+          entry = "phenix_agent_plugin_verification::${entry}";
+        };
+        agent = mkPhenixAgent {
           release = false;
-          plugins =
-            defaults:
-            lib.getAttrs [ "protocols.basic" "provider.groq" ] defaults
-            // {
-              "provider.example-data" = {
-                provider = {
+          plugins = with agentPlugins; [
+            command.provider
+            protocols.basic
+            provider.groq
+            {
+              id = "provider.example-data";
+              requires = [ "protocols.basic" ];
+              parts.agent = {
+                package = "phenix-provider";
+                entry = "phenix_provider::declared";
+                options = {
                   id = "example-data";
                   endpoint = "https://api.example.com/v1";
                   auth = "bearer";
                   protocol.chat-completions.route = "chat/completions";
                 };
               };
-              "provider.example-rust" = {
-                plugin = {
-                  src = ./verification/agent-plugin;
-                  package = "phenix-agent-plugin-verification";
-                  entry = "phenix_agent_plugin_verification::definition";
-                };
-              };
-            };
+            }
+            {
+              id = "provider.example-rust";
+              requires = [ "protocols.basic" ];
+              parts.agent = verification "definition";
+            }
+            {
+              id = "command.example";
+              parts.agent = verification "command";
+            }
+          ];
         };
+        evaluates = plugins: (builtins.tryEval (mkPhenixAgent { inherit plugins; }).drvPath).success;
       in
+      # A missing requirement and a repeated plugin fail before anything builds.
+      assert !evaluates [ agentPlugins.provider.groq ];
+      assert
+        !evaluates (
+          with agentPlugins;
+          [
+            command.provider
+            command.provider
+          ]
+        );
       pkgs.runCommand "phenix-agent-plugins" { } ''
         ${agent}/bin/phenix-agent provider list | tee actual
         echo '["example-data","example-rust","groq"]' | diff - actual
+        test "$(${agent}/bin/phenix-agent example --name plugin)" = "Hello plugin"
+        # The selection has no `run` command.
+        if ${agent}/bin/phenix-agent run; then exit 1; fi
         touch $out
       '';
     format =
@@ -303,7 +371,7 @@ in
           cp ${./Cargo.toml} source/Cargo.toml
           cd source
           cargo fmt --all --check
-          nixfmt --check ${./outputs.nix} ${./nix/agent-plugins.nix}
+          nixfmt --check ${./outputs.nix} ${./nix}/*.nix
           touch $out
         '';
     clippy = mkRust {
@@ -328,7 +396,6 @@ in
         cargo test --locked --offline -p phenix-agent --example mock --test frontend --test tool_extension --test real_harness --test model_provider --test diagnostics --test context --test turn_driver --test conversation -- --nocapture
       '';
     };
-    derived = test "derived" [ "phenix-storage-graph" ] "--test derived --test derived_plugins";
     no-default = mkRust {
       name = "no-default";
       packages = allPackages;

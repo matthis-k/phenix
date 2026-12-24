@@ -30,7 +30,6 @@ use siwc_verified::{
 };
 
 pub const METHOD: &str = "chatgpt-sign-in";
-pub const CONNECTION: &str = "chatgpt";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

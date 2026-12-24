@@ -9,7 +9,7 @@ use crate::{
 };
 use phenix_graph::{
     ComponentDef, InputKey, NetworkError, OutputKey,
-    compose::{Footprint, NetworkPatch, PatchBuilder, PatchComponent},
+    compose::{NetworkPatch, PatchBuilder, PatchComponent},
 };
 use phenix_kernel::{Contribution, ImportSpec, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
@@ -66,7 +66,9 @@ fn adapter_patch(prompt: &str, model: &str) -> Result<NetworkPatch, NetworkError
     let mut patch = PatchBuilder::new(capacity());
     let prompt = PatchComponent::at(prompt, prompt_contract().required().clone());
     let model = PatchComponent::at(model, model_contract().required().clone());
-    let decode = patch.map(DECODE, |request: PromptRequest| request.text);
+    let decode = patch.map(DECODE, |request: PromptRequest| {
+        crate::UserPrompt::from(request.text)
+    });
     let encode = patch.add(ENCODE, ComponentDef::filter_map(translate));
     patch.connect(&decode.output, &prompt.input(InputKey::new("input"))?)?;
     patch.connect(
@@ -78,18 +80,7 @@ fn adapter_patch(prompt: &str, model: &str) -> Result<NetworkPatch, NetworkError
     Ok(patch.finish())
 }
 
-/// The trusted host computes required writes for its chosen placements.
-/// It never accepts plugin-supplied grants.
-pub fn grants(prompt: &str, model: &str) -> Vec<Footprint> {
-    adapter_patch(prompt, model)
-        .expect("canonical ACP adapter")
-        .footprints()
-        .into_iter()
-        .collect()
-}
-
-/// Trusted host selection for the mock frontend, using the same exact grants
-/// as the low-level composition test.
+/// Host selection for the mock frontend.
 pub fn extension() -> Extension {
     Extension::new(PLUGIN, MockAcp, |options, model| {
         for (name, offer) in [
@@ -102,12 +93,6 @@ pub fn extension() -> Extension {
             }
             options.imports.selections.insert(import, offer);
         }
-        options
-            .composition
-            .entry(Key::new(PLUGIN, "main"))
-            .or_default()
-            .grants
-            .extend(grants(crate::PROMPT_ADAPTER, &model.path));
         Ok(())
     })
 }

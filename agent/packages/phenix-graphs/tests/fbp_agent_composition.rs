@@ -2,7 +2,7 @@
 //! Deterministic string stages prove topology and authority, not LLM features.
 use phenix_graph::{
     ComponentDef, GraphOrigin, Value,
-    compose::{Composer, ConnectionKey, Edit, Footprint, NetworkPatch, Registration},
+    compose::{Composer, ConnectionKey, Edit, NetworkPatch, Registration},
     network::{ConnectionDef, NetworkBuilder, PortPath},
 };
 use std::{num::NonZeroUsize, sync::Arc};
@@ -41,19 +41,12 @@ fn registration(
     dependencies: &[&str],
     origin: GraphOrigin,
     edits: Vec<Edit>,
-    extra_grants: impl IntoIterator<Item = Footprint>,
 ) -> Registration {
-    // The test host explicitly approves known changes. A production host must
-    // inspect grants independently, not trust a plugin-supplied footprint list.
     let patch = NetworkPatch::new(edits);
-    let mut grants = patch.footprints();
-    grants.extend(extra_grants);
     Registration::new(
         id,
         dependencies.iter().map(|id| (*id).to_owned()),
-        0,
         origin,
-        grants,
         patch,
     )
 }
@@ -103,7 +96,7 @@ fn unprivileged_preset_and_independent_plugins_edit_agent_semantics() {
             from: path("reply", "output"),
         },
     ]);
-    let preset = registration("preset", &[], origin.child(), preset_edits, []);
+    let preset = registration("preset", &[], origin.child(), preset_edits);
     composer.register([preset]).unwrap();
     assert_eq!(execute(&composer), "reply[tools[model[memory[Q]]]]");
 
@@ -116,7 +109,6 @@ fn unprivileged_preset_and_independent_plugins_edit_agent_semantics() {
             path: "model".to_owned(),
             definition: stage("alternative-model"),
         }],
-        [],
     );
     // An independent compaction plugin injects a new ordinary process.
     let compaction = registration(
@@ -134,7 +126,6 @@ fn unprivileged_preset_and_independent_plugins_edit_agent_semantics() {
                 output: path("compaction", "output"),
             },
         ],
-        [Footprint::Connection(key("memory", "compaction"))],
     );
     composer.register([compaction, provider]).unwrap();
     assert_eq!(

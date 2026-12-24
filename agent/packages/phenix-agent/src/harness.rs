@@ -3,15 +3,14 @@
 
 use crate::{
     AgentContracts, AgentLoop, CONTRACTS_PLUGIN, LOOP_PLUGIN,
-    environment::{EnvironmentRoutes, environment_grants, environment_tool_import},
-    loop_grants,
+    environment::{EnvironmentRoutes, environment_tool_import},
     model::{
         context::{ModelContext, Skill},
         selection::ModelSelection,
     },
     tools::{SelectedTool, select_tools, tool_port},
 };
-use phenix_graph::{compose::Footprint, runtime::RequestFailurePolicy};
+use phenix_graph::runtime::RequestFailurePolicy;
 use phenix_kernel::{
     BuildOptions, CallbackError, Key, OfferedComponent, contribution_keys, host::KernelHost,
 };
@@ -30,7 +29,7 @@ pub use environment::{Environment, ToolContributions};
 
 /// Explicit host selection of an independent plugin and its trusted policy.
 /// The policy callback receives selected model metadata, not a runtime handle.
-/// Candidate validation still enforces every exact import and edit grant.
+/// Candidate validation still checks every import.
 type ExtensionPolicy =
     Box<dyn FnOnce(&mut BuildOptions, &OfferedComponent) -> Result<(), CallbackError>>;
 
@@ -151,9 +150,8 @@ pub fn try_compose<M: PluginInstance + 'static>(
 }
 
 /// Stage candidate models for discovery, publish only the selected plugin
-/// revision, and grant only its selected model component. Ambiguity and
-/// missing matches fail closed. Factories must be safe to construct even
-/// when their candidate is not selected.
+/// revision. Ambiguity and missing matches fail closed. Factories must be safe
+/// to construct even when their candidate is not selected.
 pub fn compose_selected(
     models: Models<'_>,
     selection: ModelSelection,
@@ -203,14 +201,7 @@ pub fn compose_selected(
             &mut tool_contributions,
         )?;
         for tool in selected.values() {
-            let (producer, footprint) = tool.required_component();
-            enabled.insert(producer.clone());
-            options
-                .composition
-                .entry(producer)
-                .or_default()
-                .grants
-                .insert(footprint);
+            enabled.insert(tool.producer.clone());
         }
         if environment == "local" {
             select_tools(&mut options, LOOP_PLUGIN, &selected, tool_port);
@@ -279,22 +270,10 @@ pub fn compose_selected(
         .imports
         .selections
         .insert(model_import, model_offer.offer.clone());
-    options
-        .composition
-        .entry(model_offer.producer.clone())
-        .or_default()
-        .grants
-        .insert(Footprint::Component(model_offer.path.clone()));
 
     let local = tool_placements
         .remove("local")
         .expect("local environment inserted");
-    options
-        .composition
-        .entry(Key::new(LOOP_PLUGIN, "main"))
-        .or_default()
-        .grants
-        .extend(loop_grants(&model_offer.path, &local));
     stages.push(host.plugins().prepare_load(
         &agent,
         AgentLoop::new(local.into_keys()).with_context(context),
@@ -302,12 +281,6 @@ pub fn compose_selected(
     stages.push(model_stage);
     if !tool_placements.is_empty() {
         enabled.insert(Key::new(ROUTES, "main"));
-        options
-            .composition
-            .entry(Key::new(ROUTES, "main"))
-            .or_default()
-            .grants
-            .extend(environment_grants(&tool_placements));
         stages.push(
             host.plugins().prepare_load(
                 &routes_key,

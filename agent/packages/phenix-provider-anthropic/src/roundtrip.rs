@@ -133,6 +133,7 @@ fn respond(backend: &mut Backend, input: ModelInput) -> Vec<Result<ModelOutput, 
 fn prompt(context: ModelContext) -> ModelInput {
     ModelInput::Prompt(TurnPrompt {
         text: "next".into(),
+        images: Vec::new(),
         context: context.into(),
     })
 }
@@ -186,6 +187,7 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
         tools: [("local".into(), [("lookup".into(), descriptor)].into())].into(),
         history: vec![TurnRecord {
             prompt: "first".into(),
+            images: Vec::new(),
             assistant: String::new(),
             tools: vec![lookup("found")],
         }],

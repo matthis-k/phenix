@@ -1,7 +1,7 @@
 //! Nested exports are explicit author-owned extension seams, not root aliases.
 use phenix_graph::{
     ComponentDef, GraphOrigin, NetworkError, Value,
-    compose::{ComposeError, Composer, Edit, Footprint, NetworkPatch, Registration},
+    compose::{ComposeError, Composer, Edit, NetworkPatch, Registration},
     network::{ConnectionDef, NetworkBuilder, NetworkDef, PortPath},
 };
 use std::{
@@ -82,18 +82,11 @@ fn composer(outer_extension: bool, inner_extension: bool) -> Composer {
     Composer::new(root.build().unwrap()).unwrap()
 }
 
-fn registration(
-    id: &str,
-    deps: &[&str],
-    patch: NetworkPatch,
-    grants: impl IntoIterator<Item = Footprint>,
-) -> Registration {
+fn registration(id: &str, deps: &[&str], patch: NetworkPatch) -> Registration {
     Registration::new(
         id,
         deps.iter().map(|id| (*id).to_owned()),
-        0,
         GraphOrigin::default().child(),
-        grants,
         patch,
     )
 }
@@ -129,7 +122,7 @@ fn checked_exports_authenticate_generation_and_preserve_immediate_child_boundari
         definition: stage("other"),
     }]);
     composer
-        .register([registration("seed", &[], seed.clone(), seed.footprints())])
+        .register([registration("seed", &[], seed.clone())])
         .unwrap();
     let compiled = composer.current().compiled().clone();
     let child = compiled.declaration("m/inner").unwrap();
@@ -234,12 +227,7 @@ fn checked_exports_authenticate_generation_and_preserve_immediate_child_boundari
     ));
 
     composer
-        .register([registration(
-            "checked",
-            &["seed"],
-            patch.clone(),
-            patch.footprints(),
-        )])
+        .register([registration("checked", &["seed"], patch.clone())])
         .unwrap();
     let next = composer.current().compiled();
     assert!(
@@ -302,12 +290,7 @@ fn nested_output_can_wire_into_enclosing_composite_without_changing_root_interfa
         }),
     ]);
     composer
-        .register([registration(
-            "extend",
-            &[],
-            patch.clone(),
-            patch.footprints(),
-        )])
+        .register([registration("extend", &[], patch.clone())])
         .unwrap();
     let compiled = composer.current().compiled();
     assert!(
@@ -355,12 +338,7 @@ fn nested_input_declares_only_local_projection_and_leaves_root_boundary_unchange
         capacity: cap(),
     }]);
     composer
-        .register([registration(
-            "input",
-            &[],
-            patch.clone(),
-            patch.footprints(),
-        )])
+        .register([registration("input", &[], patch.clone())])
         .unwrap();
     let compiled = composer.current().compiled();
     assert!(
@@ -383,7 +361,7 @@ fn nested_input_declares_only_local_projection_and_leaves_root_boundary_unchange
 }
 
 #[test]
-fn private_export_refusals_require_every_author_opt_in_and_exact_host_grants() {
+fn private_export_refusals_require_every_author_opt_in() {
     for (outer, inner) in [(false, false), (true, false), (false, true)] {
         let mut composer = composer(outer, inner);
         let patch = NetworkPatch::new([Edit::ExposeNestedOutput {
@@ -392,30 +370,12 @@ fn private_export_refusals_require_every_author_opt_in_and_exact_host_grants() {
             from: port("m/inner/leaf", "output"),
         }]);
         assert!(matches!(
-            composer.register([registration(
-                "denied",
-                &[],
-                patch.clone(),
-                patch.footprints()
-            )]),
+            composer.register([registration("denied", &[], patch.clone())]),
             Err(ComposeError::PrivateEditScope(_))
         ));
     }
 
     let mut composer = composer(true, true);
-    let patch = NetworkPatch::new([Edit::ExposeNestedOutput {
-        parent: "m/inner".into(),
-        name: "telemetry".into(),
-        from: port("m/inner/leaf", "output"),
-    }]);
-    assert!(matches!(
-        composer.register([registration("ungranted", &[], patch, [])]),
-        Err(ComposeError::Unauthorized {
-            footprint: Footprint::NestedOutputExport { .. },
-            ..
-        })
-    ));
-
     for from in ["m/inner/leaf/child", "m/other", "m/inner", "m/inner2/leaf"] {
         let patch = NetworkPatch::new([Edit::ExposeNestedOutput {
             parent: "m/inner".into(),
@@ -423,12 +383,7 @@ fn private_export_refusals_require_every_author_opt_in_and_exact_host_grants() {
             from: port(from, "output"),
         }]);
         assert!(matches!(
-            composer.register([registration(
-                "cross-scope",
-                &[],
-                patch.clone(),
-                patch.footprints()
-            )]),
+            composer.register([registration("cross-scope", &[], patch.clone())]),
             Err(ComposeError::PrivateEditScope(_))
         ));
     }
@@ -446,12 +401,7 @@ fn invalid_nested_output_is_atomic_and_does_not_mutate_previous_generation() {
         from: port("m/inner/leaf", "missing"),
     }]);
     assert!(matches!(
-        composer.register([registration(
-            "broken",
-            &[],
-            patch.clone(),
-            patch.footprints()
-        )]),
+        composer.register([registration("broken", &[], patch.clone())]),
         Err(ComposeError::InvalidEdit { .. })
     ));
     assert_eq!(
@@ -481,16 +431,16 @@ fn exports_require_explicit_dependency_on_new_component_and_on_ancestor_replacem
     let export = NetworkPatch::new([output()]);
     assert!(matches!(
         composer.register([
-            registration("a-add", &[], add.clone(), add.footprints()),
-            registration("z-export", &[], export.clone(), export.footprints()),
+            registration("a-add", &[], add.clone()),
+            registration("z-export", &[], export.clone()),
         ]),
         Err(ComposeError::Conflict { .. })
     ));
 
     composer
         .register([
-            registration("a-add", &[], add.clone(), add.footprints()),
-            registration("z-export", &["a-add"], export.clone(), export.footprints()),
+            registration("a-add", &[], add.clone()),
+            registration("z-export", &["a-add"], export.clone()),
         ])
         .unwrap();
     assert!(
@@ -535,80 +485,10 @@ fn exports_require_explicit_dependency_on_new_component_and_on_ancestor_replacem
     }]);
     assert!(matches!(
         composer.register([
-            registration(
-                "a-replace",
-                &[],
-                replacement.clone(),
-                replacement.footprints()
-            ),
-            registration("z-export", &[], export.clone(), export.footprints()),
+            registration("a-replace", &[], replacement.clone()),
+            registration("z-export", &[], export.clone()),
         ]),
         Err(ComposeError::Conflict { .. })
-    ));
-    assert!(composer.current().active().is_empty());
-}
-
-#[test]
-fn nested_export_grants_cannot_be_reused_as_identically_named_root_grants() {
-    let mut composer = composer(true, true);
-    let nested_output = NetworkPatch::new([Edit::ExposeNestedOutput {
-        parent: "m/inner".into(),
-        name: "telemetry".into(),
-        from: port("m/inner/leaf", "output"),
-    }]);
-    let root_output = NetworkPatch::new([Edit::ExposeOutput {
-        name: "m/inner/telemetry".into(),
-        from: port("m", "output"),
-    }]);
-    assert_ne!(nested_output.footprints(), root_output.footprints());
-    assert!(matches!(
-        composer.register([registration(
-            "false-output-grant",
-            &[],
-            nested_output.clone(),
-            root_output.footprints(),
-        )]),
-        Err(ComposeError::Unauthorized {
-            footprint: Footprint::NestedOutputExport { .. },
-            ..
-        })
-    ));
-    assert!(matches!(
-        composer.register([registration(
-            "false-root-grant",
-            &[],
-            root_output.clone(),
-            nested_output.footprints(),
-        )]),
-        Err(ComposeError::Unauthorized {
-            footprint: Footprint::OutputExport(_),
-            ..
-        })
-    ));
-
-    let nested_input = NetworkPatch::new([Edit::ExposeNestedInput {
-        parent: "m/inner".into(),
-        name: "alternate".into(),
-        targets: vec![port("m/inner/leaf", "input")],
-        capacity: cap(),
-    }]);
-    let root_input = NetworkPatch::new([Edit::ExposeInput {
-        name: "m/inner/alternate".into(),
-        targets: vec![port("m", "input")],
-        capacity: cap(),
-    }]);
-    assert_ne!(nested_input.footprints(), root_input.footprints());
-    assert!(matches!(
-        composer.register([registration(
-            "false-input-grant",
-            &[],
-            nested_input.clone(),
-            root_input.footprints(),
-        )]),
-        Err(ComposeError::Unauthorized {
-            footprint: Footprint::NestedInputExport { .. },
-            ..
-        })
     ));
     assert!(composer.current().active().is_empty());
 }
@@ -646,14 +526,9 @@ fn reverse_lexical_dependency_chain_replays_nested_exports_before_consumers() {
     // by the explicitly declared dependency chain, never by a loose sort.
     composer
         .register([
-            registration(
-                "a-consumer",
-                &["b-export"],
-                consume.clone(),
-                consume.footprints(),
-            ),
-            registration("b-export", &["z-add"], export.clone(), export.footprints()),
-            registration("z-add", &[], add.clone(), add.footprints()),
+            registration("a-consumer", &["b-export"], consume.clone()),
+            registration("b-export", &["z-add"], export.clone()),
+            registration("z-add", &[], add.clone()),
         ])
         .unwrap();
     assert_eq!(run(&mut composer.current().compiled().start()), "base[Q]");
