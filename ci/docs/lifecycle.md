@@ -28,19 +28,14 @@ a PR short and pay for thoroughness once, after the merge.
 | Stage | Runs | Blocks |
 | --- | --- | --- |
 | Draft PR | nothing | |
-| PR into `dev` | source checks, pin check, the [quick tier](ci.md#tiers) | the merge |
-| Push to `dev` | every check, plus benchmarks and other slow workflows | promotion |
-| Promotion to `main` | nothing is rebuilt: the full run on that exact `dev` commit must have passed, and pins must follow the `main` rules | the update of `main` |
+| PR into `dev` | source checks and the affected flake checks | the merge |
+| Push to `dev` | the same, plus benchmarks and other slow workflows | promotion |
+| Promotion to `main` | nothing is rebuilt: the run on that exact `dev` commit must have passed, and pins must follow the `main` rules | the update of `main` |
 
-A repository whose checks are fast keeps one tier; its PRs run everything.
+A check is affected when anything it is built from changed since it last passed.
+[`checks.py`](../checks.py) compares derivation paths to find out. A check that
+passed in an earlier run of the same PR is not repeated either.
 
-- **`dev` can break.** A PR may pass the quick tier and fail the full run. Fix
-  or revert that before merging anything else. `main` is not affected: a red
-  commit cannot be promoted.
-- **Check more before merging when the change is risky:** run the CI workflow
-  manually on the branch. Manual runs are always full.
-- **Merges in quick succession** may skip the full run of a commit in between.
-  Promote the newest commit, or re-run the cancelled run.
 - **Benchmarks and other slow workflows** start on pushes to `dev`, never on
   PRs. The account's concurrent jobs are shared by every repository, so each
   extra PR job delays the others.
