@@ -1,0 +1,200 @@
+pragma Singleton
+import QtQml
+import Quickshell
+import qs.services
+import "DecisionSelection.js" as DecisionSelection
+
+Singleton {
+    readonly property var prof: Profiler.scope("launcher.policyChain", { category: "launcher" })
+    readonly property var tracer: Logger.scope("launcher.policyChain", { category: "launcher" })
+    readonly property var defaultModes: ({
+        evidence: "accumulate",
+        boost: "best-wins",
+        childVisible: "all-and"
+    })
+
+    function resolvePolicy(ctx, kind, spec) {
+        return PolicyPlan.resolve(ctx, kind, spec);
+    }
+
+    function nowMs() {
+        var d = new Date();
+        return d.getTime();
+    }
+
+    function normalizeReasons(raw) {
+        if (!raw) return [];
+        if (Array.isArray(raw)) return raw.slice();
+        if (typeof raw === "string") return [{ code: "reason", text: raw }];
+        if (raw && raw.code && raw.text) return [raw];
+        return [{ code: "reason", text: String(raw) }];
+    }
+
+    function normalizePolicyResult(raw, spec) {
+        if (raw === null || raw === undefined)
+            return null;
+
+        var isObj = typeof raw === "object" && !Array.isArray(raw);
+
+        var decision;
+        if (isObj && Object.prototype.hasOwnProperty.call(raw, "decision"))
+            decision = raw.decision;
+        else if (isObj && Object.prototype.hasOwnProperty.call(raw, "value"))
+            decision = raw.value;
+        else
+            decision = raw;
+
+        var priority = 0;
+        if (isObj && raw.priority !== undefined)
+            priority = Number(raw.priority) || 0;
+        else if (spec && spec.priority !== undefined)
+            priority = Number(spec.priority) || 0;
+
+        var reasons = [];
+        if (isObj) {
+            if (raw.reasons && Array.isArray(raw.reasons))
+                reasons = raw.reasons.slice();
+            else if (raw.reason)
+                reasons = normalizeReasons(raw.reason);
+        }
+
+        return {
+            decision: decision,
+            // Compatibility only. Structural decision call sites must use .decision.
+            // Remove after all structural policy consumers no longer read .value.
+            value: decision,
+            priority: priority,
+            reasons: reasons,
+            policy: spec && spec.name || "",
+            kind: spec && spec.kind || ""
+        };
+    }
+
+    function normalize(raw) {
+        return normalizePolicyResult(raw, null);
+    }
+
+    function _run(names, call, modeOrPhase, tracePerPolicy, timings) {
+        var mode = defaultModes[modeOrPhase] || modeOrPhase;
+        var specs = PolicyPlan.compile(names || []);
+        tracer.trace("run", function() { return { names: specs.length, mode: modeOrPhase || "unknown", resolvedMode: mode }; });
+        if (!mode)
+            return { value: null, decision: null, priority: 0 };
+
+        var results = [];
+        for (var i = 0; i < specs.length; i += 1) {
+            var spec = specs[i];
+
+            var pStart = timings ? nowMs() : 0;
+            var raw = call(spec.name, spec);
+            if (timings) {
+                var elapsed = nowMs() - pStart;
+                timings[spec.name] = (timings[spec.name] || 0) + elapsed;
+            }
+
+            if (raw === null || raw === undefined)
+                continue;
+            var r = normalizePolicyResult(raw, spec);
+
+            if (typeof tracePerPolicy === "function") {
+                var effect = "no-op";
+                var modeEffect = "";
+                if (mode === "first-wins")
+                    modeEffect = "selected";
+                else if (mode === "best-wins")
+                    modeEffect = "considered";
+                else if (mode === "accumulate" || mode === "accumulate-votes")
+                    modeEffect = "accumulated";
+                else if (mode === "all-and" || mode === "all-or")
+                    modeEffect = "evaluated";
+                var hasDecision = r.decision !== null && r.decision !== undefined;
+                if (hasDecision) {
+                    if (mode === "first-wins" && results.length === 0)
+                        effect = "selected";
+                    else if (mode !== "first-wins")
+                        effect = modeEffect;
+                    else
+                        effect = "ignored";
+                }
+                tracePerPolicy({
+                    name: spec.name,
+                    priority: r.priority,
+                    enabled: true,
+                    args: spec.args || null,
+                    returned: r,
+                    effect: effect
+                });
+            }
+
+            results.push(r);
+            if (mode === "first-wins") {
+                if (typeof tracePerPolicy === "function") {
+                    for (var j = i + 1; j < specs.length; j += 1) {
+                        var remainingSpec = specs[j];
+                        tracePerPolicy({
+                            name: remainingSpec.name,
+                            priority: remainingSpec.priority || 0,
+                            enabled: true,
+                            args: remainingSpec.args || null,
+                            returned: null,
+                            effect: "not-evaluated",
+                            reasons: [{
+                                code: "first_wins_short_circuit",
+                                text: "Policy was not evaluated because an earlier first-wins policy already selected a result."
+                            }]
+                        });
+                    }
+                }
+                break;
+            }
+            if (mode === "all-and" && !r.decision)
+                return { value: false, decision: false, priority: 0 };
+            if (mode === "all-or" && r.decision)
+                return { value: true, decision: true, priority: 0 };
+        }
+        return combine(results, mode);
+    }
+
+    readonly property var run: prof.fn("run", _run)
+
+    function combine(results, mode) {
+        if (!results.length) {
+            switch (mode) {
+            case "all-and":  return { value: true, decision: true };
+            case "all-or":   return { value: false, decision: false };
+            case "accumulate":
+            case "accumulate-votes": return { value: [], decision: [] };
+            default:                return { value: null, decision: null };
+            }
+        }
+        switch (mode) {
+        case "accumulate": {
+            var acc = [];
+            for (var i = 0; i < results.length; i += 1) {
+                var v = results[i].value;
+                if (Array.isArray(v))
+                    acc = acc.concat(v);
+                else
+                    acc.push(v);
+            }
+            return { value: acc, decision: acc };
+        }
+        case "accumulate-votes":
+            return { value: results, decision: results, priority: 0 };
+        case "all-and": {
+            var all = results.every(function(r) { return r.value; });
+            return { value: all, decision: all };
+        }
+        case "all-or": {
+            var any = results.some(function(r) { return r.value; });
+            return { value: any, decision: any };
+        }
+        case "first-wins":
+            return results[0];
+        case "best-wins":
+            return DecisionSelection.best(results, "first");
+        default:
+            return results[0] || { value: null, decision: null, priority: 0 };
+        }
+    }
+}

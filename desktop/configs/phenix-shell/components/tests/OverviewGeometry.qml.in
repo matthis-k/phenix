@@ -1,0 +1,492 @@
+//@ pragma UseQApplication
+import QtQuick
+import Quickshell
+import QtTest
+import qs.services
+import "modules/quickmenu" as Dashboard
+import "modules/bar" as Bar
+import "launcher/logic" as LauncherState
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var cases: [
+        {height: 1080, scrollable: false, mode: "overview"},
+        {height: 1080, scrollable: false, mode: "detailed"},
+        {height: 768, scrollable: false, mode: "overview"},
+        {height: 480, scrollable: false, mode: "overview"},
+        {height: 360, scrollable: true, mode: "overview"}
+    ]
+    property int step: 0
+    TestEvent { id: input }
+
+    LauncherState.LauncherControlPresentation {
+        id: launcherBrightness
+        audio: ShellDomains.audio
+        energy: ShellDomains.energy
+        control: ({ kind: "slider", target: "brightness" })
+    }
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: "overview"
+        property string dashboardPhase: "open"
+        property bool dashboardOpen: true
+        function openDashboard(tab) { activeTab = tab; }
+        function closeDashboard() { dashboardPhase = "closed"; }
+    }
+
+    Dashboard.LiveWindow {
+        id: dashboard
+        shellScreenState: state
+    }
+
+    Bar.EnergyIcon {
+        domain: ShellDomains.energy
+        id: batteryStatus
+        parent: dashboard.contentItem
+        x: dashboard.width - 392 - width - 18
+        y: 50
+        width: 42
+        height: 34
+        visible: root.batteryProbeVisible && PowerService.hasBattery
+    }
+    Bar.NetworkIcon {
+        networkState: ShellDomains.network
+        id: wifiStatus
+        parent: dashboard.contentItem
+        x: dashboard.width - 392 - width - 18
+        y: 50
+        width: 42
+        height: 34
+        visible: root.wifiProbeVisible
+    }
+    property bool wifiProbeVisible: false
+    property bool batteryProbeVisible: false
+
+    function walk(node, matches) {
+        let found = matches(node) ? [node] : [];
+        for (const child of node.children || [])
+            found = found.concat(walk(child, matches));
+        return found;
+    }
+
+    function check(ok, error) {
+        if (!ok) {
+            console.error("QUICK_SETTINGS_FAIL", error);
+            Qt.exit(1);
+        }
+        return ok;
+    }
+
+    function stage() {
+        dashboard.height = cases[step].height;
+        DashboardPresentation.setMode(cases[step].mode);
+        settle.restart();
+    }
+
+    Timer {
+        id: settle
+        interval: 800
+        onTriggered: {
+            const c = root.cases[root.step];
+            const overview = root.walk(dashboard.contentItem, i => i.title === "Quick Settings" && typeof i.openDetails === "function")[0];
+            if (!root.check(overview, "Overview is available")) return;
+            const actions = root.walk(overview, i => i.confirming !== undefined && i.operation !== undefined);
+            const detailLinks = root.walk(overview, i => i.accessibleName && /^Open .* details$/.test(i.accessibleName));
+            const toggles = root.walk(overview, i => i.objectName?.startsWith("quickSettingsSwitch:"));
+            const actionBottom = Math.max(...actions.map(a => a.mapToItem(overview, 0, a.height).y));
+            if (!root.check(overview.height === c.height, "Unexpected height " + overview.height)) return;
+            if (!root.check(overview.width === 392, "Unexpected width " + overview.width)) return;
+            if (!root.check(actions.length === 5 && detailLinks.length === 8 && toggles.length === 4, "Missing controls " + actions.length + "/" + detailLinks.length + "/" + toggles.length)) return;
+            if (!root.check(overview.scrollable === c.scrollable, "Unexpected scroll=" + overview.scrollable + " implicitHeight=" + overview.implicitHeight)) return;
+            if (!root.check(c.scrollable || actionBottom <= c.height, "Last session action clipped at " + actionBottom)) return;
+            for (const link of detailLinks)
+                if (!root.check(link.width > 0 && link.height >= 28 && link.focusPolicy !== Qt.NoFocus, "Hidden or unfocusable detail link")) return;
+            const volume = root.walk(overview, i => i.objectName === "quickSettingsSlider:audio")[0];
+            const brightness = root.walk(overview, i => i.objectName === "quickSettingsSlider:energy")[0];
+            if (!root.check(volume && brightness
+                            && volume.mapToItem(overview, 0, 0).x === brightness.mapToItem(overview, 0, 0).x
+                            && volume.width === brightness.width, "Volume and brightness rails differ")) return;
+            if (!root.check(toggles.every(t => {
+                const track = root.walk(t, i => i.objectName === "switchTrack")[0];
+                return track && t.trackHeight === volume.bodyThickness
+                    && track.width / track.height <= 2 && t.height === volume.height
+                    && track.x + track.width === t.indicator.width;
+            }), "Switch proportions, alignment or hit height mismatch")) return;
+            const xs = actions.map(a => a.mapToItem(overview, 0, 0).x);
+            const ys = actions.map(a => a.mapToItem(overview, 0, 0).y);
+            if (!root.check(xs.every((x, i) => i === 0 || x > xs[i - 1])
+                            && ys.every(y => y === ys[0]), "Session actions do not form one row")) return;
+            if (!root.check(volume.bodyThickness >= 18 && brightness.bodyThickness === volume.bodyThickness,
+                            "Aligned rails must use the same thick track")) return;
+            if (root.step === 0) {
+                for (const role of ["wifi", "vpn", "bluetooth", "notifications", "energy", "stats"]) {
+                    const tile = root.walk(overview, i => i.objectName === "quickSettingsAccent:" + role)[0];
+                    const glyph = tile && root.walk(tile, i => i.visible && i.iconName === tile.domain.glyph)[0];
+                    if (!root.check(glyph && glyph.color === DashboardPresentation.accentFor(role),
+                                    "Overview accent does not match " + role)) return;
+                }
+                if (!root.check(overview.accentColor === DashboardPresentation.accentFor("overview"),
+                                "Overview header accent must match its status icon")) return;
+                console.log("QUICK_SETTINGS_PASS Shared accent palette across Overview controls");
+                const wifi = toggles.find(t => t.objectName === "quickSettingsSwitch:wifi");
+                if (!root.check(wifi && wifi.enabled && wifi.checked, "Expected fixture Wi-Fi switch")) return;
+                input.mouseClick(wifi, wifi.width / 2, wifi.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(state.activeTab === "overview" && !wifi.checked
+                    && NetworkService.previewWifiRequests.length === 1
+                    && NetworkService.previewWifiRequests[0] === false,
+                    "Wi-Fi toggle must dispatch once without navigating")) return;
+                if (!root.check(root.walk(overview, i => i.objectName === "quickSettingsSwitch:wifi")[0] === wifi,
+                    "A state change must not recreate the Wi-Fi control")) return;
+                input.mouseClick(wifi, wifi.width / 2, wifi.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(wifi.checked && NetworkService.previewWifiRequests.length === 2
+                    && NetworkService.previewWifiRequests[1] === true, "Wi-Fi can be enabled again")) return;
+                console.log("QUICK_SETTINGS_PASS Wi-Fi switch keeps its delegate and dispatches once per activation");
+                const shutdown = actions.find(a => a.operation === "shutdown");
+                input.mouseClick(shutdown, shutdown.width / 2, shutdown.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(shutdown.confirming && SessionController.previewExecutions.length === 0,
+                                "Session icon must open confirmation without executing")) return;
+                if (!root.check(shutdown.visible && shutdown.accessibleName === "Confirm Shut down",
+                                "Same session button must name the confirmation")) return;
+                if (!root.check(actions.every(a => a.visible) && actions.every((a, i) =>
+                    a.mapToItem(overview, 0, 0).x === xs[i] &&
+                    a.mapToItem(overview, 0, 0).y === ys[i]), "Power buttons moved while arming")) return;
+                if (!root.check(overview.closeLocalView() && !shutdown.confirming && state.dashboardPhase === "open",
+                                "Local cancellation must keep Overview open")) return;
+                console.log("QUICK_SETTINGS_PASS session first activation is safe and local cancellation keeps Overview open");
+            }
+            console.log("QUICK_SETTINGS_PASS", c.height, c.mode, "scrollable=" + overview.scrollable, "lastActionBottom=" + actionBottom, "minPageHeight=" + overview.implicitHeight);
+            const size = Qt.size(1920, c.height);
+            if (!dashboard.contentItem.grabToImage(result => {
+                if (!root.check(result.saveToFile(root.out + "/overview-" + c.height + "-" + c.mode + ".png"), "Screenshot failed")) return;
+                root.step++;
+                if (root.step < root.cases.length) {
+                    root.stage();
+                    return;
+                }
+                const slider = root.walk(overview, i => i.objectName === "quickSettingsSlider:energy").find(i => i.enabled);
+                if (!root.check(slider, "Brightness slider available")) return;
+                const y = slider.height / 2;
+                let writes = Brightness.previewReleases.length;
+                input.mousePress(slider, slider.width * 0.6, y, Qt.LeftButton, Qt.NoModifier, 5);
+                input.mouseMove(slider, slider.width * 0.75, y, 5, Qt.LeftButton, Qt.NoModifier);
+                const dragged = Brightness.previewReleases.length;
+                input.mouseMove(slider, slider.width * 0.80, y, 5, Qt.LeftButton, Qt.NoModifier);
+                if (!root.check(slider.pressed && dragged > writes
+                        && Brightness.previewReleases.length > dragged,
+                        "Brightness did not follow the drag continuously")) return;
+                const liveWrites = Brightness.previewReleases.length;
+                const dragValue = Brightness.percent;
+                if (!root.check(dragValue === Math.round(Brightness.previewReleases[liveWrites - 1]),
+                        "Brightness display did not follow the drag")) return;
+                input.mouseRelease(slider, slider.width * 0.80, y, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(Brightness.previewReleases.length === liveWrites
+                        && slider.value === dragValue,
+                        "Release wrote a second brightness value or snapped the slider")) return;
+                writes = liveWrites;
+                slider.forceActiveFocus();
+                input.keyClick(Qt.Key_Left, Qt.NoModifier, 5);
+                if (!root.check(Brightness.previewReleases.length === writes + 1
+                        && Brightness.previewReleases[writes] === dragValue - 1,
+                        "Keyboard adjustment did not commit immediately")) return;
+                writes++;
+                console.log("QUICK_SETTINGS_PASS Brightness drag updates live, release is stable; unpressed adjustment applies immediately");
+                const entry = root.walk(overview, i => i.objectName === "quickSettingsValue:energy")[0];
+                if (!root.check(entry && entry.enabled, "Brightness exact-value entry unavailable")) return;
+                input.mouseClick(entry, entry.width / 2, entry.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                const editor = root.walk(entry, i => i.objectName === "exactSliderValue")[0];
+                if (!root.check(entry.editing && editor.activeFocus, "Exact-value field did not open")) return;
+                editor.text = "73";
+                input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
+                if (!root.check(!entry.editing && Brightness.previewReleases.length === writes + 1
+                        && Brightness.previewReleases[writes] === 73, "Exact edit did not commit once through the brightness service")) return;
+                console.log("QUICK_SETTINGS_PASS Exact brightness entry commits once through the existing service");
+                const mute = root.walk(overview, i => i.objectName === "quickSettingsMute")[0];
+                const volumeValue = root.walk(overview, i => i.objectName === "quickSettingsValue:audio")[0];
+                if (!root.check(volumeValue && mute && mute.iconColor === AudioService.outputIconColor,
+                                "Volume icon must use the status bar's color")) return;
+                if (mute.enabled) {
+                    const initialGlyph = mute.iconName;
+                    const initialPercent = AudioService.outputVolume + "%";
+                    if (!root.check(volumeValue.displayText === initialPercent && volumeValue.enabled
+                                    && volumeValue.ink === Config.styling.text1, "Unmuted percent must be readable and editable")) return;
+                    input.mouseClick(mute, mute.width / 2, mute.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (!root.check(AudioService.outputMuted && mute.iconName === "audio-volume-muted-symbolic"
+                                    && mute.iconColor === Config.styling.text2
+                                    && volume.accentColor === mute.iconColor
+                                    && !volume.enabled && state.activeTab === "overview", "Leading mute button did not update state")) return;
+                    if (!root.check(volumeValue.displayText === initialPercent && !volumeValue.enabled
+                                    && volumeValue.ink === Config.styling.text2, "Muting must keep the same percentage, dimmed")) return;
+                    input.mouseClick(mute, mute.width / 2, mute.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (!root.check(!AudioService.outputMuted && mute.iconName === initialGlyph
+                                    && volume.enabled && volumeValue.displayText === initialPercent
+                                    && volumeValue.ink === Config.styling.text1, "Unmute did not restore volume presentation")) return;
+                    console.log("QUICK_SETTINGS_PASS Muted volume preserves the percentage and matches the status icon color");
+                } else if (!root.check(volumeValue.displayText === "–" && !volumeValue.enabled,
+                                       "Only unavailable output should show a dash")) return;
+                const power = detailLinks.find(link => link.accessibleName === "Open Power details");
+                input.mouseClick(power, power.width / 2, power.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(state.activeTab === "energy", "Power link did not navigate")) return;
+                console.log("QUICK_SETTINGS_PASS Power opens Energy");
+                displayProbe.start();
+            }, size))
+                Qt.exit(1);
+        }
+    }
+
+    Timer {
+        id: displayProbe
+        interval: 450
+        onTriggered: {
+            const rail = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness:rail" && i.visible)[0];
+            const entry = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness:value" && i.visible)[0];
+            const brightnessControl = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness" && i.visible)[0];
+            if (!root.check(rail && entry?.enabled && rail.accentColor === Brightness.iconColor, "Energy brightness differs from Overview")) return;
+            if (!root.check(brightnessControl && rail.width === brightnessControl.width
+                            && brightnessControl.width > Config.controlMetrics.sliderMaximumLength
+                            && Math.abs(entry.mapToItem(brightnessControl, 0, 0).x
+                                + entry.width - brightnessControl.width) <= 1,
+                            "Display brightness leaves unused card width")) return;
+            console.log("QUICK_SETTINGS_PASS Display brightness fills the card content width");
+            if (!root.check(Brightness.percent === 73 && Brightness.observedPercent === 73
+                    && Math.round(rail.value) === 73,
+                    "Final brightness did not match the confirmed hardware reading")) return;
+            let writes = Brightness.previewReleases.length;
+            const initial = rail.value;
+            rail.forceActiveFocus(Qt.TabFocusReason);
+            input.keyClick(Qt.Key_Left, Qt.NoModifier, 5);
+            if (!root.check(Brightness.previewReleases.length === writes + 1
+                && Brightness.previewReleases[writes] === initial - 1, "Energy keyboard single-step did not commit")) return;
+            writes++;
+            input.mousePress(rail, rail.width * 0.52, rail.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+            const pressedWrites = Brightness.previewReleases.length;
+            input.mouseMove(rail, rail.width * 0.63, rail.height / 2, 5, Qt.LeftButton, Qt.NoModifier);
+            if (!root.check(rail.pressed && Brightness.previewReleases.length > pressedWrites,
+                    "Energy drag did not update brightness live")) return;
+            const liveWrites = Brightness.previewReleases.length;
+            const draggedValue = Brightness.percent;
+            if (!root.check(draggedValue === Math.round(Brightness.previewReleases[liveWrites - 1]),
+                    "Energy brightness display did not follow the drag")) return;
+            input.mouseRelease(rail, rail.width * 0.63, rail.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+            if (!root.check(Brightness.previewReleases.length === liveWrites
+                    && rail.value === draggedValue,
+                    "Energy release wrote a second value or snapped the slider")) return;
+            writes = liveWrites;
+            input.mouseClick(entry, entry.width / 2, entry.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+            const editor = root.walk(entry, i => i.objectName === "exactSliderValue")[0];
+            if (!root.check(editor.activeFocus, "Energy exact brightness didn't focus")) return;
+            editor.text = "57";
+            input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
+            if (!root.check(Brightness.previewReleases.length === writes + 1
+                && Brightness.previewReleases[writes] === 57, "Energy exact brightness was not written once")) return;
+            console.log("QUICK_SETTINGS_PASS Energy shares Overview accent, keyboard, exact entry and live drag");
+            if (!root.check(launcherBrightness.enabled && launcherBrightness.value === ShellDomains.energy.brightness.value
+                && launcherBrightness.sliderTint === rail.accentColor, "Launcher and Power & Display use different brightness"))
+                return;
+            writes = Brightness.previewReleases.length;
+            launcherBrightness.requestValue(62);
+            if (!root.check(Brightness.previewReleases.length === writes + 1
+                && Brightness.previewReleases[writes] === 62, "Launcher brightness did not dispatch exactly once"))
+                return;
+            console.log("QUICK_SETTINGS_PASS Launcher and Power & Display share brightness state and one-write intent");
+            dashboard.height = 768;
+            state.openDashboard("overview");
+            sessionProbe.start();
+        }
+    }
+
+    Timer {
+        id: sessionProbe
+        interval: Math.max(650, Qt.styleHints.mouseDoubleClickInterval + 60)
+        property int phase: 0
+        onTriggered: {
+            const overview = root.walk(dashboard.contentItem, i => i.title === "Quick Settings")[0];
+            const shutdown = root.walk(overview, i => i.operation === "shutdown")[0];
+            const lock = root.walk(overview, i => i.operation === "lock")[0];
+            switch (phase++) {
+            case 0:
+            case 2:
+            case 5:
+                input.mouseClick(shutdown, shutdown.width / 2, shutdown.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (phase === 6)
+                    input.mouseMove(shutdown, shutdown.width / 2, shutdown.height / 2, 5, Qt.NoButton, Qt.NoModifier);
+                restart();
+                break;
+            case 1:
+                if (!root.check(shutdown.activeFocus && SessionController.previewExecutions.length === 0, "Same button should stay focused without dispatch")) return;
+                input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+                if (!root.check(state.dashboardPhase === "open" && !shutdown.confirming, "Escape closed Overview or did not cancel")) return;
+                restart();
+                break;
+            case 3:
+                state.openDashboard("energy");
+                restart();
+                break;
+            case 4:
+                state.openDashboard("overview");
+                if (!root.check(!shutdown.confirming && SessionController.previewExecutions.length === 0, "Tab change did not clear pending confirmation")) return;
+                restart();
+                break;
+            case 6:
+                if (!root.check(shutdown.activeFocus && shutdown.confirming
+                    && shutdown.accessibleName === "Confirm Shut down"
+                    && shutdown.contentItem.iconName === "emblem-ok-symbolic"
+                    && shutdown.toolTipText === "Activate again: Shut down"
+                    && shutdown._toolTipShown,
+                    "Confirmation should show the check glyph and name the action in its tooltip")) return;
+                if (!dashboard.contentItem.grabToImage(result => {
+                    if (!root.check(result.saveToFile(root.out + "/overview-power-confirm.png"), "Confirmation capture failed")) return;
+                    input.mouseClick(shutdown, shutdown.width / 2, shutdown.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (!root.check(SessionController.previewExecutions.join(",") === "shutdown", "Confirmation did not dispatch exactly once")) return;
+                    restart();
+                })) return Qt.exit(2);
+                break;
+            case 7:
+                input.mouseClick(lock, lock.width / 2, lock.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(SessionController.previewExecutions.join(",") === "shutdown,lock", "Lock is not immediate")) return;
+                console.log("QUICK_SETTINGS_PASS same-position power confirmation, Escape, tab cancellation and one-click Lock");
+                root.batteryProbeVisible = true;
+                batteryProbe.start();
+                break;
+            }
+        }
+    }
+
+    Timer {
+        id: batteryProbe
+        interval: 260
+        property int phase: 0
+        property var samples: [
+            { percent: 8, charging: false, glyph: "battery-1" },
+            { percent: 62, charging: true, glyph: "battery-charge" },
+            { percent: 100, charging: false, glyph: "battery-4" },
+            { percent: 0, charging: false, glyph: "" }
+        ]
+
+        onTriggered: {
+            const sample = samples[Math.floor(phase / 3)];
+            if (!sample) {
+                console.log("QUICK_SETTINGS_PASS bar, Overview, and Power & Display agree at low, charging, full and absent");
+                root.batteryProbeVisible = false;
+                root.wifiProbeVisible = true;
+                wifiProbe.start();
+                return;
+            }
+            switch (phase++ % 3) {
+            case 0:
+                PowerService.battery.isLaptopBattery = sample.glyph !== "";
+                PowerService.battery.percentage = sample.percent / 100;
+                PowerService.battery.previewCharging = sample.charging;
+                state.openDashboard("overview");
+                restart();
+                break;
+            case 1: {
+                const expected = sample.glyph;
+                const src = String(batteryStatus.statusGlyphSource);
+                const powerTile = root.walk(dashboard.contentItem, i => i.objectName === "quickSettingsAccent:energy" && i.visible)[0];
+                if (!root.check(powerTile && PowerService.batteryGlyph === expected
+                    && batteryStatus.visible === (expected !== ""), "Wrong battery state for " + sample.percent)) return;
+                if (expected !== "" && !root.check(src.endsWith("/" + expected + ".svg")
+                    && root.walk(powerTile, i => i.visible && String(i.resolvedSource) === src).length === 1,
+                    "Bar and Overview do not use the same battery asset")) return;
+                if (expected === "" && !root.check(!PowerService.iconName.startsWith("phenix-battery-"),
+                    "A desktop with no battery must not show a battery asset")) return;
+                if (sample.charging) {
+                    dashboard.contentItem.grabToImage(result => {
+                        if (!root.check(result.saveToFile(root.out + "/battery-overview-charging.png"), "Battery capture failed")) return;
+                        state.openDashboard("energy");
+                        restart();
+                    });
+                } else {
+                    state.openDashboard("energy");
+                    restart();
+                }
+                break;
+            }
+            case 2: {
+                const matches = root.walk(dashboard.contentItem, i => i.objectName === "powerDetailBatteryIcon" && i.visible);
+                if (!root.check(sample.glyph === "" ? matches.length === 0
+                    : matches.length === 1 && String(matches[0].resolvedSource) === String(batteryStatus.statusGlyphSource),
+                    "Power & Display battery differs from the bar")) return;
+                if (sample.charging) {
+                    dashboard.contentItem.grabToImage(result => {
+                        if (!root.check(result.saveToFile(root.out + "/battery-detail-charging.png"), "Battery capture failed")) return;
+                        restart();
+                    });
+                } else {
+                    restart();
+                }
+                break;
+            }
+            }
+        }
+    }
+
+    Timer {
+        id: wifiProbe
+        interval: 260
+        property int phase: 0
+        property var samples: [
+            { signal: 0, level: 0, name: "zero" },
+            { signal: 18, level: 1, name: "weak" },
+            { signal: 40, level: 2, name: "ok" },
+            { signal: 62, level: 3, name: "good" },
+            { signal: 88, level: 4, name: "excellent" },
+            { signal: -1, level: -1, name: "offline", asset: "wifi-offline" },
+            { signal: -1, level: -1, name: "off", asset: "wifi-off" },
+            { signal: 40, level: 2, name: "wired", asset: "ethernet" }
+        ]
+        onTriggered: {
+            const sample = samples[Math.floor(phase / 3)];
+            if (!sample) {
+                console.log("QUICK_SETTINGS_PASS Wi-Fi strip, Overview and connection row share five level glyphs; offline, off and Ethernet remain distinct");
+                Qt.quit();
+                return;
+            }
+
+            switch (phase++ % 3) {
+            case 0:
+                NetworkService.wifiHardwareEnabled = true;
+                NetworkService.wifiEnabled = sample.name !== "off";
+                NetworkService.networkingEnabled = true;
+                NetworkService.hasWiredConnection = sample.name === "wired";
+                NetworkService.rNetworks = sample.signal < 0 ? [] : [{
+                    id: "studio", name: "Studio", ssid: "Studio", connected: true,
+                    strength: sample.signal, signalStrength: sample.signal / 100,
+                    bssid: "02:00:00:00:00:01", security: "WPA2", frequency: 5180
+                }];
+                NetworkService.connectedSsid = sample.signal < 0 ? "" : "Studio";
+                state.openDashboard("overview");
+                restart();
+                break;
+            case 1: {
+                const expectedBarLevel = sample.name === "wired" ? -1 : sample.level;
+                const overviewTile = root.walk(dashboard.contentItem, i => i.objectName === "quickSettingsAccent:wifi" && i.visible)[0];
+                const overviewGlyphs = overviewTile ? root.walk(overviewTile, i => i.visible && i.wifiSignalLevel === sample.level) : [];
+                if (!root.check(wifiStatus.wifiSignalLevel === expectedBarLevel && overviewGlyphs.length > 0,
+                    "Wi-Fi level differs between status and Overview for " + sample.name)) return;
+                if (sample.asset && !root.check(String(wifiStatus.statusGlyphSource).endsWith("/" + sample.asset + ".svg"),
+                    "Wrong status icon for " + sample.name)) return;
+                dashboard.contentItem.grabToImage(result => {
+                    if (!root.check(result.saveToFile(root.out + "/wifi-glyph-" + sample.name + ".png"), "Wi-Fi capture failed")) return;
+                    state.openDashboard("wifi");
+                    restart();
+                });
+                break;
+            }
+            case 2:
+                if (sample.level >= 0) {
+                    const row = root.walk(dashboard.contentItem, i => i.objectName === "connectedNetworkRow" && i.visible)[0];
+                    if (!root.check(row && root.walk(row, i => i.visible && i.wifiSignalLevel === sample.level).length === 1,
+                        "Network detail uses a different Wi-Fi level for " + sample.name)) return;
+                }
+                restart();
+                break;
+            }
+        }
+    }
+
+    Component.onCompleted: stage()
+}

@@ -1,0 +1,1672 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtTest
+import qs.services
+import "qs/launcher" as Launcher
+import "qs/launcher/logic" as State
+import Phenix.Style as UI
+import "qs/services/domains" as Model
+import "qs/launcher/backends" as Backends
+import "qs/launcher/providers/examples" as Examples
+import "qs/launcher/providers" as Providers
+import "qs/launcher/backends/actions" as DesktopActions
+import "qs/launcher/logic/DebugLogger.js" as DebugLogger
+
+Item {
+    id: root
+    width: 500; height: 300
+    function close() {}
+    property bool includeWeb: false
+    property bool includeBroken: false
+    property bool includeBrokenAsync: false
+    property bool includeInvalid: false
+    Launcher.LauncherController {
+        id: controller
+        features: fixtureFeatures
+        sessionCommands: SessionController
+        dashboardCommands: fakeDashboard
+        backends: {
+            const sources = [desktop, calculator, wifiPicker, networking, deferred];
+            if (root.includeBroken)
+                sources.push(brokenBackend);
+            if (root.includeBrokenAsync)
+                sources.push(brokenAsyncBackend);
+            if (root.includeInvalid)
+                sources.push(invalidBackend);
+            return root.includeWeb ? sources.concat(web) : sources;
+        }
+    }
+    Launcher.LauncherFeedback {
+        id: feedback
+        query: controller.query || ""
+        loading: controller.searchPending
+        settled: controller.resultsCurrent
+        resultCount: controller.results ? controller.results.length : 0
+    }
+    Examples.ProjectsProvider {
+        id: projects
+        projects: [
+            { id: "atlas", name: "Atlas", subtitle: "main" },
+            { id: "archivist", name: "Archivist" },
+            { id: "duplicate-a", name: "Duplicate" },
+            { id: "duplicate-b", name: "Duplicate" }
+        ]
+    }
+    QtObject {
+        id: extensionFixture
+        property var calls: []
+        property var registration: ({
+            provider: projects, enabled: true,
+            handlers: {
+                open: id => {
+                    if (id !== "atlas") return false;
+                    extensionFixture.calls = extensionFixture.calls.concat(["open:" + id]);
+                    return true;
+                },
+                "copy-path": id => {
+                    if (id !== "atlas") return false;
+                    extensionFixture.calls = extensionFixture.calls.concat(["copy:" + id]);
+                    return true;
+                }
+            }
+        })
+    }
+    Timer {
+        id: providerTimer
+        interval: 450
+        property var publish
+        onTriggered: publish({ nodes: [{ id: "late", title: "Late" }] })
+    }
+    QtObject {
+        id: asyncProvider
+        readonly property int version: 1
+        readonly property string providerId: "example.async"
+        readonly property string scope: "@late"
+        property int cancellations: 0
+        function searchAsync(request, publish) {
+            providerTimer.publish = publish;
+            providerTimer.restart();
+            // The late reply deliberately still arrives after cancellation.
+            return function() { asyncProvider.cancellations++; };
+        }
+    }
+    QtObject {
+        id: fakeDashboard
+        property var opened: []
+        property string requestedNetwork: ""
+        function openDashboard(tab) { opened = opened.concat([tab]); }
+        function openWifiNetwork(network) { requestedNetwork = network; openDashboard("wifi"); }
+    }
+    Model.DashboardNavigation { id: fixtureDashboardNavigation }
+    DesktopActions.DashboardActions { id: dashboardActions; navigation: fixtureDashboardNavigation }
+    Backends.DesktopAppsBackend {
+        id: desktop
+        controller: controller
+        applicationEntries: []
+        property var dispatched: []
+        property var copied: []
+        function activate(result, action) {
+            if (action && action.id === "copy-launch-command") {
+                copied = copied.concat([action.payload]);
+                return true;
+            }
+            dispatched = dispatched.concat([action.payload]);
+            return true;
+        }
+    }
+    Providers.DesktopEntriesProvider {
+        id: tiedDesktopEntries
+        entries: [
+            { id: "org.xfce.Thunar.desktop", name: "Thunar", genericName: "File Manager", actions: [{ id: "OpenTrash", name: "Trash" }] },
+            { id: "org.kde.dolphin.desktop", name: "Dolphin", genericName: "File Manager", actions: [{ id: "Trash", name: "Trash" }] }
+        ]
+    }
+    Backends.DesktopAppsBackend {
+        id: nativeActivation
+        allowDesktopActivation: true // sandbox: launchApplication below is a recorder
+        applicationEntries: desktop.applicationEntries
+        property var launches: []
+        property var copiedText: []
+        launchApplication: (command, id) => nativeActivation.launches = nativeActivation.launches.concat([{ command, id }])
+        copyText: text => nativeActivation.copiedText = nativeActivation.copiedText.concat([text])
+    }
+    Backends.CalculatorBackend {
+        id: calculator
+        controller: controller
+        property var clipboardWrites: []
+        copyText: text => calculator.clipboardWrites = calculator.clipboardWrites.concat([text])
+    }
+    Backends.WebSearchBackend { id: web; controller: controller }
+    Model.FeatureSet {
+        id: fixtureFeatures
+        network: QtObject { readonly property QtObject vpn: VpnService }
+        bluetooth: BluetoothService
+        notifications: NotificationCenter
+        audio: AudioService
+        energy: QtObject {
+            readonly property var brightness: Brightness
+            readonly property int profile: PowerService.profile
+            readonly property string glyph: "power-profile-balanced-symbolic"
+            function profileLabel(value) { return PowerService.profileLabel(value); }
+            function profileIconName(value) { return PowerService.profileIconName(value); }
+            function profileColor(value) { return PowerService.profileColor(value); }
+            function profileIndex(value) { return PowerService.profileIndex(value); }
+            function profileFromIndex(index) { return PowerService.profileFromIndex(index); }
+            function setProfile(value) { return PowerService.setProfile(value); }
+            function executePayload(payload) { return PowerService.executePayload(payload); }
+        }
+        stats: QtObject {}
+    }
+    Backends.TreeBackendBase {
+        id: controlBackend
+        controller: controlController
+        backendId: "control-fixture"
+        name: "Control Fixture"
+        priority: 200
+        prewarmCompositeRootCache: false
+        property var calls: []
+        function activate(result, action) {
+            calls = calls.concat([action ? (action.id || action.actionId || "") : ""]);
+            return true;
+        }
+        treeRoots: [
+            {
+                id: "control-brightness",
+                display: { title: "Fixture Brightness", subtitle: "Screen brightness" },
+                match: { aliases: ["fixture brightness"] },
+                behavior: { selectable: true },
+                control: { kind: "slider", target: "brightness", from: 0, to: 100, step: 5, value: 42 }
+            },
+            {
+                id: "control-power",
+                display: { title: "Fixture Power", subtitle: "Power profile" },
+                match: { aliases: ["fixture power"] },
+                behavior: { selectable: true },
+                control: { kind: "slider", target: "power-profile", from: 0, to: 2, step: 1, value: 1 }
+            },
+            {
+                id: "control-switch",
+                display: { title: "Fixture Switch", subtitle: "Off" },
+                match: { aliases: ["fixture switch"] },
+                template: "switch",
+                switchState: false,
+                switchActions: {
+                    toggle: { id: "toggle", title: "Toggle", state: null, payload: {} },
+                    on: { id: "on", title: "On", state: true, payload: {} },
+                    off: { id: "off", title: "Off", state: false, payload: {} }
+                }
+            },
+            {
+                id: "control-settings",
+                display: { title: "Fixture Settings" },
+                match: { aliases: ["fixture settings"] },
+                action: { actionId: "settings", title: "Settings" }
+            },
+            {
+                id: "control-remove",
+                display: { title: "Fixture Remove" },
+                match: { aliases: ["fixture remove"] },
+                action: { actionId: "remove", title: "Remove" }
+            },
+            {
+                id: "control-related",
+                display: { title: "Fixture Related" },
+                match: { aliases: ["fixture related"] },
+                action: { actionId: "open-folder", title: "Open Folder" }
+            }
+        ]
+        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+    }
+    Launcher.LauncherController {
+        id: controlController
+        features: fixtureFeatures
+        sessionCommands: SessionController
+        dashboardCommands: fakeDashboard
+        backends: [controlBackend]
+    }
+    QtObject {
+        id: wifiModel
+        readonly property bool wifiEnabled: NetworkService.wifiEnabled
+        property bool wifiAvailable: true
+        property bool scanning: false
+        property bool busy: false
+        property var networks: [
+            {id:"studio", ssid:"Studio", security:"WPA2", connected:true},
+            {id:"guest", ssid:"Guest", security:"Open"},
+            {id:"library", ssid:"Library", security:"WPA3"},
+            {id:"workshop", ssid:"Workshop", security:"WPA2"}
+        ]
+        function isOpenNetwork(item) { return item.security === "Open"; }
+        function securityLabel(item) { return item.security; }
+        function wifiIconName(item) { return wifiStatusIconName; }
+        readonly property string wifiStatusIconName: "network-wireless-symbolic"
+        readonly property color accent: Config.styling.primaryAccent
+    }
+    Backends.WifiConnectBackend {
+        id: wifiPicker
+        controller: controller
+        network: wifiModel
+        launcherOpen: true
+        allowNetworkAccess: false
+    }
+    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; vpn: VpnService; bluetooth: BluetoothService }
+    Backends.TreeBackendBase {
+        id: networking
+        controller: controller
+        backendId: "desktop-actions"
+        name: "Desktop Actions"
+        priority: 120
+        treeRoots: [{id:"network", title:"Networking", template:"flat-action-group",
+                     behavior:{filterChildren:true}, children:[networkActions.wifiNode()]}].concat(dashboardActions.roots())
+        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+    }
+    Timer {
+        id: slowTimer
+        interval: 450
+        property var callback
+        onTriggered: callback({ op:"reset", items:[{id:"old", title:"STALE RESULT"}], done:true })
+    }
+    Backends.StreamingBackendBase {
+        id: deferred
+        controller: controller
+        backendId: "slow-fixture"
+        name: "Slow fixture"
+        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+        readonly property string delayedQuery: "zzslow"
+        property int launched: 0
+        property int cancelled: 0
+        function shouldParticipate(rawQuery) { return rawQuery === delayedQuery }
+        function resultsAsync(query, callback) {
+            launched += 1
+            slowTimer.callback = callback
+            slowTimer.restart()
+        }
+        // Deliberately allow an in-flight reply to arrive after cancellation.
+        function cancelSearch(query) { if (query === delayedQuery) cancelled += 1 }
+        function resultNodes(query) {
+            return compositeResults.map(x => root.staleNode(x));
+        }
+    }
+    QtObject {
+        id: brokenBackend
+        readonly property string backendId: "broken-root-fixture"
+        readonly property string name: "Broken root fixture"
+        readonly property bool enabled: true
+        readonly property int priority: 10
+        readonly property var routes: []
+        function rootNode(query, context) { throw new Error("broken backend rootNode") }
+    }
+    QtObject {
+        id: brokenAsyncBackend
+        readonly property string backendId: "broken-async-fixture"
+        readonly property string name: "Broken async fixture"
+        readonly property bool enabled: true
+        readonly property int priority: 10
+        readonly property var routes: []
+        property bool throwOnResults: false
+        property bool throwOnCancel: false
+        property bool holdFirst: false
+        property int calls: 0
+        property var pendingCallback: null
+        property string pendingCompositeQuery: ""
+        property string compositeQuery: ""
+        function rootNode(query, context) { return null }
+        function resultsAsync(query, callback) {
+            brokenAsyncBackend.calls += 1
+            if (brokenAsyncBackend.throwOnResults)
+                throw new Error("broken async results")
+            if (brokenAsyncBackend.holdFirst && brokenAsyncBackend.calls === 1) {
+                brokenAsyncBackend.pendingCallback = callback
+                return
+            }
+            Qt.callLater(function() { callback({ op: "reset", items: [] }) })
+        }
+        function applyStreamUpdate(update) {}
+        function cancelSearch(query, generation) {
+            if (brokenAsyncBackend.throwOnCancel)
+                throw new Error("broken async cancel")
+        }
+    }
+    QtObject {
+        id: invalidBackend
+        readonly property string backendId: "invalid-fixture"
+        readonly property string name: "Invalid fixture"
+    }
+    function staleNode(item) {
+        return deferred.node({id:item.id, label:item.title, keywords:[deferred.delayedQuery]})
+    }
+    ColumnLayout {
+        UI.SearchField {
+            id: input
+            text: controller.query
+            Layout.fillWidth: true
+            onTextEdited: controller.updateQuery(text)
+            Keys.onPressed: event => { if (keyRouter.handle(event, length, (input.selectedText || "").length > 0)) event.accepted = true; }
+        }
+        State.LauncherKeyRouter {
+            id: keyRouter
+            controller: controller
+            onClearRequested: controller.reset()
+            onCloseRequested: root.close()
+            onActivateRequested: alternate => controller.actions.activateSelectedFromInteraction(alternate)
+            onContextInteractionRequested: (key, qtKey, modifiers) => controller.actions.dispatchContextKey(key, modifiers, qtKey)
+            onCopyRequested: extended => controller.actions.copySelected(extended)
+            onActionMenuRequested: controller.actions.toggleActionMenu("actions")
+        }
+    }
+    TestCase {
+        name: "Typing"
+        when: windowShown
+        function init() {
+            root.includeWeb = false
+            root.includeBroken = false
+            root.includeBrokenAsync = false
+            root.includeInvalid = false
+            brokenAsyncBackend.throwOnResults = false
+            brokenAsyncBackend.throwOnCancel = false
+            brokenAsyncBackend.holdFirst = false
+            brokenAsyncBackend.calls = 0
+            brokenAsyncBackend.pendingCallback = null
+            controller.providerExtensions = []
+            extensionFixture.calls = []
+            calculator.clipboardWrites = []
+            desktop.dispatched = []
+            nativeActivation.launches = []
+            fakeDashboard.opened = []
+            fakeDashboard.requestedNetwork = "old-selection"
+            input.forceActiveFocus()
+            verify(input.activeFocus)
+            keyClick(Qt.Key_Escape)
+            compare(input.text, "")
+            compare(controller.query, "")
+        }
+
+        function edit(character) {
+            if (character === "<backspace>") {
+                keyClick(Qt.Key_Backspace)
+            } else {
+                if (character === "@") { keyClick(Qt.Key_At); return; }
+                const code = character.toUpperCase().charCodeAt(0)
+                const shifted = /[A-Z]/.test(character)
+                keyClick(code, shifted ? Qt.ShiftModifier : Qt.NoModifier)
+            }
+        }
+
+        function signature(rows) {
+            return rows.map(function(row) {
+                return {id:row.nodeId, title:row.title, action:row.defaultAction,
+                        children: signature(row.children || [])};
+            });
+        }
+
+        function play(keys) {
+            const previous = {};
+            let query = "";
+            for (const key of keys) {
+                query = key === "<backspace>" ? query.slice(0, -1) : query + key;
+                edit(key);
+                compare(input.text, query, "visible input");
+                compare(controller.query, query, "query sent by TextField");
+                tryCompare(controller, "resultsQuery", query);
+                const rows = signature(controller.results);
+                const ids = rows.map(r => r.id)
+                compare(new Set(ids).size, ids.length, "unique result IDs");
+                if (previous[query] !== undefined)
+                    compare(rows, previous[query], "revisiting input: " + JSON.stringify(query));
+                previous[query] = rows;
+                console.info("TYPE " + JSON.stringify({key:key, query:query, rows:rows}));
+            }
+            return controller.results;
+        }
+
+        function test_desktop_m08_open_installed_app_and_unknown_fallback() {
+            root.includeWeb = true;
+            const rows = play([..."open firefox"]);
+            compare(rows[0].source, "desktop");
+            compare(rows[0].title, "Firefox");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(action => action.entryId), ["firefox.desktop"]);
+            keyClick(Qt.Key_Escape);
+            const missing = play([..."open missingapp"]);
+            compare(missing[0].source, "web");
+            compare(missing[0].actions[0].payload.query, "open missingapp");
+        }
+
+        function test_desktop_provider_v1_direct_grouped_and_trailing_space() {
+            const registration = {
+                provider: { version: 1, providerId: "test.desktop", scope: "@desktop-test",
+                    search: request => nativeActivation.provider.search(request) },
+                enabled: true,
+                handlers: { "launch-desktop-entry": target => {
+                    const live = nativeActivation.provider.resolveTarget(target);
+                    return live ? nativeActivation.activate({}, { payload: live }) : false;
+                }}
+            };
+            controller.providerExtensions = [registration];
+            controller.updateQuery("@desktop-test fierfox priv");
+            tryCompare(controller, "resultsQuery", "@desktop-test fierfox priv");
+            compare(controller.results[0].title, "New Private Window");
+            compare(controller.activeNodeKey, controller.results[0].id);
+            keyClick(Qt.Key_Return);
+            compare(nativeActivation.launches.map(x => x.command),
+                [["phenix-graphical-launch", "phenix-desktop-launch", "firefox.desktop", "private-window"]]);
+
+            for (const q of ["@desktop-test firefox new", "@desktop-test firefox new "]) {
+                controller.updateQuery(q);
+                tryCompare(controller, "resultsQuery", q);
+                const row = controller.results[0];
+                compare(row.title, "Firefox");
+                compare(row.selectable, false);
+                compare(row.children.map(child => child.title), ["New", "New Private Window"]);
+                compare(controller.activeNodeKey, "");
+                keyClick(Qt.Key_Return);
+            }
+            compare(nativeActivation.launches.length, 1);
+        }
+
+        function test_desktop_provider_v1_keeps_distinct_owners_as_choices() {
+            const registration = {
+                provider: { version: 1, providerId: "test.file-managers", scope: "@managers",
+                    search: request => tiedDesktopEntries.search(request) },
+                enabled: true,
+                handlers: { "launch-desktop-entry": target => {
+                    const live = tiedDesktopEntries.resolveTarget(target);
+                    if (!live) return false;
+                    nativeActivation.launches = nativeActivation.launches.concat([live]);
+                    return true;
+                }}
+            };
+            controller.providerExtensions = [registration];
+            controller.updateQuery("@managers file manager tra");
+            tryCompare(controller, "resultsQuery", "@managers file manager tra");
+            compare(controller.results.map(row => row.title), ["Trash", "Trash"]);
+            compare(controller.results.map(row => row.subtitle).sort(), ["Dolphin", "Thunar"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(nativeActivation.launches.length, 0);
+            const thunar = controller.results.find(row => row.subtitle === "Thunar");
+            verify(controller.activateResultAction(thunar, "provider-action"));
+            compare(nativeActivation.launches,
+                [{ entryId: "org.xfce.Thunar.desktop", desktopActionId: "OpenTrash" }]);
+        }
+
+        function test_desktop_activation_revalidates_current_entry_and_action() {
+            verify(!nativeActivation.activate({}, { payload: { entryId: "missing.desktop" } }));
+            verify(!nativeActivation.activate({}, { payload: { entryId: "firefox.desktop", desktopActionId: "missing" } }));
+            verify(nativeActivation.activate({}, { payload: { entryId: "firefox.desktop", desktopActionId: "private-window" } }));
+            compare(nativeActivation.launches.map(x => x.command),
+                [["phenix-graphical-launch", "phenix-desktop-launch", "firefox.desktop", "private-window"]]);
+        }
+
+        function test_app_and_corrected_secondary_action() {
+            play([..."aurora brows", "x", "<backspace>", ..."er", "<backspace>", "r"]);
+            console.info("OUTCOME exact app: " + JSON.stringify(signature(controller.results)));
+            keyClick(Qt.Key_Escape);
+            const prefix = play([..."auror", "x", "<backspace>", "a"]);
+            compare(prefix[0].title, "Aurora Browser");
+            keyClick(Qt.Key_Escape);
+            const abbreviated = play([..."aurora new wid", "<backspace>", ..."ndow", "<backspace>", "w"]);
+            compare(abbreviated[0].nodeId, "desktop:aurora-browser.desktop:new-window");
+            compare(abbreviated[0].title, "New Window");
+            compare(abbreviated[0].subtitle, "Aurora Browser");
+            compare(abbreviated[0].actions[0].payload.entryId, "aurora-browser.desktop");
+            compare(abbreviated[0].actions[0].payload.desktopActionId, "new-window");
+            verify(!abbreviated[0].needsConfirmation);
+            keyClick(Qt.Key_Escape);
+            const fullyQualified = play([..."aurora browser new window"]);
+            compare(fullyQualified[0].nodeId, abbreviated[0].nodeId);
+            keyClick(Qt.Key_Escape);
+            const browse = play([... "aurora", " "]);
+            verify(JSON.stringify(signature(browse)).includes("desktop:apps:aurora-browser.desktop:new-window"));
+        }
+
+        function fixtureTree(keys) {
+            return {
+                rows: keys.length,
+                index: (row, column) => ({ valid: row >= 0 && row < keys.length, row, column }),
+                model: { data: index => keys[index.row] },
+                selectionModel: { setCurrentIndex: () => {}, clearCurrentIndex: () => {} }
+            };
+        }
+
+        function test_visual_heading_is_skipped_without_autoselecting_children() {
+            const rows = play([..."firefox new"]);
+            const heading = rows[0], children = heading.children;
+            compare(children.length, 2);
+            verify(!controller.navigation.isRowSelectable(heading));
+            verify(!controller.navigation.selectRoot(0));
+            compare(controller.activeNodeKey, "");
+            const view = fixtureTree(children.map(child => child.id));
+            controller.navigation.registerResultTreeView(0, view);
+            verify(!controller.navigation.noteTreeCurrent(0, view, 0, heading.id));
+            verify(!controller.activateTreeRowByKey(heading.id, null));
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, children[0].id);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, children[1].id);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(action => action.desktopActionId), [children[1].actions[0].payload.desktopActionId]);
+        }
+
+        function test_selecting_an_actionable_parent_replaces_child_focus() {
+            const row = play([..."firefox "])[0];
+            verify(controller.navigation.isRowSelectable(row));
+            const view = fixtureTree(row.children.map(child => child.id));
+            controller.navigation.registerResultTreeView(0, view);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            verify(controller.navigation.isInTree());
+            compare(controller.activeNodeKey, row.children[0].id);
+            verify(controller.navigation.selectRoot(0));
+            verify(!controller.navigation.isInTree());
+            compare(controller.activeNodeKey, row.id);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(action => action.entryId), ["firefox.desktop"]);
+            verify(!desktop.dispatched[0].desktopActionId);
+        }
+
+        function test_collapsed_nested_heading_exposes_no_invisible_keyboard_targets() {
+            const row = play([..."firefox new"])[0];
+            const nested = {id:"test-heading", title:"Nested heading", children:[row.children[0]], alwaysExpanded:true};
+            const outer = Object.assign({},row,{ children:[nested, row.children[1]] });
+            controller.setResults([outer], controller.query, controller.queryRevision);
+            const view = fixtureTree([nested.id, row.children[1].id]); // first branch is visually collapsed
+            controller.navigation.registerResultTreeView(0, view);
+            compare(controller.navigation.navigationTargets().map(target => target.key), [row.children[1].id]);
+            verify(!controller.navigation.noteTreeCurrent(0, view, 0, nested.id));
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, row.children[1].id);
+            compare(desktop.dispatched, []);
+        }
+
+        function test_exact_app_browse_and_backspace() {
+            const bare = play([..."aurora browser"]);
+            const ownerId = bare[0].nodeId;
+            compare(bare[0].title, "Aurora Browser");
+            compare((bare[0].children || []).length, 0);
+            edit(" ");
+            compare(input.text, "aurora browser ");
+            tryCompare(controller, "resultsQuery", input.text);
+            const browse = controller.results;
+            compare(browse[0].nodeId, ownerId);
+            verify(browse[0].children.some(row => row.title === "New Window"));
+            edit("<backspace>");
+            compare(input.text, "aurora browser");
+            tryCompare(controller, "resultsQuery", input.text);
+            const collapsed = controller.results;
+            compare(collapsed[0].nodeId, ownerId);
+            compare((collapsed[0].children || []).length, 0);
+        }
+
+        function test_file_manager_without_directive() {
+            const bare = play([..."file manager"]);
+            const ownerId = bare[0].nodeId;
+            compare(bare[0].title, "Thunar File Manager");
+            compare((bare[0].children || []).length, 0);
+            edit(" ");
+            compare(input.text, "file manager ");
+            tryCompare(controller, "resultsQuery", input.text);
+            const browse = controller.results;
+            compare(browse[0].nodeId, ownerId);
+            compare(browse[0].children.map(row => row.title), ["Home", "Trash"]);
+            edit("<backspace>");
+            compare(input.text, "file manager");
+            tryCompare(controller, "resultsQuery", input.text);
+            compare(controller.results[0].nodeId, ownerId);
+            compare((controller.results[0].children || []).length, 0);
+        }
+
+        function test_abbreviated_action_space_backspace_and_enter() {
+            root.includeWeb = true;
+            const rows = play([..."fil trax", "<backspace>"]);
+            const id = "desktop:thunar.desktop:open-trash";
+            compare(rows.length, 1);
+            compare(rows[0].nodeId, id);
+            for (const key of [" ", " ", "<backspace>", "<backspace>"]) {
+                edit(key);
+                tryCompare(controller, "resultsQuery", input.text);
+                compare(controller.results[0].nodeId, id);
+            }
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(a => [a.entryId, a.desktopActionId]), [["thunar.desktop", "open-trash"]]);
+            keyClick(Qt.Key_Escape);
+            const scoped = play([..."@app fil tra"]);
+            compare(scoped.map(row => row.nodeId), [id]);
+        }
+
+        function test_spelling_and_action_evidence() {
+            root.includeWeb = true;
+            const suggestion = play([..."fierfox"]);
+            compare(suggestion.map(row => row.title), ["Firefox"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            for (const query of ["firefox priv", "fierfox priv", "firefox privte window", "fierfox privte window "]) {
+                keyClick(Qt.Key_Escape);
+                const hits = play([...query]);
+                compare(hits.map(row => row.nodeId), ["desktop:firefox.desktop:private-window"], query);
+                const count = desktop.dispatched.length;
+                keyClick(Qt.Key_Return);
+                compare(desktop.dispatched.length, count + 1);
+                compare(desktop.dispatched[count].desktopActionId, "private-window");
+            }
+        }
+
+        function test_exact_verb_and_plausible_longer_verb_stay_grouped() {
+            root.includeWeb = true;
+            const hits = play([..."firefox new"]);
+            compare(hits.length, 1);
+            compare(hits[0].children.map(row => row.title), ["New", "New Private Window"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            edit(" ");
+            tryCompare(controller, "resultsQuery", input.text);
+            compare(signature(controller.results), signature(hits));
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+        }
+
+        function test_abbreviated_browse_expands_each_plausible_app() {
+            const rows = play([..."fire "]);
+            compare(rows.map(row => row.title).sort(), ["Firefox", "Firefox ESR"]);
+            verify(rows.every(row => row.children.length > 0));
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Escape);
+            const exact = play([..."firefox "]);
+            compare(exact.length, 1);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(a => a.entryId), ["firefox.desktop"]);
+            verify(!desktop.dispatched[0].desktopActionId);
+        }
+
+        function test_unmatched_action_retains_app_but_prefers_web() {
+            root.includeWeb = true;
+            const rows = play([..."file manager print"]);
+            compare(rows.map(row => row.backendId), ["web", "desktop"]);
+            compare(rows[1].title, "Thunar File Manager");
+            compare(controller.activeNodeKey, rows[0].id);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            keyClick(Qt.Key_Escape);
+            const scoped = play([..."@app file manager print"]);
+            compare(scoped.map(row => row.backendId), ["desktop"]);
+            compare(controller.activeNodeKey, "");
+        }
+
+        function test_partial_action_group_can_show_multiple_children() {
+            const rows = play([..."nimbus terminal new"]);
+            compare(rows[0].nodeId, "desktop:apps:nimbus-terminal.desktop");
+            compare(rows[0].children.map(row => row.title), ["New Window", "New Tab"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].children[0].id);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].children[1].id);
+            compare(desktop.dispatched, []);
+        }
+
+        function test_declared_role_qualifies_action() {
+            root.includeWeb = true;
+            const rows = play([..."file manager trasx", "<backspace>", "h"]);
+            compare(rows[0].nodeId, "desktop:thunar.desktop:open-trash");
+            compare(rows[0].actions[0].payload.entryId, "thunar.desktop");
+            compare(rows[0].actions[0].payload.desktopActionId, "open-trash");
+            verify(!rows[0].needsConfirmation);
+        }
+
+        function test_date_shaped_arithmetic_stays_arithmetic() {
+            const rows = play([..."2026-12-15"]);
+            compare(rows[0].title, "1999");
+            compare(rows[0].backendId, "calculator");
+        }
+
+        function test_desktop_action_beats_web_fallback() {
+            root.includeWeb = true;
+            const webResults = play([..."aurora nosuch action"]);
+            compare(webResults[0].backendId, "web");
+            keyClick(Qt.Key_Escape);
+            const action = play([..."aurora new window"]);
+            compare(action[0].backendId, "desktop");
+            compare(action[0].nodeId, "desktop:aurora-browser.desktop:new-window");
+        }
+
+        function test_ambiguous_abbreviation_requires_choice() {
+            const rows = play([..."nimbus new windo", "x", "<backspace>", "w"]);
+            compare(rows.length, 2);
+            compare(rows.map(row => row.subtitle).sort(), ["Nimbus Notes", "Nimbus Terminal"]);
+            verify(rows.every(row => row.metadata.explicitSelection));
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            const chosen = controller.activeNodeKey;
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].entryId, rows.find(row => row.id === chosen).actions[0].payload.entryId);
+            keyClick(Qt.Key_Escape);
+            const unique = play([..."nimbus term new window"]);
+            compare(unique.length, 1);
+            compare(unique[0].nodeId, "desktop:nimbus-terminal.desktop:new-window");
+            verify(!unique[0].needsConfirmation);
+        }
+
+        function test_wifi_navigation_uses_the_dashboard_command() {
+            const direct = play([..."wi-fi settings"]);
+            compare(direct.map(row => row.title), ["Wi-Fi Settings"]);
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi"]);
+            compare(fakeDashboard.requestedNetwork, "");
+            keyClick(Qt.Key_Escape);
+
+            const picker = play([..."wifi con"]);
+            compare(picker[0].nodeId, "wifi-connect:networks");
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi"]);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, picker[0].id);
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi", "wifi"]);
+            keyClick(Qt.Key_Escape);
+
+            const dashboard = play([..."dashboard wifi"]);
+            verify(dashboard.length > 0);
+            compare(dashboard[0].actions[0].payload, {service:"dashboard",tab:"wifi"});
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi", "wifi", "wifi"]);
+        }
+
+        function test_wifi_full_path_remains_a_choice_after_editing() {
+            const previous = wifiModel.networks;
+            try {
+                wifiModel.networks = previous.concat([{ id:"con-studio", ssid:"Con Studio", security:"Open" }]);
+                const rows = play([..."wifi con studix", "<backspace>", "o", " ", "<backspace>"]);
+                compare(rows[0].children.map(row => row.title), ["Studio", "Con Studio"]);
+                compare(controller.activeNodeKey, "");
+                keyClick(Qt.Key_Return);
+                compare(controller.activeNodeKey, "");
+                compare(fakeDashboard.opened, []);
+            } finally {
+                wifiModel.networks = previous;
+            }
+        }
+
+        function test_wifi_section_survives_typing_and_backspace() {
+            const rows = play([..."wifi connect", " ", "g", "x", "<backspace>", "<backspace>", "<backspace>"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "Connect to Wi-Fi");
+            compare(rows[0].children.map(row => row.title), ["Studio", "Guest", "Library", "Workshop"]);
+            compare(controller.navigation.navigationTargets().map(target => target.row.title),
+                ["Connect to Wi-Fi", "Guest", "Library", "Workshop"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].id);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].children[1].id);
+        }
+
+        function test_switch_typo_and_trailing_space() {
+            const rows = play([..."wifo", "<backspace>", "i", " ", "<backspace>", ..." ofx",
+                               "<backspace>", "f", "<backspace>", "f"]);
+            verify(JSON.stringify(signature(rows)).includes("Turn Wi-Fi off"), "explicit action retained");
+        }
+
+        function test_bottomUpFoldingRespectsMissingOperands() {
+            compare(calculator.evaluate("2 + 3 * 4", true), 14);
+            compare(calculator.evaluate("2 + sqrt(9)", true), 5);
+            compare(calculator.evaluate("2^3^2", true), 512);
+            compare(calculator.evaluate("-2^2", true), -4);
+            compare(calculator.evaluate("2^-2", true), 0.25);
+            compare(calculator.evaluate("8%3^2", true), 8);
+            compare(calculator.formatResult(calculator.evaluate("1/1000000000000", true)), "1e-12");
+            const open = calculator.evaluate("((1+5", true);
+            compare(open.text, "((6))");
+            compare(open.closingCount, 2);
+            verify(!open.hasHole);
+            compare(calculator.evaluate("(2 × 7 + ) + (1 − 7) *", true).text, "(14 + …) + (-6) × …");
+            compare(calculator.evaluate("2+3*", true).text, "2 + 3 × …");
+            for (const invalid of ["2+)", "2+*4", "1/0"]) {
+                let rejected = false;
+                try { calculator.evaluate(invalid, true); } catch (error) { rejected = true; }
+                verify(rejected, invalid + " should not be coerced into a value");
+            }
+        }
+
+        function test_calculator_edited_incomplete_expression() {
+            const rows = play([..."(1+5)*3", "<backspace>", "4", "<backspace>", "4"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "24");
+            keyClick(Qt.Key_Escape);
+            const spaced = play([... "(1 + 5) * 3", "<backspace>", "4"]);
+            compare(spaced[0].title, "24");
+            keyClick(Qt.Key_Escape);
+            play([... "(2*7+)+(1-7)*"]);
+            const preview = controller.results[0];
+            verify(preview.metadata.calculatorPreview);
+            compare(preview.title, "(14 + …) + (-6) × …");
+            verify(!preview.executable && !preview.selectable && preview.actions.length === 0);
+
+        }
+
+        function test_correct_letter_in_middle_without_retyping_suffix() {
+            play([... "wifk off"]);
+            for (let i = 0; i < 4; i++) keyClick(Qt.Key_Left);
+            compare(input.cursorPosition, 4);
+            keyClick(Qt.Key_Backspace);
+            compare(input.text, "wif off");
+            edit("i");
+            compare(input.cursorPosition, 4);
+            compare(input.text, "wifi off");
+            tryCompare(controller, "resultsQuery", "wifi off");
+            compare(controller.results[0].title, "Turn Wi-Fi off");
+        }
+
+        function test_provider_projects_use_the_launcher_enter_and_pointer_paths() {
+            controller.providerExtensions = [extensionFixture.registration];
+            const rows = play([..."@project atlas"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "Atlas");
+            compare(rows[0].children.map(c => c.title), ["Open in Terminal", "Copy Path"]);
+            compare(controller.activeNodeKey, rows[0].id);
+            keyClick(Qt.Key_Return);
+            compare(extensionFixture.calls, ["open:atlas"]);
+            verify(controller.activateResultAction(rows[0].children[1], "provider-action"));
+            compare(extensionFixture.calls, ["open:atlas", "copy:atlas"]);
+            verify(!controller.activateResultAction(rows[0].children[0], "provider-action"));
+            controller.updateQuery("@project archivist");
+            tryCompare(controller, "resultsQuery", "@project archivist");
+            verify(!controller.activateResultAction(rows[0], "provider-action"));
+        }
+
+        function test_calculator_m15_enter_copies_only_the_value() {
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results[0].title, "5");
+            keyClick(Qt.Key_Return);
+            compare(calculator.clipboardWrites, ["5"]);
+            verify(controller.activateResultAction(controller.results[0], "copy-expression"));
+            compare(calculator.clipboardWrites, ["5", "2+3"]);
+        }
+
+        function test_same_calculator_provider_runs_in_the_v1_host() {
+            const registration = {
+                provider: { version: 1, providerId: "test.math", scope: "@math-test",
+                    search: request => calculator.provider.search(request) },
+                enabled: true,
+                handlers: { "copy-text": text => {
+                    calculator.copyText(text);
+                    return true;
+                }}
+            };
+            controller.providerExtensions = [registration];
+            controller.updateQuery("@math-test 2+3");
+            tryCompare(controller, "resultsQuery", "@math-test 2+3");
+            const row = controller.results[0];
+            compare(row.title, "5");
+            compare(row.actions.map(action => [action.id, action.default]), [["copy", true], ["copy-expression", false]]);
+            keyClick(Qt.Key_Return);
+            compare(calculator.clipboardWrites, ["5"]);
+            verify(controller.activateResultAction(controller.results[0], "copy-expression"));
+            compare(calculator.clipboardWrites, ["5", "2+3"]);
+            controller.updateQuery("@math-test (2+3)*");
+            tryCompare(controller, "resultsQuery", "@math-test (2+3)*");
+            compare(controller.results[0].title, "5 × …");
+            compare(controller.results[0].kind, "status");
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(calculator.clipboardWrites, ["5", "2+3"]);
+        }
+
+        function test_provider_tree_child_uses_same_keyboard_dispatch() {
+            controller.providerExtensions = [extensionFixture.registration];
+            controller.updateQuery("@project atlas");
+            tryCompare(controller, "resultsQuery", "@project atlas");
+            const row = controller.results[0], copy = row.children[1];
+            const view = fixtureTree([copy.id]);
+            controller.navigation.registerResultTreeView(0, view);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, copy.id);
+            keyClick(Qt.Key_Return);
+            compare(extensionFixture.calls, ["copy:atlas"]);
+        }
+
+        function test_provider_ambiguity_survives_visible_row_cap() {
+            controller.providerExtensions = [extensionFixture.registration];
+            controller.maxResults = 1;
+            try {
+                const rows = play([..."@project duplicate"]);
+                compare(rows.length, 1);
+                compare(controller.activeNodeKey, "");
+                keyClick(Qt.Key_Return);
+                compare(extensionFixture.calls, []);
+            } finally { controller.maxResults = 12; }
+        }
+
+        function test_provider_empty_scope_does_not_query_web() {
+            root.includeWeb = true;
+            controller.providerExtensions = [extensionFixture.registration];
+            const rows = play([..."@project unknown"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "No matching results");
+            compare(controller.activeNodeKey, "");
+        }
+
+        function test_provider_async_response_cannot_replace_newer_query() {
+            controller.providerExtensions = [{ provider: asyncProvider, enabled: true }];
+            controller.updateQuery("@late late");
+            tryCompare(controller, "loading", true);
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            wait(500);
+            compare(controller.resultsQuery, "2+3");
+            compare(controller.results[0].title, "5");
+            compare(asyncProvider.cancellations, 1);
+            compare(controller.loading, false);
+        }
+
+        function test_incremental_typing_keeps_results_without_loading_flicker() {
+            edit("z");
+            tryCompare(controller, "resultsQuery", "z");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+            compare(feedback.visible, false);
+
+            edit("e");
+            compare(controller.query, "ze");
+            compare(controller.resultsQuery, "z");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, false);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, false, "previous results suppress Searching");
+            compare(feedback.showEmpty, false);
+            compare(feedback.visible, false);
+            const activation = controller.actions.activateSelected(false);
+            compare(activation.success, false);
+            compare(activation.error, "stale-results");
+            compare(desktop.dispatched.length, 0);
+
+            tryCompare(controller, "resultsQuery", "ze");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+
+            edit("<backspace>");
+            compare(controller.query, "z");
+            compare(controller.resultsQuery, "ze");
+            compare(controller.results[0].title, "Zeta Utility");
+            compare(controller.resultsCurrent, false);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, false);
+            tryCompare(controller, "resultsQuery", "z");
+            compare(controller.resultsCurrent, true);
+        }
+
+        function test_unrelated_query_clears_stale_results_and_blocks_actions() {
+            controller.updateQuery("firefox");
+            tryCompare(controller, "resultsQuery", "firefox");
+            const stale = controller.results[0];
+            compare(stale.title, "Firefox");
+
+            controller.updateQuery("wifi");
+            compare(controller.query, "wifi");
+            compare(controller.results.length, 0, "unrelated edit drops stale rows");
+            compare(controller.resultsQuery, "");
+            compare(controller.resultsCurrent, false);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, true);
+            verify(feedback.visible);
+            const activation = controller.actions.activateByKey(controller.rowKey(stale), false);
+            compare(activation.success, false);
+            compare(desktop.dispatched.length, 0);
+
+            tryCompare(controller, "resultsQuery", "wifi");
+            compare(controller.results.length > 0, true);
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+        }
+
+        function test_empty_results_show_searching_only_while_pending() {
+            controller.updateQuery("qqqqzzzz");
+            compare(controller.results.length, 0);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, true);
+            compare(feedback.showEmpty, false);
+            verify(feedback.visible);
+
+            tryCompare(controller, "resultsQuery", "qqqqzzzz");
+            compare(controller.results.length, 0);
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+            compare(feedback.showEmpty, true);
+            verify(feedback.visible);
+        }
+
+        function test_slow_backend_settles_without_indefinite_loading() {
+            controller.updateQuery("zzslow");
+            tryCompare(controller, "loading", true);
+            compare(controller.results.length, 0);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, true);
+            verify(feedback.visible);
+
+            tryCompare(controller, "loading", false, 2000);
+            for (let i = 0; i < 100 && controller.searchPending; ++i)
+                wait(10);
+            compare(controller.resultsCurrent, true);
+            compare(controller.searchPending, false);
+            compare(feedback.showLoading, false);
+        }
+
+        function test_slow_provider_keeps_relevant_results_without_loading_flicker() {
+            controller.providerExtensions = [{ provider: asyncProvider, enabled: true }];
+            controller.updateQuery("@late");
+            tryCompare(controller, "resultsQuery", "@late", 2000);
+            compare(controller.results.length, 1);
+            compare(controller.results[0].title, "Late");
+            compare(controller.resultsCurrent, true);
+
+            controller.updateQuery("@late l");
+            compare(controller.resultsQuery, "@late");
+            compare(controller.results.length, 1);
+            compare(controller.results[0].title, "Late");
+            tryCompare(controller, "loading", true);
+            compare(controller.searchPending, true);
+            compare(feedback.showLoading, false, "pending provider refresh keeps results visible");
+            compare(feedback.visible, false);
+
+            tryCompare(controller, "resultsQuery", "@late l", 2000);
+            tryCompare(controller, "loading", false);
+            compare(controller.results.length, 1);
+            compare(controller.results[0].title, "Late");
+            compare(controller.resultsCurrent, true);
+            compare(feedback.showLoading, false);
+        }
+
+        function test_rapid_correction_cancels_pending_generation() {
+            for (const character of "zzslox")
+                edit(character);
+            edit("<backspace>");
+            edit("w");
+            compare(controller.query, "zzslow");
+            tryCompare(deferred, "launched", 1);
+            verify(controller.loading);
+            edit("<backspace>");
+            edit("x");
+            compare(controller.query, "zzslox");
+            tryCompare(controller, "resultsQuery", "zzslox");
+            wait(500);
+            compare(controller.resultsQuery, "zzslox");
+            compare(controller.loading, false);
+            verify(deferred.cancelled >= 1);
+            compare(controller.results.length, 0, "late backend response not republished");
+        }
+
+        function test_healthy_empty_results_settle() {
+            controller.updateQuery("qqqqzzzz");
+            tryCompare(controller, "resultsQuery", "qqqqzzzz");
+            compare(controller.results.length, 0);
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            compare(controller.searchError, "");
+        }
+
+        function test_calculator_survives_failing_backend() {
+            root.includeBroken = true;
+            controller.updateQuery("5+0");
+            tryCompare(controller, "resultsQuery", "5+0");
+            compare(controller.results.map(row => row.title), ["5"]);
+            compare(controller.results[0].source, "calculator");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            verify(controller.searchError.indexOf("broken backend rootNode") >= 0);
+        }
+
+        function test_failing_backend_without_matches_shows_terminal_error() {
+            root.includeBroken = true;
+            controller.updateQuery("qqqqzzzz");
+            tryCompare(controller, "resultsQuery", "qqqqzzzz");
+            compare(controller.results.map(row => row.title), ["Search unavailable"]);
+            compare(controller.results[0].kind, "status");
+            compare(controller.results[0].executable, false);
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            verify(controller.searchError.indexOf("broken backend rootNode") >= 0);
+        }
+
+        function test_missing_root_backend_is_ignored() {
+            root.includeInvalid = true;
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results[0].title, "5");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+        }
+
+        function test_async_backend_failure_settles_without_blocking_results() {
+            root.includeBrokenAsync = true;
+            brokenAsyncBackend.throwOnResults = true;
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results[0].title, "5");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+        }
+
+        function test_async_cancellation_failure_does_not_block_replacement() {
+            root.includeBrokenAsync = true;
+            brokenAsyncBackend.holdFirst = true;
+            brokenAsyncBackend.throwOnCancel = true;
+            controller.updateQuery("first-query");
+            tryCompare(controller, "loading", true);
+            compare(brokenAsyncBackend.calls, 1);
+            controller.updateQuery("5+0");
+            tryCompare(controller, "resultsQuery", "5+0");
+            tryCompare(controller, "loading", false);
+            compare(controller.results.map(row => row.title), ["5"]);
+            compare(controller.resultsCurrent, true);
+            verify(brokenAsyncBackend.calls >= 2);
+        }
+
+        function test_rapid_replacement_with_failing_backend_keeps_latest() {
+            root.includeBroken = true;
+            controller.updateQuery("4+6");
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results.map(row => row.title), ["5"]);
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+        }
+
+        function test_sync_provider_failure_settles() {
+            controller.providerExtensions = [{
+                provider: { version: 1, providerId: "failing.sync", scope: "@brokensync",
+                    search: () => { throw new Error("sync provider failure") } },
+                enabled: true, handlers: {}
+            }];
+            controller.updateQuery("@brokensync test");
+            tryCompare(controller, "resultsQuery", "@brokensync test");
+            compare(controller.results[0].title, "Provider unavailable");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            compare(controller.searchError, "provider-failed");
+        }
+
+        function test_async_provider_failure_settles() {
+            controller.providerExtensions = [{
+                provider: { version: 1, providerId: "failing.async", scope: "@brokenasync",
+                    search: () => [], searchAsync: () => { throw new Error("async provider failure") } },
+                enabled: true, handlers: {}
+            }];
+            controller.updateQuery("@brokenasync test");
+            tryCompare(controller, "resultsQuery", "@brokenasync test");
+            compare(controller.results[0].title, "Provider unavailable");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            compare(controller.searchError, "provider-failed");
+        }
+    }
+
+    TestCase {
+        name: "LauncherInteractionContract"
+        when: windowShown
+
+        function resetFixtures() {
+            root.includeWeb = false;
+            controller.providerExtensions = [];
+            calculator.clipboardWrites = [];
+            desktop.dispatched = [];
+            desktop.copied = [];
+            nativeActivation.launches = [];
+            nativeActivation.copiedText = [];
+            extensionFixture.calls = [];
+            controlBackend.calls = [];
+            Brightness.percent = 42;
+            Brightness.calls = [];
+            PowerService.profile = 1;
+            PowerService.profileCalls = [];
+            AudioService.volumes = ({ stream: 50, speakers: 64 });
+            AudioService.volumeCalls = [];
+            controller.reset();
+            controlController.reset();
+            wait(20);
+            input.cursorPosition = 0;
+            input.deselect();
+            input.forceActiveFocus();
+            verify(input.activeFocus);
+        }
+
+        function init() {
+            resetFixtures();
+        }
+
+        function searchControl(text) {
+            controlController.updateQuery(text);
+            tryCompare(controlController, "resultsQuery", text);
+            return controlController.results[0] || null;
+        }
+
+        function queryMain(text) {
+            input.deselect();
+            controller.reset();
+            wait(20);
+            if (text.length > 0) {
+                controller.updateQuery(text);
+                tryCompare(controller, "resultsQuery", text);
+            }
+            tryCompare(controller, "loading", false);
+        }
+
+        function test_slider_shared_value_contract_and_indicators() {
+            const row = searchControl("fixture brightness");
+            verify(row);
+            compare(row.control.target, "brightness");
+            const key = controlController.rowKey(row);
+            compare(controlController.activeNodeKey, key);
+
+            const resolution = controlController.actions.resolveInteractionBindings(row);
+            verify(resolution.byId["primary"]);
+            verify(resolution.byId["decrease"]);
+            verify(resolution.byId["increase"]);
+            verify(!resolution.byId["coarse-increase"].indicator);
+            verify(!resolution.byId["set-value:7"].indicator);
+            compare(controlController.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Alt H", "Alt L"]);
+
+            let result = controlController.actions.activateByKey(key, false);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(Brightness.calls, []);
+            compare(controlController.activeNodeKey, key);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier, Qt.Key_L);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(Brightness.calls, [47]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(Brightness.calls, [47, 42]);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier | Qt.ShiftModifier, Qt.Key_L);
+            verify(result.success);
+            compare(Brightness.calls, [47, 42, 62]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier | Qt.ShiftModifier, Qt.Key_H);
+            verify(result.success);
+            compare(Brightness.calls, [47, 42, 62, 42]);
+
+            result = controlController.actions.dispatchContextKey("7", Qt.AltModifier, Qt.Key_7);
+            verify(result.success);
+            compare(Brightness.calls[4], 70);
+
+            result = controlController.actions.dispatchContextKey("0", Qt.AltModifier, Qt.Key_0);
+            verify(result.success);
+            compare(Brightness.calls[5], 0);
+
+            result = controlController.actions.dispatchContextKey("9", Qt.AltModifier, Qt.Key_9);
+            verify(result.success);
+            compare(Brightness.calls[6], 90);
+
+            result = controlController.actions.dispatchContextKey("j", Qt.AltModifier, Qt.Key_J);
+            compare(result.success, false);
+            compare(result.closeRequested, false);
+            compare(controlController.activeNodeKey, key);
+            verify(controlController.results.length >= 1);
+        }
+
+        function test_power_profile_control_uses_live_service_value() {
+            const row = searchControl("fixture power");
+            verify(row);
+            const key = controlController.rowKey(row);
+            let result = controlController.actions.dispatchContextKey("l", Qt.AltModifier, Qt.Key_L);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(PowerService.profile, 2);
+            compare(PowerService.profileCalls, [2]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(PowerService.profile, 1);
+            compare(PowerService.profileCalls, [2, 1]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(PowerService.profile, 0);
+            compare(controlController.activeNodeKey, key);
+        }
+
+        function test_switch_shared_value_contract_and_indicator() {
+            let row = searchControl("fixture switch");
+            verify(row);
+            const key = controlController.rowKey(row);
+            const resolution = controlController.actions.resolveInteractionBindings(row);
+            compare(controlController.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Enter"]);
+            verify(!resolution.byId["decrease"].indicator);
+            verify(!resolution.byId["increase"].indicator);
+            verify(!resolution.byId["coarse-decrease"].indicator);
+            verify(!resolution.byId["coarse-increase"].indicator);
+
+            let result = controlController.actions.activateByKey(key, false);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(controlController.results[0].switchState, true);
+            compare(controlController.activeNodeKey, key);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(controlController.results[0].switchState, false);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(controlController.results[0].switchState, false);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier, Qt.Key_L);
+            verify(result.success);
+            compare(controlController.results[0].switchState, true);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier | Qt.ShiftModifier, Qt.Key_L);
+            verify(result.success);
+            compare(controlController.results[0].switchState, true);
+
+            result = controlController.actions.dispatchContextKey("0", Qt.AltModifier, Qt.Key_0);
+            compare(result.success, false);
+            compare(controlController.results[0].switchState, true);
+
+            verify(controlController.actions.toggleByKey(key));
+            compare(controlController.results[0].switchState, false);
+            compare(controlController.activeNodeKey, key);
+            compare(controlBackend.calls.join(","), "toggle,off,off,on,on,toggle");
+        }
+
+        function test_calculator_copy_result_extended_copy_and_continue() {
+            queryMain("2+3");
+            let row = controller.results[0];
+            verify(row);
+            compare(row.title, "5");
+            const key = controller.activeNodeKey;
+            verify(key.length > 0);
+
+            const resolution = controller.actions.resolveInteractionBindings(row);
+            verify(resolution.byId["copy"]);
+            verify(resolution.byId["copy-extended"]);
+            verify(!resolution.byId["copy"].indicator === false);
+            verify(!resolution.byId["copy-extended"].indicator);
+            compare(controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Ctrl C"]);
+
+            calculator.clipboardWrites = [];
+            input.forceActiveFocus();
+            input.select(0, 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(calculator.clipboardWrites, ["5"]);
+            compare(controller.query, "2+3");
+            compare(controller.activeNodeKey, key);
+            compare(controller.actions.actionMenuOpen, false);
+
+            calculator.clipboardWrites = [];
+            keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(calculator.clipboardWrites, ["2+3 = 5"]);
+            compare(controller.query, "2+3");
+            compare(controller.activeNodeKey, key);
+
+            let result = controller.actions.activateByKey(key, true);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(controller.query, "5");
+
+            queryMain("2+3");
+            row = controller.results[0];
+            const primaryKey = controller.activeNodeKey;
+            calculator.clipboardWrites = [];
+            result = controller.actions.activateByKey(primaryKey, false);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(calculator.clipboardWrites, ["5"]);
+
+            queryMain("2+3");
+            const selectionKey = controller.activeNodeKey;
+            calculator.clipboardWrites = [];
+            input.forceActiveFocus();
+            input.select(0, 2);
+            verify(input.selectedText.length > 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(calculator.clipboardWrites, []);
+            compare(controller.query, "2+3");
+            compare(controller.activeNodeKey, selectionKey);
+        }
+
+        function test_declarative_context_actions_and_dismissal() {
+            let row = searchControl("fixture settings");
+            verify(row);
+            let result = controlController.actions.dispatchContextKey("s", Qt.AltModifier, Qt.Key_S);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(controlBackend.calls, ["settings"]);
+
+            result = controlController.actions.dispatchContextKey("o", Qt.AltModifier, Qt.Key_O);
+            compare(result.success, false);
+            compare(controlBackend.calls, ["settings"]);
+
+            row = searchControl("fixture remove");
+            verify(row);
+            result = controlController.actions.dispatchContextKey("delete", Qt.AltModifier, Qt.Key_Delete);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(controlBackend.calls, ["settings", "remove"]);
+
+            row = searchControl("fixture related");
+            verify(row);
+            result = controlController.actions.dispatchContextKey("o", Qt.AltModifier, Qt.Key_O);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(controlBackend.calls, ["settings", "remove", "open-folder"]);
+        }
+
+        function test_action_menu_and_contextual_shortcuts() {
+            const row = searchControl("fixture brightness");
+            verify(row);
+            verify(controlController.actions.openActionMenu("actions"));
+            compare(controlController.actions.actionMenuMode, "actions");
+            compare(controlController.actions.actionMenuOpen, true);
+            verify(controlController.actions.actionMenuSections.length > 0);
+            verify(controlController.actions.moveActionMenuSelection(1));
+            verify(controlController.actions.actionMenuSelectedId.length > 0);
+            verify(controlController.actions.closeActionMenu());
+            compare(controlController.actions.actionMenuOpen, false);
+
+            let result = controlController.actions.dispatchContextKey("?", Qt.AltModifier, Qt.Key_Question);
+            verify(result.success);
+            compare(controlController.actions.actionMenuOpen, true);
+            compare(controlController.actions.actionMenuMode, "help");
+            const help = JSON.stringify(controlController.actions.actionMenuSections);
+            verify(help.indexOf("Alt+Shift+H") >= 0);
+            verify(help.indexOf("Alt+0–9") >= 0);
+            verify(help.indexOf("Alt+Enter") >= 0);
+            controlController.actions.closeActionMenu();
+
+            queryMain("2+3");
+            input.forceActiveFocus();
+            keyClick(Qt.Key_Return, Qt.AltModifier);
+            compare(controller.actions.actionMenuOpen, true);
+            compare(controller.actions.actionMenuMode, "actions");
+            compare(controller.query, "2+3");
+            keyClick(Qt.Key_Escape);
+            compare(controller.actions.actionMenuOpen, false);
+            compare(controller.query, "2+3");
+            keyClick(Qt.Key_Escape);
+            compare(controller.query, "");
+        }
+
+        function test_application_secondary_copy_and_tab_expansion() {
+            queryMain("firefox");
+            let row = controller.results[0];
+            verify(row);
+            const key = controller.activeNodeKey;
+            verify(key.length > 0);
+            compare(controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Tab"]);
+
+            desktop.dispatched = [];
+            let result = controller.actions.activateByKey(key, true);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched, [{ entryId: "firefox.desktop", actionId: "new", desktopActionId: "new" }]);
+            compare(controller.query, "firefox");
+
+            desktop.copied = [];
+            input.forceActiveFocus();
+            input.select(0, 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(desktop.copied.length, 1);
+            compare(desktop.copied[0].entryId, "firefox.desktop");
+            compare(controller.query, "firefox");
+
+            queryMain("firefox");
+            keyClick(Qt.Key_Tab);
+            tryCompare(controller, "resultsQuery", "firefox ");
+            tryCompare(controller, "loading", false);
+            verify(controller.results.length > 0);
+            verify(controller.results[0].children.length >= 2);
+            verify(controller.results[0].children.some(child => child.title === "New"));
+            compare(controller.actions.actionMenuOpen, false);
+
+            queryMain("zeta utility");
+            row = controller.results[0];
+            verify(row);
+            const zetaKey = controller.activeNodeKey;
+            desktop.dispatched = [];
+            result = controller.actions.dispatchContextKey("s", Qt.AltModifier, Qt.Key_S);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].desktopActionId, "settings");
+
+            desktop.dispatched = [];
+            result = controller.actions.dispatchContextKey("delete", Qt.AltModifier, Qt.Key_Delete);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].desktopActionId, "uninstall");
+
+            desktop.dispatched = [];
+            result = controller.actions.dispatchContextKey("o", Qt.AltModifier, Qt.Key_O);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].desktopActionId, "show-in-folder");
+            compare(controller.activeNodeKey, zetaKey);
+        }
+
+        function test_declarative_primary_secondary_and_actions() {
+            const target = {
+                id: "row:custom",
+                nodeId: "custom",
+                title: "Custom",
+                selectable: true,
+                actions: [],
+                interactions: {
+                    primary: {
+                        label: "Run declared",
+                        recipe: [["run-service", { service: "dashboard", tab: "wifi" }]],
+                        dismiss: "dismiss"
+                    },
+                    secondary: {
+                        label: "Continue declared",
+                        recipe: [["edit-query", { value: "2+3" }]],
+                        dismiss: "keep"
+                    },
+                    actions: [{
+                        id: "copy-custom",
+                        label: "Copy custom",
+                        shortcut: "Ctrl+Shift+C",
+                        recipe: [["backend-action", { actionId: "copy-custom" }]],
+                        dismiss: "keep"
+                    }],
+                    settings: {
+                        label: "Declared settings",
+                        recipe: [["run-service", { service: "dashboard", tab: "wifi" }]],
+                        dismiss: "dismiss",
+                        indicator: true
+                    }
+                }
+            };
+            const resolution = State.InteractionResolver.resolve(target, {});
+            compare(resolution.primary.label, "Run declared");
+            compare(resolution.primary.dismiss, "dismiss");
+            verify(resolution.secondary);
+            compare(resolution.secondary.label, "Continue declared");
+            compare(resolution.secondary.dismiss, "keep");
+            verify(resolution.byId["copy-custom"]);
+            compare(resolution.byId["copy-custom"].shortcut, "Ctrl+Shift+C");
+            compare(resolution.byId["copy-custom"].dismiss, "keep");
+            verify(resolution.byId["settings"]);
+            compare(resolution.byId["settings"].dismiss, "dismiss");
+            verify(!resolution.indicators.some(hint => hint.id === "settings"));
+        }
+
+        function test_immutable_row_patch_and_selection_reordering() {
+            const row = searchControl("fixture switch");
+            verify(row);
+            const key = controlController.rowKey(row);
+            const original = controlController.results[0];
+            compare(original.switchState, false);
+            verify(controlController.actions.toggleByKey(key));
+            compare(controlController.activeNodeKey, key);
+            verify(controlController.results[0] !== original);
+            compare(original.switchState, false);
+            compare(controlController.results[0].switchState, true);
+
+            const patched = Object.assign({}, controlController.results[0]);
+            const other = {
+                id: "row:other-fixture",
+                nodeId: "other-fixture",
+                title: "Other",
+                subtitle: "",
+                actions: [],
+                children: [],
+                selectable: true,
+                ownScore: 1,
+                ownVisible: true,
+                switchState: false
+            };
+            controlController.setResults([other, patched], "fixture switch", controlController.queryRevision);
+            compare(controlController.activeNodeKey, key);
+            compare(controlController.selectedIndex, 1);
+            controlController.setResults([patched, other], "fixture switch", controlController.queryRevision);
+            compare(controlController.activeNodeKey, key);
+            compare(controlController.selectedIndex, 0);
+
+            const child = Object.assign({}, patched, {
+                id: "row:fixture-child",
+                nodeId: "fixture-child",
+                title: "Fixture Child",
+                children: []
+            });
+            const parent = Object.assign({}, patched, {
+                id: "row:fixture-parent",
+                nodeId: "fixture-parent",
+                title: "Fixture Parent",
+                alwaysExpanded: true,
+                children: [child]
+            });
+            controlController.setResults([parent], "fixture tree", controlController.queryRevision);
+            verify(controlController.selectResultByKey("row:fixture-child"));
+            compare(controlController.activeNodeKey, "row:fixture-child");
+            verify(controlController.patchRow("row:fixture-child", { switchState: true }));
+            compare(controlController.activeNodeKey, "row:fixture-child");
+            const patchedChild = controlController.findTreeRowData("row:fixture-child");
+            verify(patchedChild);
+            compare(patchedChild.switchState, true);
+            compare(child.switchState, true);
+        }
+    }
+}

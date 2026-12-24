@@ -1,0 +1,84 @@
+diff --git a/src/services/notifications/notification.cpp b/src/services/notifications/notification.cpp
+index b58087f..c9d0c14 100644
+--- a/src/services/notifications/notification.cpp
++++ b/src/services/notifications/notification.cpp
+@@ -64,0 +65,11 @@ void NotificationAction::setText(const QString& text) {
++Notification::Notification(quint32 id, QObject* parent): QObject(parent), mId(id) {
++	this->mExpiryTimer.setSingleShot(true);
++	this->mExpiryTimer.setTimerType(Qt::PreciseTimer);
++	QObject::connect(&this->mExpiryTimer, &QTimer::timeout, this, &Notification::expire);
++}
++
++void Notification::setExpiryTimer(int timeoutMs) {
++	this->mExpiryTimer.stop();
++	if (timeoutMs > 0) this->mExpiryTimer.start(timeoutMs);
++}
++
+@@ -76,0 +88 @@ void Notification::close(NotificationCloseReason::Enum reason) {
++		this->mExpiryTimer.stop();
+diff --git a/src/services/notifications/notification.hpp b/src/services/notifications/notification.hpp
+index 7f5246c..e2822bb 100644
+--- a/src/services/notifications/notification.hpp
++++ b/src/services/notifications/notification.hpp
+@@ -9,0 +10 @@
++#include <qtimer.h>
+@@ -83 +84 @@ class Notification
+-	/// Time in seconds the notification should be valid for
++	/// Time in milliseconds the notification should be valid for
+@@ -124 +125,2 @@ public:
+-	explicit Notification(quint32 id, QObject* parent): QObject(parent), mId(id) {}
++	explicit Notification(quint32 id, QObject* parent);
++	void setExpiryTimer(int timeoutMs);
+@@ -208,0 +211 @@ private:
++	QTimer mExpiryTimer;
+diff --git a/src/services/notifications/qml.cpp b/src/services/notifications/qml.cpp
+index 42bb23a..18c5f6e 100644
+--- a/src/services/notifications/qml.cpp
++++ b/src/services/notifications/qml.cpp
+@@ -45,0 +46,9 @@ void NotificationServerQml::setKeepOnReload(bool keepOnReload) {
++bool NotificationServerQml::honorExpireTimeout() const { return this->support.honorExpireTimeout; }
++
++void NotificationServerQml::setHonorExpireTimeout(bool enabled) {
++	if (this->support.honorExpireTimeout == enabled) return;
++	this->support.honorExpireTimeout = enabled;
++	this->updateSupported();
++	emit this->honorExpireTimeoutChanged();
++}
++
+diff --git a/src/services/notifications/qml.hpp b/src/services/notifications/qml.hpp
+index 88132c7..0ea1666 100644
+--- a/src/services/notifications/qml.hpp
++++ b/src/services/notifications/qml.hpp
+@@ -31,0 +32,2 @@ class NotificationServerQml: public PostReloadHook {
++	/// Apply client expiry in milliseconds. By default the shell owns expiry.
++	Q_PROPERTY(bool honorExpireTimeout READ honorExpireTimeout WRITE setHonorExpireTimeout NOTIFY honorExpireTimeoutChanged);
+@@ -83,0 +86,3 @@ public:
++	[[nodiscard]] bool honorExpireTimeout() const;
++	void setHonorExpireTimeout(bool honorExpireTimeout);
++
+@@ -123,0 +129 @@ signals:
++	void honorExpireTimeoutChanged();
+diff --git a/src/services/notifications/server.cpp b/src/services/notifications/server.cpp
+index 1919012..ffd75a1 100644
+--- a/src/services/notifications/server.cpp
++++ b/src/services/notifications/server.cpp
+@@ -104,0 +105 @@ void NotificationServer::deleteNotification(
++	notification->setExpiryTimer(0);
+@@ -218,0 +220,11 @@ uint NotificationServer::Notify(
++	// Rearm on every Notify, including an identical replacement. Do not retain
++	// pointers to notifications the shell rejected during onNotification.
++	if (auto* tracked = this->idMap.value(id); tracked && this->support.honorExpireTimeout) {
++		constexpr int TransientTimeoutMs = 5000;
++		const auto timeoutMs = expireTimeout < 0 && tracked->bindableTransient().value()
++		    && tracked->bindableUrgency().value() != NotificationUrgency::Critical
++		    ? TransientTimeoutMs
++		    : expireTimeout;
++		tracked->setExpiryTimer(timeoutMs);
++	}
++
+diff --git a/src/services/notifications/server.hpp b/src/services/notifications/server.hpp
+index 8bd92a3..0d87d66 100644
+--- a/src/services/notifications/server.hpp
++++ b/src/services/notifications/server.hpp
+@@ -18,0 +19 @@ struct NotificationServerSupport {
++	bool honorExpireTimeout = false;
