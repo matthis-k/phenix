@@ -69,7 +69,6 @@ let
     lock = lib.importTOML ./Cargo.lock;
     launcher = "packages/phenix-agent-cli";
     catalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
-    linked = [ "phenix-provider-openai" ];
   };
   mkAgent =
     {
@@ -97,9 +96,7 @@ let
         mkdir -p "$out/bin"
         install -m755 target/${if release then "release" else "debug"}/phenix-agent "$out/bin/phenix-agent"
         # Loads every selected plugin, so an invalid one fails the build.
-        "$out/bin/phenix-agent" provider list
-        printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile local --provider fake --database :memory:
-        printf 'smoke\n' | "$out/bin/phenix-agent" run --frontend terminal --profile advanced --provider fake --database :memory:
+        "$out/bin/phenix-agent" --help
       '';
     };
   mkRust =
@@ -173,8 +170,9 @@ let
   integrationPackages = lib.filter (
     name:
     lib.hasInfix "integration" name
+    || name == "phenix-launcher"
     || name == "phenix-agent"
-    || name == "phenix-agent-cli"
+    || lib.hasPrefix "phenix-agent-" name
     || lib.hasPrefix "phenix-frontend-" name
     || lib.hasPrefix "phenix-credentials" name
     || name == "phenix-provider"
@@ -212,7 +210,31 @@ in
       touch $out
     '';
     kernel-smoke = self.packages.${system}.kernel-smoke;
-    agent-cli = self.packages.${system}.phenix-agent;
+    agent-cli =
+      pkgs.runCommand "phenix-agent-smoke"
+        { nativeBuildInputs = [ self.packages.${system}.phenix-agent ]; }
+        ''
+          phenix-agent provider list
+          for profile in local advanced; do
+            printf 'smoke\n' | phenix-agent run --frontend terminal --profile "$profile" --provider fake --database :memory:
+          done
+          touch $out
+        '';
+    # Without plugins only the launcher itself is compiled.
+    agent-core =
+      let
+        agent = self.packages.${system}.phenix-agent.override {
+          release = false;
+          plugins = _: { };
+        };
+      in
+      pkgs.runCommand "phenix-agent-core" { nativeBuildInputs = [ agent ]; } ''
+        phenix-agent --help | tee help
+        grep "No plugin provides a command." help
+        ! phenix-agent run
+        ! grep -r phenix-graph ${agent}/bin
+        touch $out
+      '';
     # A trimmed selection plus one data and one Rust plugin from outside.
     agent-plugins =
       let
@@ -220,10 +242,12 @@ in
           release = false;
           plugins =
             defaults:
-            lib.getAttrs [ "protocols.basic" "provider.groq" ] defaults
+            lib.getAttrs [ "command.provider" "protocols.basic" "provider.groq" ] defaults
             // {
               "provider.example-data" = {
-                provider = {
+                package = "phenix-provider";
+                entry = "phenix_provider::declared";
+                options = {
                   id = "example-data";
                   endpoint = "https://api.example.com/v1";
                   auth = "bearer";
@@ -231,11 +255,14 @@ in
                 };
               };
               "provider.example-rust" = {
-                plugin = {
-                  src = ./verification/agent-plugin;
-                  package = "phenix-agent-plugin-verification";
-                  entry = "phenix_agent_plugin_verification::definition";
-                };
+                src = ./verification/agent-plugin;
+                package = "phenix-agent-plugin-verification";
+                entry = "phenix_agent_plugin_verification::definition";
+              };
+              "command.example" = {
+                src = ./verification/agent-plugin;
+                package = "phenix-agent-plugin-verification";
+                entry = "phenix_agent_plugin_verification::command";
               };
             };
         };
@@ -243,6 +270,9 @@ in
       pkgs.runCommand "phenix-agent-plugins" { } ''
         ${agent}/bin/phenix-agent provider list | tee actual
         echo '["example-data","example-rust","groq"]' | diff - actual
+        test "$(${agent}/bin/phenix-agent example --name plugin)" = "Hello plugin"
+        # The selection has no `run` command.
+        ! ${agent}/bin/phenix-agent run
         touch $out
       '';
     format =

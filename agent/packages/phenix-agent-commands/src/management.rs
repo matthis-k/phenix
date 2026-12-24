@@ -1,7 +1,7 @@
 //! Native account grants for the ACP management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{
-    ChatTools, LocalFiles, advanced,
+    ChatModel, ChatTools, LocalFiles, advanced,
     binding::{self, Access, Binding, Model},
     chat_host, credentials, open_history, providers, session_database,
 };
@@ -10,6 +10,7 @@ use phenix_agent::{frontend::TurnLimits, harness::Composition};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_frontend_acp::{AccountSelector, Management, ManagementError, ManagementResult};
 use phenix_frontend_acp::{ListSessionsResponse, Session, SessionAction, SessionInfo};
+use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
@@ -58,6 +59,7 @@ struct Catalog {
 }
 
 pub struct Host {
+    plugins: Plugins,
     grants: Vec<Grant>,
     attempt: Option<Attempt>,
     limits: Limits,
@@ -116,12 +118,12 @@ impl SecretSource for PinnedSecret {
     }
 }
 
-fn anonymous_grant(spec: &str) -> Result<Model, LaunchError> {
+fn anonymous_grant(plugins: Plugins, spec: &str) -> Result<Model, LaunchError> {
     let parts: Vec<_> = spec.splitn(4, '/').collect();
     let [provider, connection, protocol, model] = parts.as_slice() else {
         return Err(io::Error::other("expected PROVIDER/CONNECTION/PROTOCOL/MODEL").into());
     };
-    let factory = providers::select(provider, connection)
+    let factory = providers::select(plugins, provider, connection)
         .ok_or_else(|| io::Error::other("unknown anonymous connection"))?;
     if factory.requires_credential()
         || !factory.protocol_ids().any(|id| id == *protocol)
@@ -247,7 +249,11 @@ fn provider_problem(failure: &phenix_graph::Failure) -> ManagementError {
 /// Called only under the private launcher root lock. Persist non-secret UUID
 /// metadata; secrets belong in the granted credential store.
 #[cfg(unix)]
-pub fn provision_accounts(root: &Path, specs: &[String]) -> Result<Vec<String>, LaunchError> {
+pub fn provision_accounts(
+    plugins: Plugins,
+    root: &Path,
+    specs: &[String],
+) -> Result<Vec<String>, LaunchError> {
     use std::{
         fs::{self, DirBuilder, OpenOptions},
         io::{Read, Write},
@@ -278,7 +284,7 @@ pub fn provision_accounts(root: &Path, specs: &[String]) -> Result<Vec<String>, 
         if !selector.valid() || !seen.insert(spec) {
             return Err(io::Error::other("invalid or duplicate provider grant").into());
         }
-        let factory = providers::select(provider, connection)
+        let factory = providers::select(plugins, provider, connection)
             .ok_or_else(|| io::Error::other("unknown provider connection"))?;
         if !factory.requires_credential() || !factory.supports_credential_verification() {
             return Err(io::Error::other("provider has no verified credential enrollment").into());
@@ -319,7 +325,11 @@ pub fn provision_accounts(root: &Path, specs: &[String]) -> Result<Vec<String>, 
 }
 
 #[cfg(not(unix))]
-pub fn provision_accounts(_: &Path, _: &[String]) -> Result<Vec<String>, LaunchError> {
+pub fn provision_accounts(
+    plugins: Plugins,
+    _: &Path,
+    _: &[String],
+) -> Result<Vec<String>, LaunchError> {
     Err(io::Error::other("private account registry requires Unix").into())
 }
 
@@ -327,6 +337,7 @@ impl Host {
     /// Each grant names an exact UUID chosen by the trusted launcher.
     /// Slot names are host-derived, not client-controlled.
     pub fn new(
+        plugins: Plugins,
         store: Option<&AccountStore>,
         specs: &[String],
         anonymous_specs: &[String],
@@ -340,7 +351,7 @@ impl Host {
         }
         let mut anonymous = Vec::new();
         for spec in anonymous_specs {
-            let model = anonymous_grant(spec)?;
+            let model = anonymous_grant(plugins, spec)?;
             if anonymous.contains(&model) {
                 return Err(io::Error::other("duplicate anonymous model grant").into());
             }
@@ -373,7 +384,7 @@ impl Host {
             }) {
                 return Err(io::Error::other("invalid account label").into());
             }
-            let factory = providers::select(provider, connection)
+            let factory = providers::select(plugins, provider, connection)
                 .ok_or_else(|| io::Error::other("unknown provider connection"))?;
             if !factory.requires_credential() || !factory.supports_credential_verification() {
                 return Err(
@@ -405,6 +416,7 @@ impl Host {
             });
         }
         Ok(Self {
+            plugins,
             grants,
             attempt: None,
             limits,
@@ -506,9 +518,9 @@ impl Host {
         source.load().map_err(credential_problem)?;
         let instance = grant
             .factory
-            .authorize(providers::plugins(), grant.identity.clone(), source)
+            .authorize(self.plugins, grant.identity.clone(), source)
             .map_err(|_| unavailable())?;
-        match instance.verify_credentials(providers::plugins(), self.limits, || false) {
+        match instance.verify_credentials(self.plugins, self.limits, || false) {
             Ok(CredentialVerification::Accepted) => Ok(instance),
             outcome => {
                 instance.revoke();
@@ -538,9 +550,9 @@ impl Host {
         if !self.anonymous.contains(model) {
             return Err(denied());
         }
-        let factory =
-            providers::select(&model.provider_id, &model.connection_id).ok_or_else(denied)?;
-        crate::authorize_provider(&factory, "anonymous").map_err(|_| denied())
+        let factory = providers::select(self.plugins, &model.provider_id, &model.connection_id)
+            .ok_or_else(denied)?;
+        crate::authorize_provider(self.plugins, &factory, "anonymous").map_err(|_| denied())
     }
 
     fn select(&self, selection: Value) -> ManagementResult<(Model, Access, ProviderInstance)> {
@@ -618,15 +630,17 @@ impl Host {
             (base, None)
         };
         let host = chat_host(
-            &instance,
-            &model.protocol_id,
-            &model.model_id,
+            ChatModel {
+                plugins: self.plugins,
+                instance: &instance,
+                model,
+                limits: self.limits,
+            },
             tools,
             Composition {
                 extensions: vec![conversation.extension(), phenix_frontend_acp::extension()],
                 ..Default::default()
             },
-            self.limits,
         )
         .map_err(|_| unavailable())?;
         if let Some(previous) = self.instances.insert(id.into(), instance) {
@@ -647,7 +661,7 @@ impl Management for Host {
     }
 
     fn providers(&mut self) -> ManagementResult<Value> {
-        let descriptions = providers::descriptions().map_err(|_| unavailable())?;
+        let descriptions = providers::descriptions(self.plugins).map_err(|_| unavailable())?;
         let mut entries = Vec::new();
         for provider in descriptions.as_array().ok_or_else(unavailable)? {
             let id = provider["id"].as_str().ok_or_else(unavailable)?;
@@ -817,7 +831,7 @@ impl Management for Host {
                 let mut models = Vec::new();
                 for protocol in grant.factory.protocol_ids() {
                     let catalog = instance
-                        .discover(providers::plugins(), protocol, self.limits, || false)
+                        .discover(self.plugins, protocol, self.limits, || false)
                         .map_err(|failure| provider_problem(&failure))?;
                     for model in catalog.models {
                         models.push(json!({
@@ -868,7 +882,7 @@ impl Management for Host {
             return Err(denied());
         }
         match credentials::enroll(
-            providers::plugins(),
+            self.plugins,
             &grant.factory,
             grant.identity.clone(),
             |key| save_enrollment(grant.slot.as_ref(), key),
@@ -1015,12 +1029,7 @@ impl Management for Host {
                 }
                 let instance = self.verified_instance(grant, source)?;
                 let catalog = instance
-                    .discover(
-                        providers::plugins(),
-                        &model.protocol_id,
-                        self.limits,
-                        || false,
-                    )
+                    .discover(self.plugins, &model.protocol_id, self.limits, || false)
                     .map_err(|_| unavailable())?;
                 if !catalog.models.contains(&model.model_id) {
                     return Err(denied());
@@ -1077,12 +1086,12 @@ mod tests {
     fn anonymous_grants_never_downgrade_keyed_connections() {
         for spec in [
             "openrouter/api/chat-completions/model",
-            "ovhcloud-anonymous/api/unknown/model",
-            "ovhcloud-anonymous/api/chat-completions/",
-            "ovhcloud-anonymous/api/chat-completions/bad name",
-            "ovhcloud-anonymous/unknown/chat-completions/model",
+            "anonymous/api/unknown/model",
+            "anonymous/api/chat-completions/",
+            "anonymous/api/chat-completions/bad name",
+            "anonymous/unknown/chat-completions/model",
         ] {
-            assert!(anonymous_grant(spec).is_err());
+            assert!(anonymous_grant(providers::fixture(), spec).is_err());
         }
     }
 
@@ -1117,13 +1126,15 @@ mod tests {
             .unwrap();
         let _lock = crate::lock_session_root(&root).unwrap();
         let specs = vec!["openrouter/api".into()];
-        let first = provision_accounts(&root, &specs).unwrap();
-        let second = provision_accounts(&root, &specs).unwrap();
+        let first = provision_accounts(providers::fixture(), &root, &specs).unwrap();
+        let second = provision_accounts(providers::fixture(), &root, &specs).unwrap();
         assert_eq!(first, second);
-        assert!(provision_accounts(&root, &["groq/api".into()]).is_err());
+        assert!(
+            provision_accounts(providers::fixture(), &root, &["anonymous/api".into()]).is_err()
+        );
         let registry = root.join(".accounts/openrouter.api.uuid");
         std::fs::write(&registry, "invalid").unwrap();
-        assert!(provision_accounts(&root, &specs).is_err());
+        assert!(provision_accounts(providers::fixture(), &root, &specs).is_err());
         drop(_lock);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -1137,6 +1148,7 @@ fn both_presets_keep_granted_authentication_and_reject_key_import_for_browser_lo
         .map(|pair| format!("{pair}/{}", Uuid::new_v4()))
         .collect();
     let mut host = Host::new(
+        providers::fixture(),
         Some(&AccountStore::Keyring),
         &accounts,
         &[],

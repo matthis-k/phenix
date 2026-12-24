@@ -8,6 +8,8 @@ members = [
   "packages/phenix-kernel",
   "packages/phenix-agent",
   "packages/phenix-agent-cli",
+  "packages/phenix-agent-commands",
+  "packages/phenix-launcher",
   "packages/phenix-frontend-acp",
   "packages/phenix-credentials",
   "packages/phenix-credentials-secret-service",

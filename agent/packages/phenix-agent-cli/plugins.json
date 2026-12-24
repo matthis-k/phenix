@@ -1,30 +1,40 @@
 {
+  "command.run": {
+    "package": "phenix-agent-commands",
+    "entry": "phenix_agent_commands::run"
+  },
+  "command.provider": {
+    "package": "phenix-agent-commands",
+    "entry": "phenix_agent_commands::provider"
+  },
+  "command.credential": {
+    "package": "phenix-agent-commands",
+    "entry": "phenix_agent_commands::credential"
+  },
+  "command.recovery": {
+    "package": "phenix-agent-commands",
+    "entry": "phenix_agent_commands::recovery"
+  },
   "protocols.basic": {
-    "plugin": {
-      "package": "phenix-provider-openai",
-      "entry": "phenix_provider_openai::protocols"
-    }
+    "package": "phenix-provider-openai",
+    "entry": "phenix_provider_openai::protocols"
   },
   "provider.claude-code": {
-    "plugin": {
-      "package": "phenix-provider-claude-code",
-      "entry": "phenix_provider_claude_code::definition"
-    }
+    "package": "phenix-provider-claude-code",
+    "entry": "phenix_provider_claude_code::definition"
   },
   "provider.openai": {
-    "plugin": {
-      "package": "phenix-provider-openai",
-      "entry": "phenix_provider_openai::definition"
-    }
+    "package": "phenix-provider-openai",
+    "entry": "phenix_provider_openai::definition"
   },
   "provider.openrouter": {
-    "plugin": {
-      "package": "phenix-provider-openrouter",
-      "entry": "phenix_provider_openrouter::definition"
-    }
+    "package": "phenix-provider-openrouter",
+    "entry": "phenix_provider_openrouter::definition"
   },
   "provider.opencode-zen": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "opencode-zen",
       "endpoint": "https://opencode.ai/inference",
       "auth": "bearer",
@@ -37,7 +47,9 @@
     }
   },
   "provider.opencode-go": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "opencode-go",
       "endpoint": "https://opencode.ai/inference/go",
       "auth": "bearer",
@@ -50,7 +62,9 @@
     }
   },
   "provider.deepseek": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "deepseek",
       "endpoint": "https://api.deepseek.com",
       "auth": "bearer",
@@ -63,7 +77,9 @@
     }
   },
   "provider.groq": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "groq",
       "endpoint": "https://api.groq.com/openai/v1",
       "auth": "bearer",
@@ -76,7 +92,9 @@
     }
   },
   "provider.gemini": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "gemini",
       "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
       "auth": "bearer",
@@ -89,7 +107,9 @@
     }
   },
   "provider.mistral": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "mistral",
       "endpoint": "https://api.mistral.ai/openai/v1",
       "auth": "bearer",
@@ -101,7 +121,9 @@
     }
   },
   "provider.together": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "together",
       "endpoint": "https://api.together.ai/v1",
       "auth": "bearer",
@@ -113,7 +135,9 @@
     }
   },
   "provider.cerebras": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "cerebras",
       "endpoint": "https://api.cerebras.ai/v1",
       "auth": "bearer",
@@ -125,7 +149,9 @@
     }
   },
   "provider.zai": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "zai",
       "endpoint": "https://api.z.ai/api/paas/v4",
       "auth": "bearer",
@@ -137,7 +163,9 @@
     }
   },
   "provider.ovhcloud-anonymous": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "ovhcloud-anonymous",
       "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
       "auth": "anonymous",

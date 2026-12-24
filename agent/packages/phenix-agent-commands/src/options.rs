@@ -1,40 +1,8 @@
-//! Typed launcher grammar. The host resolves plugin identities and grants.
-use clap::{Args, Parser, Subcommand};
+//! Typed options of the commands. The host resolves plugin identities and grants.
+use clap::{Args, Subcommand};
 use phenix_agent::frontend::TurnLimits;
 use phenix_provider::Limits;
 use std::{io, time::Duration};
-
-#[derive(Parser)]
-#[command(
-    name = "phenix-agent",
-    version,
-    about = "Compose and run a Phenix AI agent"
-)]
-pub struct Cli {
-    #[command(subcommand)]
-    pub command: Command,
-}
-
-#[derive(Subcommand)]
-pub enum Command {
-    /// Start a composed agent.
-    Run(Box<RunArgs>),
-    /// Inspect provider declarations and remote observations.
-    Provider {
-        #[command(subcommand)]
-        command: ProviderCommand,
-    },
-    /// Manage explicitly selected secret slots.
-    Credential {
-        #[command(subcommand)]
-        command: CredentialCommand,
-    },
-    /// Inspect or acknowledge interrupted durable attempts.
-    Recovery {
-        #[command(subcommand)]
-        command: RecoveryCommand,
-    },
-}
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -294,17 +262,24 @@ impl ProviderLimitArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
+    use clap::{Command, FromArgMatches};
+
+    fn parse(args: &[&str]) -> Result<RunArgs, clap::Error> {
+        let matches = RunArgs::augment_args(Command::new("run")).try_get_matches_from(args)?;
+        RunArgs::from_arg_matches(&matches)
+    }
 
     #[test]
     fn clap_contract_is_valid() {
-        Cli::command().debug_assert();
+        RunArgs::augment_args(Command::new("run")).debug_assert();
+        ProviderCommand::augment_subcommands(Command::new("provider")).debug_assert();
+        CredentialCommand::augment_subcommands(Command::new("credential")).debug_assert();
+        RecoveryCommand::augment_subcommands(Command::new("recovery")).debug_assert();
     }
 
     #[test]
     fn named_options_are_order_independent_and_limits_opt_in() {
-        let cli = Cli::try_parse_from([
-            "phenix-agent",
+        let args = parse(&[
             "run",
             "--database",
             ":memory:",
@@ -326,9 +301,6 @@ mod tests {
             "0",
         ])
         .unwrap();
-        let Command::Run(args) = cli.command else {
-            panic!("expected run");
-        };
         assert_eq!(args.provider.as_deref(), Some("custom-provider"));
         assert_eq!(args.protocol.as_deref(), Some("custom-protocol"));
         let turn = TurnLimits::from(&args.turn);
@@ -339,10 +311,9 @@ mod tests {
 
     #[test]
     fn old_positional_grammar_and_conflicting_grants_are_rejected() {
-        assert!(Cli::try_parse_from(["phenix-agent", "fake", "local", ":memory:"]).is_err());
+        assert!(parse(&["run", "fake", "local", ":memory:"]).is_err());
         assert!(
-            Cli::try_parse_from([
-                "phenix-agent",
+            parse(&[
                 "run",
                 "--frontend",
                 "terminal",

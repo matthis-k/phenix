@@ -18,6 +18,9 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod declared;
+pub use declared::declared;
+
 fn fail(message: &str) -> Failure {
     Failure::application_message(message)
 }

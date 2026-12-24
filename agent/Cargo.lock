@@ -1879,6 +1879,22 @@ dependencies = [
 name = "phenix-agent-cli"
 version = "0.1.0"
 dependencies = [
+ "phenix-agent",
+ "phenix-agent-commands",
+ "phenix-launcher",
+ "phenix-provider",
+ "phenix-provider-claude-code",
+ "phenix-provider-openai",
+ "phenix-provider-openrouter",
+ "phenix-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phenix-agent-commands"
+version = "0.1.0"
+dependencies = [
  "clap",
  "phenix-agent",
  "phenix-credentials",
@@ -1886,9 +1902,9 @@ dependencies = [
  "phenix-frontend-acp",
  "phenix-graph",
  "phenix-kernel",
+ "phenix-launcher",
  "phenix-plugin",
  "phenix-provider",
- "phenix-provider-claude-code",
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-provider-openrouter",
@@ -1963,6 +1979,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "phenix-launcher"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "phenix-plugin",
+]
+
+[[package]]
 name = "phenix-plugin"
 version = "0.1.0"
 source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=86e6b6f9df41b9da06f80cf35af46dc0b565bae0#86e6b6f9df41b9da06f80cf35af46dc0b565bae0"
@@ -1976,6 +2000,7 @@ dependencies = [
  "phenix-graph",
  "phenix-plugin",
  "phenix-provider-json",
+ "serde",
  "serde_json",
  "url",
  "uuid",
