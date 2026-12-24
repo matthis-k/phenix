@@ -7,6 +7,10 @@
     "phenix-nvim": {
       "command": "nix",
       "args": ["run", ".#nvim-mcp"]
+    },
+    "phenix-shell": {
+      "command": "nix",
+      "args": ["run", ".#shell-mcp"]
     }
   }
 }
