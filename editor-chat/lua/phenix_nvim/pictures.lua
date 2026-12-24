@@ -12,7 +12,7 @@ local MIN_ROWS = 3
 local CELL_WIDTH, CELL_HEIGHT = 10, 20
 
 ---@class phenix.Picture
----@field mark integer extmark that holds the blank rows
+---@field mark integer extmark of the line above, which also holds the blank rows
 ---@field png string
 ---@field rows integer
 ---@field shown table<integer, { id: integer, row: integer, col: integer, height: integer }>
@@ -80,7 +80,7 @@ local function placement(win, buffer, picture)
   if height < math.min(MIN_ROWS, picture.rows) then
     return nil
   end
-  local col = info.wincol + info.textoff + 2
+  local col = info.wincol + info.textoff + picture.column
   local width = math.ceil(picture.columns * height / picture.rows)
   if overlaps(win, { row = first, col = col, height = height, width = width }) then
     return nil
@@ -145,40 +145,59 @@ local function schedule(force)
   end)
 end
 
+---How large a picture is on the screen: at most its own size.
+---@return integer rows
+---@return integer columns
+function M.fit_size(width, height, max_rows, room)
+  local rows = math.max(1, math.min(max_rows, math.ceil(height / CELL_HEIGHT),
+    math.floor(room * 0.9 * CELL_WIDTH * height / width / CELL_HEIGHT)))
+  return rows, math.ceil(rows * CELL_HEIGHT * width / height / CELL_WIDTH)
+end
+
 local function reserve(buffer, picture, row, width)
-  -- At most the window's width and the picture's own size.
-  local rows = math.min(picture.max_rows, math.ceil(picture.height / CELL_HEIGHT),
-    math.floor(width * 0.9 * CELL_WIDTH * picture.height / picture.width / CELL_HEIGHT))
   picture.fitted = width
-  picture.rows = math.max(rows, 1)
-  picture.columns = math.ceil(picture.rows * CELL_HEIGHT * picture.width / picture.height / CELL_WIDTH)
+  picture.rows, picture.columns = M.fit_size(picture.width, picture.height, picture.max_rows, width)
   local blank = {}
   for index = 1, picture.rows do
     blank[index] = { { "" } }
   end
   picture.mark = vim.api.nvim_buf_set_extmark(buffer, namespace, row, 0, {
-    id = picture.mark, virt_lines = blank, right_gravity = false,
+    id = picture.mark, virt_lines = not picture.blank and blank or nil, right_gravity = false,
   })
 end
+
+---@class phenix.PictureOptions
+---@field row integer
+---@field column? integer cells from the left edge of the text
+---@field blank? boolean whether the buffer has empty lines there already
+---@field bytes string
+---@field mime_type string
+---@field max_rows integer
+---@field width integer of the window
 
 ---Show a picture below a line. Does nothing where the terminal cannot.
 ---@param buffer integer
 ---@param id string
----@param options { row: integer, bytes: string, mime_type: string, max_rows: integer, width: integer }
+---@param options phenix.PictureOptions
 function M.show(buffer, id, options)
   if not image.supported() then
     return
   end
   local picture = buffers[buffer] and buffers[buffer][id]
   if picture ~= nil and picture.bytes == options.bytes then
+    picture.column = options.column or 2
     if picture.png ~= nil then
       reserve(buffer, picture, options.row, options.width)
       schedule()
+    else
+      vim.api.nvim_buf_set_extmark(buffer, namespace, options.row, 0,
+        { id = picture.mark, right_gravity = false })
     end
     return
   end
   M.remove(buffer, id)
-  picture = { bytes = options.bytes, max_rows = options.max_rows, shown = {} }
+  picture = { bytes = options.bytes, max_rows = options.max_rows, shown = {},
+    column = options.column or 2, blank = options.blank }
   buffers[buffer] = buffers[buffer] or {}
   buffers[buffer][id] = picture
   -- Holds the place until the picture is ready.
@@ -224,6 +243,16 @@ function M.remove(buffer, id)
   buffers[buffer][id] = nil
   if next(buffers[buffer]) == nil then
     buffers[buffer] = nil
+  end
+end
+
+---Remove all pictures of a buffer but these.
+---@param ids table<string, true>
+function M.keep(buffer, ids)
+  for id in pairs(vim.tbl_extend("force", {}, buffers[buffer] or {})) do
+    if not ids[id] then
+      M.remove(buffer, id)
+    end
   end
 end
 

@@ -72,6 +72,37 @@ host.press("ve<CR>")
 assert(host.lines(0)[1] == "[1] [2] ", vim.inspect(host.lines(0)))
 marked({ "   simple. [1]", "I would replace [2]" })
 
+-- The passage is highlighted only while the cursor is on its marker.
+local function highlighted()
+  local buffer = vim.api.nvim_win_get_buf(host.surface().transcript_win)
+  local space = vim.api.nvim_get_namespaces()["phenix-transcript-references"]
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buffer, space, 0, -1, { details = true })) do
+    if mark[4].hl_group == "PhenixReference" then
+      return table.concat(vim.api.nvim_buf_get_text(buffer, mark[2], mark[3], mark[4].end_row, mark[4].end_col, {}), "\n")
+    end
+  end
+end
+local function cursor(column)
+  vim.api.nvim_win_set_cursor(0, { 1, column })
+  vim.api.nvim_exec_autocmds("CursorMoved", { buf = 0 })
+end
+vim.cmd.stopinsert()
+host.press("<Esc>")
+cursor(#"[1] [")
+host.eventually(function() return highlighted() == "replace" end, highlighted())
+cursor(#"[1]")
+host.eventually(function() return highlighted() == nil end, highlighted())
+cursor(0)
+host.eventually(function() return highlighted() == "1. Keep it. It is\n   simple." end, highlighted())
+-- What the markers mean stands above the text.
+assert(vim.deep_equal(host.lines(host.surface().attachments_win),
+  { " [1] “1. Keep it. It is simple.”", " [2] “replace”" }))
+-- `gd` goes there.
+host.press("gd")
+assert(vim.api.nvim_get_current_win() == host.surface().transcript_win)
+assert(vim.api.nvim_get_current_line() == "1. Keep it. It is")
+vim.api.nvim_set_current_win(host.surface().compose_win)
+
 -- Deleting a marker drops the reference and undo brings it back.
 local compose = require("phenix_nvim.compose.buffer")
 local document = require("phenix_nvim.sidebar").current_compose()
@@ -99,7 +130,7 @@ References:
 > replace]=], host.prompts[2].prompt[1].text)
 host.start(2, "Because.")
 host.finish(2)
-host.shows("[1] [2] why?\n[1] “1. Keep it. It is simple.”\n[2] “replace”\n\nAssistant\n\nBecause.")
+host.shows("You\n\n[1] “1. Keep it. It is simple.”\n[2] “replace”\n\n[1] [2] why?\n\nAssistant\n\nBecause.")
 marked({ "   simple. [1]", "I would replace [2]" })
 
 -- Enter on a marker leads to what it means.
@@ -107,6 +138,9 @@ host.go_to("[2] why?")
 host.press("<CR>")
 assert(vim.api.nvim_get_current_line() == "I would replace it.", vim.api.nvim_get_current_line())
 assert(vim.api.nvim_win_get_cursor(0)[2] == #"I would ")
+host.go_to("[1] “1.")
+host.press("gd")
+assert(vim.api.nvim_get_current_line() == "1. Keep it. It is")
 
 -- Numbers count on through the session, also for code.
 vim.cmd("wincmd t")
@@ -125,6 +159,14 @@ host.go_to("[3] some.lua")
 host.press("<CR>")
 assert(vim.api.nvim_buf_get_name(0):find("some.lua", 1, true), vim.api.nvim_buf_get_name(0))
 assert(vim.api.nvim_win_get_cursor(0)[1] == 2)
+-- A new marker never lands inside of another one.
+vim.cmd("2Phenix reference")
+vim.cmd.stopinsert()
+host.press("<Esc>")
+vim.api.nvim_win_set_cursor(0, { 1, 1 })
+vim.cmd("wincmd t")
+vim.cmd("3Phenix reference")
+assert(host.lines(0)[1]:find("^%[4%] %[5%]"), host.lines(0)[1])
 assert(notice == nil, notice)
 print("References point at what they name")
 vim.cmd("qa!")

@@ -42,19 +42,21 @@ If the agent queues prompts, you can send the next one during an answer. It show
 
 The bar above the transcript shows the open chats, what this one does (ready, working, waiting for you, or blocked and why) and how many agents it has. Click `+` for another chat.
 
-`<C-w>k` and `<C-w>j` go between the transcript and the prompt.
+`<C-w>k` and `<C-w>j` go between the transcript and the prompt. The prompt grows with its text, up to a third of the window. Pictures and quotes above it take their lines from the transcript.
 
 ## References
 
 Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Numbers count on through the session, so `[2]` means one thing in it.
 
-The agent gets the marker where you put it and the quoted text or code below your prompt. Enter on a marker in the transcript, or `gd` on one in the prompt, goes to its source. Delete the marker to drop the reference; undo brings it back.
+In the prompt and in a sent message, what the markers mean stands above the text: pictures first, then one line per quote or place. While the cursor is on a `[1]`, the transcript highlights its passage.
+
+The agent gets the marker where you put it and the quoted text or code below your prompt. `gd` on a marker goes to its source, in the prompt and in the transcript, where Enter does the same. Delete the marker to drop the reference; undo brings it back.
 
 ## Images
 
-`:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. It is sent with the prompt, saved with the session and shown in both windows.
+`:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. Small previews with their names stand side by side above the text, which only holds `[image 1]`. A picture is sent with the prompt, saved with the session and shown in both windows.
 
-Neovim draws pictures only in terminals with the Kitty graphics protocol, such as kitty, WezTerm and Ghostty. Elsewhere you see the name and size. Formats other than PNG, and PNGs over 1 MB, need ImageMagick to be shown, but not to be sent.
+Neovim draws pictures only in terminals with the Kitty graphics protocol, such as kitty, WezTerm and Ghostty. Elsewhere you see only the titles. Formats other than PNG, and PNGs over 1 MB, need ImageMagick to be shown, but not to be sent.
 
 Model identity is read from ACP session configuration; `:Phenix model` selects from currently authorized runtime choices. The opt-in OpenAI API preset supports `:Phenix auth` for the specifically admitted profile. The default Basic preset remains scripted and its provider management can be metadata-only. Session listing is partial (sessions known to this connection). The combined P1 auth package provides a separately authorized ChatGPT OAuth connection; this does not establish a particular ChatGPT subscription entitlement. Full cross-provider routing, arbitrary account switching, client-side tool admission and logs remain unsupported and must not fall back to a legacy client.
 
@@ -64,7 +66,7 @@ Above the prompt stands what your next message uses:
 
 ```text
  sonnet · Claude plan                      ▰▰▰▰▱▱▱▱▱▱ week 40% left
- 1 reference · 1 image · 2 queued                  resets Sat 05:00
+ 2 queued                                          resets Sat 05:00
 ```
 
 The meter shows the limit that this model reaches first. It turns to a warning at

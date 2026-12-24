@@ -88,7 +88,7 @@ local function follow(target)
   if surface == nil then
     return
   end
-  if target.kind == "quote" then
+  if target.kind == "quote" or target.kind == "image" then
     vim.api.nvim_set_current_win(surface.transcript_win)
     if not transcript.reveal(surface.transcript_win, target) then
       util.notify("This passage is not visible in the transcript", vim.log.levels.INFO)
@@ -121,7 +121,21 @@ local function follow(target)
 end
 
 function M.follow_marker(document)
-  local target = compose.reference_at_cursor(document)
+  local item = compose.item_at_cursor(document)
+  if item ~= nil and item.kind == "image" then
+    -- It is right above the text, and its title is highlighted already.
+    return
+  end
+  local target = item ~= nil and reference.from_item(item) or nil
+  if target == nil then
+    vim.cmd.normal({ bang = true, args = { "gd" } })
+    return
+  end
+  follow(target)
+end
+
+function M.follow_transcript()
+  local target = transcript.link(vim.api.nvim_get_current_win())
   if target == nil then
     vim.cmd.normal({ bang = true, args = { "gd" } })
     return
