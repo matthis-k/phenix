@@ -33,9 +33,5 @@ owning repository.
 ```sh
 cargo test --locked
 cargo test --doc --locked
-nix flake check
-nix run .#phenix-maintenance -- test rust
+nix build .#checks.x86_64-linux.plugin-lib-phenix-plugin-tests
 ```
-
-CI and git hooks are generated from `modules/development.nix` through
-`phenix-flake-ci`. Edit the Nix declaration rather than `.github/workflows/ci.yml`.

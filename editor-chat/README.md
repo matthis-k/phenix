@@ -65,7 +65,7 @@ mkdir -p "$HOME/.local/state/phenix/p1-auth-credentials"
 chmod 700 "$HOME/.local/state/phenix/p1-auth-credentials"
 export PHENIX_CREDENTIAL_FILE_DIRECTORY="$HOME/.local/state/phenix/p1-auth-credentials"
 export PHENIX_CREDENTIAL_FILE_CONSENT=1
-nix run 'github:matthis-k/phenix-nvim#nvim-nix-p1-auth'
+nix run github:matthis-k/phenix#nvim-nix-p1-auth
 ```
 
 Inside Neovim, `:Phenix auth` selects between the runtime-advertised

@@ -1,7 +1,0 @@
-flowchart TD
-  hosts["phenix-hosts"] --> de["phenix-de"] & nvim["phenix-nvim"] & pins["phenix-pins"]
-  nvim --> editor["phenix-ai.nvim"] & ai["phenix-ai"] & pins
-  editor --> ai
-  de --> qtlib["phenix-qt-lib"] & pins
-  canvas["phenix-canvas"] --> plugins["phenix-plugins"] & qtlib
-  pins & nvim & de & ai & plugins & qtlib & canvas & hosts --> ci["phenix-flake-ci"]

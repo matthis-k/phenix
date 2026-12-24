@@ -29,7 +29,7 @@ Use matching Qt 6.10.3 host and Android kits with `QT_HOST_PATH` and
 `QT_ANDROID_PATH`, then build with:
 
 ```sh
-nix develop .#qt-android --command bash nix/build-qt-android.sh arm64-v8a
+nix develop .#canvas-qt-android --command bash nix/build-qt-android.sh arm64-v8a
 ```
 
 The build only stages the signed APK after every bundled native library passes
@@ -45,9 +45,9 @@ checks its mapped native files against the Nix runtime closure.
 The desktop and Android builds share the same Qt Quick application in
 `apps/qt` and the same Rust composition. On Linux:
 
-    nix run .
+    nix run .#phenix-canvas
 
-launches the desktop application (`nix build .#qt` builds the packaged
+launches the desktop application (`nix build .#phenix-canvas` builds the packaged
 application). The default package and app are the desktop application.
 
 Android uses the same application implementation and visual components; there
@@ -56,11 +56,11 @@ output by supplying matching Qt host and Android kits:
 
     QT_HOST_PATH=/path/to/qt/6.10.3/gcc_64 \
     QT_ANDROID_PATH=/path/to/qt/6.10.3/android_arm64_v8a \
-    nix run .#apk -- arm64-v8a
+    nix run .#canvas-apk -- arm64-v8a
 
 The APK targets Android 8.0/API 26 or newer. Build inputs use the Nix Android
 SDK, NDK r27c, build tools 36.0.0, Rust 1.89.0 and the runtime-pinned Cargo
-closure. `nix run .#apk -- x86_64` builds the emulator ABI. `nix run .#sign --
+closure. `nix run .#canvas-apk -- x86_64` builds the emulator ABI. `nix run .#canvas-sign --
 dist/phenix-canvas.apk` signs an APK with a local development key; the
 generated key is not a release credential and development builds may require
 uninstalling an older signature. Export notebooks before changing signing
@@ -100,9 +100,9 @@ Tap the already-active Pen tool for width, color and smoothing. Technical worksp
 ### Install development updates without changing signing identity
 
 ```sh
-nix run .#sign -- --install dist/phenix-canvas.apk
+nix run .#canvas-sign -- --install dist/phenix-canvas.apk
 # Or sign an APK for manual installation:
-nix run .#sign -- dist/phenix-canvas.apk dist/phenix-canvas-local.apk
+nix run .#canvas-sign -- dist/phenix-canvas.apk dist/phenix-canvas-local.apk
 ```
 
 The first invocation creates a local development key under `$XDG_DATA_HOME/phenix-canvas/signing` (default: `~/.local/share/phenix-canvas/signing`). Keep that key to update the same app with `adb install -r`. It is never copied into the Nix store. The key uses the conventional development password and is not appropriate for release distribution. If you previously installed a release-signed APK, export your notebooks before switching signing identities; Android may require uninstalling the earlier APK.

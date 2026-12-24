@@ -7,27 +7,28 @@ import subprocess
 import tempfile
 
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 
 
 def inventory(path):
-    return json.loads(subprocess.check_output([
+    checks = json.loads(subprocess.check_output([
         "nix", "eval", "--json", f"path:{path}#checks.x86_64-linux",
         "--apply", "checks: builtins.mapAttrs (_: value: value.drvPath) checks",
     ], text=True))
+    return {name.removeprefix("agent-"): value for name, value in checks.items() if name.startswith("agent-")}
 
 
-with tempfile.TemporaryDirectory(prefix="phenix-invalidation-", dir="/tmp/opencode") as temp:
+with tempfile.TemporaryDirectory(prefix="phenix-invalidation-") as temp:
     source = Path(temp) / "source"
     shutil.copytree(root, source, ignore=shutil.ignore_patterns(".git", "target"))
     baseline = inventory(source)
     for relative, unchanged, changed in [
         ("docs/infrastructure.md", set(baseline) - {"docs"}, {"docs"}),
-        ("packages/phenix-storage/src/lib.rs", {"graph", "workflow"}, {"storage", "clippy", "format"}),
-        ("packages/phenix-graphs/src/lib.rs", {"storage", "workflow"}, {"graph", "kernel", "clippy", "format"}),
-        ("packages/phenix-schema/src/lib.rs", {"workflow"}, {"storage", "graph", "kernel", "integration", "clippy", "format", "kernel-smoke"}),
+        ("packages/phenix-storage/src/lib.rs", {"graph"}, {"storage", "clippy", "format"}),
+        ("packages/phenix-graphs/src/lib.rs", {"storage"}, {"graph", "kernel", "clippy", "format"}),
+        ("packages/phenix-schema/src/lib.rs", set(), {"storage", "graph", "kernel", "integration", "clippy", "format", "kernel-smoke"}),
     ]:
-        path = source / relative
+        path = source / "agent" / relative
         original = path.read_bytes()
         try:
             path.write_bytes(original + b"\n// invalidation probe\n")

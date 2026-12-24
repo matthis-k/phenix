@@ -2,7 +2,7 @@
 
 Can a maintainer find the decision, predict its effects and change it without
 also editing unrelated code? Review the parts that apply to the change.
-Respect the owning repository’s contracts. A nearby implementation can have
+Respect the owning folder’s contracts. A nearby implementation can have
 the same problem you are fixing.
 
 A change to the shared edge indicator belongs in `Phenix.Ui`. Changing which

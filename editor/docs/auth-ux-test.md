@@ -12,7 +12,7 @@ remain distinct.
 On the machine with your graphical Neovim/browser environment:
 
 ```sh
-nix run 'github:matthis-k/phenix-nvim#nvim-nix'
+nix run github:matthis-k/phenix#nvim-nix
 ```
 
 The normal editor initializes its private local file-backed credential store
@@ -58,7 +58,7 @@ Inside Neovim:
 ## 2. Deterministic Neovim OAuth UX regression
 
 ```sh
-nix build 'github:matthis-k/phenix-ai.nvim#checks.x86_64-linux.ui-fast'
+nix build '.#checks.x86_64-linux.editor-chat-ui-fast'
 ```
 
 The merged `p1_oauth_ux_journey.lua` test drives `:Phenix auth` using a
@@ -73,7 +73,7 @@ Use the released combined editor on a machine with a browser and an eligible
 account. **Do not paste tokens or authorization codes into issues or chats.**
 
 ```sh
-nix run 'github:matthis-k/phenix-nvim#nvim-nix'
+nix run github:matthis-k/phenix#nvim-nix
 ```
 
 The default launcher creates and validates a private 0700 directory under
@@ -111,7 +111,7 @@ option is present.
 ### Automated, credential-free release gate
 
 ```sh
-nix build 'github:matthis-k/phenix-nvim#checks.x86_64-linux.p1-combined-auth-frontend-wiring'
+nix build '.#checks.x86_64-linux.editor-p1-combined-auth-frontend-wiring'
 ```
 
 The distribution CI also launches the normal `nvim-nix` headlessly, opens

@@ -1,6 +1,6 @@
 # Maintain Nix CI
 
-The flake's `checks.x86_64-linux` defines the check inventory. List the current checks with `nix flake show`. The pinned `phenix-flake-ci` discovers that inventory; `ci/flake-check-config.nix` controls scheduling.
+`agent/outputs.nix` defines the agent's checks. The root flake exposes them as `checks.x86_64-linux.agent-*` and CI builds every one of them. Run the commands below from `agent/`.
 
 ## Dependency reuse
 
@@ -35,35 +35,21 @@ covers lock merging. See [the override's usage](../packages/phenix-agent-cli/REA
 
 ## What runs when
 
-The [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md#how-much-ci-runs) sets how much CI each stage runs. Here:
-
-- **PRs** run the source checks, every flake check except the `deferredChecks` in `ci/flake-check-config.nix` and, for the paths they touch, the concurrency and provider acceptance workflows (`fbp-q5-*`, `fbp-provider-sdk`).
-- **Pushes to `dev`** run every flake check on the remote builders, and the benchmarks for the paths they touch. Promotion to `main` requires every one of these runs to pass.
-- **Before merging a risky change**, run the CI workflow or a benchmark manually on the branch. Manual runs are always full.
-
-## Regenerate the workflow
-
-`ci/maintenance.nix` declares the source checks and how CI builds the flake
-checks; see [CI for a Phenix repository](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/ci.md).
-After changing the
-declaration or the phenix-flake-ci pin, regenerate the workflow:
-
-```sh
-nix eval --raw .#packages.x86_64-linux.phenix-maintenance.phenixMaintenance.ci.github.workflow \
-  > .github/workflows/ci.yml
-```
-
-The `workflow-sync` source check fails when the two differ.
+The required CI builds every flake check for a pull request and for `dev`. For
+the paths they touch, pull requests also run `agent-loom.yml` (concurrency
+models) and `agent-provider-sdk.yml`. `agent-live-provider.yml` sends one real
+request after a push to `main`. The benchmarks in `packages/phenix-graphs` have
+no workflow; run them by hand.
 
 ## Run checks locally
 
 Run the relevant checks:
 
 ```sh
-nix flake check
+nix build .#checks.x86_64-linux.agent-clippy
 nix build .#kernel-smoke
 ./result/bin/kernel-smoke
-nix shell --inputs-from path:. nixpkgs#python3 -c python3 ci/verify-invalidation.py
+nix shell --inputs-from . nixpkgs#python3 -c python3 ci/verify-invalidation.py
 ```
 
 For newly created, untracked infrastructure files, use `path:.` instead of

@@ -1,4 +1,0 @@
-[dependencies]
-phenix-graph = ["phenix-storage*", "phenix-kernel"]
-phenix-storage = ["phenix-kernel"]
-phenix-schema = ["phenix-graph", "phenix-kernel", "phenix-storage*"]

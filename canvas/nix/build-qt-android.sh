@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with nix develop .#qt-android --command bash nix/build-qt-android.sh ABI
+# Run with nix develop .#canvas-qt-android --command bash nix/build-qt-android.sh ABI
 # Qt's official host and Android kit are supplied through QT_HOST_PATH and
 # QT_ANDROID_PATH. All other compiler/SDK inputs come from the flake.
 set -euo pipefail

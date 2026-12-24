@@ -14,22 +14,11 @@ if(NOT TARGET Qt6::GuiPrivate)
     find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 endif()
 qt_standard_project_setup(REQUIRES 6.8)
-# One canonical QML source for the Shell and Canvas. Nix supplies the
-# revision-pinned directory; ordinary CMake builds can fetch the same revision.
-set(PHENIX_UI_QML_DIR "$ENV{PHENIX_UI_QML_DIR}" CACHE PATH "Pinned Phenix.Ui module source")
+# One canonical QML source for the shell and the canvas. Nix builds this folder
+# alone and supplies the module's path; other builds use the one beside it.
+set(PHENIX_UI_QML_DIR "$ENV{PHENIX_UI_QML_DIR}" CACHE PATH "Phenix.Ui module source")
 if(NOT PHENIX_UI_QML_DIR)
-    include(FetchContent)
-    FetchContent_Declare(phenix_ui_source
-        GIT_REPOSITORY https://github.com/matthis-k/phenix-qt-lib.git
-        GIT_TAG 30d80e637fa3a2861224b81edfca045e7ce3be25
-        GIT_SHALLOW FALSE
-        SOURCE_SUBDIR Phenix/Ui
-    )
-    FetchContent_GetProperties(phenix_ui_source)
-    if(NOT phenix_ui_source_POPULATED)
-        FetchContent_Populate(phenix_ui_source)
-    endif()
-    set(PHENIX_UI_QML_DIR "${phenix_ui_source_SOURCE_DIR}/Phenix/Ui")
+    set(PHENIX_UI_QML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../qt/Phenix/Ui")
 endif()
 add_subdirectory("${PHENIX_UI_QML_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/Phenix/Ui")
 find_program(CARGO cargo REQUIRED)
@@ -115,7 +104,7 @@ if(NOT CANVAS_BUILD_REVISION)
     execute_process(COMMAND git rev-parse --show-toplevel WORKING_DIRECTORY "${REPO}"
         OUTPUT_VARIABLE _git_root OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     if(_git_root)
-        file(REAL_PATH "${_git_root}" _git_root)
+        file(REAL_PATH "${_git_root}/canvas" _git_root)
         file(REAL_PATH "${REPO}" _canvas_root)
         if(_git_root STREQUAL _canvas_root)
             execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${REPO}"

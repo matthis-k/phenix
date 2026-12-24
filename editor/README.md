@@ -200,7 +200,7 @@ On x86_64 Linux, run `nix run .#nvim-nix-fbp-managed` from this checkout.
 To start in another project, use the flake URL in that directory.
 
 ```sh
-nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-managed
+nix run github:matthis-k/phenix#nvim-nix-fbp-managed
 ```
 
 Open `:Phenix new`, enter a prompt, then press Enter in normal mode or
@@ -234,7 +234,7 @@ On x86_64 Linux, launch Advanced from the directory you want the model to
 work with.
 
 ```sh
-nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-advanced
+nix run github:matthis-k/phenix#nvim-nix-fbp-advanced
 ```
 
 Open `:Phenix new`, ask the model to read a specific file, then run

@@ -47,9 +47,9 @@ With Qt 6.8+, CMake, a Rust toolchain, and the repository dependencies available
     ctest --test-dir build/qt --output-on-failure
     ./build/qt/phenix-canvas
 
-On the existing x86_64 Linux Nix setup, `nix run .` launches the desktop
-application and `nix build .#qt` builds the package. For verification commands
-use `nix build .#qt-verification`. The Qt smoke test loads the QML shell, creates a temporary
+On the existing x86_64 Linux Nix setup, `nix run .#phenix-canvas` launches the desktop
+application and `nix build .#phenix-canvas` builds the package. For verification commands
+use `nix build .#canvas-verification`. The Qt smoke test loads the QML shell, creates a temporary
 document, previews and commits a pressure stroke, undoes/redoes, and reopens it.
 The test also paints the committed ink and a synthetic primitive scene into
 images, checking fill winding, transforms, opacity, point batches and ribbons.
@@ -67,10 +67,10 @@ uses package ID `dev.phenix.canvas`; the private review override can still use
 a separate package ID for side-by-side installation.
 
 To build locally with matching Qt host and Android kits, use
-`nix develop .#qt-android --command bash nix/build-qt-android.sh arm64-v8a`
+`nix develop .#canvas-qt-android --command bash nix/build-qt-android.sh arm64-v8a`
 (with `QT_HOST_PATH` and `QT_ANDROID_PATH` set), or the explicit flake output:
 
-    nix run .#apk -- arm64-v8a
+    nix run .#canvas-apk -- arm64-v8a
 
 The script stages the signed APK only after every bundled native library passes
 the 16 KiB ELF check and `zipalign` verifies the package. Distribution requires
@@ -161,8 +161,8 @@ through viewport navigation. Trackpad rotation still needs platform checks. Andr
 accessibility bounds to verify that default touch does not ink, opt-in touch
 commits one stroke, and the stroke survives restart.
 
-Run the installed executable checks with `nix build .#checks.x86_64-linux.qt` or
-`bash nix/test-qt.sh result/bin/phenix-canvas qt-results` after `nix build .#qt-verification`.
+Run the installed executable checks with `nix build .#checks.x86_64-linux.canvas-qt` or
+`bash nix/test-qt.sh result/bin/phenix-canvas qt-results` after `nix build .#canvas-verification`.
 The package build and test gate are separate so a failed scenario cannot hide
 all the other evidence. The flake check remains strict. CTest and the installed
 app read `apps/qt/executable-checks.tsv` for their shared executable scenarios.

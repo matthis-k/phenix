@@ -1,11 +1,6 @@
 # Agent guidance
 
-This repository owns the document model, plugin composition, tools and input behavior. Check phenix-qt-lib and phenix-plugins for shared contracts.
-
-## Issues and pull requests
-
-- Before filing, search open and closed issues and PRs in the owning and affected repositories. Reuse the matching thread. Report bugs and feature requests as the [shared guide](https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#from-report-to-acceptance) describes.
-- Follow the [branch and pin lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) for branches, PRs, pins and promotion. Merge only with delegated authority.
+`canvas/` owns the document model, plugin composition, tools and input behavior. Check `qt/` and `plugin-lib/` for shared contracts. The [root guidance](../AGENTS.md) applies here too.
 
 ## Architecture rules
 
@@ -66,6 +61,6 @@ See [Canvas plugin families](docs/plugin-families.md) and [frontend presenters](
 
 ## Code review
 
-For Rust and Qt QML changes, apply the [Phenix quality guide](https://github.com/matthis-k/phenix/blob/dev/docs/code-quality.md).
+For Rust and Qt QML changes, apply the [Phenix quality guide](../docs/code-quality.md).
 Trace a tool change from intent to commit or cancellation. Keep tool behavior in plugins, document history in the domain owner and transient visual feedback in the view.
 Use the `code-quality` artifact to investigate warnings. Its findings are advisory.

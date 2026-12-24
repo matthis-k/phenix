@@ -1,0 +1,44 @@
+# Loom explores thread interleavings of the agent's real wake and session
+# ownership code. The flake checks run the same crates' ordinary tests.
+name: Agent concurrency models
+on:
+  pull_request:
+    paths: &paths
+      - agent/packages/phenix-graphs/src/runtime/**
+      - agent/packages/phenix-kernel/src/exclusive.rs
+      - agent/packages/phenix-kernel/src/lib.rs
+      - agent/packages/phenix-kernel/src/producer_ownership.rs
+      - agent/verification/fbp-wake-loom/**
+      - agent/verification/fbp-session-loom/**
+      - .github/workflows/agent-loom.yml
+  push:
+    branches: [dev]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: agent
+
+jobs:
+  model:
+    name: ${{ matrix.model }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [fbp-wake-loom, fbp-session-loom]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: --cfg loom
+      MANIFEST: verification/${{ matrix.model }}/Cargo.toml
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - run: nix develop .#agent --command cargo fmt --manifest-path "$MANIFEST" -- --check
+      - run: nix develop .#agent --command cargo test --manifest-path "$MANIFEST" --lib --locked -- --nocapture --test-threads=1

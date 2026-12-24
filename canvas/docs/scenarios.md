@@ -4,7 +4,7 @@ A scenario is a JSON file with input and what must hold afterwards. The same
 engine inside the application plays scenario files in CI and serves an agent
 through MCP, so a finding from an interactive session becomes a test unchanged.
 
-It exists only in verification builds (`nix build .#qt-verification`). It always
+It exists only in verification builds (`nix build .#canvas-verification`). It always
 works on temporary notebooks and settings; a notebook named by `copy_of` is
 copied first.
 
