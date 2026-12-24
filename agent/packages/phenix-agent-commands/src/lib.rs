@@ -3,7 +3,7 @@ use phenix_agent::{
     conversation::Conversation,
     frontend::TurnLimits,
     harness::{self, Composition, Environment},
-    local::{FILES, READ_TEXT, ReadableFiles, read_text},
+    local::READ_TEXT,
     mock::MockModel,
     model::{
         fake::{self, FakeArguments},
@@ -20,7 +20,7 @@ mod options;
 mod providers;
 mod recovery;
 mod sessions;
-use phenix_graph::{ResourceGrant, ValidatedResourceSet};
+use clap::{ArgMatches, Args, FromArgMatches};
 use phenix_kernel::CallbackError;
 use phenix_launcher::{Command, Plugins};
 use phenix_plugin::PluginSet;
@@ -28,8 +28,10 @@ use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use phenix_provider_json::Codecs;
-use phenix_sessions::{Info, Problem, ProblemKind, Run, Service, SessionAction, Setup, Source};
-use sessions::{Binding, history, open as open_history};
+use phenix_sessions::{
+    FileTools, Grants, Info, Problem, ProblemKind, Run, Service, SessionAction, Setup, Source,
+};
+use sessions::{Binding, history, open as open_history, workspace_key};
 use std::{
     collections::BTreeMap,
     convert::Infallible,
@@ -77,17 +79,23 @@ fn host_fake(
         _ => return Err(io::Error::other("unknown fake composition profile").into()),
     };
     let _lock = root.map(lock_session_root).transpose()?;
-    let files = LocalFiles::default();
+    let grants = Grants::default();
     serve(
         &Service::new(),
         root.is_some(),
         Source::Preselected {
-            workspace: &|cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
+            workspace: &|cwd| {
+                Ok(workspace_key(
+                    &grants,
+                    Some(cwd),
+                    identity.workspace_id.as_deref(),
+                )?)
+            },
             compose: &mut |action, id, workspace| {
                 let conversation = match root {
                     Some(root) => {
                         let binding =
-                            Binding::new(id, workspace.into(), fake_model(profile), &files);
+                            Binding::new(id, workspace.into(), fake_model(profile), &grants);
                         session_history(root, action, id, &binding, identity.adopt_unbound_session)?
                     }
                     None => open_history(":memory:")?.1,
@@ -112,243 +120,32 @@ fn host_fake(
     )
 }
 
-/// Launcher-owned file grants. The model only receives alias names and the
-/// read-only capability; neither the model nor a front end may open a path.
-#[derive(Default)]
-struct LocalFiles {
-    files: BTreeMap<String, String>,
-    file_grant: Option<ResourceGrant>,
-    workspace: Option<File>,
-    writable: bool,
-    commands: BTreeMap<String, Vec<String>>,
-}
-
-/// Validate the same opened object that the tool will use. An explicit file
-/// alias may follow a symlink; a workspace root may not.
-fn open_grant(path: &Path, directory: bool) -> io::Result<File> {
-    #[cfg(unix)]
-    let file = {
-        use rustix::fs::{Mode, OFlags, open};
-        let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        if directory {
-            flags |= OFlags::DIRECTORY | OFlags::NOFOLLOW;
-        }
-        File::from(open(path, flags, Mode::empty())?)
-    };
-    #[cfg(not(unix))]
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if directory && !metadata.is_dir() {
-        return Err(io::Error::other("workspace root must be a directory"));
-    }
-    if !directory && !metadata.is_file() {
-        return Err(io::Error::other("file grant must target a regular file"));
-    }
-    Ok(file)
-}
-
-impl LocalFiles {
-    fn parse(specs: &[String]) -> io::Result<Self> {
-        let mut files = BTreeMap::new();
-        let mut opened = BTreeMap::new();
-        let mut workspace = None;
-        let mut writable = false;
-        let mut commands = BTreeMap::new();
-        for spec in specs {
-            let (alias, path) = spec
-                .split_once('=')
-                .ok_or_else(|| io::Error::other("expected file alias or workspace grant"))?;
-            if let Some(name) = alias.strip_prefix("command:") {
-                let argv: Vec<String> = serde_json::from_str(path).map_err(io::Error::other)?;
-                if commands.insert(name.to_owned(), argv).is_some() {
-                    return Err(io::Error::other("duplicate command alias"));
-                }
-                continue;
-            }
-            if matches!(alias, "workspace" | "workspace-write") {
-                if !Path::new(path).is_absolute() || workspace.is_some() {
-                    return Err(io::Error::other("invalid or duplicate workspace root"));
-                }
-                workspace = Some(open_grant(Path::new(path), true)?);
-                writable = alias == "workspace-write";
-                continue;
-            }
-            if alias.is_empty()
-                || alias.len() > 64
-                || !alias
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                || !Path::new(path).is_absolute()
-                || files.contains_key(alias)
-                || files.len() >= 32
-            {
-                return Err(io::Error::other("invalid or duplicate file grant"));
-            }
-            let path = Path::new(path);
-            let file = open_grant(path, false)?;
-            let identity = sessions::file_key(&file, path)?;
-            files.insert(alias.to_owned(), identity);
-            opened.insert(alias.to_owned(), file);
-        }
-        if !commands.is_empty() && workspace.is_none() {
-            return Err(io::Error::other(
-                "command grants require an explicit workspace",
-            ));
-        }
-        Ok(Self {
-            files,
-            file_grant: (!opened.is_empty())
-                .then(|| ResourceGrant::new(FILES, ReadableFiles::new(opened, 128 * 1024))),
-            workspace,
-            writable,
-            commands,
-        })
-    }
-
-    fn environment(&self) -> Result<Environment, Box<dyn Error + Send + Sync>> {
-        let mut environment = Environment::new();
-        if let Some(root) = &self.workspace {
-            let write = if self.writable {
-                WriteAccess::Files
-            } else {
-                WriteAccess::No
-            };
-            environment = workspace_environment(environment, root, write)?;
-            if !self.commands.is_empty() {
-                environment = command_environment(environment, root, &self.commands)?;
-            }
-        }
-        let Some(grant) = &self.file_grant else {
-            return Ok(environment);
-        };
-        let resources = ValidatedResourceSet::try_new(vec![grant.clone()])?;
-        let names = self.files.keys().cloned().collect::<Vec<_>>().join(", ");
-        let tool = read_text().description(format!(
-            "Read UTF-8 text from a granted alias. Available aliases: {names}"
-        ));
-        Ok(environment.with_plugin(
-            "phenix-tools.env.local.files",
-            tool,
-            BTreeMap::from([(READ_TEXT.into(), resources)]),
-        ))
-    }
-}
-
-enum WriteAccess {
-    No,
-    /// Create and edit files in a directory of the user.
-    Files,
-    /// Also create directories and delete files, while the check permits it.
-    /// Only for a worktree of this program.
-    Worktree(Box<dyn Fn() -> bool + Send + Sync>),
-}
-
-#[cfg(target_os = "linux")]
-fn workspace_environment(
-    environment: Environment,
-    root: &File,
-    write: WriteAccess,
-) -> Result<Environment, Box<dyn Error + Send + Sync>> {
-    use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
-    let workspace = Workspace::new(root.try_clone()?).map_err(io::Error::other)?;
-    let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WORKSPACE, workspace)])?;
-    let environment = environment.with_plugin(
-        "phenix-tools.env.local.workspace",
-        ReadWorkspace,
-        BTreeMap::from([(READ.into(), resources.clone()), (LIST.into(), resources)]),
-    );
-    use phenix_agent::local::workspace::edit::{
-        CREATE, EDIT, EditableWorkspace, REMOVE, WRITABLE, remove_tool,
-    };
-    let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
-    let (editable, removes) = match write {
-        WriteAccess::No => return Ok(environment),
-        WriteAccess::Files => (editable, false),
-        WriteAccess::Worktree(check) => (editable.while_permitted(check), true),
-    };
-    let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WRITABLE, editable)])?;
-    let environment = if removes {
-        environment.with_plugin(
-            "phenix-tools.env.local.workspace-remove",
-            remove_tool(),
-            BTreeMap::from([(REMOVE.into(), resources.clone())]),
-        )
-    } else {
-        environment
-    };
-    Ok(environment
-        .with_plugin(
-            "phenix-tools.env.local.workspace-edit",
-            phenix_provider_json::workspace::edit(),
-            BTreeMap::from([(EDIT.into(), resources.clone())]),
-        )
-        .with_plugin(
-            "phenix-tools.env.local.workspace-create",
-            phenix_provider_json::workspace::create(),
-            BTreeMap::from([(CREATE.into(), resources)]),
-        ))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn workspace_environment(
-    _: Environment,
-    _: &File,
-    _: WriteAccess,
-) -> Result<Environment, Box<dyn Error + Send + Sync>> {
-    Err(io::Error::other("workspace grants require Linux openat2").into())
-}
-
-#[cfg(target_os = "linux")]
-fn command_environment(
-    environment: Environment,
-    root: &File,
-    aliases: &BTreeMap<String, Vec<String>>,
-) -> Result<Environment, Box<dyn Error + Send + Sync>> {
-    use phenix_agent::local::command::{COMMANDS, Commands, RUN, run_tool};
-    let commands = Commands::new(
-        root.try_clone()?,
-        aliases.clone(),
-        std::time::Duration::from_secs(60),
-    )
-    .map_err(io::Error::other)?;
-    let names = aliases.keys().cloned().collect::<Vec<_>>().join(", ");
-    let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(COMMANDS, commands)])?;
-    Ok(environment.with_plugin(
-        "phenix-tools.env.local.commands",
-        run_tool().description(format!("Run an approved fixed command. Aliases: {names}")),
-        BTreeMap::from([(RUN.into(), resources)]),
-    ))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn command_environment(
-    _: Environment,
-    _: &File,
-    _: &BTreeMap<String, Vec<String>>,
-) -> Result<Environment, Box<dyn Error + Send + Sync>> {
-    Err(io::Error::other("command grants require Linux").into())
-}
-
 fn host_read_fixture(
     serve: HostedRun,
-    files: LocalFiles,
+    grants: Grants,
     limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let identity = grants.identity();
+    let files = identity["files"]["files"].as_object();
+    let mut aliases: Vec<_> = files
+        .into_iter()
+        .flat_map(|files| files.keys().cloned())
+        .collect();
+    aliases.push("missing".into());
     serve(
         &Service::new(),
         false,
         Source::Preselected {
-            workspace: &|cwd| Ok(files.workspace_key(Some(cwd), None)?),
+            workspace: &|cwd| Ok(workspace_key(&grants, Some(cwd), None)?),
             compose: &mut |_, _, _| {
                 let conversation = open_history(":memory:")?.1;
-                let local = files.environment()?;
+                let local = grants.tools()?;
                 let host = harness::compose(
                     |context| MockModel {
-                        tool_by_prompt: files
-                            .files
-                            .keys()
+                        // Every prompt is the alias of a file.
+                        tool_by_prompt: aliases
+                            .iter()
                             .map(|alias| (alias.clone(), READ_TEXT.into()))
-                            .chain(std::iter::once(("missing".into(), READ_TEXT.into())))
                             .collect(),
                         available_tools: context.tools["local"].clone(),
                         ..Default::default()
@@ -517,7 +314,7 @@ fn host_chat(
     serve: HostedRun,
     chat: ChatModel,
     root: &Path,
-    files: LocalFiles,
+    grants: Grants,
     limits: TurnLimits,
     identity: &options::SessionIdentityArgs,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -526,9 +323,15 @@ fn host_chat(
         &Service::new(),
         true,
         Source::Preselected {
-            workspace: &|cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
+            workspace: &|cwd| {
+                Ok(workspace_key(
+                    &grants,
+                    Some(cwd),
+                    identity.workspace_id.as_deref(),
+                )?)
+            },
             compose: &mut |action, id, workspace| {
-                let binding = Binding::new(id, workspace.into(), chat.model.clone(), &files);
+                let binding = Binding::new(id, workspace.into(), chat.model.clone(), &grants);
                 let conversation =
                     session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
                 let host = chat_host(
@@ -536,7 +339,7 @@ fn host_chat(
                         instance: &chat.instance.for_conversation(id),
                         ..chat
                     },
-                    ChatTools::basic(&files)?,
+                    ChatTools::basic(&grants)?,
                     Composition {
                         extensions: vec![conversation.extension()],
                         ..Default::default()
@@ -592,7 +395,9 @@ fn finish(result: Result<(), phenix_launcher::Error>) -> Result<ExitCode, phenix
 /// Plugin entry point: `run` starts an agent.
 pub fn run() -> Result<Command, Infallible> {
     let clap = clap::Command::new("run").about("Start a composed agent");
-    Ok(Command::with_args(clap, |args, plugins| finish(run_agent(plugins, args))).check(check))
+    let clap = options::RunArgs::augment_args(clap);
+    let run = |matches: &ArgMatches, plugins| finish(run_agent(plugins, matches));
+    Ok(Command::new(clap, run).check(check))
 }
 
 fn check(plugins: &PluginSet) -> Result<(), String> {
@@ -715,14 +520,15 @@ fn run_provider(
     }
 }
 
-fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
+fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let args = options::RunArgs::from_arg_matches(matches)?;
+    let grants = Grants::open(plugins, matches)?;
     let frontend = phenix_sessions::frontends(plugins)?
         .get(args.frontend.as_str())
         .ok_or_else(|| format!("no plugin provides the front end {:?}", args.frontend))?
         .run;
     let limits = TurnLimits::from(&args.turn);
     let provider_limits = args.provider_limits.limits()?;
-    let grants = args.grants.specs()?;
     let identity = &args.identity;
     if (identity.workspace_id.is_some() || identity.adopt_unbound_session)
         && (args.ephemeral || args.database.as_deref() == Some(":memory:"))
@@ -810,6 +616,10 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         )?;
         let service = Service::new();
         let agents = args.agents.project()?;
+        if advanced || agents.is_some() {
+            // Otherwise only the first session would report it.
+            FileTools::find(plugins)?;
+        }
         if agents.is_some() && root.is_none() {
             return Err(io::Error::other("agents require a private session root").into());
         }
@@ -876,13 +686,13 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             && args.ephemeral
             && !grants.is_empty()
         {
-            return advanced::fixture(serve, advanced::project(&grants)?, limits);
+            return advanced::fixture(serve, FileTools::find(plugins)?, grants, limits);
         }
         if let Run::Hosting(serve) = frontend
             && args.profile == "read-fixture"
             && args.ephemeral
         {
-            return host_read_fixture(serve, LocalFiles::parse(&grants)?, limits);
+            return host_read_fixture(serve, grants, limits);
         }
         if !matches!(args.profile.as_str(), "local" | "advanced") || !grants.is_empty() {
             return Err(io::Error::other("invalid fake composition or grant").into());
@@ -899,8 +709,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                 );
             }
         };
-        let conversation =
-            native_history(&args, fake_model(&args.profile), &LocalFiles::default())?;
+        let conversation = native_history(&args, fake_model(&args.profile), &Grants::default())?;
         let advanced = args.profile == "advanced";
         let additional = if advanced {
             BTreeMap::from([("reference".into(), fixture_tools())])
@@ -945,7 +754,6 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
     let factory = select_provider(plugins, provider, connection)?;
     require_protocol(&factory, protocol)?;
     let instance = authorize_provider(plugins, &factory, credential)?;
-    let files = LocalFiles::parse(&grants)?;
     let model = binding::Model {
         provider_id: provider.into(),
         connection_id: connection.into(),
@@ -969,17 +777,17 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                         .as_deref()
                         .expect("validated session root"),
                 ),
-                files,
+                grants,
                 limits,
                 identity,
             );
         }
     };
 
-    let conversation = native_history(&args, model.clone(), &files)?;
+    let conversation = native_history(&args, model.clone(), &grants)?;
     let host = chat_host(
         chat,
-        ChatTools::basic(&files)?,
+        ChatTools::basic(&grants)?,
         Composition {
             extensions: vec![conversation.extension()],
             ..Default::default()
@@ -991,14 +799,14 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
 fn native_history(
     args: &options::RunArgs,
     model: binding::Model,
-    files: &LocalFiles,
+    grants: &Grants,
 ) -> Result<Conversation, Box<dyn Error + Send + Sync>> {
     let path = args.database.as_deref().expect("validated database");
     if path == ":memory:" {
         return Ok(open_history(path)?.1);
     }
-    let workspace = files.workspace_key(None, args.identity.workspace_id.as_deref())?;
-    let binding = Binding::new(NATIVE, workspace, model, files);
+    let workspace = workspace_key(grants, None, args.identity.workspace_id.as_deref())?;
+    let binding = Binding::new(NATIVE, workspace, model, grants);
     history(path, &binding, args.identity.adopt_unbound_session)
 }
 
@@ -1045,9 +853,7 @@ fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{
-        Binding, LocalFiles, SessionAction, fake_model, lock_session_root, session_history,
-    };
+    use super::{Binding, Grants, SessionAction, fake_model, lock_session_root, session_history};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
@@ -1080,7 +886,7 @@ mod tests {
                 id,
                 "project:one".into(),
                 fake_model("local"),
-                &LocalFiles::default(),
+                &Grants::default(),
             );
             session_history(root, action, id, &binding, false)
         };
@@ -1098,122 +904,12 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod workspace_tests {
-    use super::*;
-    use phenix_agent::{
-        AgentEvent, ToolValue,
-        frontend::run_turn,
-        local::workspace::{
-            READ,
-            edit::{EDIT, Edit},
-        },
-    };
-
-    #[test]
-    fn granted_root_identity_and_write_authority_survive_session_composition() {
-        let root =
-            std::env::temp_dir().join(format!("phenix-cli-workspace-{}", std::process::id()));
-        let moved = root.with_extension("moved");
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("source"), "original").unwrap();
-        let read = LocalFiles::parse(&[format!("workspace={}", root.display())]).unwrap();
-        let write = LocalFiles::parse(&[format!("workspace-write={}", root.display())]).unwrap();
-        let link = root.join("alias");
-        std::os::unix::fs::symlink(&root, &link).unwrap();
-        assert!(LocalFiles::parse(&[format!("workspace={}", link.display())]).is_err());
-        assert_eq!(
-            read.workspace_key(Some(&link), None).unwrap(),
-            read.workspace_key(Some(&root), None).unwrap()
-        );
-        assert!(
-            read.workspace_key(Some(&root.join("source")), None)
-                .is_err()
-        );
-        assert!(LocalFiles::parse(&[format!("note={}/source", link.display())]).is_ok());
-        std::fs::rename(&root, &moved).unwrap();
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("source"), "ungranted").unwrap();
-
-        for (grants, writable) in [(&read, false), (&write, true)] {
-            let models = harness::Models::new().try_with_tool_contributions(
-                harness::DEFAULT_MODEL_PLUGIN,
-                |context, contributions| {
-                    let tools = &context.tools["local"];
-                    assert_eq!(tools.contains_key(EDIT), writable);
-                    assert_eq!(tools.contains_key("workspace-create"), writable);
-                    assert!(tools.contains_key(READ));
-                    let codecs = chat_codecs(contributions)?;
-                    codecs.bind(&context.tools)?;
-                    assert_eq!(
-                        codecs
-                            .for_tool(
-                                "local",
-                                EDIT,
-                                &<Edit as phenix_graph::ContractValue>::schema()
-                            )
-                            .is_some(),
-                        writable,
-                    );
-                    Ok(MockModel {
-                        tool_by_prompt: [
-                            ("read".into(), READ.into()),
-                            ("edit".into(), EDIT.into()),
-                        ]
-                        .into(),
-                        arguments_by_prompt: [
-                            ("read".into(), "source".into()),
-                            (
-                                "edit".into(),
-                                ToolValue::new(&Edit {
-                                    path: "source".into(),
-                                    old: "original".into(),
-                                    new: "edited".into(),
-                                }),
-                            ),
-                        ]
-                        .into(),
-                        ..Default::default()
-                    })
-                },
-            );
-            let host = harness::compose_selected(
-                models,
-                Default::default(),
-                grants.environment().unwrap(),
-                BTreeMap::new(),
-                Composition::default(),
-            )
-            .unwrap();
-            let generation = host.active().unwrap();
-            let run = |prompt: &str| {
-                let mut events = Vec::new();
-                run_turn(&generation, prompt.into(), Default::default(), |event| {
-                    events.push(event.clone())
-                })
-                .unwrap();
-                events
-            };
-            assert!(run("read").contains(&AgentEvent::Delta("original".into())));
-            let events = run("edit");
-            if writable {
-                assert!(events.contains(&AgentEvent::Delta("Replaced one exact match".into())));
-                assert!(run("read").contains(&AgentEvent::Delta("edited".into())));
-            } else {
-                assert!(
-                    events.contains(&AgentEvent::Delta("tool failed: tool unavailable: ".into()))
-                );
-            }
-        }
-        assert_eq!(
-            std::fs::read_to_string(root.join("source")).unwrap(),
-            "ungranted"
-        );
-        assert_eq!(
-            std::fs::read_to_string(moved.join("source")).unwrap(),
-            "edited"
-        );
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(moved).unwrap();
-    }
+/// The grants of these options with the plugins of the tests.
+#[cfg(test)]
+fn fixture_grants(options: &[&str]) -> Grants {
+    let plugins = providers::fixture();
+    let command = phenix_launcher::command(plugins, "run").unwrap();
+    let required = ["run", "--frontend", "terminal", "--profile", "local"];
+    let matches = command.get_matches_from(required.iter().chain(options));
+    Grants::open(plugins, &matches).unwrap()
 }
