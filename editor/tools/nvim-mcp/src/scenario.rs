@@ -1,6 +1,6 @@
 //! Scenario files: a chain of steps that is played without an agent.
 
-use crate::chain::{run, see, Shot, Step, View};
+use crate::chain::{run, see, Shot, Step, View, TEXT};
 use crate::editor::{script, Editor, Open};
 use serde::Deserialize;
 use serde_json::Value;
@@ -94,8 +94,8 @@ pub async fn play(program: &Path, file: &Path, fonts: &[PathBuf], pictures: bool
     let mut scenario = read(program, file).await?;
     if !pictures {
         for step in &mut scenario.steps {
-            if let Step::Look { text_only, .. } = step {
-                *text_only = true;
+            if let Step::Look { text_only, save, .. } = step {
+                (*text_only, *save) = (true, false);
             }
         }
     }
@@ -106,9 +106,8 @@ pub async fn play(program: &Path, file: &Path, fonts: &[PathBuf], pictures: bool
         None => None,
         Some(problem) => {
             let view = View {
-                window: None,
-                buffer: None,
                 text_only: !pictures,
+                ..TEXT
             };
             let screen = if editor.has_exited() {
                 None

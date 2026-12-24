@@ -1,7 +1,7 @@
 //! Advanced is an explicit host composition. Only the project environment
 //! gets a directory handle. History search sees this session's completed text.
-use super::{BTreeMap, Conversation, Environment, Error, File, LocalFiles, Tool, io};
-use phenix_sessions::{Source, ToolApproval};
+use super::{BTreeMap, Conversation, Environment, Error, File, Tool, io, sessions::workspace_key};
+use phenix_sessions::{FileAccess, FileTools, Grants, Source, ToolApproval};
 use serde_json::{Value, json};
 
 const RECENT: usize = 12;
@@ -16,9 +16,9 @@ pub struct ChatTools {
 }
 
 impl ChatTools {
-    pub fn basic(files: &LocalFiles) -> Result<Self, LaunchError> {
+    pub fn basic(grants: &Grants) -> Result<Self, LaunchError> {
         Ok(Self {
-            local: files.environment()?,
+            local: grants.tools()?,
             additional: BTreeMap::new(),
             context_turns: None,
         })
@@ -31,16 +31,16 @@ pub fn capabilities() -> Value {
 }
 
 #[cfg(target_os = "linux")]
-pub fn project(grants: &[String]) -> io::Result<File> {
+pub fn project(grants: &Grants) -> io::Result<File> {
     use std::os::unix::fs::MetadataExt;
-    if !matches!(grants, [one] if one.starts_with("workspace=")) {
-        return Err(io::Error::other(
-            "Advanced requires only --workspace pointing at the launcher directory",
-        ));
-    }
-    let root = LocalFiles::parse(grants)?
-        .workspace
-        .ok_or_else(|| io::Error::other("missing workspace"))?;
+    let root = grants
+        .only_directory()
+        .ok_or_else(|| {
+            io::Error::other(
+                "Advanced requires only --workspace pointing at the launcher directory",
+            )
+        })?
+        .try_clone()?;
     let granted = root.metadata()?;
     let cwd = std::fs::metadata(".")?;
     if (granted.dev(), granted.ino()) != (cwd.dev(), cwd.ino()) {
@@ -52,7 +52,7 @@ pub fn project(grants: &[String]) -> io::Result<File> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn project(_: &[String]) -> io::Result<File> {
+pub fn project(_: &Grants) -> io::Result<File> {
     Err(io::Error::other(
         "Advanced project reads require Linux openat2",
     ))
@@ -79,27 +79,17 @@ fn search(history: &Conversation, query: String) -> Result<String, String> {
     Ok(Value::Array(hits).to_string())
 }
 
-#[cfg(target_os = "linux")]
 pub fn extend(
     mut base: ChatTools,
+    files: FileTools,
     root: &File,
     conversation: &Conversation,
     destination: String,
 ) -> Result<(ChatTools, ToolApproval), LaunchError> {
-    use phenix_agent::local::workspace::{LIST, READ, ReadWorkspace, WORKSPACE, Workspace};
-    use phenix_graph::{ResourceGrant, ValidatedResourceSet};
     let project = std::env::current_dir()?;
     let approval = ToolApproval::new(PROJECT, format!("{destination} · root {project:?}"));
-    let gate = approval.clone();
-    let workspace = Workspace::new(root.try_clone()?)
-        .map_err(io::Error::other)?
-        .with_approval(move |tool, value| gate.consume(tool, value));
-    let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WORKSPACE, workspace)])?;
-    let project = Environment::new().with_plugin(
-        "phenix-tools.env.project.workspace",
-        ReadWorkspace,
-        BTreeMap::from([(READ.into(), resources.clone()), (LIST.into(), resources)]),
-    );
+    let access = FileAccess::ApprovedRead(approval.clone());
+    let project = files.add(Environment::new(), root, access)?;
     let history = conversation.clone();
     base.local = base.local.with_tool(
         Tool::new(SEARCH, move |query: String| search(&history, query))
@@ -112,41 +102,26 @@ pub fn extend(
     Ok((base, approval))
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn extend(
-    _: ChatTools,
-    _: &File,
-    _: &Conversation,
-    _: String,
-) -> Result<(ChatTools, ToolApproval), LaunchError> {
-    Err(io::Error::other("Advanced project reads require Linux openat2").into())
-}
-
 /// Explicit ephemeral fixture for installed clients. Uses the real
 /// Advanced tools and policy with deterministic model requests.
 pub fn fixture(
     serve: super::HostedRun,
-    root: File,
+    files: FileTools,
+    grants: Grants,
     limits: super::TurnLimits,
 ) -> Result<(), LaunchError> {
     use super::{Composition, MockModel, harness};
-    let workspace = LocalFiles {
-        workspace: Some(root),
-        ..Default::default()
-    };
+    let root = project(&grants)?;
     serve(
         &phenix_sessions::Service::new(),
         false,
         Source::Preselected {
-            workspace: &|cwd| Ok(workspace.workspace_key(Some(cwd), None)?),
+            workspace: &|cwd| Ok(workspace_key(&grants, Some(cwd), None)?),
             compose: &mut |_, _, _| {
                 let conversation = super::open_history(":memory:")?.1;
-                let base = ChatTools::basic(&LocalFiles::default())?;
-                let root = workspace
-                    .workspace
-                    .as_ref()
-                    .expect("granted fixture workspace");
-                let (tools, gate) = extend(base, root, &conversation, "offline fixture".into())?;
+                let base = ChatTools::basic(&Grants::default())?;
+                let (tools, gate) =
+                    extend(base, files, &root, &conversation, "offline fixture".into())?;
                 let host = harness::compose(
                     |_| MockModel {
                         environment: PROJECT.into(),
@@ -183,34 +158,48 @@ pub fn fixture(
 #[cfg(target_os = "linux")]
 fn project_accepts_only_the_launch_directory_and_no_other_grants() {
     let path = std::env::current_dir().unwrap();
-    let grant = format!("workspace={}", path.display());
-    assert!(project(&[]).is_err());
-    assert!(project(&[format!("workspace-write={}", path.display())]).is_err());
-    assert!(project(&[format!("workspace={}", path.parent().unwrap().display())]).is_err());
-    assert!(project(&[grant.clone(), "other=/file".into()]).is_err());
-    assert!(project(&[grant]).is_ok());
+    let here = path.to_str().unwrap();
+    let parent = path.parent().unwrap().to_str().unwrap();
+    let file = format!("other={here}/Cargo.toml");
+    let accepts = |options: &[&str]| project(&crate::fixture_grants(options)).is_ok();
+    assert!(!accepts(&[]));
+    assert!(!accepts(&["--workspace-write", here]));
+    assert!(!accepts(&["--workspace", parent]));
+    assert!(!accepts(&["--workspace", here, "--file", &file]));
+    assert!(!accepts(&[
+        "--workspace",
+        here,
+        "--command",
+        r#"check=["true"]"#
+    ]));
+    assert!(accepts(&["--workspace", here]));
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
-    use super::{Composition, MockModel, harness};
+    use super::{Composition, MockModel, harness, providers};
     use std::collections::BTreeSet;
     let compose = |advanced: bool| {
         let (_, history) = super::open_history(":memory:").unwrap();
         // Nonempty base exercises local grants, extra environments and codec binding.
-        let files =
-            LocalFiles::parse(&[format!("sample={}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))])
-                .unwrap();
-        let mut base = ChatTools::basic(&files).unwrap();
+        let sample = format!("sample={}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+        let grants = crate::fixture_grants(&["--file", &sample]);
+        let mut base = ChatTools::basic(&grants).unwrap();
         base.additional.insert(
             "other".into(),
             Environment::new().with_tool(Tool::new("echo", |text: String| Ok(text))),
         );
         let tools = if advanced {
-            extend(base, &File::open(".").unwrap(), &history, "test".into())
-                .unwrap()
-                .0
+            extend(
+                base,
+                FileTools::find(providers::fixture()).unwrap(),
+                &File::open(".").unwrap(),
+                &history,
+                "test".into(),
+            )
+            .unwrap()
+            .0
         } else {
             base
         };
@@ -222,7 +211,7 @@ fn advanced_keeps_every_basic_plugin_contribution_and_codec() {
                 assert!(
                     bindings
                         .iter()
-                        .any(|b| b.descriptor().name == super::READ_TEXT)
+                        .any(|b| b.descriptor().name == phenix_agent::local::READ_TEXT)
                 );
                 Ok(MockModel::default())
             },

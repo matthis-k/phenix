@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from session import Client
+from session import Client, saved
 
 server, pictures = sys.argv[1], Path(sys.argv[2])
 
@@ -110,6 +110,13 @@ def visual():
     assert shown("window", client.try_call("look")) == tuple(window("mine")["size"])
     # Nothing changed since, and the picture is still there.
     shown("window-again", client.try_call("look"))
+    # A picture for the person goes away with the share.
+    succeeded, text, images = client.try_call("look", save=True)
+    assert succeeded and not images, text
+    file, size_saved = saved(text)
+    assert size_saved == window("mine")["size"], size_saved
+    client.call("stop")
+    assert not file.parent.exists()
     # A window that does not move gives a first picture every time.
     for _ in range(5):
         client.call("stop")
@@ -132,6 +139,8 @@ def in_window():
     pick("window:mine")
     width, height = shown("mine", client.try_call("look"))
     middle = click(width // 2, height // 2)
+    # Places also refer to a picture that only the person saw.
+    client.call("look", save=True)
     shown("typed", act(middle, {"do": "type", "text": "Hello, äß!\n"}))
     wait_for("/tmp/mine", "Hello, äß!\n")
 
@@ -196,11 +205,16 @@ def ending():
     refused(client.try_call("act", steps=[click(50, 50)]), "Sharing is over")
     # The next picture needs a new answer from the person.
     pick("window:other")
-    shown("asked-again", client.try_call("look"))
+    file, _ = saved(client.call("look", save=True))
     subprocess.check_call(["systemctl", "--user", "restart", "xdg-desktop-portal-hyprland"])
     time.sleep(1)
     refused(client.try_call("look"), "Sharing is over")
-    client.end()
+    assert not file.parent.exists(), "the person ended the share"
+    # Also when the agent's program is told to end instead of hanging up.
+    file, _ = saved(client.call("look", save=True))
+    client.process.terminate()
+    assert client.process.wait(timeout=20) == 0
+    assert not file.parent.exists()
 
 
 join_session()

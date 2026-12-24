@@ -2,6 +2,9 @@ use nvim_mcp::{scenario, server::Nvim};
 use rmcp::ServiceExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::time::timeout;
 
 const USAGE: &str = "usage: nvim-mcp --editor PATH [--font FILE]... [play [--artifacts DIRECTORY] FILE...]
 
@@ -73,8 +76,25 @@ async fn play(arguments: &Arguments, paths: &[PathBuf]) -> Result<bool, String> 
     Ok(passed)
 }
 
-#[tokio::main]
-async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+/// Until the client asks this program to end, other than by closing its input.
+async fn told_to_end() -> std::io::Result<()> {
+    let (mut terminate, mut interrupt) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    Ok(())
+}
+
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(start());
+    // Ends calls that still run. Does not wait for more input, as a drop would.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+async fn start() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let Some(arguments) = arguments() else {
         eprintln!("{USAGE}");
         return Ok(ExitCode::from(2));
@@ -88,7 +108,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     let nvim = Nvim::new(arguments.editor, arguments.fonts);
     let service = nvim.clone().serve(rmcp::transport::stdio()).await?;
-    service.waiting().await?;
-    nvim.end().await;
+    tokio::select! {
+        ended = service.waiting() => drop(ended?),
+        told = told_to_end() => told?,
+    }
+    // A call that still runs has the session.
+    let _ = timeout(Duration::from_secs(5), nvim.end()).await;
     Ok(ExitCode::SUCCESS)
 }

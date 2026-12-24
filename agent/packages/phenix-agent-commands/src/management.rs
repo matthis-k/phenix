@@ -1,16 +1,16 @@
 //! Native account grants for the management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{
-    ChatModel, ChatTools, LocalFiles, advanced,
+    ChatModel, ChatTools, advanced,
     binding::{self, Access, Binding, Model, Started, StartedFiles},
     chat_host, credentials, open_history, providers, session_database,
 };
 use credentials::AccountStore;
-use phenix_agent::model::status::ProviderStatus;
 use phenix_agent::{
     frontend::TurnLimits,
     harness::{Composition, Environment},
 };
+use phenix_agent::{local::grant::open_grant, model::status::ProviderStatus};
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
 use phenix_launcher::Plugins;
 use phenix_provider::{
@@ -18,8 +18,9 @@ use phenix_provider::{
     sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
 };
 use phenix_sessions::{
-    AccountSelector, Agent, Composed, Factory, Info, Management, ModelInfo, NewSession, Parts,
-    Project, Refusal, Service, SessionAction, State, StoredSessions, UsageQuery,
+    AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Grants, Info, Management,
+    ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, State, StoredSessions,
+    UsageQuery,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -715,15 +716,17 @@ impl Host {
         let model = &binding.model;
         let info = describe(id, binding);
         let failed = |_| unavailable();
-        let files = LocalFiles::parse(&[]).map_err(|_| unavailable())?;
-        let mut tools = ChatTools::basic(&files).map_err(failed)?;
+        let mut tools = ChatTools::basic(&Grants::default()).map_err(failed)?;
+        let files = || FileTools::find(self.plugins).map_err(|_| unavailable());
         let mut approval = None;
         if let Some(started) = &binding.started {
-            tools.local = agent_files(tools.local, sessions, id, &started.files).map_err(failed)?;
+            tools.local = agent_files(tools.local, self.plugins, sessions, id, &started.files)
+                .map_err(failed)?;
         } else if let Some(project) = &self.project {
             let destination = format!("{} / {}", model.provider_id, model.model_id);
             let (extended, gate) =
-                advanced::extend(tools, project, &conversation, destination).map_err(failed)?;
+                advanced::extend(tools, files()?, project, &conversation, destination)
+                    .map_err(failed)?;
             tools = extended;
             approval = Some(gate);
         }
@@ -958,6 +961,7 @@ fn describe(id: &str, binding: &Binding) -> Info {
 /// the permission, so there is no question for each file.
 fn agent_files(
     tools: Environment,
+    plugins: Plugins,
     sessions: &Sessions,
     id: &str,
     files: &StartedFiles,
@@ -967,11 +971,9 @@ fn agent_files(
         (StartedFiles::None, _) => Ok(tools),
         // The option may be absent when a stored session is opened again.
         (_, None) => Err(io::Error::other("no project was granted").into()),
-        (StartedFiles::Project, Some(project)) => crate::workspace_environment(
-            tools,
-            &crate::open_grant(project, true)?,
-            crate::WriteAccess::No,
-        ),
+        (StartedFiles::Project, Some(project)) => {
+            FileTools::find(plugins)?.add(tools, &open_grant(project, true)?, FileAccess::Read)
+        }
         (StartedFiles::Worktree(path), Some(_)) => {
             let worktrees = sessions.root.join(WORKTREES);
             if path.parent() != Some(&worktrees) {
@@ -980,8 +982,8 @@ fn agent_files(
             // A removed worktree leaves the conversation readable.
             std::fs::create_dir_all(path)?;
             let (service, id) = (sessions.service.clone(), id.to_owned());
-            let writer = crate::WriteAccess::Worktree(Box::new(move || service.is_writer(&id)));
-            crate::workspace_environment(tools, &crate::open_grant(path, true)?, writer)
+            let writer = FileAccess::Worktree(Box::new(move || service.is_writer(&id)));
+            FileTools::find(plugins)?.add(tools, &open_grant(path, true)?, writer)
         }
     }
 }

@@ -97,6 +97,11 @@ pub fn fixture() -> phenix_launcher::Plugins {
     static PLUGINS: std::sync::OnceLock<PluginSet> = std::sync::OnceLock::new();
     PLUGINS.get_or_init(|| {
         let plugins = phenix_launcher::load(&[
+            ("run", || Ok(Box::new(crate::run()?))),
+            ("tools.files", || Ok(Box::new(phenix_tools_local::files()?))),
+            ("tools.commands", || {
+                Ok(Box::new(phenix_tools_local::commands()?))
+            }),
             ("protocols", || {
                 Ok(Box::new(phenix_provider_openai::protocols()?))
             }),

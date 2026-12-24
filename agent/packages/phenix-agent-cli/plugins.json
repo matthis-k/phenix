@@ -59,6 +59,20 @@
       "command.run"
     ]
   },
+  "tools.files": {
+    "package": "phenix-tools-local",
+    "entry": "phenix_tools_local::files",
+    "requires": [
+      "command.run"
+    ]
+  },
+  "tools.commands": {
+    "package": "phenix-tools-local",
+    "entry": "phenix_tools_local::commands",
+    "requires": [
+      "tools.files"
+    ]
+  },
   "protocols.basic": {
     "package": "phenix-provider-openai",
     "entry": "phenix_provider_openai::protocols"
