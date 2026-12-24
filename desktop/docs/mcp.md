@@ -19,6 +19,11 @@ shell. The other two are yours to add, from a terminal in your session:
 claude mcp add my-desktop -- nix run .#shell-mcp -- --visual
 ```
 
+With `save` set, `look` is for you and not for the agent: it saves the picture and
+returns only its path and size, which spares the agent the cost of an image. The
+agent can then attach or publish the file. The server picks the name, in a folder
+under `$XDG_RUNTIME_DIR` that only you can read, and deletes the folder when it ends.
+
 ## A hidden shell
 
 | Tool | Purpose |
@@ -71,6 +76,8 @@ window, an area or a screen; the agent gets pictures of that and of nothing else
 Without a pick it gets nothing, and a dialog that nobody answers closes after five
 minutes. It has no list of elements, since accessibility
 would tell it about every window. Sharing ends with `stop`, or when the agent does.
+Saved pictures go away with it. If you end it from the desktop, that happens at the
+agent's next call.
 
 Hyprland's portal has no part for input, so the server itself checks every click
 and key against your pick, just before it makes them:

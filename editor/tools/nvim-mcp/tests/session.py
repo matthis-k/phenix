@@ -96,6 +96,16 @@ def expect(condition, **more):
     return {"do": "expect", "that": condition, **more}
 
 
+def saved(text):
+    """A picture for the person: private, and only its path for the agent."""
+    answer = json.loads(text)
+    file = Path(answer["path"])
+    assert file.read_bytes().startswith(b"\x89PNG") and file.stat().st_size == answer["bytes"]
+    assert file.stat().st_mode & 0o777 == 0o600, "nobody else can read it"
+    assert file.parent.stat().st_mode & 0o777 == 0o700, "nobody else can list them"
+    return file, answer["size"]
+
+
 def isolated(client, directory):
     ok, _, _ = client.call("look")
     assert not ok, "there is nothing to look at yet"
@@ -185,6 +195,16 @@ def isolated(client, directory):
     ok, texts, images = client.call("look")
     assert ok and images[0].startswith(b"\x89PNG"), texts
 
+    # A picture for the person costs the agent only a path.
+    ok, texts, images = client.call("look", save=True)
+    assert ok and len(texts) == 1 and not images, texts
+    whole, size = saved(texts[0])
+    ok, texts, images = client.call("act", steps=[{"do": "look", "window": 0, "save": True}])
+    assert ok and texts[2] == "Step 1:" and not images, texts
+    part, smaller = saved(texts[3])
+    assert part != whole and smaller[0] < size[0], (size, smaller)
+    assert not client.call("look", save=True, text_only=True)[0], "there is no picture to save"
+
     _, state = client.act({"do": "resize", "size": [100, 30]})
     assert state["size"] == [100, 30], state
 
@@ -194,6 +214,8 @@ def isolated(client, directory):
     ok, texts, _ = client.call("act", steps=[keys(":qa!<CR>")])
     assert ok and "session is over" in texts[0], texts
     assert not client.call("look")[0], "the session ended with the editor"
+    assert whole.exists(), "a picture outlives its session"
+    return whole
 
 
 def conditions(client):
@@ -327,7 +349,7 @@ def main(server, editor, *fonts):
         arguments = [argument for font in fonts for argument in ("--font", font)]
         command = [server, "--editor", editor, *arguments]
         client = Client(*command)
-        isolated(client, directory)
+        picture = isolated(client, directory)
         scenarios(client, command, directory)
         attached(client, editor, directory)
 
@@ -335,6 +357,18 @@ def main(server, editor, *fonts):
         client.call("open")
         client.process.stdin.close()
         assert client.process.wait(timeout=20) == 0
+        assert not picture.parent.exists(), "saved pictures go with the server"
+
+        # Also when it is told to end in the middle of a call.
+        client = Client(*command)
+        client.call("open")
+        file, _ = saved(client.call("look", save=True)[1][0])
+        wait = {"name": "act", "arguments": {"steps": [{"do": "wait", "ms": 60000}]}}
+        client.send({"id": 99, "method": "tools/call", "params": wait})
+        time.sleep(0.5)
+        client.process.terminate()
+        assert client.process.wait(timeout=20) == 0
+        assert not file.parent.exists()
     print("nvim-mcp session: PASS")
 
 

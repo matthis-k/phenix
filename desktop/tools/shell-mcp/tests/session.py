@@ -79,6 +79,16 @@ def click(name, **more):
     return {"do": "click", "on": {"name": name}, **more}
 
 
+def saved(text):
+    """A picture for the person: private, and only its path for the agent."""
+    answer = json.loads(text)
+    file = Path(answer["path"])
+    assert file.read_bytes().startswith(b"\x89PNG") and file.stat().st_size == answer["bytes"]
+    assert file.stat().st_mode & 0o777 == 0o600, "nobody else can read it"
+    assert file.parent.stat().st_mode & 0o777 == 0o700, "nobody else can list them"
+    return file, answer["size"]
+
+
 def small(client, directory):
     assert not client.try_call("look")[0], "there is nothing to look at yet"
     screen = client.call(
@@ -139,6 +149,11 @@ def small(client, directory):
     ok, text, images = client.try_call("look")
     assert ok and images[0].startswith(b"\x89PNG"), text
 
+    ok, text, images = client.try_call("look", save=True)
+    assert ok and not images, text
+    file, size = saved(text)
+    assert size == [800, 600], size
+
     # The person's environment stays out, what was asked for gets in.
     output = client.call("run", command='echo "[$SECRET_KEY] [$GIVEN] [$HOME]"')
     assert "[] [yes] [" in output and f"[{os.environ['HOME']}]" not in output, output
@@ -150,6 +165,7 @@ def small(client, directory):
     ok, text, _ = client.try_call("act", steps=[{"do": "wait", "ms": 500}])
     assert not ok and "exited" in text, text
     assert not client.try_call("look")[0], "the session ended with the shell"
+    return file
 
 
 def reload(client, directory):
@@ -206,9 +222,11 @@ def main(server, quickshell, accessibility, *arguments):
         client = Client(
             server, "--shell", str(shell), "--accessibility", accessibility, *arguments
         )
-        small(client, directory)
+        picture = small(client, directory)
         reload(client, directory)
+        assert picture.exists(), "it outlives its session"
         client.end()
+        assert not picture.parent.exists(), "it goes with the server"
     print("shell-mcp session: PASS")
 
 

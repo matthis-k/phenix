@@ -40,6 +40,10 @@ pub struct View {
     /// Return text alone, without a picture.
     #[serde(default)]
     pub text_only: bool,
+    /// Save the picture to a file and return only its path and size. For when the
+    /// person wants to see it and you do not need to.
+    #[serde(default)]
+    pub save: bool,
 }
 
 /// The whole screen without a picture.
@@ -47,6 +51,7 @@ pub const TEXT: View = View {
     window: None,
     buffer: None,
     text_only: true,
+    save: false,
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -72,6 +77,8 @@ pub enum Step {
         buffer: Option<u64>,
         #[serde(default)]
         text_only: bool,
+        #[serde(default)]
+        save: bool,
     },
     /// Click a screen position, or text that is on the screen once.
     Click {
@@ -116,6 +123,8 @@ pub enum Step {
 pub struct Shot {
     pub text: String,
     pub png: Option<Vec<u8>>,
+    /// The picture is for the person, not for the agent.
+    pub save: bool,
 }
 
 #[derive(Default)]
@@ -129,6 +138,9 @@ pub struct Outcome {
 }
 
 pub async fn see(editor: &Editor, view: &View, fonts: &[PathBuf]) -> Result<Shot, String> {
+    if view.save && view.text_only {
+        return Err("name either `save` or `text_only`".into());
+    }
     let part = editor.part(view.window, view.buffer).await?;
     let screen = editor.screen();
     let shown = part.as_ref().unwrap_or(&screen);
@@ -140,6 +152,7 @@ pub async fn see(editor: &Editor, view: &View, fonts: &[PathBuf]) -> Result<Shot
     Ok(Shot {
         text: shown.text(),
         png,
+        save: view.save,
     })
 }
 
@@ -163,11 +176,13 @@ pub async fn run(editor: &Editor, steps: &[Step], fonts: &[PathBuf]) -> Outcome 
                 window,
                 buffer,
                 text_only,
+                save,
             } => {
                 let view = View {
                     window: *window,
                     buffer: *buffer,
                     text_only: *text_only,
+                    save: *save,
                 };
                 let shot = see(editor, &view, fonts).await;
                 shot.map(|shot| outcome.looks.push((index, shot)))

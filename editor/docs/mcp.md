@@ -34,6 +34,11 @@ between, and `interval_ms` types at a person's pace:
 ]
 ```
 
+With `"save": true`, `look` is for you and not for the agent: it saves the
+picture and returns only its path and size, which spares the agent the cost of an
+image. The agent can then attach or publish the file. The server picks the name,
+in a folder that only you can read, and deletes the folder when it ends.
+
 `wait_for` waits until a condition holds, `expect` checks it once. Both take
 `"not": true` for the opposite.
 
