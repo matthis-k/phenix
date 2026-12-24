@@ -1,4 +1,5 @@
 use crate::input::{chords, text, Button};
+use crate::saved::Saved;
 use crate::session::{last_lines, Launch, Programs, Session};
 use crate::tree::{find, outline, shows, Area, Element};
 use base64::Engine;
@@ -23,6 +24,7 @@ const LOG_LINES: usize = 100;
 pub struct Desktop {
     programs: Programs,
     session: Arc<Mutex<Option<Session>>>,
+    saved: Arc<Mutex<Saved>>,
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -134,6 +136,15 @@ pub struct Act {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct Look {
+    /// Save the picture to a file and return only its path and size. For when the
+    /// person wants to see it and you do not need to.
+    #[serde(default)]
+    pub save: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Run {
     /// A command line for `sh`.
     command: String,
@@ -149,6 +160,11 @@ pub struct Log {
     containing: Option<String>,
     /// How many of the last lines. Default: 100.
     lines: Option<usize>,
+}
+
+pub fn image(png: &[u8]) -> ContentBlock {
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    ContentBlock::image(data, "image/png")
 }
 
 pub fn failed(message: impl Into<String>) -> CallToolResult {
@@ -258,6 +274,7 @@ impl Desktop {
         Self {
             programs,
             session: Arc::default(),
+            saved: Arc::default(),
         }
     }
 
@@ -283,10 +300,7 @@ impl Desktop {
         }
         if picture {
             match session.picture().await {
-                Ok(png) => {
-                    let data = base64::engine::general_purpose::STANDARD.encode(png);
-                    content.push(ContentBlock::image(data, "image/png"));
-                }
+                Ok(png) => content.push(image(&png)),
                 Err(e) => return failed(e),
             }
         }
@@ -344,12 +358,23 @@ impl Desktop {
     }
 
     #[tool(
-        description = "A picture of the screen, and its elements as text. Look at it to judge layout, colors and icons, or when an element has no name."
+        description = "A picture of the screen, and its elements as text. Look at it to judge layout, colors and icons, or when an element has no name. If the person wants to see it and you do not need to, set `save`: it saves the picture and returns only its path and size, so that you can attach or publish the file without reading it. The file is deleted when this server ends."
     )]
-    pub async fn look(&self) -> CallToolResult {
-        match self.session.lock().await.as_ref() {
-            Some(session) => Self::answer(session, None, true).await,
-            None => failed("the shell is not running; use `open` or `act`"),
+    pub async fn look(&self, Parameters(look): Parameters<Look>) -> CallToolResult {
+        let slot = self.session.lock().await;
+        let Some(session) = slot.as_ref() else {
+            return failed("the shell is not running; use `open` or `act`");
+        };
+        if !look.save {
+            return Self::answer(session, None, true).await;
+        }
+        let saved = match session.picture().await {
+            Ok(png) => self.saved.lock().await.add(&png),
+            Err(e) => Err(e),
+        };
+        match saved {
+            Ok(saved) => CallToolResult::success(vec![ContentBlock::text(saved)]),
+            Err(e) => failed(e),
         }
     }
 

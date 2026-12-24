@@ -1,8 +1,11 @@
-use rmcp::ServiceExt;
+use rmcp::{ServerHandler, ServiceExt};
 use shell_mcp::server::Desktop;
 use shell_mcp::session::Programs;
 use shell_mcp::shared::server::Shared;
 use std::path::PathBuf;
+use std::time::Duration;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::time::timeout;
 
 const USAGE: &str = "usage: shell-mcp --shell PATH --accessibility DIRECTORY [--no-sandbox]
                  [--visual | --input]
@@ -47,20 +50,47 @@ fn arguments() -> Option<Mode> {
     }))
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Until the client asks this program to end, other than by closing its input.
+async fn told_to_end() -> std::io::Result<()> {
+    let (mut terminate, mut interrupt) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    Ok(())
+}
+
+async fn serve(server: impl ServerHandler) -> Result<(), Box<dyn std::error::Error>> {
+    let service = server.serve(rmcp::transport::stdio()).await?;
+    tokio::select! {
+        ended = service.waiting() => drop(ended?),
+        told = told_to_end() => told?,
+    }
+    Ok(())
+}
+
+/// How long a session has to end. A call that still runs has it.
+const ENDING: Duration = Duration::from_secs(5);
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(start());
+    // Ends calls that still run. Does not wait for more input, as a drop would.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+async fn start() -> Result<(), Box<dyn std::error::Error>> {
     match arguments() {
         Some(Mode::Hidden(programs)) => {
             let desktop = Desktop::new(programs);
-            let service = desktop.clone().serve(rmcp::transport::stdio()).await?;
-            service.waiting().await?;
-            desktop.end().await;
+            serve(desktop.clone()).await?;
+            let _ = timeout(ENDING, desktop.end()).await;
         }
         Some(Mode::Shared { input }) => {
             let shared = Shared::new(input);
-            let service = shared.clone().serve(rmcp::transport::stdio()).await?;
-            service.waiting().await?;
-            shared.end().await;
+            serve(shared.clone()).await?;
+            let _ = timeout(ENDING, shared.end()).await;
         }
         None => {
             eprintln!("{USAGE}");

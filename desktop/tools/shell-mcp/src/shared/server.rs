@@ -3,8 +3,8 @@ use super::hyprland::{Area, Hyprland, Scene};
 use super::portal::Share;
 use super::video::Video;
 use crate::input::{chords, text, Button, Chord, Input};
-use crate::server::{failed, wheel, Direction, MouseButton};
-use base64::Engine;
+use crate::saved::Saved;
+use crate::server::{failed, image, wheel, Direction, Look, MouseButton};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -66,6 +66,8 @@ struct Sharing {
     hyprland: Hyprland,
     /// Made with the first step, so that looking plugs nothing in.
     input: Option<Input>,
+    /// Saved pictures, which go away with the share.
+    saved: Saved,
 }
 
 fn length(value: i32) -> Result<u32, String> {
@@ -92,6 +94,7 @@ impl Sharing {
                 shown: (0, 0),
                 hyprland,
                 input: None,
+                saved: Saved::default(),
             }),
             Err(e) => {
                 share.stop().await;
@@ -242,17 +245,18 @@ impl Shared {
         }
     }
 
-    async fn answer(slot: &mut Option<Sharing>, problem: Option<String>) -> CallToolResult {
+    async fn answer(slot: &mut Option<Sharing>, problem: Option<String>, save: bool) -> CallToolResult {
         let Some(sharing) = slot.as_mut() else {
             return failed("nothing is shared");
         };
         let picture = sharing.picture().await;
         let mut content: Vec<ContentBlock> = problem.iter().map(ContentBlock::text).collect();
         match picture {
-            Ok(png) => {
-                let data = base64::engine::general_purpose::STANDARD.encode(png);
-                content.push(ContentBlock::image(data, "image/png"));
-            }
+            Ok(png) if save => match sharing.saved.add(&png) {
+                Ok(saved) => content.push(ContentBlock::text(saved)),
+                Err(e) => return failed(e),
+            },
+            Ok(png) => content.push(image(&png)),
             Err(e) => {
                 if let Some(sharing) = slot.take() {
                     sharing.stop().await;
@@ -280,9 +284,9 @@ impl Shared {
     }
 
     #[tool(
-        description = "A picture of what the person shares. The first time, their desktop asks them to pick a window, an area or a screen, and this waits for them."
+        description = "A picture of what the person shares. The first time, their desktop asks them to pick a window, an area or a screen, and this waits for them. If the person wants to see the picture and you do not need to, set `save`: it saves the picture and returns only its path and size, so that you can attach the file without reading it. The file is deleted when sharing or this server ends. It shows their real screen: publish it only if they ask for that."
     )]
-    pub async fn look(&self) -> CallToolResult {
+    pub async fn look(&self, Parameters(look): Parameters<Look>) -> CallToolResult {
         let mut slot = self.sharing.lock().await;
         if Self::is_revoked(&mut slot).await {
             return failed(REVOKED);
@@ -293,7 +297,7 @@ impl Shared {
                 Err(e) => return failed(e),
             }
         }
-        Self::answer(&mut slot, None).await
+        Self::answer(&mut slot, None, look.save).await
     }
 
     #[tool(
@@ -316,7 +320,7 @@ impl Shared {
                 break;
             }
         }
-        Self::answer(&mut slot, problem).await
+        Self::answer(&mut slot, problem, false).await
     }
 
     #[tool(description = "Stop sharing. The next `look` asks the person again, for example for another window.")]
