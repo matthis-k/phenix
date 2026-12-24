@@ -84,8 +84,8 @@ impl Drop for TokenEnvelope {
 
 /// A verified OIDC subject witness, not caller-provided profile metadata.
 /// Only the signature/issuer/audience/nonce verifier can construct this
-/// identity; the browser's verified completion consumes this witness after
-/// the concrete provider has securely persisted the authorized account.
+/// identity. The browser shows completion only after the authorized account
+/// is saved.
 #[derive(Debug, PartialEq, Eq)]
 pub struct VerifiedChatGptIdentity {
     subject: VerifiedSubject,
@@ -99,12 +99,6 @@ impl VerifiedChatGptIdentity {
 
     pub fn issued_client_id(&self) -> &str {
         &self.issued_client_id
-    }
-
-    /// Passed to OAuthLoopback::CallbackRequest::confirm_verified only after
-    /// the verified account and current credentials have been stored.
-    pub fn verified_subject(&self) -> &VerifiedSubject {
-        &self.subject
     }
 }
 
@@ -229,7 +223,7 @@ pub fn refresh_form(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chatgpt::oauth_pkce::GeneratedPkce;
+    use phenix_credentials::oauth::GeneratedPkce;
 
     #[test]
     fn fresh_attempt_has_independent_state_nonce_and_s256_challenge() {
@@ -309,24 +303,6 @@ mod tests {
         assert_eq!(fields["resource"], crate::chatgpt::siwc::RESOURCE);
         assert!(!fields.contains_key("scope"));
         assert!(refresh_form("dynamic_agent_client", "secret").is_err());
-    }
-
-    #[test]
-    fn verified_identity_witness_matches_browser_completion_contract() {
-        // This bridge compiles without constructing or forging a verified
-        // subject. Providers may call it only after durable authorized
-        // credential persistence and correct-account verification.
-        fn finish_after_persistence(
-            callback: crate::chatgpt::oauth_loopback::CallbackRequest,
-            identity: &VerifiedChatGptIdentity,
-        ) -> Result<(), crate::chatgpt::oauth_loopback::CallbackError> {
-            callback.confirm_verified(identity.verified_subject())
-        }
-        let _typed_bridge: fn(
-            crate::chatgpt::oauth_loopback::CallbackRequest,
-            &VerifiedChatGptIdentity,
-        )
-            -> Result<(), crate::chatgpt::oauth_loopback::CallbackError> = finish_after_persistence;
     }
 
     #[test]

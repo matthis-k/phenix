@@ -20,7 +20,8 @@ package.loaded["phenix_client.acp"] = {
         if method == "credentials.capabilities" then
           cb({ profiles = {} })
         elseif method == "providers.list" then
-          cb({ providers = {} })
+          cb({ providers = { { id = "claude-code", connections = {
+            { id = "local", label = "Claude plan" } } } } })
         elseif method == "sessions.new" then
           assert(vim.deep_equal(params.selection, haiku))
           cb({ session_id = "managed-" .. #calls })
@@ -58,10 +59,10 @@ assert(not vim.tbl_contains(calls, "sessions.new"))
 
 -- Choosing creates a conversation in the window that asked for it.
 vim.cmd("Phenix model")
-tree.pick("Claude Code", "haiku")
+tree.pick("Claude plan", "haiku")
 local first = surface.session_id
 assert(first and runtime.active_session() == first and #notices == 0, vim.inspect(notices))
-assert(runtime.status().model_name == "Claude Code / haiku")
+assert(runtime.status().model_name == "Claude plan / haiku")
 
 -- An older host fixes the model: say so, never replace the conversation.
 vim.cmd("Phenix model")
@@ -73,7 +74,7 @@ vim.cmd("Phenix session new")
 assert(not tree.open() and surface.session_id == nil and runtime.active_session() == nil)
 assert(runtime.status().model_name == nil and vim.api.nvim_buf_get_name(0):find("compose", 1, true))
 vim.cmd("Phenix model")
-tree.pick("Claude Code", "haiku")
+tree.pick("Claude plan", "haiku")
 assert(surface.session_id and surface.session_id ~= first)
 
 -- A current host continues the same conversation with the chosen model.
@@ -81,7 +82,7 @@ runtime.disconnect()
 switchable, notices = true, {}
 vim.cmd("Phenix session new")
 vim.cmd("Phenix model")
-tree.pick("Claude Code", "haiku")
+tree.pick("Claude plan", "haiku")
 local id = surface.session_id
 vim.cmd("Phenix model")
 tree.press("q")
@@ -89,8 +90,8 @@ assert(calls.switched == nil and #notices == 0)
 vim.cmd("Phenix model")
 tree.enter("opus")
 assert(calls.switched.session_id == id and vim.deep_equal(calls.switched.selection, opus))
-assert(surface.session_id == id and runtime.status().model_name == "Claude Code / opus")
-assert(notices[1] == "Phenix model: Claude Code / opus", vim.inspect(notices))
+assert(surface.session_id == id and runtime.status().model_name == "Claude plan / opus")
+assert(notices[1] == "Phenix model: Claude plan / opus", vim.inspect(notices))
 
 -- Not while an answer is being written.
 runtime.prompt(id, { { kind = "text", text = "hi" } })

@@ -16,10 +16,10 @@ end
 
 local function short(value, limit)
   value = tostring(value or "")
-  if #value <= limit then
+  if vim.fn.strdisplaywidth(value) <= limit then
     return value
   end
-  return value:sub(1, math.max(1, limit - 1)) .. "…"
+  return vim.fn.strcharpart(value, 0, math.max(1, limit - 1)) .. "…"
 end
 
 local function segment(group, text)
@@ -66,6 +66,11 @@ local function execution(status, surface)
   return nil, nil
 end
 
+local function surface_width(surface)
+  return surface and valid(surface.transcript_win)
+    and vim.api.nvim_win_get_width(surface.transcript_win) or vim.o.columns
+end
+
 local function session_label(status, surface)
   local id = status.session_id
   if surface ~= nil then
@@ -74,12 +79,8 @@ local function session_label(status, surface)
   if id == nil then
     return nil
   end
-  return short(session_title.title(id), 28)
-end
-
-local function surface_width(surface)
-  return surface and valid(surface.transcript_win)
-    and vim.api.nvim_win_get_width(surface.transcript_win) or vim.o.columns
+  local limit = math.max(12, math.min(28, surface_width(surface) - 46))
+  return short(session_title.title(id), limit)
 end
 
 local function model_label(status, surface)
@@ -108,7 +109,8 @@ local function routing_label(status, surface)
 end
 
 local function displayed_width(value)
-  return vim.fn.strdisplaywidth((value:gsub("%%#.-#", ""):gsub("%%%%", "%%")))
+  value = value:gsub("%%#.-#", ""):gsub("%%%d*@.-@", ""):gsub("%%X", ""):gsub("%%%%", "%%")
+  return vim.fn.strdisplaywidth(value)
 end
 
 -- The longest wording that fits, also without the `spare` cells of a less
@@ -133,19 +135,95 @@ local function context_count(surface)
   return count
 end
 
+-- One tab per chat of the window: its number, its title and what it does.
+local function tab(surface, index, chat, title_width)
+  local title = chat.session_id ~= nil and session_title.title(chat.session_id) or "new chat"
+  if vim.fn.strdisplaywidth(title) > title_width then
+    title = vim.fn.strcharpart(title, 0, math.max(1, title_width - 1)) .. "…"
+  end
+  local current = chat == surface.deck.current
+  local state = chat.session_id ~= nil and runtime.status(chat.session_id).execution_state or nil
+  local group, glyph = nil, nil
+  if state == "running" then
+    group, glyph = "DiagnosticWarn", "◌"
+  elseif state == "failed" then
+    group, glyph = "DiagnosticError", "×"
+  elseif chat.unread then
+    group, glyph = "DiagnosticInfo", "●"
+  end
+  return string.format("%%%d@v:lua.PhenixChatTab@", surface.id * 1000 + index)
+    .. segment(current and "TabLineSel" or "WinBar", string.format(" %d %s ", index, title))
+    .. (glyph and ""
+      .. segment(group, glyph .. " ") or "")
+    .. "%X"
+end
+
+---Click on a tab: show its chat. The middle button takes it out of the window.
+function _G.PhenixChatTab(id, _, button)
+  local surface = require("phenix_nvim.sidebar").surface_by_id(math.floor(id / 1000))
+  if surface == nil then
+    return
+  end
+  vim.schedule(function()
+    require("phenix_nvim.sidebar").cycle_chat(0, surface, id % 1000)
+    if button == "m" then
+      require("phenix_nvim.actions").close_session()
+    end
+  end)
+end
+
+-- The tabs in at most `room` cells, always with the shown one.
+local function tabs(surface, room)
+  local chats = surface.deck.chats
+  local shown = 1
+  for index, chat in ipairs(chats) do
+    if chat == surface.deck.current then shown = index end
+  end
+  -- Long titles shrink first, then the tabs far from the shown one go.
+  for _, width in ipairs({ 24, 16, 10 }) do
+    local parts = {}
+    for index, chat in ipairs(chats) do parts[index] = tab(surface, index, chat, width) end
+    local value = table.concat(parts)
+    if displayed_width(value) <= room then return value end
+  end
+  local first, last = shown, shown
+  local value = tab(surface, shown, chats[shown], math.max(6, math.min(16, room - 10)))
+  local grown = true
+  while grown do
+    grown = false
+    for _, side in ipairs({ -1, 1 }) do
+      local index = side < 0 and first - 1 or last + 1
+      if chats[index] ~= nil then
+        local part = tab(surface, index, chats[index], 10)
+        local wider = side < 0 and part .. value or value .. part
+        if displayed_width(wider) + 4 <= room then
+          value, grown = wider, true
+          if side < 0 then first = index else last = index end
+        end
+      end
+    end
+  end
+  return (first > 1 and segment("Comment", "‹ ") or "") .. value
+    .. (last < #chats and segment("Comment", " ›") or "")
+end
+
 local function transcript_value(surface)
   local status = runtime.status(surface and surface.session_id or nil)
   local connection_group, connection_text = connection(status)
   local execution_group, execution_text = execution(status, surface)
-  local parts = {
-    segment("Title", " Phenix "),
-  }
-  -- A working connection is not worth space that the model needs.
-  if status.connection ~= "ready" or status.session_id == nil or surface_width(surface) >= 60 then
+  local several = surface ~= nil and surface.deck ~= nil and #surface.deck.chats > 1
+  local parts = { several and "" or segment("Title", " Phenix ") }
+  -- A working connection is not worth space that the model or the tabs need.
+  if status.connection ~= "ready"
+    or not several and (status.session_id == nil or surface_width(surface) >= 60) then
     table.insert(parts, " ")
     table.insert(parts, segment(connection_group, connection_text))
   end
-  local session = session_label(status, surface)
+  local session = not several and session_label(status, surface) or nil
+  if several then
+    -- A tab shows what its chat does.
+    execution_text = nil
+  end
   if session ~= nil then
     table.insert(parts, "  ·  ")
     table.insert(parts, segment("Identifier", session))
@@ -174,6 +252,17 @@ local function transcript_value(surface)
     table.insert(right, limits)
     if crowded then table.remove(parts, execution_at) end
   end
+  if several then
+    local room = surface_width(surface) - displayed_width(table.concat(right, "  ·  ")) - 3
+    -- The model has to go where two tabs would not fit beside it.
+    -- Only a limit that is close or reached stays.
+    if room < 28 then
+      local group, texts, urgent = usage.summary(status.usage, status.model_name, os.time())
+      right = urgent and surface_is_active(surface, status) and { segment(group, texts[#texts]) } or {}
+      room = surface_width(surface) - displayed_width(right[1] or "") - 3
+    end
+    table.insert(parts, 2, tabs(surface, room - displayed_width(table.concat(parts))))
+  end
   if #right > 0 then
     table.insert(parts, "%=")
     table.insert(parts, " ")
@@ -183,14 +272,35 @@ local function transcript_value(surface)
   return table.concat(parts)
 end
 
+local function worker_count(session_id)
+  local count, running = 0, 0
+  for _, agent in pairs(runtime.workers ~= nil and runtime.workers(session_id) or {}) do
+    if agent.state ~= "stopped" then
+      count = count + 1
+      if agent.state == "running" then running = running + 1 end
+    end
+  end
+  return count, running
+end
+
 local function compose_value(surface)
   local count = context_count(surface)
   local parts = { segment("Title", " Prompt ") }
   if count > 0 then
     table.insert(parts, "  ·  ")
-    table.insert(parts, segment("Comment", string.format("%d context", count)))
+    table.insert(parts, segment("Comment", string.format("%d attached", count)))
   end
   local status = runtime.status(surface and surface.session_id or nil)
+  if (status.queued or 0) > 0 then
+    table.insert(parts, "  ·  ")
+    table.insert(parts, segment("DiagnosticWarn", string.format("%d waiting", status.queued)))
+  end
+  local workers, running = worker_count(surface and surface.session_id)
+  if workers > 0 and status.connection == "ready" then
+    table.insert(parts, "%=")
+    table.insert(parts, segment(running > 0 and "DiagnosticWarn" or "Comment", string.format(
+      "%d %s · %d running ", workers, workers == 1 and "sub-session" or "sub-sessions", running)))
+  end
   if status.connection ~= "ready" then
     local group, text = connection(status)
     table.insert(parts, "%=")

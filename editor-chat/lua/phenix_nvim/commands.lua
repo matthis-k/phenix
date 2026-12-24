@@ -180,7 +180,7 @@ function M.execute(options)
   if command == "session" then
     local subcommand = table.remove(args, 1)
     if #args ~= 0 then
-      usage("Usage: Phenix session <new|close|select|load>")
+      usage("Usage: Phenix session <new|close|select|load|next|previous|workers>")
       return
     end
     if subcommand == "new" then
@@ -195,7 +195,15 @@ function M.execute(options)
       actions.choose_session()
       return
     end
-    usage("Usage: Phenix session <new|close|select|load>")
+    if subcommand == "next" or subcommand == "previous" then
+      actions.cycle_session(subcommand == "next" and 1 or -1)
+      return
+    end
+    if subcommand == "workers" then
+      actions.choose_worker()
+      return
+    end
+    usage("Usage: Phenix session <new|close|select|load|next|previous|workers>")
     return
   end
 
@@ -249,7 +257,7 @@ function M.complete(arglead, cmdline, cursorpos)
     return matches({ "all", "execution", "session" }, arglead)
   end
   if args[1] == "session" and #args == 1 then
-    return matches({ "close", "load", "new", "select" }, arglead)
+    return matches({ "close", "load", "new", "next", "previous", "select", "workers" }, arglead)
   end
   if args[1] == "new" and #args == 1 then
     return matches({ "curr_window", "fullscreen", "sidebar", "tab" }, arglead)

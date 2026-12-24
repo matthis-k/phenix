@@ -284,6 +284,14 @@ impl Conversation {
         Ok(history)
     }
 
+    /// What the user first wrote, finished or not, without reading the rest.
+    pub fn first_prompt(&self) -> Result<Option<String>> {
+        let first = self
+            .session
+            .get_revisioned(&self.address, "0", &ConversationCodec)?;
+        Ok(first.map(|record| record.value.prompt))
+    }
+
     pub fn load(&self) -> Result<Vec<TurnRecord>> {
         let mut turns = Vec::new();
         self.visit_history(

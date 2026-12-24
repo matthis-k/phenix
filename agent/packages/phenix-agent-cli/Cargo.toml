@@ -16,8 +16,10 @@ phenix-frontend-acp = { path = "../phenix-frontend-acp" }
 phenix-frontend-terminal = { path = "../phenix-frontend-terminal" }
 phenix-orchestrator = { path = "../phenix-orchestrator" }
 phenix-provider = { path = "../phenix-provider" }
+phenix-provider-anthropic = { path = "../phenix-provider-anthropic" }
 phenix-provider-claude-code = { path = "../phenix-provider-claude-code" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
+phenix-provider-opencode = { path = "../phenix-provider-opencode" }
 phenix-provider-openrouter = { path = "../phenix-provider-openrouter" }
 
 [build-dependencies]

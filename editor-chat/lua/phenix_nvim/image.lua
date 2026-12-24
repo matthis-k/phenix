@@ -92,8 +92,93 @@ function M.close(id)
   return ok and found ~= false
 end
 
-function M.fallback(image)
-  return string.format("[image: %s]", image.name)
+-- Large pictures would block the terminal while they are sent to it.
+local MAX_DISPLAY_BYTES = 1024 * 1024
+local MAX_DISPLAY_PIXELS = 1600
+local prepared, prepared_count = {}, 0
+local supported
+
+---Whether the terminal draws pictures. Asks it once.
+function M.supported()
+  local renderer = backend()
+  if renderer == nil then
+    return false
+  end
+  if supported == nil then
+    if type(renderer._supported) ~= "function" then
+      return true
+    end
+    -- Without a terminal there is nobody to ask, but one may attach later.
+    if #vim.api.nvim_list_uis() == 0 then
+      return false
+    end
+    local ok, value = pcall(renderer._supported, { timeout = 300 })
+    supported = ok and value == true
+  end
+  return supported
+end
+
+---Width and height in pixels.
+function M.png_size(bytes)
+  if bytes:sub(1, 8) ~= "\137PNG\r\n\26\n" or #bytes < 24 then
+    return nil
+  end
+  local function number(at)
+    local a, b, c, d = bytes:byte(at, at + 3)
+    return ((a * 256 + b) * 256 + c) * 256 + d
+  end
+  local width, height = number(17), number(21)
+  if width == 0 or height == 0 then
+    return nil
+  end
+  return width, height
+end
+
+---The picture as a PNG of moderate size, the only format that the terminal
+---gets. Calls back with nil if that needs ImageMagick and it is missing.
+---@param picture { bytes: string, mime_type: string }
+---@param callback fun(png?: string, width?: integer, height?: integer)
+function M.to_png(picture, callback)
+  local bytes = picture.bytes
+  local width, height = M.png_size(bytes)
+  if width ~= nil and #bytes <= MAX_DISPLAY_BYTES then
+    callback(bytes, width, height)
+    return
+  end
+  if prepared[bytes] ~= nil then
+    callback(prepared[bytes], M.png_size(prepared[bytes]))
+    return
+  end
+  local program = vim.fn.executable("magick") == 1 and "magick"
+    or vim.fn.executable("convert") == 1 and "convert" or nil
+  local format = extensions[picture.mime_type]
+  if program == nil or format == nil then
+    callback(width ~= nil and bytes or nil, width, height)
+    return
+  end
+  vim.system({ program, format .. ":-[0]", "-auto-orient", "-resize",
+    string.format("%dx%d>", MAX_DISPLAY_PIXELS, MAX_DISPLAY_PIXELS), "png:-" },
+    { stdin = bytes, timeout = 10000 }, vim.schedule_wrap(function(result)
+      local png = result.code == 0 and result.stdout or ""
+      local png_width, png_height = M.png_size(png)
+      if png_width == nil then
+        callback(nil)
+        return
+      end
+      if prepared_count >= 32 then
+        prepared, prepared_count = {}, 0
+      end
+      prepared[bytes], prepared_count = png, prepared_count + 1
+      callback(png, png_width, png_height)
+    end))
+end
+
+---@param bytes integer
+function M.size_label(bytes)
+  if bytes < 1024 * 1024 then
+    return string.format("%d KB", math.max(1, math.floor(bytes / 1024 + 0.5)))
+  end
+  return string.format("%.1f MB", bytes / 1024 / 1024)
 end
 
 return M

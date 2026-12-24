@@ -52,6 +52,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
     {
         let history = provision(&path);
         assert_eq!(history.load().unwrap(), vec![first.clone()]);
+        assert_eq!(history.first_prompt().unwrap(), Some(first.prompt.clone()));
         let host = harness::compose(
             |_| provider(),
             Environment::new(),
@@ -189,6 +190,7 @@ fn read_only_grant_does_not_allow_appending_history() {
     )]);
     let history = Conversation::new(session, address, Some(8), Some(1024));
     assert!(history.load().unwrap().is_empty());
+    assert_eq!(history.first_prompt().unwrap(), None);
     let record = TurnRecord {
         prompt: "question".into(),
         images: Vec::new(),

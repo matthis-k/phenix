@@ -22,9 +22,39 @@ require("phenix_nvim").setup({ auto_connect = true })
 
 The Basic package supplies its exact ACP executable without needing a PATH lookup. Editor presentation overrides such as `side`, `width` and `compose_height` are permitted. The client must not configure Phenix's credentials, process environment, state store, graph, logging policy or execution limits.
 
-Use `:Phenix new` to open a chat, write into the compose window, and press Enter in normal mode or write the buffer to submit. The transcript, tool activity, multiple Neovim chat surfaces and status projection are rendered by the existing client UI. `:Phenix session load` or `:Phenix session select` opens a picker of saved session titles (currently `session 1`, `session 2`, and so on) and restores the selected durable session from the runtime's journal. Session identifiers stay internal to the client. `:Phenix cancel` requests cancellation, and `:Phenix capabilities` displays capabilities advertised by the connected runtime.
+Use `:Phenix new` to open a chat, write into the compose window, and press Enter in normal mode or write the buffer to submit. `:Phenix cancel` stops the answer, and `:Phenix capabilities` displays capabilities advertised by the connected runtime.
 
-Model identity is read from ACP session configuration; `:Phenix model` selects from currently authorized runtime choices. The opt-in OpenAI API preset supports `:Phenix auth` for the specifically admitted profile. The default Basic preset remains scripted and its provider management can be metadata-only. Session listing is partial (sessions known to this connection). The combined P1 auth package provides a separately authorized ChatGPT OAuth connection; this does not establish a particular ChatGPT subscription entitlement. Full cross-provider routing, arbitrary account switching, client-side tool admission, logs, and image prompts remain unsupported and must not fall back to a legacy client. Text and resource-link prompts are supported.
+## Sessions
+
+One window holds any number of chats. Showing another one stops nothing: the hidden session goes on, and each chat keeps its draft and its place. With two or more chats the window bar shows them as tabs, with `◌` while one answers, `●` when a hidden one has something new to read, and `×` when its last turn failed.
+
+| Command | Key in the chat | Effect |
+|---|---|---|
+| `:Phenix session new` | | An empty chat beside the open ones |
+| `:Phenix session next`, `previous` | `]b` `L`, `[b` `H`, or click a tab | Swap |
+| `:Phenix session select` | | Open a saved session, or go to it if it is open |
+| `:Phenix session workers` | | Choose among the sessions that this one started |
+| `:Phenix session close` | middle click on a tab | Take the chat out of the window; the session stays |
+
+A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that another session wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
+
+If the agent queues prompts, you can send the next one during an answer. It shows as `Waiting` until its turn. If a turn fails, its prompt comes back to the compose window, unless you began another one.
+
+`<C-w>k` and `<C-w>j` go between the transcript and the prompt.
+
+## References
+
+Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Numbers count on through the session, so `[2]` means one thing in it.
+
+The agent gets the marker where you put it and the quoted text or code below your prompt. Enter on a marker in the transcript, or `gd` on one in the prompt, goes to its source. Delete the marker to drop the reference; undo brings it back.
+
+## Images
+
+`:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. It is sent with the prompt, saved with the session and shown in both windows.
+
+Neovim draws pictures only in terminals with the Kitty graphics protocol, such as kitty, WezTerm and Ghostty. Elsewhere you see the name and size. Formats other than PNG, and PNGs over 1 MB, need ImageMagick to be shown, but not to be sent.
+
+Model identity is read from ACP session configuration; `:Phenix model` selects from currently authorized runtime choices. The opt-in OpenAI API preset supports `:Phenix auth` for the specifically admitted profile. The default Basic preset remains scripted and its provider management can be metadata-only. Session listing is partial (sessions known to this connection). The combined P1 auth package provides a separately authorized ChatGPT OAuth connection; this does not establish a particular ChatGPT subscription entitlement. Full cross-provider routing, arbitrary account switching, client-side tool admission and logs remain unsupported and must not fall back to a legacy client.
 
 ## Usage limits
 
@@ -33,8 +63,8 @@ how much is left and when it resets. It turns to a warning at 20% left and to an
 error when the limit is reached. A narrow window shortens the text and drops it
 first, unless the limit is close or reached. `:Phenix usage` lists every limit.
 
-Only providers that report their usage appear here: Claude Code (plan limits) and
-OpenRouter (budgets of the key). ChatGPT offers no such report, so the bar shows
+Only providers that report their usage appear here: Claude Code (plan limits),
+OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT offers no such report, so the bar shows
 only "usage limit reached" after ChatGPT refuses a prompt, without a reset time.
 Phenix reads the numbers when a chat opens and after an answer, at most once a
 minute.
@@ -163,7 +193,8 @@ The picker opens on the first send. Run `:Phenix model` to choose before you
 write, or to continue the current chat with another model. The new model gets
 the chat history, so its provider receives that text too.
 
-The picker works like a file browser. Each provider is a folder of models.
+The picker works like a file browser. Each folder is one way to pay, with its
+own sign-in and models. Phenix never replaces one with another.
 Providers that you can use come first, then those that need a sign-in:
 
 | Key | Action |
@@ -175,16 +206,22 @@ Providers that you can use come first, then those that need a sign-in:
 | `r` | Load again |
 | `q` `Esc` | Close and keep your draft |
 
-- **ChatGPT**: open the folder, choose **Sign in with ChatGPT**, and finish in
+- **ChatGPT plan**: open the folder, choose **Sign in with ChatGPT**, and finish in
   the browser on the same machine. The models of your plan then appear. The
   launcher supports one ChatGPT registration per account directory.
-- **Claude Code** uses your installed Claude Code. Run
-  `claude` in a terminal and sign in first; a Claude subscription works. Phenix
-  does not see that sign-in. If `ANTHROPIC_API_KEY` is set where Neovim starts,
-  Claude Code bills that key instead. In the Advanced package
+- **Claude plan** uses your installed Claude Code. Run `claude auth login` in a
+  terminal first. Phenix does not see that sign-in; it asks Claude Code whether
+  there is one. If `ANTHROPIC_API_KEY` is set where Neovim starts, Claude Code
+  bills that key instead, and the folder says **Claude Code with API key**. In the Advanced package
   Claude can ask to read project files; you approve each call.
-- **OpenAI API** and **OpenRouter**: open the folder and enter a key.
-  Your provider can charge for inference.
+- **OpenCode Go**: open the folder and enter a key from the OpenCode Console. It
+  uses your Go subscription. After a limit, OpenCode charges your balance only if
+  you allowed that in the Console.
+- **OpenAI API** and **Anthropic API**: open the folder and enter a key. Its
+  organization pays per use, not your ChatGPT or Claude plan.
+- **OpenRouter** uses your credit. Choose **Sign in with OpenRouter**, which
+  creates a key named "Phenix" in your account, or enter a key. Signing out
+  removes the key from this computer only. Delete it in OpenRouter's settings.
 - **OVHcloud** offers the remote Olala model without a key.
   The provider receives your prompt and chat history. Use non-sensitive text.
 

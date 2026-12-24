@@ -1,9 +1,15 @@
 local disclosure = require("phenix_nvim.disclosure")
+local image = require("phenix_nvim.image")
+local pictures = require("phenix_nvim.pictures")
+local reference = require("phenix_nvim.reference")
 local tool_view = require("phenix_nvim.transcript.tool_view")
 
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-transcript")
 local style_namespace = vim.api.nvim_create_namespace("phenix-transcript-style")
+local reference_namespace = vim.api.nvim_create_namespace("phenix-transcript-references")
+local queue_namespace = vim.api.nvim_create_namespace("phenix-transcript-queue")
+local PICTURE_ROWS = 16
 local group = vim.api.nvim_create_augroup("phenix-transcript-view", { clear = true })
 local default_key = {}
 local stores = setmetatable({}, { __mode = "k" })
@@ -27,6 +33,10 @@ local function store(key)
       disclosure = disclosure.new(),
       tool_modes = {},
       last_projection = nil,
+      -- References in the draft of this chat, shown like sent ones.
+      draft_references = {},
+      references_scheduled = false,
+      queued = {},
     }
     stores[key] = value
   end
@@ -58,9 +68,36 @@ local function append(lines, values)
   end
 end
 
+local function author(node)
+  if node.origin ~= nil then
+    return "From " .. (node.origin.name or "another session")
+  end
+  return node.role == "user" and "You" or "Assistant"
+end
+
+local function user_lines(node)
+  local body, references = reference.parse(node.text)
+  local lines = { author(node), "" }
+  if body ~= "" or node.images == nil then
+    append(lines, text_lines(body))
+  end
+  for index, picture in ipairs(node.images or {}) do
+    table.insert(lines, string.format("[image %d] %s · %s", index,
+      (picture.mime_type:gsub("^image/", ""):upper()), image.size_label(#picture.data * 3 / 4)))
+  end
+  for _, target in ipairs(references) do
+    table.insert(lines, string.format("[%d] %s", target.number, reference.label(target)))
+  end
+  table.insert(lines, "")
+  return lines
+end
+
 local function lines_for(view, node)
+  if node.kind == "message" and node.role == "user" then
+    return user_lines(node)
+  end
   if node.kind == "message" then
-    local lines = { node.role == "user" and "You" or "Assistant", "" }
+    local lines = { author(node), "" }
     append(lines, text_lines(node.text))
     table.insert(lines, "")
     return lines
@@ -230,13 +267,27 @@ function M.attach_window(key, win)
   if vim.fn.exists("+smoothscroll") == 1 then
     vim.wo[win].smoothscroll = true
   end
-  vim.keymap.set("n", "<CR>", function()
-    M.toggle_tool(vim.api.nvim_get_current_win())
-  end, {
-    buf = M.ensure(resolved),
-    silent = true,
-    desc = "Cycle Phenix disclosure: compact / human / protocol",
-  })
+  local width = vim.api.nvim_win_get_width(win)
+  if view.width ~= width then
+    -- The lines of a tool call fill the window that they were drawn for, or 80
+    -- cells while the chat was hidden.
+    view.width = width
+    pictures.fit(M.ensure(resolved), width)
+    for node_id in pairs(view.marks) do
+      local node = view.last_projection.nodes[node_id]
+      if node ~= nil and node.kind == "tool" then
+        M.render_node(node, resolved)
+      end
+    end
+  end
+  for mode, description in pairs({
+    n = "Open or close a step, follow a reference, or refer to this paragraph",
+    x = "Refer to the selection in the prompt",
+  }) do
+    vim.keymap.set(mode, "<CR>", function()
+      require("phenix_nvim.actions").transcript_enter()
+    end, { buf = M.ensure(resolved), silent = true, desc = description })
+  end
   for key, mode in pairs({ ["1"] = "compact", ["2"] = "human", ["3"] = "protocol" }) do
     vim.keymap.set("n", key, function()
       M.set_tool_mode(vim.api.nvim_get_current_win(), nil, mode)
@@ -292,23 +343,32 @@ function M.is_following_tail(win, key)
   return false
 end
 
+-- First and last row of a node.
+local function node_rows(view, node_id)
+  local mark = view.marks[node_id]
+  local position = mark ~= nil
+    and vim.api.nvim_buf_get_extmark_by_id(M.ensure(view.key), namespace, mark, { details = true }) or {}
+  if #position == 0 then
+    return nil
+  end
+  return position[1], position[3] and position[3].end_row or position[1]
+end
+
+local function node_at(view, row)
+  for node_id in pairs(view.marks) do
+    local first, last = node_rows(view, node_id)
+    if first ~= nil and row >= first and row <= last then
+      return view.last_projection and view.last_projection.nodes[node_id] or nil, first, last
+    end
+  end
+  return nil
+end
+
 local function node_under_cursor(view, win)
   if not valid_window(win, view.key) then
     return nil
   end
-  local row = vim.api.nvim_win_get_cursor(win)[1] - 1
-  local target = M.ensure(view.key)
-  for node_id, mark_id in pairs(view.marks) do
-    local position = vim.api.nvim_buf_get_extmark_by_id(target, namespace, mark_id, { details = true })
-    if #position > 0 then
-      local start_row = position[1]
-      local finish_row = (position[3] and position[3].end_row) or start_row
-      if row >= start_row and row <= finish_row then
-        return view.last_projection and view.last_projection.nodes[node_id] or nil
-      end
-    end
-  end
-  return nil
+  return node_at(view, vim.api.nvim_win_get_cursor(win)[1] - 1)
 end
 
 function M.set_tool_mode(win, key, mode)
@@ -391,6 +451,9 @@ local function define_highlights()
     fg = diagnostic.fg or 0x89b4fa,
     bold = true,
   })
+  -- A quoted passage stays readable in its own colours; its number stands out.
+  vim.api.nvim_set_hl(0, "PhenixReference", { underdotted = true, sp = diagnostic.fg or 0x89b4fa })
+  vim.api.nvim_set_hl(0, "PhenixReferenceMark", { fg = diagnostic.fg or 0x89b4fa, bold = true })
   vim.api.nvim_set_hl(0, "PhenixToolCompleted", { link = "DiagnosticOk" })
   vim.api.nvim_set_hl(0, "PhenixToolRunning", { link = "DiagnosticWarn" })
   vim.api.nvim_set_hl(0, "PhenixToolFailed", { link = "DiagnosticError" })
@@ -399,10 +462,347 @@ end
 define_highlights()
 vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = define_highlights })
 
+local function picture_width(view)
+  local width
+  for win in pairs(view.attached_windows) do
+    if vim.api.nvim_win_is_valid(win) then
+      width = math.min(width or math.huge, vim.api.nvim_win_get_width(win))
+    end
+  end
+  return width or 80
+end
+
+local function style_user_extras(view, node, start_row, lines)
+  local target = M.ensure(view.key)
+  local _, references = reference.parse(node.text)
+  -- Below the text there is one line per picture, then one per reference.
+  local row = start_row + #lines - 1 - #references - #(node.images or {})
+  for index, picture in ipairs(node.images or {}) do
+    local ok, bytes = pcall(vim.base64.decode, picture.data)
+    if ok then
+      pictures.show(target, node.id .. "#" .. index, { row = row + index - 1, bytes = bytes,
+        mime_type = picture.mime_type, max_rows = PICTURE_ROWS, width = picture_width(view) })
+    end
+    vim.api.nvim_buf_set_extmark(target, style_namespace, row + index - 1, 0,
+      { end_col = #lines[#lines - #references - #node.images + index - 1], hl_group = "Comment", priority = 111 })
+  end
+  for index = 1, #references do
+    local line = start_row + #lines - 1 - #references + index - 1
+    vim.api.nvim_buf_set_extmark(target, style_namespace, line, 0,
+      { end_col = #lines[line - start_row + 1], hl_group = "Comment", priority = 111 })
+  end
+  local markers = {}
+  for _, wanted in ipairs(references) do
+    markers[#markers + 1] = string.format("[%d]", wanted.number)
+  end
+  for index in ipairs(node.images or {}) do
+    markers[#markers + 1] = string.format("[image %d]", index)
+  end
+  for _, marker in ipairs(markers) do
+    for index, line in ipairs(lines) do
+      local first, last = line:find(marker, 1, true)
+      while first ~= nil do
+        vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, first - 1,
+          { end_col = last, hl_group = "PhenixReferenceMark", priority = 112 })
+        -- Markdown takes a marker for a link and hides its brackets.
+        for _, column in ipairs({ first, last }) do
+          vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, column - 1,
+            { end_col = column, conceal = line:sub(column, column), hl_group = "PhenixReferenceMark", priority = 200 })
+        end
+        first, last = line:find(marker, last + 1, true)
+      end
+    end
+  end
+end
+
+-- Where a quoted passage is in the transcript: the last message before
+-- `before` that contains it.
+local function find_quote(view, target, before)
+  local projection = view.last_projection
+  if projection == nil or target.text == nil or target.text == "" then
+    return nil
+  end
+  local limit = #projection.order
+  for index, node_id in ipairs(projection.order) do
+    if node_id == before then
+      limit = index - 1
+    end
+  end
+  for index = limit, 1, -1 do
+    local node = projection.nodes[projection.order[index]]
+    local role = node.kind == "message" and node.role or "other"
+    local first, last = node_rows(view, node.id)
+    if role == target.role and first ~= nil then
+      local lines = vim.api.nvim_buf_get_lines(M.ensure(view.key), first, last + 1, false)
+      local text = table.concat(lines, "\n")
+      local from, to = text:find(target.text, 1, true)
+      if from ~= nil then
+        local head, body = text:sub(1, from - 1), text:sub(1, to)
+        local _, row = head:gsub("\n", "")
+        local _, end_row = body:gsub("\n", "")
+        return { row = first + row, col = #head:match("[^\n]*$"),
+          end_row = first + end_row, end_col = #body:match("[^\n]*$") }
+      end
+    end
+  end
+  return nil
+end
+
+-- All references of the chat: sent ones with their message, then the draft's.
+local function each_reference(view, visit)
+  local projection = view.last_projection
+  for _, node_id in ipairs(projection ~= nil and projection.order or {}) do
+    local node = projection.nodes[node_id]
+    if node.kind == "message" and node.role == "user" and node.text:find("References:", 1, true) then
+      local _, references = reference.parse(node.text)
+      for _, target in ipairs(references) do
+        visit(target, node_id)
+      end
+    end
+  end
+  for _, target in ipairs(view.draft_references) do
+    visit(target, nil)
+  end
+end
+
+local function mark_references(view)
+  local target = M.ensure(view.key)
+  vim.api.nvim_buf_clear_namespace(target, reference_namespace, 0, -1)
+  each_reference(view, function(wanted, node_id)
+    local place = wanted.kind == "quote" and find_quote(view, wanted, node_id) or nil
+    if place ~= nil then
+      vim.api.nvim_buf_set_extmark(target, reference_namespace, place.row, place.col, {
+        end_row = place.end_row, end_col = place.end_col, hl_group = "PhenixReference", priority = 113,
+      })
+      vim.api.nvim_buf_set_extmark(target, reference_namespace, place.end_row, place.end_col, {
+        virt_text = { { string.format(" [%d]", wanted.number), "PhenixReferenceMark" } },
+        virt_text_pos = "inline", right_gravity = false,
+      })
+    end
+  end)
+end
+
+local function schedule_references(view)
+  if view.references_scheduled then
+    return
+  end
+  view.references_scheduled = true
+  vim.schedule(function()
+    view.references_scheduled = false
+    if view.buffer ~= nil and vim.api.nvim_buf_is_valid(view.buffer) then
+      mark_references(view)
+    end
+  end)
+end
+
+---@param references phenix.Reference[]
+function M.set_draft_references(key, references)
+  local view = store(key)
+  if not vim.deep_equal(view.draft_references, references) then
+    view.draft_references = references
+    schedule_references(view)
+  end
+end
+
+---The highest number that a reference of this chat has.
+function M.last_reference(key)
+  local last = 0
+  each_reference(store(key), function(target)
+    last = math.max(last, target.number)
+  end)
+  return last
+end
+
+---Prompts that wait for the running answer, shown below the transcript.
+---@param texts string[]
+function M.set_queued(key, texts)
+  local view = store(key)
+  if vim.deep_equal(view.queued, texts) then
+    return
+  end
+  view.queued = vim.deepcopy(texts)
+  M.draw_queued(view)
+  scroll_to_tail(key)
+end
+
+function M.draw_queued(view)
+  local target = M.ensure(view.key)
+  vim.api.nvim_buf_clear_namespace(target, queue_namespace, 0, -1)
+  local lines = {}
+  for _, text in ipairs(view.queued) do
+    local body = vim.trim((reference.parse(text)):gsub("%s+", " "))
+    local room = math.max(10, picture_width(view) - 12)
+    if vim.fn.strdisplaywidth(body) > room then
+      body = vim.fn.strcharpart(body, 0, room) .. "…"
+    end
+    table.insert(lines, { { "Waiting: ", "DiagnosticWarn" }, { body, "Comment" } })
+  end
+  if #lines > 0 then
+    vim.api.nvim_buf_set_extmark(target, queue_namespace, vim.api.nvim_buf_line_count(target) - 1, 0,
+      { virt_lines = lines })
+  end
+end
+
+local function body_range(view, node, first, last)
+  if node.kind == "message" then
+    first = first + 2
+  end
+  local lines = vim.api.nvim_buf_get_lines(M.ensure(view.key), first, last + 1, false)
+  while #lines > 0 and not lines[#lines]:match("%S") do
+    table.remove(lines)
+  end
+  return first, lines
+end
+
+local function bullet(line)
+  local indent = line:match("^(%s*)[-*+]%s") or line:match("^(%s*)%d+[.)]%s")
+  return indent and #indent
+end
+
+-- The list item, code block or paragraph at a line of a message.
+local function passage(lines, at)
+  local fence
+  for index, line in ipairs(lines) do
+    if line:match("^%s*```") then
+      if fence == nil then
+        fence = index
+      elseif at >= fence and at <= index then
+        return fence, index
+      else
+        fence = nil
+      end
+    end
+  end
+  while at < #lines and not lines[at]:match("%S") do
+    at = at + 1
+  end
+  local first, last = at, at
+  while first > 1 and bullet(lines[first]) == nil and lines[first - 1]:match("%S") do
+    first = first - 1
+  end
+  local indent = bullet(lines[first])
+  while last < #lines and lines[last + 1]:match("%S")
+    and not (indent ~= nil and (bullet(lines[last + 1]) or math.huge) <= indent)
+    and not (indent == nil and bullet(lines[last + 1]) ~= nil) do
+    last = last + 1
+  end
+  return first, last
+end
+
+---What to quote from the transcript: the selection, or the passage that the
+---cursor is in.
+---@param range? { [1]: integer, [2]: integer } 1-based lines
+---@return table? item for the prompt
+function M.quote(win, range)
+  local key = window_keys[win]
+  if key == nil then
+    return nil
+  end
+  local view = store(key)
+  local buffer = M.ensure(key)
+  local mode = vim.fn.mode()
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  local from, to = { cursor[1], 0 }, { cursor[1], 0 }
+  local chars = range == nil and mode == "v"
+  local lines_only = range ~= nil or mode == "V" or mode == "\22"
+  if range ~= nil then
+    from, to = { range[1], 0 }, { range[2], 0 }
+  elseif chars or lines_only then
+    local start = vim.fn.getpos("v")
+    from = { start[2], start[3] - 1 }
+    if from[1] > to[1] or (from[1] == to[1] and from[2] > cursor[2]) then
+      from, to = { cursor[1], cursor[2] }, from
+    else
+      to = { cursor[1], cursor[2] }
+    end
+  end
+  local node, node_first, node_last = node_at(view, from[1] - 1)
+  if node == nil then
+    return nil
+  end
+  local first, lines = body_range(view, node, node_first, node_last)
+  if #lines == 0 then
+    return nil
+  end
+  local text
+  if chars or lines_only then
+    -- One reference points into one message.
+    local begin = math.max(from[1] - 1, first)
+    local finish = math.min(to[1] - 1, first + #lines - 1)
+    if finish < begin then
+      return nil
+    end
+    local last_line = lines[finish - first + 1]
+    local start_col = chars and begin == from[1] - 1 and math.min(from[2], #lines[begin - first + 1]) or 0
+    local end_col = #last_line
+    if chars and finish == to[1] - 1 and to[2] < #last_line then
+      end_col = to[2] + 1 + vim.str_utf_end(last_line, to[2] + 1)
+    end
+    text = table.concat(vim.api.nvim_buf_get_text(buffer, begin, start_col, finish, end_col, {}), "\n")
+  else
+    local at = math.min(math.max(from[1] - first, 1), #lines)
+    local begin, finish = passage(lines, at)
+    text = table.concat(lines, "\n", begin, finish)
+  end
+  text = vim.trim(text)
+  if text == "" then
+    return nil
+  end
+  return { kind = "quote", role = node.kind == "message" and node.role or "other", text = text }
+end
+
+---What Enter on a line means: the reference or the session that is named there.
+---@return phenix.Reference? target
+---@return string? session_id
+function M.link(win)
+  local key = window_keys[win]
+  local view = key ~= nil and store(key) or nil
+  local node, first = nil, nil
+  if view ~= nil then
+    node, first = node_under_cursor(view, win)
+  end
+  if node == nil or node.kind ~= "message" or node.role ~= "user" then
+    return nil
+  end
+  local cursor = vim.api.nvim_win_get_cursor(win)
+  if node.origin ~= nil and cursor[1] - 1 == first then
+    return nil, node.origin.session_id
+  end
+  local _, references = reference.parse(node.text)
+  local line = vim.api.nvim_get_current_line()
+  for _, target in ipairs(references) do
+    local marker = string.format("[%d]", target.number)
+    local from, to = line:find(marker, 1, true)
+    while from ~= nil do
+      -- A line of the list below the text belongs to its reference entirely.
+      if from == 1 and line == marker .. " " .. reference.label(target)
+        or cursor[2] >= from - 1 and cursor[2] < to then
+        return vim.tbl_extend("force", target, { message = node.id })
+      end
+      from, to = line:find(marker, to + 1, true)
+    end
+  end
+  return nil
+end
+
+---Move a transcript window to the passage that a reference quotes.
+---@return boolean
+function M.reveal(win, target)
+  local key = window_keys[win]
+  local place = key ~= nil and find_quote(store(key), target, target.message) or nil
+  if place == nil then
+    return false
+  end
+  M.set_follow_tail(false, win, key)
+  vim.api.nvim_win_set_cursor(win, { place.row + 1, place.col })
+  return true
+end
+
 local function style_node(view, node, start_row, lines)
   local target = M.ensure(view.key)
   vim.api.nvim_buf_clear_namespace(target, style_namespace, start_row, start_row + math.max(#lines, 1))
   if node.kind == "message" and node.role == "user" then
+    style_user_extras(view, node, start_row, lines)
     for index, line in ipairs(lines) do
       vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, 0, {
         end_col = #line,
@@ -476,6 +876,10 @@ function M.render_node(node, key)
     right_gravity = false,
   })
   style_node(view, node, start_row, lines)
+  schedule_references(view)
+  if #view.queued > 0 then
+    M.draw_queued(view)
+  end
   scroll_to_tail(key)
 end
 
@@ -491,6 +895,7 @@ function M.render_projection(projection, key)
   vim.api.nvim_buf_set_lines(target, 0, -1, false, {})
   vim.api.nvim_buf_clear_namespace(target, namespace, 0, -1)
   vim.api.nvim_buf_clear_namespace(target, style_namespace, 0, -1)
+  pictures.clear(target)
   vim.bo[target].modifiable = false
   view.marks = {}
   for _, id in ipairs(projection.order) do
@@ -498,6 +903,19 @@ function M.render_projection(projection, key)
   end
   scroll_to_tail(key)
 end
+
+-- A picture that just got its rows moves the end of the transcript.
+vim.api.nvim_create_autocmd("User", {
+  group = group,
+  pattern = "PhenixPicture",
+  callback = function(args)
+    for key, view in pairs(stores) do
+      if view.buffer == args.data.buffer then
+        scroll_to_tail(key)
+      end
+    end
+  end,
+})
 
 vim.api.nvim_create_autocmd("WinScrolled", {
   group = group,

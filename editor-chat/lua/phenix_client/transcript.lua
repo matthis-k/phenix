@@ -23,6 +23,15 @@ local function text(content)
   return table.concat(chunks, "\n")
 end
 
+-- The session that sent a message, if the user did not write it.
+local function origin(update)
+  local meta = type(update._meta) == "table"
+    and update._meta["io.github.matthis-k.phenix-ai/origin"] or nil
+  if type(meta) ~= "table" or type(meta.session) ~= "string" then return nil end
+  return { session_id = meta.session,
+    name = type(meta.name) == "string" and meta.name ~= "" and meta.name or nil }
+end
+
 function Adapter:_scope(session_id)
   local state = self.sessions[session_id]
   if state then return state end
@@ -57,15 +66,22 @@ function Adapter:sequence(session_id)
   return state and state.projection.through_sequence or 0
 end
 
-function Adapter:interrupt(session_id, before, message)
+function Adapter:interrupt(session_id, before, message, replace_echo)
   local state = self.sessions[session_id]
   if not state or self:sequence(session_id) <= before then return false end
   local notice = warning(message)
   -- Replace a lone admission echo with the interruption notice. Preserve
   -- partial output and tool updates when a turn had already made progress.
-  local first = state.projection.updates[before + 1].update
-  if self:sequence(session_id) == before + 1 and first.kind == "message"
-    and first.message.role.kind == "user" then
+  local echo = replace_echo ~= false
+  for index = before + 1, self:sequence(session_id) do
+    local update = state.projection.updates[index].update
+    if index == before + 1 then
+      echo = echo and update.kind == "message" and update.message.role.kind == "user"
+    else
+      echo = echo and update.kind == "attachment"
+    end
+  end
+  if echo then
     notice.replaces_echo = before + 1
   end
   return append(state, notice)
@@ -81,7 +97,13 @@ function Adapter:apply(event)
   local state = self:_scope(event.session_id)
   local kind = update.sessionUpdate
   local converted
-  if kind == "user_message_chunk" and type(update.content) == "table" then
+  if kind == "user_message_chunk" and type(update.content) == "table"
+    and update.content.type == "image" then
+    -- The pictures of a prompt follow its text and belong to the same turn.
+    if type(update.content.data) ~= "string" then return false end
+    converted = { kind = "attachment", content = { kind = "image",
+      mime_type = tostring(update.content.mimeType), data = update.content.data } }
+  elseif kind == "user_message_chunk" and type(update.content) == "table" then
     if type(update.messageId) == "string" then
       state.current_run = update.messageId:gsub(":user$", "")
     else
@@ -92,6 +114,7 @@ function Adapter:apply(event)
     end
     converted = {
       kind = "message",
+      origin = origin(update),
       message = { role = { kind = "user" },
         content = { { kind = "text", text = text(update.content) } } },
     }

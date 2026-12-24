@@ -3,6 +3,8 @@ local M = {}
 function M.new()
   return {
     items = {},
+    -- Attachments whose marker was deleted. Undo brings both back.
+    parked = {},
     next_id = 1,
     revision = 0,
   }
@@ -33,20 +35,29 @@ function M.remove(document, id)
 end
 
 function M.reconcile(document, active)
-  local removed = false
-  for id in pairs(document.items) do
+  local changed = false
+  for id, item in pairs(document.items) do
     if not active[id] then
       document.items[id] = nil
-      removed = true
+      document.parked[id] = item
+      changed = true
     end
   end
-  if removed then
+  for id in pairs(active) do
+    if document.parked[id] ~= nil then
+      document.items[id] = document.parked[id]
+      document.parked[id] = nil
+      changed = true
+    end
+  end
+  if changed then
     M.touch(document)
   end
 end
 
 function M.clear(document)
   document.items = {}
+  document.parked = {}
   M.touch(document)
 end
 
