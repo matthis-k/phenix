@@ -11,11 +11,13 @@ runtime.list_authentication_methods(function(value, err)
 end)
 assert(vim.wait(30000, function() return done end, 20), "managed ACP operation timed out")
 assert(methods and not problem, vim.inspect(problem))
-local by_connection = {}
+local by_connection, issuing = {}, {}
 for _, entry in ipairs(methods.methods) do
   local key = entry.provider_id .. "/" .. entry.connection_id
-  assert(not by_connection[key], "ambiguous managed grant")
-  by_connection[key] = entry
+  -- OpenRouter's browser sign-in issues a key for the same account.
+  local found = entry.method_id == "openrouter-sign-in" and issuing or by_connection
+  assert(not found[key], "ambiguous managed grant")
+  found[key] = entry
 end
 local method = assert(by_connection["openrouter/api"])
 local api = assert(by_connection["openai/api"])
@@ -24,7 +26,9 @@ assert(api.can_import and not api.can_bind_environment and api.profile_id ~= met
 assert(browser.kind == "OAuthAuthorizationCode" and browser.method_id == "chatgpt-sign-in")
 assert(not browser.can_import and not browser.can_bind_environment and not browser.authenticated)
 assert(browser.profiles[1].id ~= api.profile_id)
+assert(assert(issuing["openrouter/api"]).kind == "OAuthAuthorizationCode")
 assert(assert(by_connection["opencode-go/api"]).can_import)
+assert(assert(by_connection["anthropic/api"]).can_import)
 assert(method.provider_id == "openrouter" and method.can_import == true)
 assert(method.can_bind_environment == false and method.authenticated == false)
 local root = vim.fs.joinpath(vim.env.XDG_STATE_HOME, "phenix", "fbp-managed")
