@@ -62,17 +62,28 @@ let
     lockFile = ./Cargo.lock;
     allowBuiltinFetchGit = true;
   };
-  # Plugins of the packaged launcher; `override` replaces the selection.
+  catalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
+  # The plugins of this repository, for the list `mkPhenixAgent` takes. The ID
+  # "provider.groq" is `agentPlugins.provider.groq`.
+  agentPluginList = lib.mapAttrsToList (id: plugin: {
+    inherit id;
+    requires = plugin.requires or [ ];
+    parts.agent = removeAttrs plugin [ "requires" ];
+  }) catalog;
+  agentPlugins = lib.foldl' lib.recursiveUpdate { } (
+    map (plugin: lib.setAttrByPath (lib.splitString "." plugin.id) plugin) agentPluginList
+  );
   selectPlugins = import ./nix/agent-plugins.nix {
     inherit lib pkgs;
     manifests = workspaceManifests;
     lock = lib.importTOML ./Cargo.lock;
     launcher = "packages/phenix-agent-cli";
-    catalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
+    inherit catalog;
   };
-  mkAgent =
+  # Only the listed plugins are compiled. An empty list is the launcher alone.
+  mkPhenixAgent = lib.makeOverridable (
     {
-      plugins ? (defaults: defaults),
+      plugins,
       release ? true,
     }:
     let
@@ -98,7 +109,8 @@ let
         # Loads every selected plugin, so an invalid one fails the build.
         "$out/bin/phenix-agent" --help
       '';
-    };
+    }
+  );
   mkRust =
     {
       name,
@@ -107,7 +119,7 @@ let
       release ? false,
       installPhase ? "mkdir -p $out; touch $out/passed",
       # A build may replace member manifests, add member paths and edit
-      # the unpacked source; `mkAgent` uses this to select plugins.
+      # the unpacked source; `mkPhenixAgent` uses this to select plugins.
       manifests ? workspaceManifests,
       roots ? [ ],
       prepare ? "",
@@ -202,8 +214,9 @@ in
         "$out/bin/kernel-smoke"
       '';
     };
-    phenix-agent = lib.makeOverridable mkAgent { };
+    phenix-agent = mkPhenixAgent { plugins = agentPluginList; };
   };
+  legacyPackages.${system} = { inherit mkPhenixAgent agentPlugins; };
   checks.${system} = {
     docs = pkgs.runCommand "phenix-doc-links" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${./ci/check-doc-links.py} ${docSource}
@@ -223,9 +236,9 @@ in
     # Without plugins only the launcher itself is compiled.
     agent-core =
       let
-        agent = self.packages.${system}.phenix-agent.override {
+        agent = mkPhenixAgent {
           release = false;
-          plugins = _: { };
+          plugins = [ ];
         };
       in
       pkgs.runCommand "phenix-agent-core" { nativeBuildInputs = [ agent ]; } ''
@@ -238,13 +251,21 @@ in
     # A trimmed selection plus one data and one Rust plugin from outside.
     agent-plugins =
       let
-        agent = self.packages.${system}.phenix-agent.override {
+        verification = entry: {
+          src = ./verification/agent-plugin;
+          package = "phenix-agent-plugin-verification";
+          entry = "phenix_agent_plugin_verification::${entry}";
+        };
+        agent = mkPhenixAgent {
           release = false;
-          plugins =
-            defaults:
-            lib.getAttrs [ "command.provider" "protocols.basic" "provider.groq" ] defaults
-            // {
-              "provider.example-data" = {
+          plugins = with agentPlugins; [
+            command.provider
+            protocols.basic
+            provider.groq
+            {
+              id = "provider.example-data";
+              requires = [ "protocols.basic" ];
+              parts.agent = {
                 package = "phenix-provider";
                 entry = "phenix_provider::declared";
                 options = {
@@ -254,19 +275,30 @@ in
                   protocol.chat-completions.route = "chat/completions";
                 };
               };
-              "provider.example-rust" = {
-                src = ./verification/agent-plugin;
-                package = "phenix-agent-plugin-verification";
-                entry = "phenix_agent_plugin_verification::definition";
-              };
-              "command.example" = {
-                src = ./verification/agent-plugin;
-                package = "phenix-agent-plugin-verification";
-                entry = "phenix_agent_plugin_verification::command";
-              };
-            };
+            }
+            {
+              id = "provider.example-rust";
+              requires = [ "protocols.basic" ];
+              parts.agent = verification "definition";
+            }
+            {
+              id = "command.example";
+              parts.agent = verification "command";
+            }
+          ];
         };
+        evaluates = plugins: (builtins.tryEval (mkPhenixAgent { inherit plugins; }).drvPath).success;
       in
+      # A missing requirement and a repeated plugin fail before anything builds.
+      assert !evaluates [ agentPlugins.provider.groq ];
+      assert
+        !evaluates (
+          with agentPlugins;
+          [
+            command.provider
+            command.provider
+          ]
+        );
       pkgs.runCommand "phenix-agent-plugins" { } ''
         ${agent}/bin/phenix-agent provider list | tee actual
         echo '["example-data","example-rust","groq"]' | diff - actual
@@ -290,7 +322,7 @@ in
           cp ${./Cargo.toml} source/Cargo.toml
           cd source
           cargo fmt --all --check
-          nixfmt --check ${./outputs.nix} ${./nix/agent-plugins.nix}
+          nixfmt --check ${./outputs.nix} ${./nix}/*.nix
           touch $out
         '';
     clippy = mkRust {

@@ -27,12 +27,12 @@ documentation independence and graph/storage source isolation.
 
 ## Launcher plugin selection
 
-`nix/agent-plugins.nix` implements the `plugins` override of `phenix-agent`. The
+`nix/agent-plugins.nix` implements the plugin list of `mkPhenixAgent`. The
 `agent-core` check builds the launcher without plugins. The `agent-plugins` check
 builds a trimmed selection with a provider declared as data, and a provider and
 a subcommand from the outside crate in `verification/agent-plugin`, in the debug profile. That
 crate locks one package the workspace lacks; keep it that way so the check
-covers lock merging. See [the override's usage](../packages/phenix-agent-cli/README.md#select-plugins-with-nix).
+covers lock merging. See [its usage](../packages/phenix-agent-cli/README.md#select-plugins-with-nix).
 
 ## What runs when
 

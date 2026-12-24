@@ -1,4 +1,4 @@
-# Turns a plugin selection into build inputs for the phenix-agent launcher.
+# Turns a list of plugins into build inputs for the phenix-agent launcher.
 #
 # A plugin is trusted Rust linked into the launcher, so selecting one changes
 # the launcher's manifest, sources and lock, never a running process.
@@ -93,10 +93,10 @@ let
     };
   toml = pkgs.formats.toml { };
 in
-# `choose` maps the committed selection to the wanted one.
-choose:
+# A list of `{ id; requires; parts.agent; }`.
+list:
 let
-  plugins = choose catalog;
+  plugins = import ./plugin-list.nix { inherit lib; } "agent" list;
   sources = lib.mapAttrsToList (_: lib.head) (
     lib.groupBy (source: source.package) (
       map outside (lib.filter (item: item ? src) (builtins.attrValues plugins))
