@@ -733,7 +733,8 @@ impl Host {
     fn stored_session(&self, id: &str, cwd: &Path) -> Option<(Info, String)> {
         let root = &self.sessions.as_ref()?.root;
         let path = session_database(root, SessionAction::Load, id).ok()?;
-        let binding = binding::read(&open_history(&path).ok()?.0).ok()??;
+        let (registry, conversation) = open_history(&path).ok()?;
+        let binding = binding::read(&registry).ok()??;
         if !binding.matches(id, cwd, self.preset()) {
             return None;
         }
@@ -752,6 +753,7 @@ impl Host {
         let title = info
             .name
             .clone()
+            .or_else(|| title(&conversation.first_prompt().ok()??))
             .unwrap_or_else(|| format!("{} / {}  ({id})", model.provider_id, model.model_id));
         visible.then_some((info, title))
     }
@@ -990,6 +992,18 @@ impl Factory for Starter {
         let loaded = self.host()?.load_session(id, Path::new("."));
         loaded.map_err(refused)
     }
+}
+
+/// The beginning of a prompt as one line.
+fn title(prompt: &str) -> Option<String> {
+    const LENGTH: usize = 80;
+    let words = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = words
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(LENGTH)
+        .collect();
+    (!line.is_empty()).then_some(line)
 }
 
 impl Management for Host {
@@ -1364,6 +1378,13 @@ impl Management for Host {
 mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn a_title_is_the_beginning_of_the_prompt_on_one_line() {
+        assert_eq!(title(" fix\n\tit\u{1b} \n").as_deref(), Some("fix it"));
+        assert_eq!(title(&"ä".repeat(99)).unwrap().chars().count(), 80);
+        assert_eq!(title(" \n"), None);
+    }
 
     #[test]
     fn anonymous_grants_never_downgrade_keyed_connections() {
