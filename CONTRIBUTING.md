@@ -122,6 +122,28 @@ minimal consumer example and list the public outputs and customization
 points. Test the example at the revision under review. Clearly label proposed
 APIs. Link deeper design and operational material from the overview.
 
+## Try the change first
+
+When a change can be seen or used, try it in the running program before you
+rely on tests or CI. Do what the reporter would do, with the same clicks and
+keys, and look at the result. People and agents follow the same rule and only
+use the program differently.
+
+| Folder | A person | An agent |
+| --- | --- | --- |
+| `agent/` | `nix run .#phenix` | `phenix-agent` |
+| `editor/`, `editor-chat/` | `nix run .#phenix-nvim` | `phenix-nvim` |
+| `desktop/`, `qt/` | `nix run .#phenix-shell` | `phenix-shell` |
+| `canvas/` | `nix run .#phenix-canvas` | `phenix-canvas` |
+
+The agent column names MCP servers in [`.mcp.json`](.mcp.json). Each starts an
+isolated copy of the program. Run your version of it, not an older build.
+
+- For a defect, reproduce it first and repeat the same steps after the fix.
+- Then keep what you found as a test. Trying it does not replace the checks.
+- Say in the PR what you tried and attach a picture for a visible change. If
+  the server cannot reach something, such as real hardware or Hyprland, say so.
+
 ## Shared engineering practices
 
 Use the [code quality guide](docs/code-quality.md) for Rust and Qt QML design
