@@ -48,6 +48,7 @@ pub(super) fn start(
 ) -> Result<ModelStream, Failure> {
     stream("openai-sse", activation, move |response| {
         loop {
+            let marked = call.mark_reasoning.load(Ordering::Relaxed);
             let (headers, body) = (call.request)()?;
             let sent = run(
                 &call.endpoint,
@@ -58,9 +59,9 @@ pub(super) fn start(
             );
             let Completed { status, answer } = match sent {
                 Err(error)
-                    if ModelProblem::from_error(&error) == Some(&problem::REASONING)
-                        && !call.mark_reasoning.swap(true, Ordering::Relaxed) =>
+                    if ModelProblem::from_error(&error) == Some(&problem::REASONING) && !marked =>
                 {
+                    call.mark_reasoning.store(true, Ordering::Relaxed);
                     continue;
                 }
                 sent => sent?,
