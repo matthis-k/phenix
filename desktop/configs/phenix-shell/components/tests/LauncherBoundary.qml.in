@@ -1,0 +1,224 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtTest
+import Quickshell
+import "launcher" as Launcher
+import "launcher/controllers" as Controllers
+import "services/domains" as Model
+
+ShellRoot {
+    id: root
+    property var launched: []
+    property var activationIssues: []
+    property string phase: "open"
+    readonly property var catalog: [
+        { id: "org.example.Firefox.desktop", name: "Firefox", icon: "web-browser-symbolic", keywords: ["Browser"] },
+        { id: "org.example.Editor.desktop", name: "Editor", icon: "accessories-text-editor-symbolic", keywords: ["Notes"] }
+    ]
+    MockFeatureSet { id: features }
+    Model.DashboardNavigation { id: routes; features: features }
+    QtObject {
+        id: session
+        function executePayload(payload) { root.fail("Unexpected session command: " + JSON.stringify(payload)); }
+    }
+
+    // Same production launcher canvas and controller, with no live singleton
+    // registry, application catalogue, activation shim, or mutation backend.
+    Launcher.Launcher {
+        id: launcher
+        features: features
+        dashboardNavigation: routes
+        sessionCommands: session
+        applicationEntries: root.catalog
+        onApplicationRequested: (command, desktopId) => root.launched = root.launched.concat([{ command, desktopId }])
+    }
+
+    // A second state can coexist with the same services without sharing
+    // query, enabled providers, selection, or requests from this window.
+    Launcher.LauncherState {
+        id: second
+        features: features
+        dashboardNavigation: routes
+        sessionCommands: session
+        applicationEntries: root.catalog
+        backendSet: "desktop"
+        onApplicationRequested: (command, desktopId) => root.fail("Inactive launcher requested " + desktopId)
+    }
+
+    QtObject {
+        id: raceOptions
+        property int selectedActionIndex: 0
+        function clearSearchOutputState() {}
+        function stateForSearch() { return second.controller.stateForSearch(); }
+        function searchOptions() { return second.controller.searchOptions(); }
+    }
+
+    Controllers.LauncherSearchSession {
+        id: race
+        controller: raceOptions
+        routingTree: ({ endpoints: [] })
+        property int cleared: 0
+        property bool trackPublications: false
+        property var publications: []
+        onSearchCompleted: text => {
+            if (trackPublications && text === "completion-listener")
+                updateQuery("replacement-query");
+        }
+        onResultsAvailable: text => {
+            if (trackPublications)
+                publications = publications.concat(text);
+        }
+        onResultsClearRequested: cleared++
+    }
+
+    function checkSearchLifecycle() {
+        let finished = 0;
+        let canceled = 0;
+        const port = {
+            beginAsyncSearch() {},
+            cancelAsyncSearch(query, generation) {
+                canceled++;
+                // A provider can invoke its callback synchronously while canceling.
+                race.receiveAsyncBackendResults(port, "fixture", query, generation, []);
+            },
+            finishAsyncSearch() { finished++; }
+        };
+        race.updateQuery("old");
+        const old = race.generation;
+        race.beginAsyncBackendSearch(port, "fixture", "old", old);
+        race.updateQuery("current");
+        if (canceled !== 1 || finished !== 0 || race.loading)
+            return "A callback during cancellation was accepted";
+        const current = race.generation;
+        race.beginAsyncBackendSearch(port, "fixture", "current", current);
+        race.requestSearch("", old);
+        if (!race.loading || race.cleared)
+            return "A stale empty request cleared the live query";
+        race.receiveAsyncBackendResults(port, "fixture", "current", old, []);
+        if (finished || !race.loading)
+            return "An outdated generation with identical text was accepted";
+        race.receiveAsyncBackendResults(port, "fixture", "current", current, []);
+        if (finished !== 1 || race.loading)
+            return "The current reply was not applied exactly once";
+        race.reset();
+        race.receiveAsyncBackendResults(port, "fixture", "current", current, []);
+        if (finished !== 1 || race.loading || race.query !== "")
+            return "A reply after reset affected the inactive query";
+        return "";
+    }
+
+    TestEvent { id: input }
+    TestCase { id: waiters; when: false }
+
+    function armMockConfirmation() {
+        const action = { id: "test-intent", risk: { activation: "confirm" } };
+        launcher.controller.actions.activateWithConfirmation(action, () => {
+            root.activationIssues.push("A previously armed action was accepted without a new confirmation");
+            return false;
+        });
+        return launcher.controller.pendingConfirmId === action.id;
+    }
+
+    function fail(message) {
+        console.error("LAUNCHER_BOUNDARY_FAIL", message);
+        Qt.exit(1);
+    }
+
+    Timer {
+        id: step
+        interval: 600
+        onTriggered: {
+            switch (root.phase) {
+            case "open": {
+                const issue = root.checkSearchLifecycle();
+                if (issue)
+                    return root.fail(issue);
+                console.log("LAUNCHER_ASYNC_PASS", "reentrant cancellation, stale empty refresh, generation and reset");
+                race.trackPublications = true;
+                race.updateQuery("completion-listener");
+                for (let i = 0; i < 120 && !race.publications.includes("replacement-query"); ++i)
+                    waiters.wait(10);
+                if (race.publications.join(",") !== "replacement-query")
+                    return root.fail("A completion listener changed queries before stale rows were published: " + race.publications.join(","));
+                race.trackPublications = false;
+                race.reset();
+                console.log("LAUNCHER_PUBLICATION_PASS", "reentrant completion delivered only the current rows");
+                second.query = "Editor";
+                launcher.open("desktop");
+                root.phase = "type";
+                restart();
+                return;
+            }
+            case "type":
+                if (!launcher.input.activeFocus || root.launched.length)
+                    return root.fail("Window did not defer commands until explicit input");
+                input.keyClick(Qt.Key_F, Qt.NoModifier, 5);
+                input.keyClick(Qt.Key_I, Qt.NoModifier, 5);
+                root.phase = "launch";
+                restart();
+                return;
+            case "launch": {
+                const state = launcher.interactionState(true);
+                if (launcher.controller.query !== "fi" || launcher.input.text !== "fi"
+                    || !state.rows.some(row => row.title === "Firefox") || root.launched.length
+                    || second.query !== "Editor" || launcher.backends.length !== 1)
+                    return root.fail("Search did not stay in its own injected state: " + JSON.stringify(state));
+                // Keep the previously rendered Firefox row present and press
+                // Return before the new query's debounce can publish results.
+                if (!root.armMockConfirmation())
+                    return root.fail("Could not arm a fixture confirmation");
+                input.keyClick(Qt.Key_X, Qt.NoModifier, 0);
+                if (launcher.controller.pendingConfirmId !== null)
+                    root.activationIssues.push("A confirmation survived a query edit");
+                if (launcher.input.text !== "fix" || launcher.controller.resultsQuery !== "fi" || launcher.resultsList.enabled)
+                    return root.fail("Could not stage an old visible row during query debounce");
+                input.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+                if (root.launched.length || launcher.closing)
+                    return root.fail("Return launched the old Firefox result for the new query");
+                input.keyClick(Qt.Key_Backspace, Qt.NoModifier, 0);
+                if (launcher.input.text !== "fi")
+                    return root.fail("Could not return to same text before results refresh");
+                input.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+                if (root.launched.length || launcher.closing || launcher.controller.resultsCurrent)
+                    return root.fail("Returning to the same text reactivated rows from a previous revision");
+                waiters.wait(250);
+                if (!launcher.controller.resultsCurrent || !launcher.resultsList.enabled)
+                    return root.fail("Latest Firefox result did not become actionable");
+                if (!root.armMockConfirmation())
+                    return root.fail("The returned query must require fresh confirmation");
+                console.log("LAUNCHER_STALE_ACTION_PASS", "Return during debounce and same-text revision did not launch the previous result");
+                if (!launcher.contentItem.grabToImage(result => {
+                    if (!result.saveToFile(Quickshell.env("PHENIX_SPACING_OUT") + "/launcher-without-shell.png"))
+                        return root.fail("Could not save launcher render");
+                    input.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+                    if (!launcher.closing)
+                        return root.fail("Could not stage an activation during the close transition");
+                    input.keyClick(Qt.Key_Return, Qt.NoModifier, 0);
+                    const repeat = launcher.controller.actions.activateSelectedFromInteraction(false);
+                    if (launcher.controller.pendingConfirmId !== null)
+                        root.activationIssues.push("A confirmation survived the launcher closing");
+                    if (repeat?.success || launcher.resultsList.enabled || root.launched.length !== 1)
+                        root.activationIssues.push("A second activation ran during close: " + root.launched.length);
+                    root.phase = "verify";
+                    restart();
+                })) root.fail("Could not capture launcher");
+                return;
+            }
+            case "verify":
+                if (root.activationIssues.length)
+                    return root.fail(root.activationIssues.join("; "));
+                console.log("LAUNCHER_ACTIVATION_LIFETIME_PASS", "query resets confirmation, one launch during close");
+                if (root.launched.length !== 1
+                    || root.launched[0].desktopId !== "org.example.Firefox.desktop"
+                    || root.launched[0].command.join(" ") !== "phenix-graphical-launch phenix-desktop-launch org.example.Firefox.desktop"
+                    || second.query !== "Editor")
+                    return root.fail("Expected one launch intent from the active state only: " + JSON.stringify(root.launched));
+                console.log("LAUNCHER_BOUNDARY_PASS: real search and render without live services; one injected launch; independent state");
+                Qt.quit();
+                return;
+            }
+        }
+    }
+
+    Component.onCompleted: step.start()
+}

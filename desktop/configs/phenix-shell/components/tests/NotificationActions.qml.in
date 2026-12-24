@@ -1,0 +1,287 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtTest
+import Quickshell
+import Quickshell.Services.Notifications
+import qs.components
+import qs.services
+
+ShellRoot {
+    id: root
+    property int step: 0
+    property var sent: []
+    property var retainedCard
+    property var retainedAction
+    property var longNotice
+    property bool keptFocus: false
+    readonly property string out: Quickshell.env("PHENIX_NOTIFICATION_OUT")
+    readonly property string longLabel: "A deliberately long translated notification action requiring wrapping between controls and truncation inside this control"
+
+    Window {
+        id: window
+        width: 360
+        height: 730
+        visible: true
+        color: Config.styling.bg0
+
+        NotificationFeed {
+            inbox: ShellDomains.notifications
+            id: feed
+            anchors.fill: parent
+            anchors.margins: Config.spacing.xs
+            compact: true
+            showControls: true
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, name) {
+        if (node.visible && node.objectName === name)
+            return node;
+        for (const child of node.children || []) {
+            const found = walk(child, name);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function check(ok, error) {
+        if (!ok) {
+            console.error("NOTIFICATION_REPLAY_FAIL", error);
+            Qt.exit(1);
+        }
+        return ok;
+    }
+
+    Component {
+        id: actionComponent
+        QtObject {
+            required property string identifier
+            required property string text
+            function invoke() { root.sent = root.sent.concat(identifier); }
+        }
+    }
+
+    Component {
+        id: tokenActionComponent
+        QtObject {
+            readonly property string identifier: "default"
+            readonly property string text: "Open"
+            required property string logPrefix
+            function invokeWithActivationToken(token) {
+                root.sent = root.sent.concat(logPrefix + ":" + token);
+            }
+        }
+    }
+
+    function action(identifier, text) {
+        return actionComponent.createObject(root, { identifier, text });
+    }
+
+    function tokenAction(logPrefix) {
+        return tokenActionComponent.createObject(root, { logPrefix });
+    }
+
+    Component {
+        id: noticeComponent
+        QtObject {
+            required property int idNumber
+            readonly property int id: idNumber
+            property string desktopEntry: "fixture.desktop"
+            property string summary: "Updates ready"
+            property string appName: "System"
+            property string body
+            property string image: ""
+            property string appIcon: ""
+            property int urgency: NotificationUrgency.Normal
+            required property var actions
+            function dismiss() {
+                NotificationCenter.notifications = NotificationCenter.notifications.filter(notice => notice !== this);
+            }
+        }
+    }
+
+    function notice(actions, longBody = false, number = 1) {
+        return noticeComponent.createObject(root, {
+            idNumber: number, actions,
+            body: longBody ? "Updates are ready to install. ".repeat(15) : "One package update is available."
+        });
+    }
+
+    function click(item) {
+        input.mouseClick(item, item.width / 2, item.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+    }
+
+    function capture(name, next) {
+        if (!window.contentItem.grabToImage(result => {
+            if (!check(result.saveToFile(out + "/" + name + ".png"), "could not save " + name))
+                return;
+            step = next;
+            replay.restart();
+        }))
+            check(false, "could not capture " + name);
+    }
+
+    Timer {
+        id: replay
+        interval: 180
+        onTriggered: {
+            console.log("NOTIFICATION_REPLAY_STEP", root.step)
+            const card = root.walk(feed, "notificationCard:1");
+            const strip = root.walk(feed, "notificationActions");
+            const primary = root.walk(feed, "notificationAction:default");
+            const later = root.walk(feed, "notificationAction:later");
+            const caret = root.walk(feed, "dashboardRowDisclosure");
+            switch (root.step) {
+            case 0:
+                if (!root.check(card && !strip && !caret, "short notifications with no actions need no empty UI")) return;
+                root.capture("01-no-actions", 1);
+                break;
+            case 1:
+                NotificationCenter.notifications = [root.notice([
+                    root.tokenAction("default")
+                ])];
+                ++root.step;
+                restart();
+                break;
+            case 2:
+                if (!root.check(primary && !later && primary.text === "Open"
+                    && primary.width < strip.width, "single default action should be compact and unique")) return;
+                primary.forceActiveFocus(Qt.TabFocusReason);
+                input.keyClick(Qt.Key_Space, Qt.NoModifier, 5);
+                if (!root.check(root.sent.join(",") === "default:fixture-token:fixture.desktop"
+                    && DesktopActivation.lastWindow === window, "default action must retain token and desktop ID")) return;
+                NotificationCenter.notifications = [root.notice([root.action("later", "Remind me later")])];
+                ++root.step;
+                restart();
+                break;
+            case 3:
+                if (!root.check(!primary && later, "named-only action should not show Open")) return;
+                root.click(later);
+                if (!root.check(root.sent.join(",") === "default:fixture-token:fixture.desktop,later", "named action invoked the wrong action")) return;
+                NotificationCenter.notifications = [root.notice([
+                    root.action("default", "Open"), root.action("later", "Open"),
+                    root.action("long", root.longLabel),
+                    { identifier: "missing-action", text: "Missing callback" }
+                ], true)];
+                ++root.step;
+                restart();
+                break;
+            case 4: {
+                const wide = root.walk(feed, "notificationAction:long");
+                const body = root.walk(feed, "notificationBody");
+                if (!root.check(primary && later && primary.text !== later.text && !root.walk(feed, "notificationAction:missing-action"),
+                    "only callable actions render; named actions with identical labels are preserved")) return;
+                if (!root.check(wide && wide.width <= strip.width && wide.y > later.y && wide.toolTipText === root.longLabel,
+                    "long action wraps onto another row and retains full label")) return;
+                if (!root.check(caret && body.height < body.implicitHeight, "long body should start collapsed with shared disclosure")) return;
+                caret.forceActiveFocus(Qt.TabFocusReason);
+                input.keyClick(Qt.Key_Space, Qt.NoModifier, 5);
+                if (!root.check(card.expanded && caret.iconName === "go-up-symbolic", "keyboard should expand the same card")) return;
+                root.capture("02-actions-expanded", 5);
+                break;
+            }
+            case 5: {
+                root.longNotice = NotificationCenter.notifications[0];
+                root.retainedCard = card;
+                root.retainedAction = later;
+                later.forceActiveFocus(Qt.TabFocusReason);
+                const urgent = root.notice([], false, 2);
+                urgent.summary = "Connection restored";
+                urgent.urgency = NotificationUrgency.Critical;
+                NotificationCenter.notifications = [root.longNotice, urgent, root.notice([], false, 3)];
+                ++root.step;
+                restart();
+                break;
+            }
+            case 6: {
+                root.keptFocus = card === root.retainedCard && later === root.retainedAction
+                    && later.activeFocus && card.expanded;
+                console.log("NOTIFICATION_FOCUS_PRESERVED", root.keptFocus);
+                root.capture("04-after-arrival", 7);
+                break;
+            }
+            case 7:
+                if (!root.check(root.keptFocus, "arrival must preserve focused action and expanded card")) return;
+                NotificationCenter.notifications = [root.longNotice];
+                ++root.step;
+                restart();
+                break;
+            case 8:
+                if (!root.check(card === root.retainedCard && later.activeFocus,
+                    "removing other notices must preserve card and focus")) return;
+                root.step = 9;
+                restart();
+                break;
+            case 9:
+                if (!root.check(feed.closeLocalView() && caret.activeFocus && !card.expanded,
+                    "collapse should restore disclosure focus")) return;
+                feed.detailed = true;
+                NotificationCenter.setDoNotDisturb(true);
+                if (!root.check(NotificationCenter.doNotDisturbEnabled && !root.walk(feed, "dashboardRowDisclosure")
+                    && card.expanded, "DND leaves the feed usable; detailed mode does not duplicate disclosure")) return;
+                ++root.step;
+                restart();
+                break;
+            case 10:
+                NotificationCenter.dismiss(NotificationCenter.notifications[0]);
+                if (!root.check(!NotificationCenter.count && root.sent.length === 2,
+                    "dismiss should remove the notice without invoking its actions")) return;
+                ++root.step;
+                restart();
+                break;
+            case 11:
+                root.capture("03-dismissed", 12);
+                break;
+            case 12: {
+                NotificationCenter.notifications = [root.notice([root.tokenAction("replaced")])];
+                DesktopActivation.deferToken = true;
+                ++root.step;
+                restart();
+                break;
+            }
+            case 13:
+                root.click(primary);
+                if (!root.check(!!DesktopActivation.pendingToken, "action should request delayed token")) return;
+                // Exercise both replacement (same notification ID, different action)
+                // and removal before a compositor token arrives.
+                NotificationCenter.notifications[0].actions = [root.action("default", "A different action")];
+                DesktopActivation.finishToken();
+                console.log("NOTIFICATION_REPLACED_DISPATCHES", root.sent.length - 2);
+                if (!root.check(root.sent.length === 2, "replaced action must not receive delayed token")) return;
+                NotificationCenter.notifications = [root.notice([root.tokenAction("dismissed")])];
+                ++root.step;
+                restart();
+                break;
+            case 14:
+                root.click(primary);
+                if (!root.check(!!DesktopActivation.pendingToken, "second action should request a token")) return;
+                NotificationCenter.notifications = [];
+                DesktopActivation.finishToken();
+                console.log("NOTIFICATION_DISMISSED_DISPATCHES", root.sent.length - 2);
+                if (!root.check(root.sent.length === 2, "dismissed action must not receive delayed token")) return;
+                NotificationCenter.notifications = [root.notice([root.tokenAction("still-current")])];
+                ++root.step;
+                restart();
+                break;
+            case 15:
+                root.click(primary);
+                if (!root.check(!!DesktopActivation.pendingToken, "current action should request a token")) return;
+                NotificationCenter.notifications = NotificationCenter.notifications.concat(root.notice([], false, 4));
+                DesktopActivation.finishToken();
+                if (!root.check(root.sent.length === 3 && root.sent[2] === "still-current:fixture-token:fixture.desktop",
+                    "unrelated arrivals must not cancel the original action")) return;
+                console.log("NOTIFICATION_REPLAY_DONE: no/default/named/both/long, keyboard, token, DND, dismiss, burst focus, token after replace/remove");
+                Qt.quit();
+                break;
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        NotificationCenter.notifications = [notice([])];
+        replay.start();
+    }
+}

@@ -1,0 +1,50 @@
+# Test name|environment override or -|app arguments (space separated)
+canvas-qt-smoke|-|--smoke-test
+canvas-qt-document-palette|-|--palette-test
+canvas-qt-paper|-|--paper-test
+canvas-qt-mixed-notebook|-|--notebook-test
+canvas-qt-pdf-import|-|--pdf-import-test
+canvas-qt-construction-variants|-|--construction-variants-test
+canvas-qt-menus|-|--menus-test
+canvas-qt-resources|-|--resources-test
+canvas-qt-shape-accept|-|--shape-accept-test
+canvas-qt-pen-context|-|--pen-context-test
+canvas-qt-bezier-chain|-|--chain-review-test
+canvas-qt-appearance|-|--appearance-test
+canvas-qt-palette-drawing|-|--palette-drawing-test
+canvas-qt-sidebar|-|--sidebar-test
+canvas-qt-tablet-ux|-|--tablet-ux-test
+canvas-qt-page-swipe|-|--page-swipe-test
+canvas-qt-rotation-sweeps|-|--rotation-sweep-test
+canvas-qt-presenters|-|--presenters-test
+canvas-qt-shell|-|--shell-test
+canvas-qt-icons-hidpi|QT_SCALE_FACTOR=2|--icon-test
+canvas-qt-quick-inspector|-|--quick-inspector-test
+canvas-qt-clipboard|-|--clipboard-test
+canvas-qt-diagram|-|--diagram-test
+canvas-qt-design-frames|-|--design-test
+canvas-qt-mermaid-frame|-|--mermaid-frame-test
+canvas-qt-live-viewports|-|--live-viewports-test
+canvas-qt-failed-close|CANVAS_TEST_FAILED_CLOSE=1|--live-viewports-test
+canvas-qt-sibling-export|CANVAS_TEST_SIBLING_EXPORT=1|--live-viewports-test
+canvas-qt-frames-index|-|--frames-index-test
+canvas-qt-frame-layers|-|--frame-layers-test
+canvas-qt-zoom-ux|-|--zoom-ux-test
+canvas-qt-frame-limits-314159|CANVAS_FRAME_SEED=314159|--live-viewports-test --frame-limits
+canvas-qt-frame-limits-271828|CANVAS_FRAME_SEED=271828|--live-viewports-test --frame-limits
+canvas-qt-frame-limits-8675309|CANVAS_FRAME_SEED=8675309|--live-viewports-test --frame-limits
+canvas-input-mouse|-|--input-scenario mouse
+canvas-input-keyboard|-|--input-scenario keyboard
+canvas-input-pen|-|--input-scenario pen
+canvas-input-touch|-|--input-scenario touch
+canvas-input-trackpad|-|--input-scenario trackpad
+canvas-input-mixed|-|--input-scenario mixed
+canvas-input-media|-|--input-scenario media
+canvas-input-parity|-|--input-scenario parity
+canvas-input-diagnostic|-|--input-scenario diagnostic
+canvas-input-hover|-|--input-scenario hover
+canvas-input-symmetry-hold|-|--input-scenario symmetry-hold
+canvas-input-construction-adjust|-|--input-scenario construction-adjust
+canvas-input-construction-erase|-|--input-scenario construction-erase
+canvas-input-diagnostic-native|-|--diagnostic-native-replay @ARTIFACTS@/qt-diagnostic.json
+canvas-qt-contact-history|-|--contact-history-test

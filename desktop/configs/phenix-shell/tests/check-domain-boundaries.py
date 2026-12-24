@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Check that Shell views and launcher adapters do not bypass the domain projections."""
+from pathlib import Path
+import argparse
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKENDS = frozenset("""
+    NetworkService NetworkInterfaces VpnService NordVPN BluetoothService AudioService
+    Brightness KeyboardBacklight PowerService PowerProfiles NotificationCenter SessionController Stats MediaPlayback
+""".split())
+# Only composition roots may look up feature or navigation state in these view trees.
+GLOBAL_LOOKUPS = {"ShellDomains", "DashboardDomains", "DashboardPresentation", "ShellSession"}
+LAUNCHER_HOST_PORTS = {"DesktopApplications", "DesktopActivation"}
+COMPOSITION_ROOTS = {"modules/bar/Bar.qml", "modules/quickmenu/LiveWindow.qml", "launcher/LiveLauncher.qml"}
+SHARED_COMPONENTS = {
+    "components/AudioDeviceCard.qml", "components/DashboardPage.qml",
+    "components/DashboardSection.qml", "components/NotificationFeed.qml",
+    "components/SessionActionsGrid.qml",
+}
+
+
+def is_typed_surface(relative):
+    return relative not in COMPOSITION_ROOTS and (
+        relative.startswith("services/domains/")
+        or relative.startswith(("modules/bar/", "modules/quickmenu/", "launcher/"))
+        or relative in SHARED_COMPONENTS
+    )
+
+
+# QML excerpts can contain literal names (e.g. qsTr("Brightness")). Skip comments
+# and regular quoted strings without removing interpolated JS template bodies.
+COMMENTS_AND_QUOTES = re.compile(r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''', re.X)
+
+
+def findings(root):
+    for surface in ("components", "modules", "launcher", "services/domains"):
+        for path in sorted((root / surface).rglob("*.qml")):
+            if "tests" in path.relative_to(root).parts:
+                continue
+            relative = path.relative_to(root).as_posix()
+            code = COMMENTS_AND_QUOTES.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), path.read_text())
+            for line_number, line in enumerate(code.splitlines(), 1):
+                tokens = set(re.findall(r"\b[A-Za-z_]\w*\b", line))
+                for token in sorted(BACKENDS & tokens):
+                    yield f"{relative}:{line_number}: use ShellDomains or ShellSession, not {token}"
+                if is_typed_surface(relative):
+                    forbidden = GLOBAL_LOOKUPS
+                    if relative.startswith("launcher/"):
+                        forbidden = forbidden | LAUNCHER_HOST_PORTS
+                    for token in sorted(forbidden & tokens):
+                        yield f"{relative}:{line_number}: inject a typed view input instead of reading {token}"
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=ROOT)
+    results = list(findings(parser.parse_args().source))
+    for result in results:
+        print(result)
+    if not results:
+        print("PASS: Shell views and launcher adapters use the domain boundary")
+    return int(bool(results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,8 @@
+[
+  {
+    "id":"example.canvas.tool-popup",
+    "slot":"tool-popup",
+    "capability":"canvas.surface.wheel",
+    "component":"file:///ABSOLUTE/PATH/TO/ToolPopup.qml"
+  }
+]

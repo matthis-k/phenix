@@ -1,0 +1,183 @@
+# Every build and test is a flake check: `nix flake check` runs what CI runs,
+# and CI builds them with the backend chosen in development.nix.
+{ inputs, ... }:
+{
+  perSystem =
+    {
+      config,
+      lib,
+      pkgs,
+      system,
+      ...
+    }:
+    let
+      inherit (config) packages;
+      qtQml = "${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}";
+      styleQml = "${packages.phenix-qml-style}/${pkgs.kdePackages.qtbase.qtQmlPrefix}";
+      src = lib.cleanSource ../.;
+      dbusSession = "dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf --";
+
+      # Run a test script from a writable copy of the repository, with the
+      # per-user directories a desktop session expects.
+      test =
+        name: runtimeInputs: script:
+        pkgs.runCommand "phenix-de-test-${name}"
+          {
+            nativeBuildInputs = [ pkgs.coreutils ] ++ runtimeInputs;
+            QML_IMPORT_PATH = styleQml;
+            QT_QPA_PLATFORM = "offscreen";
+            QT_QUICK_BACKEND = "software";
+            # Qt warns on stderr under the C locale, which tests that parse output reject.
+            LANG = "C.UTF-8";
+            LC_ALL = "C.UTF-8";
+            FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+          }
+          ''
+            export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
+            mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+            chmod 700 "$XDG_RUNTIME_DIR"
+            cp -r ${src} repo
+            chmod -R u+w repo
+            cd repo
+            # The sandbox has no /usr/bin/env: point scripts, and the stub
+            # commands the tests write, at the build's own interpreters.
+            patchShebangs --build . >/dev/null
+            find . -name '*.sh' -exec sed -i "s|#!/usr/bin/env bash|#!$(command -v bash)|" {} +
+            ${script}
+            touch "$out"
+          '';
+
+      # NixOS option tests are evaluations: evaluating them is the test.
+      evaluation =
+        name: file:
+        pkgs.writeText "phenix-de-test-${name}" (
+          import file {
+            flake = inputs.self;
+            inherit system;
+          }
+        );
+
+      qmlUnit = file: ''
+        qmltestrunner -import ${qtQml} ${file}
+      '';
+    in
+    lib.optionalAttrs (system == "x86_64-linux") {
+      checks = {
+        # Packages: built once, then reused by the tests below and by consumers.
+        inherit (packages)
+          phenix-shell
+          phenix-shell-profiled
+          phenix-shell-config
+          phenix-shell-config-profiled
+          quickshell
+          ;
+
+        grub-theme = import ../tools/test-grub-theme.nix {
+          flake = inputs.self;
+          inherit system;
+        };
+        session-options = evaluation "session-options" ../tools/test-session-options.nix;
+        auth-modules = evaluation "auth-modules" ../tools/test-auth-modules.nix;
+        fingerprint-options = evaluation "fingerprint-options" ../tools/test-fingerprint-options.nix;
+
+        shell-runtime = test "shell-runtime" [ ] ''
+          ${packages.phenix-shell}/bin/phenix-shell --check-runtime
+        '';
+
+        session-tools = test "session-tools" [ pkgs.bash ] ''
+          bash tools/test-session-tools.sh
+        '';
+
+        zen-extension-defaults = test "zen-extension-defaults" [ pkgs.bash pkgs.jq ] ''
+          bash tools/test-zen-extension-defaults.sh
+        '';
+
+        qml-services = test "qml-services" [ pkgs.bash pkgs.kdePackages.qtdeclarative ] ''
+          for service in vpn brightness keyboard-backlight; do
+            QMLTEST_IMPORT=${qtQml} bash configs/phenix-shell/services/tests/$service/run.sh
+          done
+        '';
+
+        qml-components =
+          test "qml-components"
+            [
+              pkgs.kdePackages.qtdeclarative
+              pkgs.python3
+            ]
+            ''
+              qmltestrunner -import ${qtQml} \
+                -import configs/phenix-shell/animations/tests/imports \
+                -input configs/phenix-shell/animations/tests/tst_TransitionListDelegate.qml
+              ${lib.concatMapStrings
+                (name: qmlUnit "-input configs/phenix-shell/components/tests/tst_${name}.qml")
+                [
+                  "StatusStrip"
+                  "JoinedRow"
+                  "MarqueeLabel"
+                  "PasswordField"
+                  "ClockFormat"
+                  "OverflowScrollPolicy"
+                ]
+              }
+              python3 configs/phenix-shell/components/tests/run-active-indicator.py \
+                --qt-import-path ${qtQml}
+            '';
+
+        desktop-launch =
+          test "desktop-launch"
+            [
+              pkgs.dbus
+              (pkgs.python3.withPackages (ps: [ ps.dbus-next ]))
+            ]
+            ''
+              PHENIX_TEST_DESKTOP_DBUS=1 ${dbusSession} \
+                python3 tools/test-desktop-launch.py ${packages.phenix-shell}/bin/phenix-desktop-launch
+            '';
+
+        headless-overview =
+          test "headless-overview"
+            [
+              pkgs.bash
+              pkgs.dbus
+              pkgs.sway
+              pkgs.grim
+              pkgs.jq
+              pkgs.glib
+              (pkgs.python3.withPackages (ps: [ ps.dbus-next ]))
+            ]
+            ''
+              ${dbusSession} bash configs/phenix-shell/tests/run-headless-overview.sh \
+                ${packages.phenix-shell} ${packages.quickshell} ${packages.phenix-shell-config}
+            '';
+
+        headless-overview-profiled =
+          test "headless-overview-profiled"
+            [
+              pkgs.bash
+              pkgs.dbus
+              pkgs.sway
+              pkgs.grim
+              pkgs.jq
+              pkgs.glib
+              (pkgs.python3.withPackages (ps: [ ps.dbus-next ]))
+            ]
+            ''
+              for component in ProfilerStore ProfilerClock ProfilerStats; do
+                test ! -e ${packages.phenix-shell-config}/services/$component.qml
+                test -f ${packages.phenix-shell-config-profiled}/services/$component.qml
+              done
+              PHENIX_PROFILE_TEST=1 ${dbusSession} \
+                bash configs/phenix-shell/tests/run-headless-overview.sh ${packages.phenix-shell-profiled}
+            '';
+
+        tray-render = test "tray-render" [ pkgs.python3 ] ''
+          python3 configs/phenix-shell/components/tests/render-tray.py "$TMPDIR/tray" \
+            --quickshell ${packages.quickshell}/bin/quickshell
+        '';
+
+        hypr-keymap = test "hypr-keymap" [ pkgs.lua ] ''
+          lua configs/hypr/keymap/tests.lua
+        '';
+      };
+    };
+}

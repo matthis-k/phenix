@@ -1,36 +1,31 @@
 # Contributing to Phenix
 
-This guide applies to humans and agents across the ecosystem. It covers
-ownership, reports, review and release composition. Branches, PRs, pins and
-promotion follow the [branch and pin lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md).
-Check the [integration sources](docs/architecture/repo-roles.md) alongside the
-ownership below.
+This guide applies to humans and agents. It covers ownership, reports and
+review. Branches, PRs and promotion to `main` follow the
+[lifecycle](ci/docs/lifecycle.md). Its pin rules no longer apply, because the
+programs live together; only `phenix-hosts` still selects a commit of this
+repository.
 
 ## Find the owner
 
-| Repository | Owns |
+| Folder | Owns |
 | --- | --- |
-| `phenix` | Central user-facing flake and reproducible ecosystem snapshot. Expose products here and independently. Select one revision of each Phenix product across the entire resolved graph. |
-| `phenix-plugins` | Shared Rust plugin authoring and loading infrastructure for AI and Canvas. Justify custom machinery against existing crates with concrete authoring examples. |
-| `phenix-ai` | Flow-based AI framework. The empty composition does nothing. Ship Basic and Advanced as examples, with Basic a subset of Advanced. Support plugins joining a fixed composition through declared extension points without editing it. |
-| `phenix-qt-lib` | Qt Quick Controls style and shared QML components. Provide automatic spacing, rounding and color defaults with explicit overrides. Keep the library usable without Quickshell. |
-| `phenix-de` | Shell integration, graphical desktop interface, desktop session and freedesktop compatibility. Consume the shared Qt library. |
-| `phenix-canvas` | Spatial document framework and selectable first-party plugin set. Consume both shared libraries. Keep tool behavior and geometry here. |
-| `phenix-flake-ci` | Test semantics, execution interface and Nix backend generating GitHub Actions. Nix schedules builds. GitHub jobs supply workers through Tailscale and Nix remote builders. Configure shared caches here. Keep the consumer declaration simpler than equivalent YAML. |
-| `phenix-hosts` | Desktop, laptop, EliteBook and live-installer configurations, keyed and unkeyed ISO outputs and installation acceptance scenarios. Keep key material out of Git and public artifacts. |
-| `phenix-ai.nvim` | Neovim harness experience and client protocol integration. |
-| `phenix-nvim` | Neovim distribution and configuration, including the AI client. |
+| `agent/` | Flow-based AI runtime and the `phenix-agent` launcher. The empty composition does nothing. Plugins join a composition through declared extension points without editing it. |
+| `canvas/` | Spatial document framework and its plugins, for desktop and Android. |
+| `desktop/` | Shell, desktop session, greeter, lock screen and freedesktop integration. |
+| `editor/` | Neovim distribution and configuration. |
+| `editor-chat/` | Neovim client for the agent. |
+| `qt/` | Qt Quick Controls style and shared QML components. Usable without Quickshell. |
+| `plugin-lib/` | Rust plugin registration and loading shared by the agent and the canvas. |
+| `ci/` | Test helpers, maintenance commands and the generated workflow. |
+| `nix/` | Which folder uses which inputs, and the outputs of the root flake. |
 
-### Migration notes
+Host settings, secrets and installers live in
+[phenix-hosts](https://github.com/matthis-k/phenix-hosts).
 
-Trace shared components to their provider before touching either consumer.
-The live installer began in [root PR #50](https://github.com/matthis-k/phenix/pull/50);
-move its implementation to Hosts and keep convenient root outputs. The
-editor's ACP compatibility pins of `phenix-ai` stay until
-[FBP acceptance](https://github.com/matthis-k/phenix-ai/issues/1497) and are
-listed in [`pin-exceptions.json`](pin-exceptions.json). The root owns workspace
-lifecycle commands, `phenix-pins` supplies shared Nix inputs and each product
-owns its packaging. Keep retired runtimes out of new dependencies.
+A folder reaches another one only through an input that
+[`nix/programs.nix`](nix/programs.nix) gives it. Change a shared folder and its
+users in one pull request.
 
 ## From report to acceptance
 
@@ -39,7 +34,7 @@ owns its packaging. Keep retired runtimes out of new dependencies.
 | What you have | Where it belongs |
 | --- | --- |
 | A question or an early idea | Answer in the conversation. Ask for clarification only when the answer changes the work. |
-| A bug report | Use an issue in the owning repository. Record what happened and what should have happened. The reporter can leave the cause unknown. |
+| A bug report | Use an issue and name the folder. Record what happened and what should have happened. The reporter can leave the cause unknown. |
 | A feature request | Use an issue. Describe who needs what, give an example and state how to recognize success. An implementation proposal is optional. |
 | A reviewable fix, feature or documentation change | Open a PR against `dev`. Link any issue that defines the outcome. A self-contained correction can go straight to review. |
 | Feedback on an open change | Reply in the PR thread. Update the same branch for fixes, tests and CI retries. Track an independent problem separately. |
@@ -67,7 +62,7 @@ issues toward a release.
 | Closed but originally incomplete | Reopen with evidence when appropriate. Keep unresolved requirements visible. |
 | Regression after verified acceptance | File a linked regression with last known good and first known bad revisions if available. |
 | Already fixed | Link the landed change, affected versions and verification. |
-| New problem or request | File in the owning repository. Separate observations from suspected causes. |
+| New problem or request | File it here and name the folder. Separate observations from suspected causes. |
 
 Age alone says nothing about acceptance. Before retiring a stale issue or PR,
 compare the current behavior, original discussion, tests and unmerged changes.
@@ -77,7 +72,7 @@ If the outcome is still uncertain, leave it open and identify the missing check.
 For example, search for both the shared control and its host-specific behavior.
 
 ```sh
-repo=matthis-k/phenix-de
+repo=matthis-k/phenix # phenix-de, phenix-ai and the others hold older threads
 query='"edge handle" in:title,body,comments'
 gh issue list -R "$repo" --state all --search "$query" --limit 100
 gh pr list -R "$repo" --state all --search "$query" --limit 100
@@ -134,14 +129,14 @@ and review. Trace one likely follow-up edit. Keep the decision in its owner
 and review any extra places that would have to change. Automated reports are
 advisory. Existing required checks keep their own acceptance criteria.
 
-The owning repository defines its constraints and checks. Include regression
+The owning folder defines its constraints and checks. Include regression
 tests for defects, measurements for performance claims and visual evidence
 for visible UI changes. Explain any missing verification. Resolve blocking
 findings without weakening checks. Consult these references as needed.
 
 | When | Practice | Expected result |
 | --- | --- | --- |
-| A term changes meaning or crosses a repository boundary | [Domain modeling][model] | Check the definition against one concrete example and one counterexample. Update the shared vocabulary below or the owning product's glossary. |
+| A term changes meaning or crosses a folder boundary | [Domain modeling][model] | Check the definition against one concrete example and one counterexample. Update the shared vocabulary below or the owning product's glossary. |
 | A design decision affects several products or is expensive to undo | [Grill with docs][grill] combines [grilling][questions] and [domain modeling][model] | Inspect existing behavior first. Ask only unresolved questions, give a recommendation and explain the tradeoff. Record the decision on the issue and review the implementation in the PR. |
 | A bug is hard to reproduce or a performance claim is disputed | [Diagnosing bugs][diagnose] | Reproduce it, isolate the cause and show the same scenario after the change. |
 | A feature changes observable behavior | [Test-driven development][tdd] | Exercise a public interface through one failing example, make it pass and refactor. Use a consumer test for shared contracts. |
@@ -163,17 +158,16 @@ of copying it. Discuss proposed definitions on the issue and review edits on the
 
 | Term | Meaning in Phenix |
 | --- | --- |
-| Provider / consumer | A repository supplying a dependency / a repository using it. In AI, qualify a model provider explicitly when both meanings are possible. |
+| Provider / consumer | A folder supplying a dependency / a folder using it. In AI, qualify a model provider explicitly when both meanings are possible. |
 | Framework / composition | The mechanisms a product exposes / the selected plugins and connections that give an instance behavior. Basic and Advanced are AI compositions. |
 | Shell / development shell | The graphical Quickshell interface / a Nix environment for development. Check the migration notes for today's source locations. |
 | Worker / builder | A GitHub Actions job contributing capacity / a Nix build endpoint running there. Nix schedules builds. |
-| Candidate / checkpoint | A tagged, verified integration snapshot under consideration / a published, verified root revision and its complete locked dependency graph. |
 
 ### Keeping guidance current
 
 This guide defines ownership, shared language, review expectations and
-release composition. The [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) defines branch, PR, pin and
-promotion policy. A repository's `AGENTS.md` gives local commands and
+release composition. The [lifecycle](ci/docs/lifecycle.md) defines branch, PR and
+promotion policy. A folder's `AGENTS.md` gives local commands and
 constraints and links to both instead of repeating them. Keep long rationale
 and the work queue out of agent instructions. See
 [writing for agents][writing] for advice on short instructions.
@@ -193,14 +187,9 @@ and the work queue out of agent instructions. See
 
 ## Work in parallel
 
-Follow the [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) for branches, PRs, pins and promotion. In addition:
-
-- Use a separate worktree for each concurrent change and give each one writer.
-  Use the same topic slug across related repositories.
-- Keep standalone builds working. Do not make a product depend on the root.
-- Land providers first, then pin the landed commit in each consumer.
-- Close a superseded PR only after linking its replacement and accounting for
-  its unique work.
+Use a separate worktree for each concurrent change and give each one writer.
+Close a superseded PR only after linking its replacement and accounting for its
+unique work.
 
 ### AI-authored pull requests
 
@@ -213,32 +202,9 @@ failed or remains unverified.
 A useful PR description answers four questions.
 
 - What changes for the user, and what is deliberately out of scope?
-- Which repositories, PRs and exact input revisions does this depend on?
+- Which folders and open PRs does this depend on?
 - What was tested on this revision, and what still needs human review?
 - Which decision or tradeoff matters later, and how can we roll back?
-
-## Compose a release
-
-A root release (checkpoint) selects one revision of each Phenix repository,
-all on their own `main` (lifecycle rules 3 and 5). The root lock is its
-manifest.
-
-1. **Choose.** Review the integrated set weekly or after two or three related
-   features. Pick verified `dev` commits per repository. A review can end with
-   a decision to defer.
-2. **Reconcile documentation** (below) against the selected revisions and
-   record it in the root PR that selects them.
-3. **Agree natively.** Every selected repository's own locks, Cargo sources
-   and CMake fetches must already pin the revisions the root selects. Root
-   `follows` are a safety net, not the fix. The root's pin check
-   (`consistency`) verifies this. List intended differences in
-   [`pin-exceptions.json`](pin-exceptions.json) with a reason and issue.
-4. **Promote** each repository by fast-forwarding `main` with the promotion
-   workflow, providers first and the root last. The checkpoint workflow runs
-   the integrated product checks on root `dev`; promotion requires that run.
-5. **Tag** the root `main` commit as `checkpoint/<date>`. Do not move
-   published tags. A failed cut leaves the previous checkpoint available;
-   resume from the last promoted provider.
 
 ## Reconcile documentation
 

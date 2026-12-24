@@ -2,13 +2,17 @@
 {
   schemaVersion = 1;
   system = "x86_64-linux";
-  shardCount = 4;
+  shardCount = 8;
   strategy = "generic";
   strategyOptions = { };
   checkHints = { };
   prebuildTargets = [ ];
   cache = {
     keyPrefix = "phenix-checks";
-    keyFiles = [ "flake.lock" ];
+    keyFiles = [
+      "flake.lock"
+      "agent/Cargo.lock"
+      "canvas/Cargo.lock"
+    ];
   };
 }

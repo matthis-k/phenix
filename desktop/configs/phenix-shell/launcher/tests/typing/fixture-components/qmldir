@@ -1,0 +1,4 @@
+module qs.components
+SemanticColumn 1.0 SemanticColumn.qml
+SemanticRow 1.0 SemanticRow.qml
+EmptyState 1.0 EmptyState.qml

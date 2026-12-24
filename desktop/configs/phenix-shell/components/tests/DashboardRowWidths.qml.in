@@ -1,0 +1,124 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import qs.components
+import "modules/quickmenu/bluetooth" as Bluetooth
+import "modules/quickmenu/network" as Network
+import "services/domains" as Model
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var widths: [360, 220, 180, 360]
+    property int step: 0
+    property int activations: 0
+    property Item focusedControl: null
+    MockFeatureSet { id: fixture }
+
+    Desktop.Window {
+        width: 440
+        height: 300
+        visible: true
+        color: "#181825"
+        Item {
+            id: scene
+            anchors.fill: parent
+            LayoutMirroring.enabled: root.step === 2
+            LayoutMirroring.childrenInherit: true
+
+            Bluetooth.BluetoothDeviceRow {
+                id: headphones
+                x: 16; y: 16
+                width: root.widths[root.step]
+                forcedDetailed: false
+                device: ({
+                    deviceName: "Studio headphones — Designer Edition",
+                    address: "02:00:00:00:01:00", connected: true, paired: true,
+                    icon: "audio-headphones-symbolic", batteryAvailable: false
+                })
+                presentation: fixture.bluetooth.describeDevice(device)
+                onActivateRequested: root.activations++
+            }
+
+            Network.NetworkRow {
+                id: wifi
+                x: 16; y: headphones.y + headphones.height + 12
+                width: headphones.width
+                forcedDetailed: false
+                networkState: fixture.network
+                traffic: Model.TrafficState {}
+                network: ({
+                    ssid: "Studio North / Conference Room 04", security: "WPA2",
+                    strength: 87, connected: true
+                })
+            }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(item, predicate) {
+        if (item?.visible && predicate(item)) return item;
+        for (const child of item?.children || []) {
+            const match = walk(child, predicate);
+            if (match) return match;
+        }
+        return null;
+    }
+
+    function fail(reason) {
+        console.error("ROW_WIDTHS_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    function check() {
+        const heading = headphones.heading;
+        const title = walk(heading, item => item.naturalWidth > 0 && item.text === heading.title);
+        const button = walk(heading, item => item.text === "Disconnect" && typeof item.click === "function");
+        const disclosure = walk(heading, item => item.objectName === "dashboardRowDisclosure");
+        const wifiTitle = walk(wifi.heading, item => item.naturalWidth > 0 && item.text === wifi.heading.title);
+        if (!title || !button || !disclosure || !wifiTitle)
+            return fail("Expected device controls and title");
+        const nameX = title.mapToItem(heading, 0, 0).x;
+        const controlX = disclosure.mapToItem(heading, 0, 0).x;
+        console.log("ROW_WIDTHS_RESULT", heading.width, title.width, wifiTitle.width, heading.height, controlX, nameX);
+        let geometryProblem = "";
+        if (title.width < 76 || wifiTitle.width < 76)
+            geometryProblem = "Title lost its readable area at " + heading.width;
+        else if (controlX < 0 || controlX + disclosure.width > heading.width + 0.1)
+            geometryProblem = "Disclosure no longer fits in the card";
+        if (step === 0) {
+            button.forceActiveFocus(Qt.TabFocusReason);
+            focusedControl = button;
+        } else if (button !== focusedControl || !button.activeFocus) {
+            return fail("Changing layout replaced the control or moved keyboard focus");
+        }
+        if (step === 2) {
+            const state = walk(heading, item => item.objectName === "dashboardRowStatus");
+            if (!state || state.truncated)
+                return fail("Connection state was cut off in the narrow card");
+            if (!heading.mirrored || heading.Accessible.name !== heading.title
+                || !heading.Accessible.description.includes("Connected"))
+                return fail("Mirrored card lost its accessible name or status");
+            input.keyClick(Qt.Key_Space, Qt.NoModifier, 5);
+            if (activations !== 1) return fail("Moving a focused action changed keyboard dispatch");
+        }
+        scene.grabToImage(result => {
+            if (!result.saveToFile(out + "/rows-" + step + "-" + heading.width + ".png"))
+                return fail("Could not save frame");
+            if (geometryProblem) return fail(geometryProblem);
+            if (step === widths.length - 1) {
+                console.log("ROW_WIDTHS_PASS");
+                Qt.quit();
+            } else {
+                ++step;
+                settle.restart();
+            }
+        });
+    }
+
+    Timer { id: settle; interval: 180; onTriggered: root.check() }
+    Component.onCompleted: settle.start()
+}

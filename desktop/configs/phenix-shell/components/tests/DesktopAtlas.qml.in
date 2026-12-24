@@ -1,0 +1,749 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import Quickshell.Services.Mpris
+import qs.services
+import "media" as Media
+import "modules/background" as Background
+import "modules/bar" as Bar
+import "modules/quickmenu" as Dashboard
+import "launcher" as Launcher
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    property int step: 0
+    property int attempt: 0
+    property int layoutAttempt: 0
+    property var samples
+    property var plan: []
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: ""
+        property string dashboardPhase: "closed"
+        readonly property bool dashboardOpen: dashboardPhase !== "closed"
+        readonly property bool barExpandedForDashboard: dashboardOpen
+        readonly property int dashboardTransitionMs: Config.motion.medium
+        function openDashboard(tab) { activeTab = tab; dashboardPhase = "open"; }
+        function closeDashboard() { dashboardPhase = "closed"; activeTab = ""; }
+        function toggleDashboard(tab) { if (isIndicatorActive(tab)) closeDashboard(); else openDashboard(tab); }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+    }
+
+    component DemoPlayer: QtObject {
+        required property string dbusName
+        property bool isPlaying: true
+        property string trackTitle: "A Walk"
+        property string trackArtist: "Tycho"
+        property string identity: "Demo player"
+        property url trackArtUrl: Qt.resolvedUrl("media-art.svg")
+        property bool canControl: true
+        readonly property int playbackState: isPlaying ? MprisPlaybackState.Playing : MprisPlaybackState.Paused
+        property bool canGoPrevious: canControl
+        property bool canGoNext: canControl
+        property bool canTogglePlaying: canControl
+        property bool shuffleSupported: canControl
+        property bool shuffle: false
+        property bool loopSupported: canControl
+        property int loopState: MprisLoopState.None
+        property bool canSeek: canControl
+        property bool positionSupported: true
+        property bool lengthSupported: true
+        property bool volumeSupported: false
+        property real volume: 0.65
+        property real rate: 1
+        property real minRate: 1
+        property real maxRate: 1
+        property int uniqueId: 1
+        property real position: 72
+        property real length: 315
+        function next() {}
+        function previous() {}
+        function togglePlaying() { isPlaying = !isPlaying; }
+    }
+
+    DemoPlayer { id: studio; dbusName: "org.mpris.MediaPlayer2.studio"; volumeSupported: true; minRate: 0.75; maxRate: 1.5 }
+    DemoPlayer { id: radio; dbusName: "org.mpris.MediaPlayer2.radio"; trackTitle: "Live session"; trackArtist: "Community Radio"; trackArtUrl: ""; lengthSupported: false; canSeek: false; shuffleSupported: false; loopSupported: false }
+    DemoPlayer { id: second; dbusName: "org.mpris.MediaPlayer2.second"; isPlaying: false; canControl: false; trackTitle: "Evening broadcast"; trackArtist: "Community Radio"; trackArtUrl: ""; position: 28; length: 180 }
+
+    Desktop.Window {
+        id: screen
+        width: 1920
+        height: 1080
+        visible: true
+        color: Config.styling.bg0
+
+        Item {
+            id: scene
+            anchors.fill: parent
+
+            Background.Window { id: desktopWallpaper; anchors.fill: parent }
+            Dashboard.LiveWindow { id: dashboard; anchors.fill: parent; anchors.topMargin: 37; z: 2; shellScreenState: state }
+
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 37
+                z: 3
+                Bar.Bar { screenState: state }
+            }
+        }
+    }
+
+    Launcher.LiveLauncher {
+        id: launcher
+        shellScreenState: state
+
+        Background.Window { id: launcherWallpaper; anchors.fill: parent; z: -30 }
+        Item {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 37
+            z: -20
+            Bar.Bar { screenState: state }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, matches) {
+        if (!node) return null;
+        if (matches(node))
+            return node;
+        for (const child of node.children || []) {
+            const found = walk(child, matches);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function network(wifi, vpn, radioUnavailable = false) {
+        const wireless = wifi === "connected" || wifi === "limited" || wifi === "portal";
+        const wired = wifi === "wired";
+        NetworkService.wifiHardwareEnabled = wifi !== "unavailable";
+        NetworkService.wifiEnabled = wifi !== "off" && wifi !== "unavailable";
+        NetworkService.networkingEnabled = true;
+        NetworkService.connectedSsid = wireless ? "Studio" : "";
+        NetworkService.connectedAddress = wireless ? "192.0.2.10" : "";
+        NetworkService.connectivity = wifi === "portal" ? "portal" : wifi === "limited" ? "limited"
+            : wireless || wired ? "full" : "none";
+        NetworkService.wifiDeviceName = wifi === "unavailable" ? "" : "wlan0";
+        NetworkService.hasWiredConnection = wired;
+        NetworkService.wiredDeviceName = wired ? "enp3s0" : "";
+        NetworkService.wiredAddress = wired ? "192.0.2.22" : "";
+        NetworkService.rNetworks = NetworkService.wifiEnabled ? [
+            { ssid: "Studio", bssid: "02:00:00:00:00:01", signalStrength: 0.87, security: "WPA2", connected: wireless, frequency: radioUnavailable ? "" : "5180 MHz" },
+            { ssid: "Workshop", bssid: "02:00:00:00:00:02", signalStrength: 0.73, security: "WPA2", connected: false, frequency: "5200 MHz" },
+            { ssid: "Guest", bssid: "02:00:00:00:00:03", signalStrength: 0.57, security: "--", connected: false, frequency: "2437 MHz" }
+        ] : [];
+        NetworkService.currentOperationKind = wifi === "scanning" ? "scan" : wifi === "connecting" || wifi === "error" ? "connect" : "";
+        NetworkService.currentOperationTarget = wifi === "connecting" || wifi === "error" ? "Workshop" : "";
+        NetworkService.currentOperationRunning = wifi === "connecting" || wifi === "scanning";
+        NetworkService.currentOperationLastError = wifi === "error" ? "Authentication failed" : "";
+
+        NordVPN.available = vpn !== "unavailable";
+        NordVPN.connected = vpn === "connected";
+        NordVPN.status = vpn === "connected" ? "Connected" : vpn === "connecting" ? "Connecting" : "Disconnected";
+        NordVPN.currentOperationKind = vpn === "connecting" || vpn === "error" ? "connect" : "";
+        NordVPN.currentOperationTarget = "Germany";
+        NordVPN.currentOperationRunning = vpn === "connecting";
+        NordVPN.currentOperationLastError = vpn === "error" ? "Connection timed out" : "";
+        NordVPN.country = vpn === "connected" ? "Germany" : "";
+        NordVPN.city = vpn === "connected" ? "Berlin" : "";
+        NordVPN.server = vpn === "connected" ? "de123" : "";
+        NordVPN.technology = "NordLynx";
+        NordVPN.protocol = "UDP";
+    }
+
+    function assertAudioFrame(entry) {
+        const ids = entry.mutedIds;
+        const expected = id => ids.includes(id) ? Config.styling.text2
+            : entry.zeroVolume && id === 502 ? Config.styling.warning : Config.colors.blue;
+        const same = (left, right) => String(left) === String(right);
+        const status = root.walk(scene, node => node.objectName === "barStatus:audio");
+        if (!status || !same(status.iconColor, expected(501)) || !same(DashboardPresentation.accentFor("audio"), expected(501)))
+            return "Status bar / Audio tab color mismatch";
+        if (!same(AudioService.inputIconColor, expected(503)))
+            return "Default input color mismatch";
+
+        if (entry.tab === "overview") {
+            const icon = root.walk(dashboard, node => node.objectName === "quickSettingsMute");
+            const readout = root.walk(dashboard, node => node.objectName === "quickSettingsValue:audio");
+            const rail = root.walk(dashboard, node => node.objectName === "quickSettingsSlider:audio");
+            return icon && readout?.displayText === "65%" && rail && !rail.enabled
+                && [icon.iconColor, readout.ink, rail.accentColor].every(color => same(color, expected(501)))
+                ? "" : "Overview did not share mute tone or preserve the level";
+        }
+
+        for (const id of [501, 502, 503, 610, 611, 612]) {
+            const isDevice = id < 600;
+            const row = root.walk(dashboard, node =>
+                node.objectName === (isDevice ? "audioDevice:" : "audioStream:") + id);
+            const model = isDevice ? row?.entry : row?.stream;
+            const button = root.walk(row, node => node.objectName === (isDevice ? "audioDeviceMute" : "audioLevelMute"));
+            if (!model || model.muted !== ids.includes(id)
+                || !same(model.iconColor, expected(id)) || !same(button?.iconColor, expected(id)))
+                return "Incorrect audio state in row " + id;
+            if (id === 502 && model.iconName !== "audio-headset-symbolic")
+                return "Headset glyph did not use device identity";
+            if (id === 503 && model.iconName !== (ids.includes(id) ? "microphone-sensitivity-muted-symbolic" : "audio-input-microphone-symbolic"))
+                return "Microphone glyph did not show mute state";
+            const node = AudioService.nodeForControl(model.control);
+            if (!node?.audio || !same(AudioService.levelColor(true, node.audio.muted, model.volume), expected(id)))
+                return "Launcher control did not resolve the same state " + id;
+        }
+        return "";
+    }
+
+    function verifyLauncherGeometry() {
+        const card = root.walk(launcher.contentItem, node => node.visible
+            && node.objectName === "launcherResultSurface" && node.hasTreeChildren);
+        if (!card || card.treeRevealProgress < 0.999)
+            return null;
+        const rows = [];
+        function collect(item) {
+            if (item?.visible && item.objectName === "launcherTreeRowSurface" && item.height > 0)
+                rows.push(item);
+            for (const child of item?.children || []) collect(child);
+        }
+        collect(card);
+        rows.sort((a, b) => a.mapToItem(card, 0, 0).y - b.mapToItem(card, 0, 0).y);
+        if (!rows.length) return null;
+        const near = (a, b) => Math.abs(a - b) < 0.6;
+        const boxes = rows.map(row => {
+            const point = row.mapToItem(card, 0, 0);
+            return { title: row.parent.title, x: point.x, y: point.y, right: card.width - point.x - row.width,
+                bottom: card.height - point.y - row.height, height: row.height, radii: row.paintRadii };
+        });
+        if (JSON.stringify(boxes.map(box => box.title)) !== JSON.stringify(root.plan[root.step].expectedTitles)
+            || !rows.every((row, i) => row.cornerOf === card
+                && near(boxes[i].x, card.treeInset) && near(boxes[i].right, card.treeInset)
+                && row.paintRadii.every((r, c) => near(r, Math.max(0,
+                    Math.min(row.capRadius, card.paintRadii[c] - card.treeInset)))))
+            || !near(boxes[boxes.length - 1].bottom, card.treeInset)
+            || boxes.some((box, i) => i > 0 && !near(box.y - boxes[i - 1].y - boxes[i - 1].height, Config.spacing.itemStack)))
+            return { error: "Unexpected launcher corner or inset", boxes };
+        const entry = root.plan[root.step];
+        if (entry.expectedOwner && rows.some(row => row.parent.defaultActionLabel))
+            return { error: "Desktop-entry action label repeated its title", boxes };
+        if (entry.actionIcons) {
+            const parentIcon = root.walk(card, node => node.objectName === "launcherResultIcon");
+            const actionIcons = rows.map(row => {
+                const icon = root.walk(row.parent, node => node.objectName === "launcherTreeRowIcon");
+                return icon?.visible && icon.hasResolvedSource ? icon.iconName : "";
+            });
+            if (!parentIcon?.visible || !parentIcon.hasResolvedSource
+                || JSON.stringify(actionIcons) !== JSON.stringify(entry.actionIcons))
+                return { error: "Desktop-entry icon failed to resolve", owner: parentIcon?.iconName, actionIcons };
+        }
+        return { outerRadius: card.paintRadii[0], inset: card.treeInset,
+            gap: Config.spacing.itemStack, boxes };
+    }
+
+    function verifyLauncherWindow(state) {
+        const window = root.walk(launcher.contentItem, node => node.objectName === "launcherWindowSurface");
+        const search = launcher.input?.background;
+        if (!window || !search) return { error: "Missing launcher window surfaces" };
+        const frame = launcher.resultsFrame;
+        const visual = state.visual;
+        const active = visual.items.filter(item => item.phase !== "leaving");
+        const near = (a, b) => Math.abs(a - b) < 0.6;
+        if (Math.abs(frame.height - frame.targetHeight) >= 0.6
+            || active.some(item => !near(item.height, item.targetHeight) || !near(item.y, item.targetY) || item.opacity < 0.99))
+            return null;
+
+        const inset = window.contentInset;
+        const radius = window.resultRadius;
+        const expectedOuter = radius > 0 ? radius + inset : 0;
+        const searchPosition = search.mapToItem(window, 0, 0);
+        const horizontalInset = window.width - searchPosition.x - search.width;
+        const cards = [];
+        function collect(item) {
+            if (item?.objectName === "launcherResultSurface" && item.visible && item.height > 0)
+                cards.push(item);
+            for (const child of item?.children || []) collect(child);
+        }
+        collect(launcher.resultsList);
+        cards.sort((a, b) => a.mapToItem(window, 0, 0).y - b.mapToItem(window, 0, 0).y);
+        if (cards.length !== active.length) return null;
+        const boxes = cards.map(card => {
+            const p = card.mapToItem(window, 0, 0);
+            return { left: p.x, top: p.y, end: p.y + card.height,
+                right: window.width - p.x - card.width, radii: card.paintRadii };
+        });
+        const bottom = boxes.length ? window.height - boxes[boxes.length - 1].end : null;
+        const report = { inset, bottom, window: window.paintRadii, search: search.paintRadii, boxes };
+        if (!window.paintRadii.every(r => near(r, expectedOuter))
+            || !search.paintRadii.every(r => near(r, radius))
+            || !near(searchPosition.x, inset) || !near(searchPosition.y, inset) || !near(horizontalInset, inset)
+            || boxes.some(box => !near(box.left, inset) || !near(box.right, inset) || box.radii.some(r => !near(r, radius)))
+            || (boxes.length && !near(bottom, inset))
+            || boxes.some((box, i) => i > 0 && !near(box.top - boxes[i - 1].end, Config.spacing.itemStack)))
+            return { error: "Outer padding or fixed corner levels diverged", report };
+        return report;
+    }
+
+    function makePlan() {
+        if (Quickshell.env("PHENIX_ATLAS_POLICY_REVIEW") === "1")
+            return [
+                { name: "app-and-stream", launcher: true, directQuery: true, query: "firefox" },
+                { name: "qualified-action", launcher: true, directQuery: true, query: "networking wifi off", expectInlineSwitch: false },
+                { name: "bare-radio", launcher: true, directQuery: true, query: "wifi", expectInlineSwitch: true },
+                { name: "trailing-browse", launcher: true, directQuery: true, query: "firefox " },
+                { name: "wifi-empty-picker", launcher: true, directQuery: true, query: "wifi connect missing" }
+            ];
+        if (Quickshell.env("PHENIX_ATLAS_APP_BROWSE") === "1")
+            return [
+                { name: "no-results", launcher: true, directQuery: true, windowGeometry: true, query: "@app zzz-no-match" },
+                { name: "plain-result", launcher: true, directQuery: true, windowGeometry: true, query: "file manager", expectedOwner: "Thunar File Manager", expectedCount: 1 },
+                { name: "plain-list", launcher: true, directQuery: true, windowGeometry: true, query: "@app terminal" },
+                { name: "thunar-actions", launcher: true, geometry: true, windowGeometry: true, query: "file manager ",
+                    expectedOwner: "Thunar File Manager", expectedTitles: ["Home", "Computer", "Trash"],
+                    actionIcons: ["system-run-symbolic", "system-run-symbolic", "system-run-symbolic"] },
+                { name: "terminal-actions", launcher: true, geometry: true, windowGeometry: true, query: "Xfce Terminal ",
+                    expectedOwner: "Xfce Terminal", expectedTitles: ["Terminal Preferences"], actionIcons: ["preferences-system-symbolic"] }
+            ];
+        if (Quickshell.env("PHENIX_ATLAS_VPN_LAUNCHER") === "1")
+            return [
+                { name: "vpn-launcher", launcher: true, geometry: true, query: "vpn connect",
+                    expectedTitles: ["Default", "Fastest server", "Dedicated IP", "Germany", "Switzerland"] },
+                { name: "vpn-launcher-country", launcher: true, geometry: true, query: "vpn connect germany",
+                    expectedTitles: ["Germany"] },
+                { name: "vpn-launcher-empty", launcher: true, geometry: true, query: "vpn connect missing",
+                    expectedTitles: ["No matching VPN destinations"] },
+                { name: "vpn-launcher-settings", launcher: true, directQuery: true, query: "vpn settings" }
+            ];
+        if (Quickshell.env("PHENIX_ATLAS_LAUNCHER_GEOMETRY") === "1")
+            return [
+                { name: "wifi-concentric", launcher: true, geometry: true, query: "wifi connect", expectedTitles: ["Studio", "Guest", "Library", "Workshop"] },
+                { name: "wifi-concentric-filtered", launcher: true, geometry: true, query: "wifi connect workshop", expectedTitles: ["Workshop"] },
+                { name: "wifi-concentric-empty", launcher: true, geometry: true, query: "wifi connect missing", expectedTitles: ["No matching Wi-Fi networks"] }
+            ];
+        let p = [{ group: "Desktop", name: "idle", tab: "" }];
+        for (const tab of DashboardPresentation.tabOrder) {
+            for (const mode of ["overview", "detailed"]) {
+                p.push({ group: "Tabs", name: tab + "-" + mode, tab, mode, wifi: "connected", vpn: "connected",
+                    media: "playing", notices: "mixed" });
+            }
+        }
+        if (Quickshell.env("PHENIX_ATLAS_BUSY_DEVICES") === "1") {
+            const cases = p.filter(frame => ["audio", "bluetooth"].includes(frame.tab));
+            for (const [tab, subject] of [
+                ["bluetooth", "Studio Wireless Noise Cancelling Headphones"],
+                ["wifi", "Studio"], ["audio", "Firefox — Meeting audio"]
+            ]) {
+                cases.push({group: "Disclosure", name: tab + "-row-open", tab,
+                    mode: "overview", wifi: "connected", drill: "disclosure", subject});
+            }
+            cases.find(frame => frame.name === "audio-detailed").mutedIds = [];
+            for (const [name, mutedIds, toggleId] of [
+                ["headset-muted", [502], 502], ["microphone-muted", [503], 503],
+                ["stream-muted", [611], 611], ["all-muted", [501, 502, 503, 610, 611, 612]],
+                ["unmuted-again", []], ["zero-volume", []]
+            ]) {
+                cases.push({group: "Audio states", name, tab: "audio", mode: "detailed",
+                    media: "playing", mutedIds, toggleId, zeroVolume: name === "zero-volume"});
+            }
+            cases.push({group: "Audio states", name: "overview-output-muted", tab: "overview",
+                media: "playing", mutedIds: [501]});
+            for (const [phase, muted] of [["active", false], ["muted", true], ["unmuted", false]]) {
+                cases.push({group: "Audio launcher", name: "launcher-headset-" + phase,
+                    launcher: true, exactQuery: true, query: "audio usb headset", headsetMuted: muted});
+            }
+            return cases;
+        }
+        // Full product of the core Overview variables. Extra edge states follow separately.
+        for (const media of ["none", "playing", "paused"]) {
+            for (const notices of ["none", "low", "normal", "critical", "mixed"]) {
+                for (const dnd of [false, true])
+                    p.push({ group: "Overview matrix", name: media + "-" + notices + (dnd ? "-dnd" : "-toasts"),
+                        tab: "overview", media, notices, dnd });
+            }
+        }
+        for (const media of ["none", "paused", "live", "read-only", "multiple", "repeat-track", "shuffled"]) {
+            for (const tab of ["overview", "audio"])
+                p.push({ group: "Media", name: tab + "-" + media, tab, media });
+        }
+        for (const notices of ["none", "low", "normal", "critical", "mixed", "long", "actions", "overflow"]) {
+            for (const dnd of (["none", "mixed"].includes(notices) ? [false, true] : [false]))
+                p.push({ group: "Notifications", name: notices + (dnd ? "-dnd" : ""), tab: "notifications", notices, dnd });
+        }
+        for (const wifi of ["off", "disconnected", "scanning", "connecting", "connected", "limited", "portal", "error", "wired", "unavailable"])
+            p.push({ group: "Network", name: "wifi-" + wifi, tab: "wifi", wifi, vpn: "off" });
+        p.push({ group: "Network", name: "wifi-no-telemetry", tab: "wifi", mode: "detailed",
+            wifi: "connected", vpn: "off", radioUnavailable: true });
+        p.push({ group: "Network", name: "wifi-password-required", tab: "wifi", wifi: "connected",
+            vpn: "off", drill: "password" });
+        for (const vpn of ["unavailable", "off", "connecting", "connected", "error"])
+            p.push({ group: "Network", name: "vpn-" + vpn, tab: "wifi", wifi: "connected", vpn });
+        for (const [wifi, vpn] of [["connecting", "off"], ["off", "off"], ["connected", "connected"], ["connected", "connecting"], ["portal", "off"]])
+            p.push({ group: "Network", name: "overview-wifi-" + wifi + "-vpn-" + vpn, tab: "overview", wifi, vpn, media: "playing" });
+        const sequences = [
+            ["math", "(1+5)*6", ["Backspace", "6"]],
+            ["math-nested", "(2*7+)+(1-7)*", []],
+            ["math-division", "8/0", ["Backspace", "2"]],
+            ["firefox", "firefox", ["Ctrl+L"]],
+            ["firefox-action", "firefox new window", ["Backspace", "w"]],
+            ["chromium", "chromium", ["Ctrl+L"]],
+            ["vpn", "vpn connect", []],
+            ["vpn-destination", "vpn germany", []],
+            ["wifi", "wifi connect", []],
+            ["wifi-off", "wifi off", []],
+            ["wifi-ssid", "wifi workshop", []]
+        ];
+        p.push({ group: "Launcher", name: "launcher-empty", launcher: true, reset: true, query: "" });
+        for (const [name, text, suffix] of sequences) {
+            let query = "";
+            [...text, ...suffix].forEach((key, index) => {
+                if (key === "Backspace")
+                    query = query.slice(0, -1);
+                else if (key !== "Ctrl+L")
+                    query += key;
+                p.push({ group: "Launcher", name: name + "-" + String(index + 1).padStart(2, "0"),
+                    launcher: true, reset: index === 0, key, query });
+            });
+        }
+        if (Quickshell.env("PHENIX_ATLAS_STYLE_REVIEW") === "1")
+            return p.filter(frame => ["Desktop", "Tabs"].includes(frame.group)
+                || (frame.group === "Notifications" && ["actions", "critical"].includes(frame.name))
+                || (frame.group === "Network" && ["wifi-wired", "vpn-connected", "wifi-password-required", "wifi-no-telemetry"].includes(frame.name))
+                || (frame.group === "Launcher" && /^(launcher-empty|math-0[1-9]|wifi-0[1-9]|wifi-1[0-2])$/.test(frame.name)));
+        return p;
+    }
+
+    function notificationSet(value) {
+        if (value === "mixed") return samples;
+        if (value === "low") return [samples[0]];
+        if (value === "normal") return [samples[1]];
+        if (value === "critical") return [samples[2]];
+        if (value === "long") return [Object.assign({}, samples[1], {body: "There are updates for the development environment. The full report includes package versions, change notes, and the next possible restart window. Save your work before restarting."})];
+        if (value === "actions") return [Object.assign({}, samples[1], {
+            actions: [{identifier: "default", text: "Open", invoke() {}}, {identifier: "later", text: "Remind me later", invoke() {}}]
+        })];
+        if (value === "overflow") return Array.from({length: 105}, (_, i) =>
+            Object.assign({}, samples[i % 3], {id: 100 + i, summary: samples[i % 3].summary + " " + (i + 1)}));
+        return [];
+    }
+
+    function setMedia(value) {
+        studio.isPlaying = value !== "paused";
+        studio.shuffle = value === "shuffled";
+        studio.loopState = value === "repeat-track" ? MprisLoopState.Track : MprisLoopState.None;
+        Media.PrimaryMprisPlayer.players = value === "none" ? [] : value === "live" ? [radio] : value === "read-only" ? [second]
+            : value === "multiple" ? [second, studio] : [studio];
+    }
+
+    function keyCode(key) {
+        if (key === "Backspace") return Qt.Key_Backspace;
+        if (key === "Ctrl+L") return Qt.Key_L;
+        return key.toUpperCase().charCodeAt(0);
+    }
+
+    function typeKey(key) {
+        input.keyClick(keyCode(key), key === "Ctrl+L" ? Qt.ControlModifier : Qt.NoModifier, 5);
+    }
+
+    function fail(reason) {
+        console.error("ATLAS_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    function present() {
+        if (step === plan.length) {
+            console.log("ATLAS_FRAME " + JSON.stringify({complete: true, frames: plan.length}));
+            Qt.quit();
+            return;
+        }
+        const entry = plan[step];
+        attempt = 0;
+        layoutAttempt = 0;
+        if (entry.launcher) {
+            if (!launcher.visible) {
+                network("connected", "off");
+                setMedia("playing");
+                NotificationCenter.notifications = samples;
+                NotificationCenter.toastsEnabled = true;
+                state.closeDashboard();
+                screen.visible = false;
+                launcher.open();
+                launcher.requestActivate();
+            }
+            if (entry.geometry || entry.directQuery) {
+                launcher.setLauncherQuery(entry.query);
+                capture.restart();
+                return;
+            }
+            if (entry.exactQuery) {
+                if (!AudioService.setMutedById(502, entry.headsetMuted))
+                    return root.fail("Missing launcher fixture headset");
+                launcher.setLauncherQuery(entry.query);
+                capture.restart();
+                return;
+            }
+            if (entry.reset) {
+                launcher.clearLauncherQuery();
+                keyDelay.restart();
+            } else {
+                if (entry.key)
+                    typeKey(entry.key);
+                capture.restart();
+            }
+            return;
+        }
+        if (entry.mutedIds) {
+            for (const id of [501, 502, 503, 610, 611, 612]) {
+                if (!AudioService.setMutedById(id, id !== entry.toggleId && entry.mutedIds.includes(id)))
+                    return root.fail("Cannot configure the fixture device " + id);
+            }
+            AudioService.setVolumeById(502, entry.zeroVolume ? 0 : 36);
+        }
+        network(entry.wifi || "connected", entry.vpn || "unavailable", entry.radioUnavailable === true);
+        const physical = entry.wifi === "wired" ? "enp3s0" : "wlan0";
+        Stats.applyNetworkSample("");
+        if (!entry.radioUnavailable && (["connected", "wired"].includes(entry.wifi))) {
+            const sample = "physical " + physical + " 100 200"
+                + (entry.vpn === "connected" ? "\nvpn vpn0 40 60" : "");
+            Stats.applyNetworkSample(sample);
+            if (Stats.physicalRatesAvailable)
+                return root.fail("A first sample must not represent idle traffic");
+            Stats.applyNetworkSample(sample);
+            if (!Stats.physicalRatesAvailable || Stats.rxBytesPerSecond !== 0 || !Stats.vpnRatesAvailable && entry.vpn === "connected")
+                return root.fail("Two matching samples must represent measured zero independently per interface");
+        }
+        NotificationCenter.notifications = notificationSet(entry.notices || "none");
+        NotificationCenter.toastsEnabled = !entry.dnd;
+        setMedia(entry.media || "none");
+        DashboardPresentation.setMode(entry.mode || "overview");
+        if (entry.tab) state.openDashboard(entry.tab); else state.closeDashboard();
+        capture.restart();
+    }
+
+    Timer {
+        id: keyDelay
+        interval: 190
+        onTriggered: {
+            const entry = root.plan[root.step];
+            if (entry.key)
+                root.typeKey(entry.key);
+            capture.restart();
+        }
+    }
+
+    Timer {
+        id: capture
+        interval: root.plan[root.step]?.launcher ? 450 : 340
+        onTriggered: {
+            const entry = root.plan[root.step];
+            if (!(entry.launcher ? launcherWallpaper.wallpaperReady : desktopWallpaper.wallpaperReady))
+                return root.fail("Wallpaper failed to load");
+            let evidence;
+            if (entry.launcher) {
+                const state = launcher.interactionState(true);
+                if (state.modelBusy || state.inputText !== entry.query || !state.revealed) {
+                    if (root.attempt++ < 8) { restart(); return; }
+                    return root.fail(entry.name + " did not settle: " + JSON.stringify(state));
+                }
+                if (entry.exactQuery) {
+                    const row = root.walk(launcher.contentItem, node => node.visible
+                        && node.effectiveIconColor !== undefined && node.controlNodeId === 502);
+                    const expected = entry.headsetMuted ? Config.styling.text2 : Config.colors.blue;
+                    if (!row || String(row.effectiveIconColor) !== String(expected) || row.sliderValue !== 36)
+                        return root.fail("Launcher headset did not reflect live mute and keep 36%: " + JSON.stringify(state.rows.slice(0, 3)));
+                    console.log("ATLAS_WITNESS audio " + entry.name);
+                }
+                if (entry.expectInlineSwitch !== undefined) {
+                    const control = root.walk(launcher.contentItem, node => node.objectName === "launcherInlineSwitch" && node.visible);
+                    if (!!control !== entry.expectInlineSwitch)
+                        return root.fail("Wrong switch affordance for " + entry.name);
+                }
+                if (entry.windowGeometry) {
+                    const geometry = root.verifyLauncherWindow(state);
+                    if (!geometry && root.attempt++ < 12) { restart(); return; }
+                    if (!geometry || geometry.error)
+                        return root.fail("Launcher window geometry: " + JSON.stringify(geometry || state.visual));
+                    console.log("LAUNCHER_WINDOW_GEOMETRY_PASS " + JSON.stringify(Object.assign({ name: entry.name }, geometry)));
+                }
+                if (entry.expectedCount && state.resultsCount !== entry.expectedCount)
+                    return root.fail("Unexpected result count for " + entry.name);
+                if (entry.expectedOwner && (state.rows[0]?.title !== entry.expectedOwner || state.rows[0]?.depth !== 0))
+                    return root.fail("Expected owner first: " + JSON.stringify(state.rows.slice(0, 4)));
+                if (entry.geometry) {
+                    const visual = state.visual;
+                    const frame = visual.resultsFrame;
+                    const result = visual.items.find(item => item.phase !== "leaving");
+                    const settled = result && Math.abs(frame.height - frame.targetHeight) < 0.6
+                        && visual.resultsList.height >= result.height - 0.6
+                        && Math.abs(result.height - result.targetHeight) < 0.6 && result.opacity > 0.99;
+                    const geometry = settled ? root.verifyLauncherGeometry() : null;
+                    if (!geometry && root.attempt++ < 12) { restart(); return; }
+                    if (!geometry || geometry.error)
+                        return root.fail("Launcher geometry: " + JSON.stringify(geometry || visual));
+                    console.log("LAUNCHER_GEOMETRY_PASS " + JSON.stringify(geometry));
+                }
+                if (entry.query === "vpn settings" && (state.resultsCount !== 1
+                        || state.rows[0]?.title !== "VPN Settings" || state.rows[0]?.depth !== 0))
+                    return root.fail("VPN Settings was not a standalone action");
+                if (entry.query === "firefox new window"
+                    && !state.rows.some(row => row.backend === "desktop" && row.title === "New Window"))
+                    return root.fail("Catalog-backed query did not show Firefox New Window");
+                evidence = {query: state.query, inputText: state.inputText, expandedKeys: state.expandedKeys,
+                    rows: state.rows.slice(0, 10).map(row => ({title: row.title, subtitle: row.subtitle,
+                        backend: row.backend, executable: row.executable, depth: row.depth}))};
+            } else {
+                if (state.activeTab !== entry.tab || dashboard.visible !== !!entry.tab)
+                    return root.fail("Wrong dashboard state for " + entry.name + ": active=" + state.activeTab + ", visible=" + dashboard.visible);
+                // Capture only settled disclosure geometry.
+                const growing = entry.tab === "wifi" && root.walk(dashboard, i => i.visible && i.expanded === true
+                    && i.presenting === true && typeof i.contentHeight === "number"
+                    && (i.progress < 0.995 || Math.abs(i.implicitHeight - i.contentHeight) > 1));
+                if (growing) {
+                    if (root.layoutAttempt++ < 8) { restart(); return; }
+                    return root.fail("Expanded layout did not settle for " + entry.name);
+                }
+                if (entry.drill === "password") {
+                    const row = root.walk(dashboard, i => i.visible && i.network?.ssid === "Workshop"
+                        && typeof i.attemptConnect === "function");
+                    if (!row)
+                        return root.fail("Secured network row missing");
+                    if (root.attempt++ === 0) { row.attemptConnect(); restart(); return; }
+                    if (!row.showPasswordInput || !row.errorText)
+                        return root.fail("Secured network did not prompt for a credential");
+                }
+                if (entry.drill === "disclosure") {
+                    const caret = root.walk(dashboard, item => item.visible
+                        && item.objectName === "dashboardRowDisclosure" && item.subject === entry.subject);
+                    if (!caret) return root.fail(entry.tab + " disclosure is missing");
+                    if (root.attempt++ === 0) {
+                        if (caret.iconName !== "go-down-symbolic") return root.fail("Wrong collapsed disclosure glyph");
+                        if (entry.tab === "wifi") {
+                            caret.forceActiveFocus(Qt.TabFocusReason);
+                            input.keyClick(Qt.Key_Space, Qt.NoModifier, 5);
+                        } else {
+                            input.mouseClick(caret, caret.width / 2, caret.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                        }
+                        restart();
+                        return;
+                    }
+                    if (!caret.detailed || caret.iconName !== "go-up-symbolic")
+                        return root.fail(entry.tab + " disclosure did not open the original card");
+                    console.log("ATLAS_WITNESS shared row disclosure " + entry.tab);
+                }
+                if (entry.toggleId && root.attempt++ === 0) {
+                    const device = entry.toggleId < 600;
+                    const row = root.walk(dashboard, node => node.objectName === (device ? "audioDevice:" : "audioStream:") + entry.toggleId);
+                    const button = root.walk(row, node => node.objectName === (device ? "audioDeviceMute" : "audioLevelMute"));
+                    if (!button?.visible || !button.enabled)
+                        return root.fail("Missing audio mute button " + entry.toggleId);
+                    input.mouseClick(button, button.width / 2, button.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    restart();
+                    return;
+                }
+                if (entry.mutedIds) {
+                    const failure = root.assertAudioFrame(entry);
+                    if (failure) return root.fail(entry.name + ": " + failure);
+                    console.log("ATLAS_WITNESS audio " + entry.name);
+                }
+                evidence = {media: MediaPlayback.players.length, primary: MediaPlayback.primary?.title || "",
+                    notifications: NotificationCenter.count, critical: NotificationCenter.criticalCount,
+                    wifi: NetworkService.state, wifiOperation: NetworkService.operation, vpn: VpnService.state, vpnOperation: VpnService.operation, dnd: NotificationCenter.doNotDisturbEnabled};
+            }
+            const number = String(root.step + 1).padStart(3, "0");
+            const filename = number + "-" + entry.name + ".png";
+            const item = entry.launcher ? launcher.contentItem : scene;
+            if (!item.grabToImage(result => {
+                if (!result.saveToFile(root.out + "/" + filename))
+                    return root.fail("Could not save " + filename);
+                console.log("ATLAS_FRAME " + JSON.stringify(Object.assign({file: filename}, entry, {observed: evidence})));
+                if (entry.drill === "password") {
+                    const row = root.walk(dashboard, i => i.network?.ssid === "Workshop"
+                        && typeof i.attemptConnect === "function");
+                    row?.interactionState?.unlockInteraction();
+                }
+                root.step++;
+                root.present();
+            }, Qt.size(1920, 1080)))
+                root.fail("Could not capture screen");
+        }
+    }
+
+    function assertOverviewDomains() {
+        const d = ShellDomains;
+        const navigation = DashboardDomains;
+        const wifi = d.network.wifi;
+        network("connected", "off");
+        if (navigation.byRole.wifi !== wifi || navigation.tabOrder.length !== 7
+                || navigation.quickToggles[1] !== d.network.vpn
+                || navigation.byRole.brightness !== d.energy.brightness
+                || d.network.vpn.page !== wifi.page || d.energy.brightness.page !== d.energy.page)
+            return "Dashboard domain identity or navigation changed";
+        if (wifi.status !== "Studio" || wifi.pageSubtitle !== "" || wifi.checked !== true)
+            return "Wi-Fi connection disagrees with overview or detail";
+        NetworkService.currentOperationKind = "scan";
+        NetworkService.currentOperationRunning = true;
+        if (wifi.status !== "Scanning…") return "Wi-Fi scan did not override the connected label";
+        NetworkService.currentOperationRunning = false;
+        NetworkService.currentOperationLastError = "fixture error";
+        if (wifi.status !== "Scan failed" || wifi.pageSubtitle !== "Last network action failed")
+            return "Wi-Fi scan failure lost";
+        NetworkService.currentOperationKind = "connect";
+        NetworkService.currentOperationTarget = "Workshop";
+        NetworkService.currentOperationRunning = true;
+        if (wifi.status !== "Connecting…" || wifi.pageSubtitle !== "Connecting to Workshop…")
+            return "Wi-Fi connection should outrank the stale failure";
+        NetworkService.networkingEnabled = false;
+        if (wifi.status !== "Networking off" || wifi.switchAvailable)
+            return "Networking disabled should take priority and disable the switch";
+        network("unavailable", "off");
+        if (wifi.status !== "Unavailable" || wifi.switchAvailable) return "Wi-Fi hardware unavailable";
+        network("off", "off");
+        if (wifi.status !== "Off" || !wifi.switchAvailable || wifi.checked) return "Wi-Fi radio off";
+        network("portal", "connected");
+        if (wifi.status !== "Studio" || wifi.pageSubtitle !== "Sign-in required")
+            return "Detail page lost its captive portal guidance";
+        network("connected", "connecting");
+        if (d.network.vpn.status !== "Connecting…" || d.network.vpn.switchAvailable)
+            return "Unmanaged VPN should describe the pending connection and disable its switch";
+        network("connected", "connected");
+        if (!d.network.vpn.checked || !d.network.vpn.switchAvailable || d.network.vpn.status !== VpnService.location)
+            return "VPN on and location disagree";
+        if (d.audio.playback.players.length !== MediaPlayback.players.length
+                || d.notifications.checked !== NotificationCenter.doNotDisturbEnabled)
+            return "Shared Audio or Notifications observation diverged";
+        if (d.network.wifi.describeNetwork(d.network.wifi.connectedNetwork).status !== "Connected"
+                || !d.network.hoverStatus.includes("Studio")
+                || d.network.vpn.networkStatus !== "Connected")
+            return "Status strip and Network detail lost the shared connection observation";
+        if (d.energy.brightness.value !== Brightness.percent || d.audio.value !== AudioService.outputVolume)
+            return "Inline controls do not project shared brightness/output data";
+        console.log("ATLAS_WITNESS shell domains: stable identity, routes, Wi-Fi priority, VPN, notifications, media");
+        return "";
+    }
+
+    Component.onCompleted: {
+        Stats.applyNetworkSample("physical wlan0 100 200\nvpn vpn0 30 40");
+        Stats.applyNetworkSample("physical wlan0 120 240\nvpn vpn0 40 60");
+        if (!Stats.physicalRatesAvailable || !Stats.vpnRatesAvailable || Stats.rxBytesPerSecond <= 0 || Stats.vpnRxBytesPerSecond <= 0)
+            return fail("Physical and tunnel traffic must be measured independently");
+        Stats.applyNetworkSample("physical enp3s0 120 240\nvpn vpn0 40 60");
+        if (Stats.physicalRatesAvailable || !Stats.vpnRatesAvailable)
+            return fail("Switching the physical interface must not reset tunnel history");
+        Stats.applyNetworkSample("physical enp3s0 1 1\nvpn vpn0 bad sample");
+        if (Stats.physicalRatesAvailable || Stats.vpnRatesAvailable)
+            return fail("Reset counters or malformed readings must not be presented as zero traffic");
+        Stats.applyNetworkSample("");
+        console.log("ATLAS_WITNESS traffic availability: cold, idle, active, reset, interface change");
+        samples = NotificationCenter.notifications;
+        const domainsFailure = assertOverviewDomains();
+        if (domainsFailure !== "")
+            return fail(domainsFailure);
+        plan = makePlan();
+        present();
+    }
+}

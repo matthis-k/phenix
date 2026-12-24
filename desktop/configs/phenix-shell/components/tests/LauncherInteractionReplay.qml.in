@@ -1,0 +1,301 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtTest
+import Quickshell
+import "launcher" as Launcher
+import "services/domains" as Model
+
+ShellRoot {
+    id: root
+
+    readonly property string outDir: Quickshell.env("PHENIX_INTERACTION_OUT") || ""
+    property var launched: []
+    property var copied: []
+    property var failures: []
+    property int phase: 0
+    property string stabilityKey: ""
+    readonly property var catalog: [
+        {
+            id: "org.example.Firefox.desktop",
+            name: "Firefox",
+            icon: "web-browser-symbolic",
+            keywords: ["Browser"],
+            actions: [
+                { id: "new-window", name: "New Window" },
+                { id: "settings", name: "Settings" }
+            ]
+        }
+    ]
+
+    MockFeatureSet { id: features }
+    Model.DashboardNavigation { id: routes; features: features }
+    QtObject {
+        id: session
+        function executePayload(payload) { return true; }
+    }
+
+    Launcher.Launcher {
+        id: launcher
+        features: features
+        dashboardNavigation: routes
+        sessionCommands: session
+        applicationEntries: root.catalog
+        onApplicationRequested: (command, desktopId) => {
+            root.launched = root.launched.concat([{ command, desktopId }]);
+        }
+    }
+
+    TestEvent { id: input }
+    TestCase { id: waiters; when: false }
+
+    function check(condition, message) {
+        if (condition)
+            return true;
+        root.failures = root.failures.concat([message]);
+        console.error("LAUNCHER_INTERACTION_FAIL", message);
+        return false;
+    }
+
+    function findItem(item, name) {
+        if (!item)
+            return null;
+        if (item.objectName === name)
+            return item;
+        const children = item.children || [];
+        for (let i = 0; i < children.length; i += 1) {
+            const found = root.findItem(children[i], name);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function currentDelegate() {
+        const holder = launcher.resultsList ? launcher.resultsList.itemAtIndex(0) : null;
+        return holder ? holder.item : null;
+    }
+
+    function capture(name, nextPhase) {
+        if (!launcher.contentItem || !launcher.contentItem.grabToImage(function(result) {
+            if (!result || !result.saveToFile(root.outDir + "/" + name))
+                root.failures = root.failures.concat(["Could not save " + name]);
+            root.phase = nextPhase;
+            root.restart();
+        })) {
+            root.failures = root.failures.concat(["Could not capture " + name]);
+            root.phase = nextPhase;
+            root.restart();
+        }
+    }
+
+    function restart() {
+        step.restart();
+    }
+
+    Timer {
+        id: step
+        interval: 420
+        repeat: false
+        onTriggered: root.advance()
+    }
+
+    function advance() {
+        switch (root.phase) {
+        case 0: {
+            const backends = launcher.controller.backends || [];
+            const calculator = backends.find(backend => backend && backend.backendId === "calculator");
+            if (calculator)
+                calculator.copyText = text => root.copied = root.copied.concat([text]);
+            const desktop = backends.find(backend => backend && backend.backendId === "desktop");
+            if (desktop)
+                desktop.copyText = text => root.copied = root.copied.concat([text]);
+            launcher.open("all");
+            root.phase = 1;
+            root.restart();
+            return;
+        }
+        case 1:
+            launcher.setLauncherQuery("power mode");
+            root.phase = 2;
+            root.restart();
+            return;
+        case 2: {
+            const row = launcher.controller.results[0];
+            if (!root.check(!!row && row.control && row.control.target === "power-profile", "Power profile slider result missing"))
+                return root.finish();
+            root.stabilityKey = launcher.controller.activeNodeKey;
+            const hints = launcher.controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut).join(",");
+            root.check(hints === "Alt H,Alt L", "Slider indicators were " + hints);
+            const delegate = root.currentDelegate();
+            const decrease = root.findItem(delegate, "launcherSliderDecreaseHint");
+            const increase = root.findItem(delegate, "launcherSliderIncreaseHint");
+            root.check(!!decrease && decrease.text === "Alt H", "Slider decrease hint missing or wrong");
+            root.check(!!increase && increase.text === "Alt L", "Slider increase hint missing or wrong");
+            const track = root.findItem(delegate, "launcherInlineSliderTrack");
+            root.check(!!track, "Slider track missing from rendered delegate");
+            launcher.input.forceActiveFocus();
+            root.capture("launcher-power-hints.png", 3);
+            return;
+        }
+        case 3: {
+            features.intents = [];
+            input.keyClick(Qt.Key_L, Qt.AltModifier, 5);
+            waiters.wait(80);
+            const intents = features.intents || [];
+            root.check(intents.some(intent => intent.action === "powerProfile"), "Alt+L did not update power profile");
+            root.check(launcher.visible, "Keyboard slider adjustment dismissed the launcher");
+            root.check(launcher.controller.activeNodeKey === root.stabilityKey, "Keyboard slider call lost row selection");
+            root.check(launcher.input.activeFocus, "Keyboard slider call lost query focus");
+            root.phase = 4;
+            root.restart();
+            return;
+        }
+        case 4: {
+            const delegate = root.currentDelegate();
+            const track = root.findItem(delegate, "launcherInlinePowerTrack");
+            if (!root.check(!!track, "Slider track missing before drag"))
+                return root.finish();
+            features.intents = [];
+            const y = track.height / 2;
+            input.mousePress(track, track.width * 0.30, y, Qt.LeftButton, Qt.NoModifier, 5);
+            input.mouseMove(track, track.width * 0.55, y, 5, Qt.LeftButton, Qt.NoModifier);
+            input.mouseMove(track, track.width * 0.72, y, 5, Qt.LeftButton, Qt.NoModifier);
+            input.mouseRelease(track, track.width * 0.72, y, Qt.LeftButton, Qt.NoModifier, 5);
+            waiters.wait(100);
+            const intents = features.intents || [];
+            root.check(intents.some(intent => intent.action === "powerProfile"), "Pointer drag did not update power profile");
+            root.check(launcher.visible, "Pointer slider drag dismissed the launcher");
+            root.check(launcher.controller.activeNodeKey === root.stabilityKey, "Pointer slider drag lost stable selection");
+            root.check(launcher.input.activeFocus, "Pointer slider drag lost input focus");
+            root.phase = 5;
+            root.restart();
+            return;
+        }
+        case 5:
+            launcher.setLauncherQuery("wifi");
+            root.phase = 6;
+            root.restart();
+            return;
+        case 6: {
+            const row = launcher.controller.results[0];
+            if (!root.check(!!row && row.switchActions, "Wi-Fi switch result missing"))
+                return root.finish();
+            root.stabilityKey = launcher.controller.activeNodeKey;
+            const hints = launcher.controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut).join(",");
+            root.check(hints === "Enter", "Switch indicators were " + hints);
+            const delegate = root.currentDelegate();
+            const toggle = root.findItem(delegate, "launcherInlineSwitch");
+            if (!root.check(!!toggle, "Rendered switch missing"))
+                return root.finish();
+            features.intents = [];
+            input.mouseClick(toggle, toggle.width / 2, toggle.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+            waiters.wait(100);
+            const intents = features.intents || [];
+            root.check(intents.some(intent => intent.action === "networkCommand"), "Pointer switch did not dispatch network command");
+            root.check(launcher.visible, "Pointer switch dismissed the launcher");
+            root.check(launcher.controller.activeNodeKey === root.stabilityKey, "Pointer switch lost stable selection");
+            root.check(launcher.input.activeFocus, "Pointer switch lost input focus");
+            root.check(launcher.controller.results[0].switchState === false, "Pointer switch did not update live state");
+            waiters.wait(100);
+            root.check(!toggle.checked, "Rendered switch did not reflect the live state");
+            root.capture("launcher-wifi-switch.png", 7);
+            return;
+        }
+        case 7:
+            launcher.setLauncherQuery("2+3");
+            root.phase = 8;
+            root.restart();
+            return;
+        case 8: {
+            const row = launcher.controller.results[0];
+            if (!root.check(!!row && row.kind === "calculator-result", "Calculator result missing"))
+                return root.finish();
+            const hints = launcher.controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut).join(",");
+            root.check(hints === "Ctrl C", "Calculator indicators were " + hints);
+            root.copied = [];
+            launcher.input.forceActiveFocus();
+            input.keyClick(Qt.Key_C, Qt.ControlModifier, 5);
+            waiters.wait(80);
+            root.check(root.copied.length === 1 && root.copied[0] === "5", "Ctrl+C did not copy calculator result");
+            root.check(launcher.visible, "Ctrl+C dismissed the launcher");
+            root.phase = 9;
+            root.restart();
+            return;
+        }
+        case 9:
+            root.capture("launcher-calculator-hints.png", 10);
+            return;
+        case 10:
+            launcher.setLauncherQuery("firefox");
+            root.phase = 11;
+            root.restart();
+            return;
+        case 11: {
+            const row = launcher.controller.results[0];
+            if (!root.check(!!row && row.title === "Firefox", "Application result missing"))
+                return root.finish();
+            const hints = launcher.controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut).join(",");
+            root.check(hints === "Tab", "Application indicators were " + hints);
+            root.capture("launcher-app-hints.png", 12);
+            return;
+        }
+        case 12: {
+            launcher.input.forceActiveFocus();
+            input.keyClick(Qt.Key_Return, Qt.AltModifier, 5);
+            waiters.wait(100);
+            root.check(launcher.controller.actions.actionMenuOpen, "Alt+Enter did not open the action menu");
+            root.capture("launcher-action-menu.png", 13);
+            return;
+        }
+        case 13: {
+            input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+            waiters.wait(80);
+            root.check(!launcher.controller.actions.actionMenuOpen, "Escape did not close the action menu");
+            root.check(launcher.controller.query === "firefox", "Closing the action menu changed the query");
+            input.keyClick(Qt.Key_Tab, Qt.NoModifier, 5);
+            waiters.wait(180);
+            root.check(launcher.controller.resultsQuery === "firefox ", "Tab did not expand application actions");
+            root.check(launcher.controller.results[0] && launcher.controller.results[0].children.length >= 1, "Application actions were not exposed");
+            root.copied = [];
+            input.keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier, 5);
+            waiters.wait(80);
+            root.check(root.copied.indexOf("phenix-graphical-launch phenix-desktop-launch org.example.Firefox.desktop") >= 0,
+                "Ctrl+Shift+C did not copy the launch command: " + JSON.stringify(root.copied));
+            root.check(launcher.visible, "Copying the launch command dismissed the launcher");
+            root.phase = 14;
+            root.restart();
+            return;
+        }
+        case 14: {
+            root.launched = [];
+            input.keyClick(Qt.Key_Return, Qt.ShiftModifier, 5);
+            waiters.wait(120);
+            root.check(root.launched.length === 1, "Shift+Enter did not launch one new instance");
+            if (root.launched.length === 1) {
+                const command = root.launched[0].command || [];
+                root.check(command[command.length - 1] === "new-window", "Shift+Enter did not use the declared new-instance action");
+            }
+            root.phase = 15;
+            root.restart();
+            return;
+        }
+        case 15:
+            root.finish();
+            return;
+        }
+    }
+
+    function finish() {
+        if (root.failures.length > 0) {
+            console.error("LAUNCHER_INTERACTION_RENDER_FAIL", JSON.stringify(root.failures));
+            Qt.exit(1);
+            return;
+        }
+        console.log("LAUNCHER_INTERACTION_RENDER_PASS");
+        Qt.quit();
+    }
+
+    Component.onCompleted: {
+        step.start();
+    }
+}

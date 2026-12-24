@@ -1,0 +1,116 @@
+diff --git a/src/services/pam/CMakeLists.txt b/src/services/pam/CMakeLists.txt
+index ec300ee..d35f19b 100644
+--- a/src/services/pam/CMakeLists.txt
++++ b/src/services/pam/CMakeLists.txt
+@@ -23,0 +24,8 @@ target_link_libraries(quickshell PRIVATE quickshell-service-pamplugin)
++
++# Keep the original PAM conversation and binary pipe protocol in a clean process.
++add_executable(quickshell-pam-worker subprocess.cpp ipc.cpp)
++target_link_libraries(quickshell-pam-worker PRIVATE Qt::Core pam ${PAM_LIBRARIES})
++target_compile_definitions(quickshell-service-pam PRIVATE
++	QS_PAM_WORKER_PATH="${CMAKE_INSTALL_PREFIX}/libexec/quickshell-pam-worker"
++)
++install(TARGETS quickshell-pam-worker RUNTIME DESTINATION libexec)
+diff --git a/src/services/pam/subprocess.cpp b/src/services/pam/subprocess.cpp
+index 0ed5793..cc546b1 100644
+--- a/src/services/pam/subprocess.cpp
++++ b/src/services/pam/subprocess.cpp
+@@ -18 +18,4 @@
+-#include "conversation.hpp"
++#include <cstdlib>
++#include <cstring>
++#include <fcntl.h>
++
+@@ -20,0 +24,3 @@
++#ifdef QS_PAM_WORKER_PATH
++#include "conversation.hpp"
++
+@@ -27,5 +33,6 @@ pid_t PamConversation::createSubprocess(
+-	auto toSubprocess = std::array<int, 2>();
+-	auto fromSubprocess = std::array<int, 2>();
+-
+-	if (pipe(toSubprocess.data()) == -1 || pipe(fromSubprocess.data()) == -1) {
+-		qCDebug(logPam) << "Failed to create pipes for subprocess.";
++	int input[2];
++	int output[2];
++	if (pipe2(input, O_CLOEXEC) != 0) return 0;
++	if (pipe2(output, O_CLOEXEC) != 0) {
++		close(input[0]);
++		close(input[1]);
+@@ -35,5 +42,10 @@ pid_t PamConversation::createSubprocess(
+-	auto* configDirF = strdup(configDir.toStdString().c_str()); // NOLINT (include)
+-	auto* configF = strdup(config.toStdString().c_str());       // NOLINT (include)
+-	auto* userF = strdup(user.toStdString().c_str());           // NOLINT (include)
+-	auto log = logPam().isDebugEnabled();
+-
++	// Prepare everything before fork. The multithreaded UI may hold locks
++	// used by PAM, libc or logging. Only the new executable can use them.
++	auto in = std::to_string(input[0]);
++	auto out = std::to_string(output[1]);
++	auto directory = configDir.toStdString();
++	auto service = config.toStdString();
++	auto username = user.toStdString();
++	char path[] = QS_PAM_WORKER_PATH;
++	char debug[] = {logPam().isDebugEnabled() ? '1' : '0', 0};
++	char* args[] = {path, in.data(), out.data(), debug, directory.data(), service.data(), username.data(), nullptr};
+@@ -40,0 +53,5 @@ pid_t PamConversation::createSubprocess(
++	if (pid == 0) {
++		if (fcntl(input[0], F_SETFD, 0) < 0 || fcntl(output[1], F_SETFD, 0) < 0) _exit(1);
++		execv(path, args);
++		_exit(1);
++	}
+@@ -41,0 +59,2 @@ pid_t PamConversation::createSubprocess(
++	close(input[0]);
++	close(output[1]);
+@@ -43,29 +62,3 @@ pid_t PamConversation::createSubprocess(
+-		qCDebug(logPam) << "Failed to fork for subprocess.";
+-	} else if (pid == 0) {
+-		close(toSubprocess[1]);   // close w
+-		close(fromSubprocess[0]); // close r
+-
+-		{
+-			auto subprocess = PamSubprocess(log, toSubprocess[0], fromSubprocess[1]);
+-			auto code = subprocess.exec(configDirF, configF, userF);
+-			subprocess.sendCode(code);
+-		}
+-
+-		free(configDirF); // NOLINT
+-		free(configF);    // NOLINT
+-		free(userF);      // NOLINT
+-
+-		// do not do cleanup that may affect the parent
+-		_exit(0);
+-	} else {
+-		close(toSubprocess[0]);   // close r
+-		close(fromSubprocess[1]); // close w
+-
+-		pipes->fdIn = fromSubprocess[0];
+-		pipes->fdOut = toSubprocess[1];
+-
+-		free(configDirF); // NOLINT
+-		free(configF);    // NOLINT
+-		free(userF);      // NOLINT
+-
+-		return pid;
++		close(input[1]);
++		close(output[0]);
++		return 0;
+@@ -72,0 +66,4 @@ pid_t PamConversation::createSubprocess(
++	pipes->fdIn = output[0];
++	pipes->fdOut = input[1];
++	return pid;
++}
+@@ -74 +71,10 @@ pid_t PamConversation::createSubprocess(
+-	return -1; // should never happen but lint
++#else
++int main(int argc, char** argv) {
++	if (argc != 7) return 1;
++	const int input = std::atoi(argv[1]);
++	const int output = std::atoi(argv[2]);
++	if (input < 3 || output < 3 || input == output) return 1;
++	if (fcntl(input, F_SETFD, FD_CLOEXEC) < 0 || fcntl(output, F_SETFD, FD_CLOEXEC) < 0) return 1;
++	PamSubprocess worker(argv[3][0] == '1', input, output);
++	worker.sendCode(worker.exec(argv[4], argv[5], argv[6]));
++	return 0;
+@@ -206,0 +213 @@ fail:
++#endif

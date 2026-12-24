@@ -1,5 +1,5 @@
 {
-  description = "Phenix workspace superflake aggregating all subflakes";
+  description = "Phenix: agent, canvas, desktop and editor in one repository";
 
   nixConfig = {
     extra-substituters = [ "https://hyprland.cachix.org" ];
@@ -8,116 +8,73 @@
     ];
   };
 
+  # The only upstream versions in this repository. Program folders have no
+  # flake.lock; nix/programs.nix hands them these inputs.
   inputs = {
-    flake-parts.follows = "phenix-pins/flake-parts";
-
-    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
-
-    phenix-pins = {
-      url = "github:matthis-k/phenix-pins";
-      inputs.phenix-flake-ci.follows = "phenix-flake-ci";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
     };
-    nixpkgs.follows = "phenix-pins/nixpkgs";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-wrapper-modules = {
+      url = "github:BirdeeHub/nix-wrapper-modules";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
-    rust-overlay.follows = "phenix-pins/rust-overlay";
-
-    disko.follows = "phenix-pins/disko";
-
-    phenix-ai = {
-      url = "github:matthis-k/phenix-ai/6ff7e419308160504f5f8c1563698412d1cf62a7";
+    # Keeps its own nixpkgs so that Hyprland's binary cache applies.
+    hyprland.url = "github:hyprwm/Hyprland/v0.57.2";
+    nix-index-database = {
+      url = "github:nix-community/nix-index-database";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    stylix = {
+      url = "github:nix-community/stylix";
       inputs = {
         nixpkgs.follows = "nixpkgs";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-      };
-    };
-
-    phenix-ai-nvim = {
-      url = "github:matthis-k/phenix-ai.nvim";
-      inputs = {
-        nixpkgs.follows = "nixpkgs";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        phenix-ai.follows = "phenix-nvim/phenix-ai";
-        phenix-ai-fbp.follows = "phenix-ai";
-      };
-    };
-
-    phenix-nvim = {
-      url = "github:matthis-k/phenix-nvim";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
-        # The default editor still needs the pre-FBP ACP packages. Remove this
-        # pin when phenix-nvim's default moves to FBP (phenix-ai#1497).
-        phenix-ai = {
-          url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
-          inputs = {
-            nixpkgs.follows = "nixpkgs";
-            phenix-flake-ci.follows = "phenix-flake-ci";
-          };
-        };
-        phenix-ai-nvim.follows = "phenix-ai-nvim";
       };
     };
-
-    phenix-de = {
-      url = "github:matthis-k/phenix-de";
+    catppuccin-breeze-cursors = {
+      url = "github:matthis-k/breeze-catppuccin";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    zen-flake = {
+      url = "github:0xc000022070/zen-browser-flake";
       inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
-        home-manager.follows = "phenix-pins/home-manager";
-        phenix-qt-lib.follows = "phenix-qt-lib";
+        home-manager.follows = "home-manager";
       };
     };
-
-    phenix-hosts = {
-      url = "github:matthis-k/phenix-hosts";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
-        home-manager.follows = "phenix-pins/home-manager";
-        sops-nix.follows = "phenix-pins/sops-nix";
-        disko.follows = "disko";
-        phenix-de.follows = "phenix-de";
-        phenix-nvim.follows = "phenix-nvim";
-      };
+    firefox-addons = {
+      url = "gitlab:rycee/nur-expressions?dir=pkgs/firefox-addons";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    phenix-canvas = {
-      url = "github:matthis-k/phenix-canvas";
+    neovim-nightly = {
+      url = "github:nix-community/neovim-nightly-overlay";
       inputs = {
-        flake-parts.follows = "flake-parts";
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
         nixpkgs.follows = "nixpkgs";
-        rust-overlay.follows = "rust-overlay";
-        phenix-qt-lib.follows = "phenix-qt-lib";
+        flake-parts.follows = "flake-parts";
       };
     };
-
-    phenix-plugins = {
-      url = "github:matthis-k/phenix-plugins";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
-      };
+    plugins-pick-resession-nvim = {
+      url = "github:scottmckendry/pick-resession.nvim";
+      flake = false;
     };
 
-    phenix-qt-lib = {
-      url = "github:matthis-k/phenix-qt-lib";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-flake-ci.follows = "phenix-flake-ci";
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs";
-      };
+    # The default editor still runs the agent from before the graph rewrite.
+    # Remove this input when the editor moves to ./agent (phenix-ai#1497).
+    phenix-ai-legacy = {
+      url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
@@ -128,85 +85,9 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-
       imports = [
-        ./phenix-re-exports.nix
-        ./workspace-apps.nix
-        ./modules/development.nix
-        ./checkpoint-checks.nix
+        ./nix/outputs.nix
+        ./nix/maintenance.nix
       ];
-
-      perSystem =
-        {
-          config,
-          pkgs,
-          system,
-          ...
-        }:
-        let
-          inherit (pkgs) lib;
-          # Gate on the platform, never on the package: a package that
-          # phenix-ai renames or removes must fail evaluation here.
-          hasAi = system == "x86_64-linux";
-          aiAgent =
-            inputs.phenix-ai.packages.${system}.phenix-agent
-              or (throw "phenix-ai ${inputs.phenix-ai.rev or "dirty"} has no package phenix-agent for ${system}");
-          # The shared nixpkgs makes Rust link the system SQLite, which
-          # phenix-ai does not list yet. Drop this once it does.
-          aiRuntime = aiAgent.overrideAttrs (old: {
-            buildInputs = old.buildInputs ++ [ pkgs.sqlite ];
-          });
-          aiBasic = inputs.phenix-nvim.inputs.phenix-ai.packages.${system}.phenix-basic-acp;
-          aiNvim = inputs.phenix-ai-nvim.packages.${system}.default;
-          nvim = inputs.phenix-nvim.packages.${system}.default;
-          app = program: {
-            type = "app";
-            inherit program;
-          };
-        in
-        {
-          packages = lib.optionalAttrs hasAi {
-            phenix = aiRuntime;
-            phenix-ai = aiRuntime;
-            phenix-ai-basic-acp = aiBasic;
-            phenix-ai-nvim = aiNvim;
-            phenix-nvim = nvim;
-          };
-
-          apps = {
-            phenix-shell = inputs.phenix-de.apps.${system}.phenix-shell;
-            phenix-canvas = app "${inputs.phenix-canvas.packages.${system}.qt}/bin/phenix-canvas";
-          }
-          // lib.optionalAttrs hasAi {
-            phenix = app "${aiRuntime}/bin/phenix-agent";
-            phenix-ai = app "${aiRuntime}/bin/phenix-agent";
-            phenix-nvim = app "${nvim}/bin/nvim-nix";
-          };
-
-          devShells = {
-            default = pkgs.mkShell {
-              name = "phenix-workspace";
-              packages = [
-                pkgs.devenv
-                pkgs.git
-                pkgs.gh
-                pkgs.jq
-                pkgs.ripgrep
-                pkgs.fd
-                config.packages.phenix-dev
-                config.packages.phenix-workspace
-              ]
-              ++ lib.optional hasAi aiRuntime;
-              shellHook = ''
-                echo "Phenix workspace"
-                echo "  local Nix:   nix run .#nixdev -- flake check"
-                echo "  init repos:  nix run .#init-workspace"
-                echo "  maintenance: devenv test"
-                echo "  fixes:       devenv tasks run maintenance:fix"
-                echo "  workspace:   phenix-workspace --help"
-              '';
-            };
-          };
-        };
     };
 }
