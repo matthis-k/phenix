@@ -1,18 +1,22 @@
 //! SDK owns JSON-RPC framing and dispatch. The host owns session composition.
-use super::{Session, internal, invalid, management};
+use crate::{
+    client::{AGENT, Client as Connected, Peer, describe},
+    decode, inspection, internal, invalid, key, management, respond, single,
+};
 use acp::schema::{
     ProtocolVersion,
     v1::{
         AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
         ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-        NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
-        SessionListCapabilities,
+        NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse,
+        SessionCapabilities, SessionInfo, SessionListCapabilities,
     },
 };
-use acp::{Agent, Client, ConnectionTo, Responder};
+use acp::{Agent as AgentRole, Responder};
 use agent_client_protocol as acp;
 use futures::SinkExt;
 use phenix_kernel::CallbackError;
+use phenix_sessions::{Agent, Info, Service};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead},
@@ -25,42 +29,36 @@ use std::{
     time::Duration,
 };
 
-mod session;
-use session::SessionDriver;
+/// Management calls take turns with sessions that start others.
+pub type SharedManagement = Arc<Mutex<dyn management::Management + Send>>;
 
-type Peer = ConnectionTo<Client>;
-type Sessions = Arc<Mutex<BTreeMap<String, SessionDriver>>>;
-
-fn lookup(sessions: &Sessions, id: &str) -> acp::Result<Option<SessionDriver>> {
-    Ok(sessions
-        .lock()
-        .map_err(|_| internal("session registry unavailable"))?
-        .get(id)
-        .cloned())
-}
-
-const MODEL_SELECTION: &str = "io.github.matthis-k.phenix-ai/modelSelection";
+const MODEL_SELECTION: &str = key!("modelSelection");
 /// `session/load` accepts a model selection for an existing session.
-const MODEL_SWITCH: &str = "io.github.matthis-k.phenix-ai/modelSwitch";
-const ANONYMOUS_MODELS: &str = "io.github.matthis-k.phenix-ai/anonymousModels";
-const LIVE_USER_MESSAGE: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
+const MODEL_SWITCH: &str = key!("modelSwitch");
+/// `_phenix/session/usage` reports the limits of a session's account.
+const USAGE_REPORTS: &str = key!("usageReports");
+const ANONYMOUS_MODELS: &str = key!("anonymousModels");
+/// Both sides: sessions can start others, and the client follows them.
+const MANAGED_SESSIONS: &str = key!("managedSessions");
+const LIVE_USER_MESSAGE: &str = key!("liveUserMessage");
 
 enum Command {
-    Initialize(Box<InitializeRequest>, Responder<InitializeResponse>),
+    Initialize(Box<InitializeRequest>, Responder<InitializeResponse>, Peer),
     New(NewSessionRequest, Responder<NewSessionResponse>),
     List(ListSessionsRequest, Responder<ListSessionsResponse>),
-    Load(LoadSessionRequest, Responder<LoadSessionResponse>, Peer),
+    Load(LoadSessionRequest, Responder<LoadSessionResponse>),
     Manage(management::Request, Responder<serde_json::Value>),
+    Usage(management::SessionUsage, Responder<serde_json::Value>),
 }
 
 impl Command {
     fn reject(self, error: acp::Error) -> acp::Result<()> {
         match self {
-            Self::Initialize(_, reply) => reply.respond_with_error(error),
+            Self::Initialize(_, reply, _) => reply.respond_with_error(error),
             Self::New(_, reply) => reply.respond_with_error(error),
             Self::List(_, reply) => reply.respond_with_error(error),
-            Self::Load(_, reply, _) => reply.respond_with_error(error),
-            Self::Manage(_, reply) => reply.respond_with_error(error),
+            Self::Load(_, reply) => reply.respond_with_error(error),
+            Self::Manage(_, reply) | Self::Usage(_, reply) => reply.respond_with_error(error),
         }
     }
 }
@@ -75,7 +73,8 @@ fn submit(sender: &SyncSender<Command>, command: Command) -> acp::Result<()> {
 }
 
 fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
-    const MAX: usize = 1024 * 1024;
+    // Room for the images of one prompt.
+    const MAX: usize = 64 * 1024 * 1024;
     let mut line = Vec::new();
     loop {
         let buffer = input.fill_buf()?;
@@ -100,7 +99,7 @@ fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
     }
 }
 
-fn stdio(closed: Arc<AtomicBool>) -> impl acp::ConnectTo<Agent> {
+fn stdio(closed: Arc<AtomicBool>) -> impl acp::ConnectTo<AgentRole> {
     let (mut sender, receiver) = futures::channel::mpsc::channel::<io::Result<String>>(16);
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -153,19 +152,29 @@ fn valid_id(id: &str) -> bool {
 /// workspace identity, including for loads of already-open sessions.
 /// Cancellation retires the request without waiting for a running native job.
 pub fn serve(
+    service: &Service,
     restorable: bool,
     workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
-    make_session: impl FnMut(SessionAction, &str, &str) -> Result<Session, CallbackError>,
+    make_session: impl FnMut(SessionAction, &str, &str) -> Result<Agent, CallbackError>,
 ) -> Result<(), CallbackError> {
-    serve_on(restorable, workspace_key, make_session, None, stdio)
+    serve_on(
+        service,
+        restorable,
+        workspace_key,
+        make_session,
+        None,
+        stdio,
+    )
 }
 
 /// Only the trusted launcher installs a management grant.
 pub fn serve_with_management(
+    service: &Service,
     restorable: bool,
-    management: &mut dyn management::Management,
+    management: SharedManagement,
 ) -> Result<(), CallbackError> {
     serve_on(
+        service,
         restorable,
         |_| Err(io::Error::other("managed host owns workspace resolution").into()),
         |_, _, _| Err(io::Error::other("managed host owns session composition").into()),
@@ -174,15 +183,18 @@ pub fn serve_with_management(
     )
 }
 
-pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
+pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
+    service: &Service,
     restorable: bool,
     workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
-    mut make_session: impl FnMut(SessionAction, &str, &str) -> Result<Session, CallbackError>,
-    mut management: Option<&mut dyn management::Management>,
+    mut make_session: impl FnMut(SessionAction, &str, &str) -> Result<Agent, CallbackError>,
+    management: Option<SharedManagement>,
     transport: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
 ) -> Result<(), CallbackError> {
-    let sessions: Sessions = Default::default();
-    let mut drivers = Vec::new();
+    let client = Arc::new(Connected::default());
+    service.listen(client.clone());
+    // The workspaces of sessions that this host did not bind itself.
+    let mut workspaces = BTreeMap::<String, String>::new();
     let (tx, rx) = sync_channel(16);
     let closed = Arc::new(AtomicBool::new(false));
     let initialize = tx.clone();
@@ -195,18 +207,21 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
     let auth_poll = tx.clone();
     let auth_cancel = tx.clone();
     let models = tx.clone();
-    let capabilities = tx.clone();
+    let usage = tx.clone();
+    let credentials = tx.clone();
     let import = tx.clone();
     let revoke = tx.clone();
-    let admission = sessions.clone();
-    let cancellation = sessions.clone();
+    let prompts = service.clone();
+    let cancellation = service.clone();
+    let inspected = service.clone();
     let on_close = closed.clone();
-    let connection = Agent
+    let connection = AgentRole
         .builder()
         .name("phenix")
         .on_receive_request(
-            async move |request: InitializeRequest, reply, _peer| {
-                submit(&initialize, Command::Initialize(Box::new(request), reply))
+            async move |request: InitializeRequest, reply, peer| {
+                let command = Command::Initialize(Box::new(request), reply, peer);
+                submit(&initialize, command)
             },
             acp::on_receive_request!(),
         )
@@ -223,8 +238,8 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
             acp::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: LoadSessionRequest, reply, peer| {
-                submit(&load, Command::Load(request, reply, peer))
+            async move |request: LoadSessionRequest, reply, _peer| {
+                submit(&load, Command::Load(request, reply))
             },
             acp::on_receive_request!(),
         )
@@ -283,9 +298,15 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
             acp::on_receive_request!(),
         )
         .on_receive_request(
+            async move |request: management::SessionUsage, reply, _peer| {
+                submit(&usage, Command::Usage(request, reply))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
             async move |_request: management::Capabilities, reply, _peer| {
                 submit(
-                    &capabilities,
+                    &credentials,
                     Command::Manage(management::Request::Capabilities, reply),
                 )
             },
@@ -310,19 +331,45 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
             acp::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: PromptRequest, reply: Responder<PromptResponse>, peer| {
-                match lookup(&admission, &request.session_id.to_string())? {
-                    Some(session) => session.prompt(request, reply, peer),
-                    None => reply.respond_with_error(invalid("unknown session")),
+            async move |request: PromptRequest, reply: Responder<PromptResponse>, _peer| {
+                let id = request.session_id.to_string();
+                if prompts.info(&id).is_none() {
+                    return reply.respond_with_error(invalid("unknown session"));
                 }
+                let message = match decode(request) {
+                    Ok(message) => message,
+                    Err(error) => return reply.respond_with_error(error),
+                };
+                // The reply waits in a slot, so that a refusal can use it too.
+                let slot = Arc::new(Mutex::new(Some(reply)));
+                let answer = slot.clone();
+                let answered = move |result| {
+                    if let Some(reply) = take(&answer) {
+                        let _ = reply.respond_with_result(respond(result));
+                    }
+                };
+                match prompts.send(&id, message, answered) {
+                    Ok(()) => Ok(()),
+                    Err(refused) => match take(&slot) {
+                        Some(reply) => reply.respond_with_error(invalid(&refused)),
+                        None => Ok(()),
+                    },
+                }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: inspection::SessionGraph, reply, _peer| match inspected
+                .inspect(&request.session_id, inspection::graph)
+            {
+                Some(graph) => reply.respond(graph),
+                None => reply.respond_with_error(invalid("unknown session")),
             },
             acp::on_receive_request!(),
         )
         .on_receive_notification(
             async move |notice: CancelNotification, _peer| {
-                if let Some(session) = lookup(&cancellation, &notice.session_id.to_string())? {
-                    session.cancel()?;
-                }
+                cancellation.stop(&notice.session_id.to_string());
                 Ok(())
             },
             acp::on_receive_notification!(),
@@ -340,86 +387,41 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
         result
     });
     let mut initialized = false;
-    let mut echo_live_user = false;
-    let mut next = 0_u64;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_nanos();
-    let mut install = |id: &str, session, workspace| -> acp::Result<()> {
-        let (driver, handle) = SessionDriver::start(session, workspace, closed.clone())
-            .map_err(|_| internal("session worker unavailable"))?;
-        sessions
-            .lock()
-            .map_err(|_| internal("session registry unavailable"))?
-            .insert(id.into(), driver);
-        drivers.push(handle);
-        Ok(())
-    };
-    let at_capacity = || -> acp::Result<bool> {
-        Ok(sessions
-            .lock()
-            .map_err(|_| internal("session registry unavailable"))?
-            .len()
-            >= 32)
-    };
     while !closed.load(Ordering::Acquire) {
         let command = match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(command) => command,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        // A session that starts another one may hold the host for a moment.
+        let mut host = match &management {
+            Some(host) => Some(
+                host.lock()
+                    .map_err(|_| io::Error::other("management host panicked"))?,
+            ),
+            None => None,
+        };
+        if !initialized && !matches!(command, Command::Initialize(..)) {
+            let _ = command.reject(invalid("initialize required"));
+            continue;
+        }
         match command {
-            Command::Initialize(request, reply) => {
+            Command::Initialize(request, reply, peer) => {
                 let result = if request.protocol_version == ProtocolVersion::V1 {
                     if !initialized {
-                        echo_live_user = request
-                            .client_capabilities
-                            .meta
-                            .as_ref()
-                            .and_then(|meta| meta.get(LIVE_USER_MESSAGE))
-                            .and_then(|value| value.as_bool())
-                            == Some(true);
+                        let supports = |key: &str| {
+                            let meta = request.client_capabilities.meta.as_ref();
+                            meta.and_then(|meta| meta.get(key)?.as_bool()) == Some(true)
+                        };
+                        let echo = supports(LIVE_USER_MESSAGE);
+                        client.echo_user.store(echo, Ordering::Release);
+                        let follows = supports(MANAGED_SESSIONS);
+                        client.follows_sessions.store(follows, Ordering::Release);
+                        client.connect(peer);
                         initialized = true;
                     }
-                    let mut capabilities = AgentCapabilities::new().load_session(restorable);
-                    if management
-                        .as_ref()
-                        .is_some_and(|host| host.can_list_sessions())
-                    {
-                        capabilities = capabilities.session_capabilities(
-                            SessionCapabilities::new().list(SessionListCapabilities::new()),
-                        );
-                    }
-                    let managed_selection = management
-                        .as_ref()
-                        .is_some_and(|host| host.can_create_sessions());
-                    if echo_live_user || managed_selection {
-                        capabilities.meta = Some(Default::default());
-                        if let Some(meta) = capabilities.meta.as_mut() {
-                            if echo_live_user {
-                                meta.insert(LIVE_USER_MESSAGE.into(), true.into());
-                            }
-                            if managed_selection {
-                                meta.insert(MODEL_SELECTION.into(), true.into());
-                                if let Some(host) = management.as_ref() {
-                                    if host.can_switch_models() {
-                                        meta.insert(MODEL_SWITCH.into(), true.into());
-                                    }
-                                    if let Some(advanced) = host.advanced() {
-                                        meta.insert(
-                                            "io.github.matthis-k.phenix-ai/advanced".into(),
-                                            advanced,
-                                        );
-                                    }
-                                    let models = host.anonymous_models();
-                                    if !models.is_empty() {
-                                        meta.insert(ANONYMOUS_MODELS.into(), models.into());
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let echo = client.echo_user.load(Ordering::Acquire);
+                    let capabilities = capabilities(restorable, echo, host.as_deref());
                     Ok(InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(capabilities))
                 } else {
@@ -429,10 +431,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
             }
             Command::New(request, reply) => {
                 let result = (|| {
-                    if !initialized {
-                        return Err(invalid("initialize required"));
-                    }
-                    if at_capacity()?
+                    if service.at_capacity()
                         || !request.cwd.is_absolute()
                         || !request.mcp_servers.is_empty()
                         || !request.additional_directories.is_empty()
@@ -441,9 +440,8 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                             "unsupported session configuration or session limit",
                         ));
                     }
-                    next += 1;
-                    let id = format!("s-{}-{stamp}-{next}", std::process::id());
-                    let (mut session, workspace) = if let Some(host) = management.as_deref_mut() {
+                    let id = service.next_id();
+                    let (session, info) = if let Some(host) = host.as_deref_mut() {
                         let selection = request
                             .meta
                             .as_ref()
@@ -451,27 +449,25 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                             .cloned()
                             .ok_or_else(|| {
                                 invalid("explicit account and model selection required")
-                            });
-                        (host.create_session(&id, &request.cwd, selection?)?, None)
+                            })?;
+                        host.create_session(&id, &request.cwd, selection)?
                     } else {
                         let workspace = workspace_key(&request.cwd)
                             .map_err(|_| invalid("workspace unavailable"))?;
                         let session = make_session(SessionAction::Create, &id, &workspace)
                             .map_err(|_| internal("session creation failed"))?;
-                        (session, Some(workspace))
+                        workspaces.insert(id.clone(), workspace);
+                        (session, Info::new(&id))
                     };
-                    session.echo_live_user = echo_live_user;
-                    install(&id, session, workspace)?;
+                    client.show(&id);
+                    service.open(info, session).map_err(|e| internal(&e))?;
                     Ok(NewSessionResponse::new(id))
                 })();
                 let _ = reply.respond_with_result(result);
             }
             Command::List(request, reply) => {
                 let result = (|| {
-                    if !initialized {
-                        return Err(invalid("initialize required"));
-                    }
-                    let host = management
+                    let host = host
                         .as_ref()
                         .filter(|host| host.can_list_sessions())
                         .ok_or_else(acp::Error::method_not_found)?;
@@ -482,14 +478,25 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                             std::env::current_dir().map_err(|_| internal("project unavailable"))?
                         }
                     };
-                    host.list_sessions(&cwd, request.cursor.as_deref())
+                    let (sessions, next) = host.list_sessions(&cwd, request.cursor.as_deref())?;
+                    let sessions = sessions
+                        .into_iter()
+                        .map(|(stored, title)| {
+                            // The process knows more about an open session.
+                            let info = service.info(&stored.id).unwrap_or(stored);
+                            SessionInfo::new(info.id.clone(), cwd.clone())
+                                .title(title)
+                                .meta(single(AGENT, describe(&info)))
+                        })
+                        .collect();
+                    Ok(ListSessionsResponse::new(sessions).next_cursor(next))
                 })();
                 let _ = reply.respond_with_result(result);
             }
-            Command::Load(request, reply, peer) => {
+            Command::Load(request, reply) => {
                 let id = request.session_id.to_string();
                 let result = (|| {
-                    if !initialized || !restorable || !valid_id(&id) {
+                    if !restorable || !valid_id(&id) {
                         return Err(invalid("session load unavailable"));
                     }
                     if !request.cwd.is_absolute()
@@ -504,91 +511,149 @@ pub(super) fn serve_on<T: acp::ConnectTo<Agent>>(
                         .and_then(|meta| meta.get(MODEL_SELECTION))
                         .cloned();
                     if selection.is_some()
-                        && !management
-                            .as_ref()
-                            .is_some_and(|host| host.can_switch_models())
+                        && !host.as_ref().is_some_and(|host| host.can_switch_models())
                     {
                         return Err(invalid("session/load cannot change model selection"));
                     }
-                    let existing = lookup(&sessions, &id)?;
-                    if existing.is_none() && at_capacity()? {
-                        return Err(invalid("session limit"));
-                    }
-                    // Reserve an open session before the host revokes its provider
-                    // instance or rebinds its journal. A running turn wins.
-                    let existing = match existing {
-                        Some(driver) => {
-                            let admission = driver
-                                .admit()?
-                                .ok_or_else(|| invalid("this session is busy"))?;
-                            Some((driver, admission))
-                        }
-                        None => None,
+                    let replay = || {
+                        service
+                            .replay(&id, |history, live| client.replay(&id, history, live))
+                            .ok_or_else(|| invalid("unknown session"))?
                     };
-                    let (mut session, workspace) = if let Some(host) = management.as_deref_mut() {
-                        let session = match selection {
-                            Some(selection) => host.switch_session(&id, &request.cwd, selection),
-                            None => host.load_session(&id, &request.cwd),
+                    if service.info(&id).is_none() {
+                        if service.at_capacity() {
+                            return Err(invalid("session limit"));
+                        }
+                        let (session, info) = if let Some(host) = host.as_deref_mut() {
+                            match selection {
+                                Some(selection) => {
+                                    host.switch_session(&id, &request.cwd, selection)?
+                                }
+                                None => host.load_session(&id, &request.cwd)?,
+                            }
+                        } else {
+                            let workspace = workspace_key(&request.cwd)
+                                .map_err(|_| invalid("workspace unavailable"))?;
+                            let session = make_session(SessionAction::Load, &id, &workspace)
+                                .map_err(|_| {
+                                    invalid("session unavailable for this configuration")
+                                })?;
+                            workspaces.insert(id.clone(), workspace);
+                            (session, Info::new(&id))
                         };
-                        (session?, None)
-                    } else {
+                        client.replay(&id, session.history(), None)?;
+                        return service.open(info, session).map_err(|e| internal(&e));
+                    }
+                    let Some(host) = host.as_deref_mut() else {
                         let workspace = workspace_key(&request.cwd)
                             .map_err(|_| invalid("workspace unavailable"))?;
-                        if let Some((driver, admission)) = existing {
-                            if driver.workspace.as_deref() != Some(&workspace) {
-                                return Err(invalid("session workspace mismatch"));
-                            }
-                            return Ok(Some((driver, admission, None)));
+                        if workspaces.get(&id) != Some(&workspace) {
+                            return Err(invalid("session workspace mismatch"));
                         }
-                        let session = make_session(SessionAction::Load, &id, &workspace)
-                            .map_err(|_| invalid("session unavailable for this configuration"))?;
-                        (session, Some(workspace))
+                        return replay();
                     };
-                    session.echo_live_user = echo_live_user;
-                    if let Some((driver, admission)) = existing {
-                        return Ok(Some((driver, admission, Some(Box::new(session)))));
-                    }
-                    session.replay(&id, |update| peer.send_notification(update))?;
-                    install(&id, session, workspace)?;
-                    Ok(None)
+                    // Reserve an open session before the host revokes its provider
+                    // instance or rebinds its journal. A running turn wins: the
+                    // client joins it with the authority it already has.
+                    let Some(reservation) = service.reserve(&id) else {
+                        if selection.is_some() {
+                            return Err(invalid("this session is busy"));
+                        }
+                        return replay();
+                    };
+                    let (session, info) = match selection {
+                        Some(selection) => host.switch_session(&id, &request.cwd, selection)?,
+                        None => host.load_session(&id, &request.cwd)?,
+                    };
+                    // The old composition has no authority any more, so replace it
+                    // even if the replay fails.
+                    reservation.replace(session, info.model);
+                    replay()
                 })();
-                let _ = match result {
-                    Ok(Some((driver, admission, replacement))) => {
-                        driver.replay(id, reply, peer, replacement, admission)
-                    }
-                    Ok(None) => reply.respond_with_result(Ok(LoadSessionResponse::new())),
-                    Err(error) => reply.respond_with_error(error),
+                let _ = reply.respond_with_result(result.map(|()| LoadSessionResponse::new()));
+            }
+            Command::Usage(request, reply) => {
+                let query = match host.as_ref() {
+                    Some(host) => host.session_usage(&request.session_id),
+                    None => Err(acp::Error::method_not_found()),
                 };
+                match query {
+                    Ok(query) => {
+                        // Read-only and bounded by the provider, so shutdown
+                        // does not wait for it.
+                        std::thread::spawn(move || reply.respond_with_result(query()));
+                    }
+                    Err(error) => {
+                        let _ = reply.respond_with_error(error);
+                    }
+                }
             }
             Command::Manage(request, reply) => {
-                let result = if !initialized {
-                    Err(invalid("initialize required"))
-                } else if let Some(host) = management.as_deref_mut() {
-                    request.dispatch(host)
-                } else {
-                    Err(acp::Error::method_not_found())
+                let result = match host.as_deref_mut() {
+                    Some(host) => request.dispatch(host),
+                    None => Err(acp::Error::method_not_found()),
                 };
                 let _ = reply.respond_with_result(result);
             }
         }
     }
     closed.store(true, Ordering::Release);
-    sessions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    let mut driver_panicked = false;
-    for driver in drivers {
-        driver_panicked |= driver.join().is_err();
-    }
+    let stopped = service.close();
     drop(tx);
     drop(rx);
     wire.join()
         .map_err(|_| io::Error::other("ACP transport panicked"))??;
-    if driver_panicked {
-        return Err(io::Error::other("ACP session driver panicked").into());
+    stopped
+}
+
+fn capabilities(
+    restorable: bool,
+    echo_user: bool,
+    host: Option<&(dyn management::Management + Send + 'static)>,
+) -> AgentCapabilities {
+    let mut capabilities = AgentCapabilities::new()
+        .load_session(restorable)
+        .prompt_capabilities(PromptCapabilities::new().image(true));
+    let mut meta = serde_json::Map::new();
+    if echo_user {
+        meta.insert(LIVE_USER_MESSAGE.into(), true.into());
     }
-    Ok(())
+    if let Some(host) = host {
+        if host.can_list_sessions() {
+            capabilities = capabilities.session_capabilities(
+                SessionCapabilities::new().list(SessionListCapabilities::new()),
+            );
+        }
+        if host.can_create_sessions() {
+            meta.insert(MODEL_SELECTION.into(), true.into());
+            for (supported, key) in [
+                (host.can_switch_models(), MODEL_SWITCH),
+                (host.can_report_usage(), USAGE_REPORTS),
+                (host.can_start_sessions(), MANAGED_SESSIONS),
+            ] {
+                if supported {
+                    meta.insert(key.into(), true.into());
+                }
+            }
+            if let Some(advanced) = host.advanced() {
+                meta.insert(key!("advanced").into(), advanced);
+            }
+            let models = host.anonymous_models();
+            if !models.is_empty() {
+                meta.insert(ANONYMOUS_MODELS.into(), models.into());
+            }
+        }
+    }
+    if !meta.is_empty() {
+        capabilities.meta = Some(meta);
+    }
+    capabilities
+}
+
+fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
 }
 
 #[cfg(test)]
@@ -603,6 +668,6 @@ mod tests {
         assert_eq!(read_line(&mut input).unwrap().as_deref(), Some("[]"));
         assert!(read_line(&mut input).unwrap().is_none());
         assert!(read_line(&mut Cursor::new(b"no newline")).is_err());
-        assert!(read_line(&mut Cursor::new(vec![b'a'; 1024 * 1024 + 1])).is_err());
+        assert!(read_line(&mut Cursor::new(vec![b'a'; 32 * 1024 * 1024 + 1])).is_err());
     }
 }

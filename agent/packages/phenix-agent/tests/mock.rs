@@ -8,7 +8,7 @@ use phenix_kernel::host::Generation;
 fn turn(generation: &Generation, prompt: &str) -> Vec<AgentEvent> {
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -18,7 +18,7 @@ fn turn(generation: &Generation, prompt: &str) -> Vec<AgentEvent> {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, prompt.to_owned())
+                .inject_bound_request(request, &ingress, prompt.into())
                 .unwrap();
             session.close_request(request).unwrap();
             let mut events = Vec::new();
@@ -158,10 +158,9 @@ fn environment_host(
 ) -> phenix_kernel::host::KernelHost {
     use phenix_agent::{
         AgentContracts, AgentLoop, CONTRACTS_PLUGIN, LOOP_PLUGIN,
-        environment::{EnvironmentRoutes, environment_grants, environment_tool_import},
+        environment::{EnvironmentRoutes, environment_tool_import},
     };
-    use phenix_graph::compose::Footprint;
-    use phenix_kernel::{CompositionPolicy, Key, host::KernelHost};
+    use phenix_kernel::{Key, host::KernelHost};
     use phenix_plugin::PluginCatalog;
 
     const REMOTE: &str = "remote-provider";
@@ -197,28 +196,6 @@ fn environment_host(
         Key::new(ENVIRONMENT, environment_tool_import("remote", "lookup")),
         Key::new(REMOTE, "tool"),
     ));
-    options.composition.insert(
-        Key::new(REMOTE, "main"),
-        CompositionPolicy {
-            grants: [Footprint::Component(TEST_REMOTE_PATH.into())].into(),
-            ..Default::default()
-        },
-    );
-    options.composition.insert(
-        Key::new(ENVIRONMENT, "main"),
-        CompositionPolicy {
-            grants: environment_grants(
-                &[(
-                    "remote".into(),
-                    [("lookup".into(), TEST_REMOTE_PATH.into())].into(),
-                )]
-                .into(),
-            )
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        },
-    );
     let candidate = host
         .prepare(stages, options, "advanced", |_| Ok(()))
         .unwrap();
@@ -383,7 +360,7 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -396,7 +373,7 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 session
-                    .inject_bound_request(request, &ingress, "first".to_owned())
+                    .inject_bound_request(request, &ingress, "first".into())
                     .unwrap();
                 session.close_request(request).unwrap();
 
@@ -617,7 +594,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -627,7 +604,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
         .with_session(|session| {
             let slow = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(slow, &ingress, "slow".to_owned())
+                .inject_bound_request(slow, &ingress, "slow".into())
                 .unwrap();
             session.close_request(slow).unwrap();
             let mut slow_events = Vec::new();
@@ -654,7 +631,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
 
             let fast = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(fast, &ingress, "fast".to_owned())
+                .inject_bound_request(fast, &ingress, "fast".into())
                 .unwrap();
             session.close_request(fast).unwrap();
             let mut fast_events = Vec::new();
@@ -766,25 +743,14 @@ fn frontend_cannot_submit_internal_tool_feedback() {
 }
 
 #[test]
-fn missing_host_graph_grant_prevents_publication() {
-    let mut options = mock::options();
-    options
-        .composition
-        .remove(&phenix_kernel::Key::new("agent-loop", "main"));
-    assert!(mock::host_with_options(MockModel::default(), MockTool::default(), options).is_err());
-}
-
-#[test]
 fn independent_observer_attaches_without_basic_preset_or_tool() {
     use phenix_agent::{AgentContracts, CONTRACTS_PLUGIN, MODEL_CONTRACT};
     use phenix_graph::{
         ComponentDef,
-        compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+        compose::{Edit, NetworkPatch},
         network::{ConnectionDef, PortPath},
     };
-    use phenix_kernel::{
-        BuildOptions, CandidateArtifacts, CompositionPolicy, Contribution, Key, host::KernelHost,
-    };
+    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Key, host::KernelHost};
     use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
     use std::{
         num::NonZeroUsize,
@@ -807,9 +773,11 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                         patch: Some(NetworkPatch::new([
                             Edit::Add {
                                 path: DIRECT_PROMPT.into(),
-                                definition: Arc::new(ComponentDef::map(|text: String| {
-                                    ModelInput::prompt(text)
-                                })),
+                                definition: Arc::new(ComponentDef::map(
+                                    |prompt: phenix_agent::UserPrompt| {
+                                        ModelInput::prompt(prompt.text)
+                                    },
+                                )),
                             },
                             Edit::Connect(ConnectionDef {
                                 from: PortPath {
@@ -906,55 +874,6 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
     let mut options = BuildOptions::default();
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
     options.execution.capture_capacity = NonZeroUsize::new(1).unwrap();
-    options.composition.insert(
-        Key::new(mock::MODEL_PLUGIN, "main"),
-        CompositionPolicy {
-            grants: [Footprint::Component(mock::MODEL_PATH.into())].into(),
-            ..Default::default()
-        },
-    );
-    options.composition.insert(
-        Key::new(ALTERNATE, "main"),
-        CompositionPolicy {
-            grants: [
-                Footprint::Component(DIRECT_PROMPT.into()),
-                Footprint::Connection(ConnectionKey::new(
-                    PortPath {
-                        process: DIRECT_PROMPT.into(),
-                        port: "output".into(),
-                    },
-                    PortPath {
-                        process: mock::MODEL_PATH.into(),
-                        port: "input".into(),
-                    },
-                )),
-                Footprint::InputExport(PROMPT.into()),
-                Footprint::OutputExport(EVENTS.into()),
-            ]
-            .into(),
-            ..Default::default()
-        },
-    );
-    options.composition.insert(
-        Key::new(OBSERVER, "main"),
-        CompositionPolicy {
-            grants: [
-                Footprint::Component(OBSERVER.into()),
-                Footprint::Connection(ConnectionKey::new(
-                    PortPath {
-                        process: mock::MODEL_PATH.into(),
-                        port: "events".into(),
-                    },
-                    PortPath {
-                        process: OBSERVER.into(),
-                        port: "input".into(),
-                    },
-                )),
-            ]
-            .into(),
-            ..Default::default()
-        },
-    );
     options.imports.allow = Some(
         [
             (
@@ -1073,7 +992,7 @@ fn assert_invalid_tool_feedback(replay: bool) {
     }
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -1083,7 +1002,7 @@ fn assert_invalid_tool_feedback(replay: bool) {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, "real".to_owned())
+                .inject_bound_request(request, &ingress, "real".into())
                 .unwrap();
             session.close_request(request).unwrap();
             let mut events = Vec::new();
@@ -1224,7 +1143,7 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -1234,7 +1153,7 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
-                .inject_bound_request(request, &ingress, "real".to_owned())
+                .inject_bound_request(request, &ingress, "real".into())
                 .unwrap();
             session.close_request(request).unwrap();
             for _ in 0..64 {
@@ -1353,7 +1272,7 @@ fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
     let generation = host.active().unwrap();
     let ingress = generation
         .compiled()
-        .bind_ingress(PROMPT, InputKey::<String>::new(PROMPT))
+        .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
     let capture = generation
         .compiled()
@@ -1364,7 +1283,7 @@ fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 session
-                    .inject_bound_request(request, &ingress, prompt.to_owned())
+                    .inject_bound_request(request, &ingress, prompt.into())
                     .unwrap();
                 session.close_request(request).unwrap();
                 let mut events = Vec::new();

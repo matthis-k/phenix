@@ -6,7 +6,7 @@ use phenix_graph::{
     process::{ActivationJob, DispatchResult, LocalProcessDispatcher, ProcessDispatcher},
     runtime::SessionState,
 };
-use phenix_kernel::{BuildOptions, Kernel, Key, host::KernelHost};
+use phenix_kernel::{BuildOptions, Kernel, host::KernelHost};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::sync::{
     Arc,
@@ -66,17 +66,7 @@ fn large_valid_dag_uses_bounded_steps_through_kernel_and_host() {
     let key = catalog.register("dag", |dag: Dag| Ok(dag)).unwrap();
     let mut plugins = catalog.instance();
     let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("dag", "dag"),
-        Dag(length).patch().footprints(),
-    );
     let mut host_options = BuildOptions::default();
-    support::grant(
-        &mut host_options,
-        Key::new("dag", "dag"),
-        Dag(length).patch().footprints(),
-    );
     let snapshot = plugins.load(&key, Dag(length)).unwrap();
     options
         .execution

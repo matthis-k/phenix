@@ -1,0 +1,21 @@
+//! Conversations that run side by side in one process, below every front end.
+//!
+//! A [`Service`] owns the open sessions. Each has its own thread, model,
+//! journal and message queue, so a message to a busy session waits for its
+//! turn. A front end and a plugin use the same calls: they send messages, cancel
+//! turns and listen. A session may start others and becomes their parent.
+//!
+//! A [`SessionPlugin`] adds tools and instructions to sessions. Plugins reach
+//! the service only through it, so removing the plugin removes the feature.
+mod approval;
+mod plugin;
+mod service;
+mod turn;
+
+pub use approval::ToolApproval;
+pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};
+pub use service::{
+    Factory, Files, Info, Limits, Listener, Message, ModelInfo, NewSession, Origin, Project,
+    Reservation, Service, Setup, State,
+};
+pub use turn::{Agent, Event, Feed, Outcome, Problem, ProblemKind, Stats, TurnResult};

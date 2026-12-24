@@ -2,11 +2,11 @@ mod support;
 
 use phenix_graph::{
     Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, DriverError, InputEvent, Key,
+    BuildOptions, CallbackError, CandidateArtifacts, Contribution, DriverError, InputEvent,
     Producer, WakeHandle,
     host::{Candidate, Generation, KernelHost, LifecycleError},
 };
@@ -219,15 +219,7 @@ impl PluginInstance for Plugin {
 }
 
 fn prepare(host: &KernelHost, stages: Vec<StagedPlugin>) -> Result<Candidate, LifecycleError> {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("test", "source0"),
-        [
-            Footprint::Component("sink".into()),
-            Footprint::InputExport("in".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     host.prepare(
         stages,
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
@@ -688,16 +680,7 @@ fn idle_reactor_reloads_on_publication_then_processes_source_wake_and_idle_shutd
             sources
         };
         let prepare_capture = |host: &KernelHost, stages: Vec<StagedPlugin>| {
-            let mut options = BuildOptions::default();
-            support::grant(
-                &mut options,
-                Key::new("test", "source0"),
-                [
-                    Footprint::Component("capture".into()),
-                    Footprint::InputExport("in".into()),
-                    Footprint::OutputExport("out".into()),
-                ],
-            );
+            let options = BuildOptions::default();
             host.prepare(
                 stages,
                 options.with_dispatcher(Arc::new(LocalProcessDispatcher)),

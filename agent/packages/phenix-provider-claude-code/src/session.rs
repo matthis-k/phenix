@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-const ARGUMENTS: &[&str] = &[
+pub(crate) const ARGUMENTS: &[&str] = &[
     "-p",
     "--output-format=stream-json",
     "--verbose",
@@ -51,7 +51,7 @@ impl Session {
     pub(crate) fn start(
         executable: &Path,
         model: &str,
-        prompt: String,
+        prompt: prompt::Input,
         bindings: Vec<Binding>,
         limits: Limits,
     ) -> Result<Self, Failure> {
@@ -66,6 +66,9 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if prompt.streamed {
+            command.arg("--input-format=stream-json");
+        }
         let server = if bindings.is_empty() {
             None
         } else {
@@ -92,14 +95,14 @@ impl Session {
             limits,
             sent: 0,
         };
-        session.count_request(prompt.len())?;
+        session.count_request(prompt.bytes.len())?;
         let mut stdin = session.child.stdin.take().expect("piped stdin");
         let stdout = session.child.stdout.take().expect("piped stdout");
         let (sender, lines) = sync_channel(8);
         session.lines = Some(lines);
         // Separate threads, so a full pipe in one direction cannot block the other.
         // A write error means that Claude Code exited; its output says why.
-        session.spawn(move || drop(stdin.write_all(prompt.as_bytes())))?;
+        session.spawn(move || drop(stdin.write_all(prompt.bytes.as_bytes())))?;
         let longest = limits.response_bytes.unwrap_or(usize::MAX);
         session.spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -294,7 +297,7 @@ impl Iterator for Response {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::stream::{NO_TOOLS, SIGNED_OUT};
     use phenix_agent::{ToolInvocation, ToolOutcome, model::ModelProblem, tools::ToolDescriptor};
@@ -302,10 +305,10 @@ mod tests {
     use std::{collections::BTreeMap, fs, path::PathBuf};
 
     /// A stand-in for `claude` that runs the given shell script.
-    struct Fake(PathBuf);
+    pub(crate) struct Fake(pub PathBuf);
 
     impl Fake {
-        fn new(name: &str, script: &str) -> Self {
+        pub(crate) fn new(name: &str, script: &str) -> Self {
             let directory = std::env::temp_dir()
                 .join(format!("phenix-claude-code-{}-{name}", std::process::id()));
             fs::create_dir_all(&directory).unwrap();
@@ -430,7 +433,7 @@ exit 1"#,
         let started = Session::start(
             Path::new("/nonexistent/claude"),
             "sonnet",
-            String::new(),
+            "".into(),
             vec![],
             Limits::default(),
         );

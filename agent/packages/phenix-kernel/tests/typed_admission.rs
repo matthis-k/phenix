@@ -2,13 +2,13 @@ mod support;
 
 use phenix_graph::{
     ComponentDef, ContractValue, InputKey, Interface, PortDef, Schema, Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     connection::ConnectionError,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
 };
 use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Key,
-    Producer, ProducerError, host::KernelHost,
+    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Producer,
+    ProducerError, host::KernelHost,
 };
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::sync::{
@@ -148,24 +148,11 @@ impl PluginInstance for Fixture {
         .register(into)
     }
 }
-fn options() -> BuildOptions {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("fixture", "main"),
-        [
-            Footprint::Component("worker".into()),
-            Footprint::InputExport("public".into()),
-            Footprint::OutputExport("result".into()),
-        ],
-    );
-    options
-}
 fn kernel(fixture: Fixture) -> Kernel {
     Kernel::build_with_options(
         "typed",
         [support::snapshot("fixture", fixture)],
-        options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
+        BuildOptions::default().with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
     .unwrap()
 }
@@ -185,7 +172,7 @@ fn real_generation_and_typed_producer_keep_one_encoded_event_across_full_retry()
     let candidate = host
         .prepare(
             vec![stage],
-            options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            BuildOptions::default().with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "typed-host",
             |_| Ok(()),
         )
@@ -611,7 +598,7 @@ fn bound_full_retry_preserves_constructed_bytes_without_reencoding() {
             RequestFailurePolicy::FailSession,
             RequestFailurePolicy::RestartAffectedProcess,
         ] {
-            let mut options = options();
+            let mut options = BuildOptions::default();
             options.execution.request_queue_policy = queue;
             options.execution.request_failure_policy = failure;
             let mut built = Kernel::build_with_options(
@@ -675,7 +662,7 @@ fn repeated_bound_raw_refusals_retain_stable_owners_without_reencoding() {
         for scoped in [false, true] {
             let fixture = Fixture::wire();
             let drops = fixture.drops.clone();
-            let mut options = options();
+            let mut options = BuildOptions::default();
             options.execution.request_queue_policy = queue;
             let mut built = Kernel::build_with_options(
                 "repeated-raw-retry",

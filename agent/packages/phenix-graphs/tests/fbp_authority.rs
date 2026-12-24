@@ -1,7 +1,5 @@
-use phenix_graph::compose::{
-    ComposeError, Composer, ConnectionKey, Edit, Footprint, NetworkPatch, Registration,
-};
-use phenix_graph::network::{NetworkBuilder, PortPath};
+use phenix_graph::compose::{ComposeError, Composer, Edit, NetworkPatch, Registration};
+use phenix_graph::network::NetworkBuilder;
 use phenix_graph::{ComponentDef, GraphOrigin};
 use std::sync::Arc;
 
@@ -21,79 +19,9 @@ fn composer() -> Composer {
 }
 
 #[test]
-fn payload_path_or_semantic_looking_namespace_does_not_grant_authority() {
-    for path in ["host", "trusted.contract", "plugin"] {
-        let patch = add(path, definition());
-        let registration = Registration::new("plugin", [], 100, GraphOrigin::default(), [], patch);
-        assert!(matches!(
-            composer().register([registration]),
-            Err(ComposeError::Unauthorized {
-                footprint: Footprint::Component(_),
-                ..
-            })
-        ));
-    }
-}
-
-#[test]
-fn grants_are_exact_not_prefixes_or_origin_ancestry() {
-    let origin = GraphOrigin::default();
-    let patch = add("plugin-other", definition());
-    let registration = Registration::new(
-        "plugin",
-        [],
-        0,
-        origin.child(),
-        [Footprint::Component("plugin".into())],
-        patch,
-    );
-    assert!(matches!(
-        composer().register([registration]),
-        Err(ComposeError::Unauthorized { .. })
-    ));
-}
-
-#[test]
-fn component_grant_never_authorizes_connection_export_or_source_writes() {
-    let path = PortPath {
-        process: "host".into(),
-        port: "port".into(),
-    };
-    for edit in [
-        Edit::AddSource("host".into()),
-        Edit::ExposeOutput {
-            name: "public".into(),
-            from: path.clone(),
-        },
-        Edit::Disconnect(ConnectionKey::new(path.clone(), path)),
-    ] {
-        let patch = NetworkPatch::new([edit]);
-        let registration = Registration::new(
-            "plugin",
-            [],
-            0,
-            GraphOrigin::default(),
-            [Footprint::Component("host".into())],
-            patch,
-        );
-        assert!(matches!(
-            composer().register([registration]),
-            Err(ComposeError::Unauthorized { .. })
-        ));
-    }
-}
-
-#[test]
-fn nested_private_edits_fail_explicitly_despite_exact_grants() {
+fn nested_private_edits_fail_explicitly() {
     let patch = add("module/private", definition());
-    let registration = Registration::new(
-        "plugin",
-        [],
-        0,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    );
+    let registration = Registration::new("plugin", [], GraphOrigin::default(), patch);
     assert!(
         matches!(composer().register([registration]), Err(ComposeError::PrivateEditScope(path)) if path == "module/private")
     );
@@ -105,8 +33,7 @@ fn forged_parent_or_sibling_origins_cannot_be_laundered_through_payloads() {
     for claimed in [parent.clone(), parent.child()] {
         let definition = Arc::new((*definition()).clone().with_origin(claimed));
         let patch = add("plugin", definition);
-        let registration =
-            Registration::new("plugin", [], 0, parent.child(), patch.footprints(), patch);
+        let registration = Registration::new("plugin", [], parent.child(), patch);
         assert!(matches!(
             composer().register([registration]),
             Err(ComposeError::ForgedOrigin(_))
@@ -127,14 +54,7 @@ fn nested_payload_cannot_hide_a_forged_origin() {
         "module",
         Arc::new(ComponentDef::composite(builder.build().unwrap())),
     );
-    let registration = Registration::new(
-        "plugin",
-        [],
-        0,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    );
+    let registration = Registration::new("plugin", [], GraphOrigin::default(), patch);
     assert!(
         matches!(composer().register([registration]), Err(ComposeError::ForgedOrigin(path)) if path == "module/hidden")
     );
@@ -145,8 +65,7 @@ fn final_origin_is_exact_registration_scope_not_parent_scope() {
     let parent = GraphOrigin::default();
     let origin = parent.child();
     let patch = add("module", definition());
-    let registration =
-        Registration::new("plugin", [], 0, origin.clone(), patch.footprints(), patch);
+    let registration = Registration::new("plugin", [], origin.clone(), patch);
     let mut composer = composer();
     composer.register([registration]).unwrap();
     let actual = composer.current().network().instances()["module"]
@@ -157,44 +76,12 @@ fn final_origin_is_exact_registration_scope_not_parent_scope() {
 }
 
 #[test]
-fn unauthorized_defeated_registration_is_not_silently_accepted() {
+fn conflicting_payloads_cannot_launder_origins() {
     let patch = add("host", definition());
-    let good = Registration::new(
-        "good",
-        [],
-        9,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch.clone(),
-    );
-    let bad = Registration::new("bad", [], -9, GraphOrigin::default(), [], patch);
-    assert!(matches!(
-        composer().register([good, bad]),
-        Err(ComposeError::Unauthorized { .. })
-    ));
-}
-
-#[test]
-fn defeated_payloads_still_cannot_launder_origins() {
-    let patch = add("host", definition());
-    let good = Registration::new(
-        "good",
-        [],
-        9,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    );
+    let good = Registration::new("good", [], GraphOrigin::default(), patch);
     let forged = Arc::new((*definition()).clone().with_origin(GraphOrigin::default()));
     let patch = add("host", forged);
-    let bad = Registration::new(
-        "bad",
-        [],
-        -9,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    );
+    let bad = Registration::new("bad", [], GraphOrigin::default(), patch);
     assert!(matches!(
         composer().register([good, bad]),
         Err(ComposeError::ForgedOrigin(_))
@@ -218,14 +105,7 @@ fn native_inspection_preserves_exact_root_declared_and_inherited_provenance() {
     .unwrap();
     let patch = add("module", definition());
     composer
-        .register([Registration::new(
-            "add",
-            [],
-            0,
-            added.clone(),
-            patch.footprints(),
-            patch,
-        )])
+        .register([Registration::new("add", [], added.clone(), patch)])
         .unwrap();
     assert_eq!(
         composer
@@ -244,9 +124,7 @@ fn native_inspection_preserves_exact_root_declared_and_inherited_provenance() {
         .register([Registration::new(
             "replace",
             ["add".into()],
-            0,
             replaced.clone(),
-            patch.footprints(),
             patch,
         )])
         .unwrap();
@@ -281,7 +159,7 @@ fn native_inspection_preserves_exact_root_declared_and_inherited_provenance() {
 }
 
 #[test]
-fn native_claim_and_binding_never_grant_composition_writes() {
+fn replacing_a_claimed_component_stamps_the_writer_origin() {
     let contract =
         phenix_graph::contract::Contract::new("trusted/host", definition().interface().clone())
             .unwrap();
@@ -299,26 +177,8 @@ fn native_claim_and_binding_never_grant_composition_writes() {
         path: "host".into(),
         definition: claimed,
     }]);
-    assert!(matches!(
-        composer.register([Registration::new(
-            "plugin",
-            [],
-            0,
-            origin.clone(),
-            [],
-            patch.clone()
-        )]),
-        Err(ComposeError::Unauthorized { .. })
-    ));
     composer
-        .register([Registration::new(
-            "approved",
-            [],
-            0,
-            origin.clone(),
-            [Footprint::Component("host".into())],
-            patch,
-        )])
+        .register([Registration::new("approved", [], origin.clone(), patch)])
         .unwrap();
     composer
         .current()

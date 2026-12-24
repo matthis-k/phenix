@@ -30,24 +30,29 @@ mod prompt;
 mod session;
 mod stream;
 mod tools;
+mod usage;
 
 use session::Session;
 
 pub const PROVIDER: &str = "claude-code";
 pub const CONNECTION: &str = "local";
+const EXECUTABLE: &str = "claude";
 
 /// Runs `claude` from `PATH`. The connection is anonymous because Phenix
 /// supplies no credential, not because Claude Code runs without an account.
 pub fn definition() -> Result<ProviderDefinition, Failure> {
     ProviderDefinition::new(
         PROVIDER,
-        vec![ConnectionDefinition::new(
-            CONNECTION,
-            // Required by the declaration. Only Claude Code contacts Anthropic.
-            Endpoint::new("https://api.anthropic.com")?,
-            Anonymous,
-            vec![ProtocolDefinition::new(ClaudeCode::new("claude"))?],
-        )?],
+        vec![
+            ConnectionDefinition::new(
+                CONNECTION,
+                // Required by the declaration. Only Claude Code contacts Anthropic.
+                Endpoint::new("https://api.anthropic.com")?,
+                Anonymous,
+                vec![ProtocolDefinition::new(ClaudeCode::new(EXECUTABLE))?],
+            )?
+            .with_usage(usage::PlanUsage(EXECUTABLE.into())),
+        ],
     )
 }
 
@@ -129,12 +134,16 @@ impl ModelBackend for Backend {
     ) -> Result<ModelStream, Failure> {
         let paused = pause(&self.paused, None);
         let session = match input {
-            ModelInput::Prompt(TurnPrompt { text, context }) => {
+            ModelInput::Prompt(TurnPrompt {
+                text,
+                images,
+                context,
+            }) => {
                 drop(paused);
                 Session::start(
                     &self.executable,
                     &profile.model,
-                    prompt::render(&text, &context, &self.codecs)?,
+                    prompt::render(&text, &images, &context, &self.codecs)?,
                     self.codecs.bind(&context.tools)?,
                     self.limits,
                 )?

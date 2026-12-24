@@ -39,7 +39,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
         });
         let policy = logger.clone();
         vec![Extension::new(LOGGER, logger, move |options, model| {
-            policy.configure(options, LOGGER, model.offer.clone(), &model.path);
+            policy.configure(options, LOGGER, model.offer.clone());
             Ok(())
         })]
     } else {

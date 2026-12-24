@@ -4,10 +4,7 @@ use crate::{
     CONTRACTS_PLUGIN, TOOL_CONTRACT, TOOL_FEEDBACK, ToolInvocation, ToolOutcome, ToolResult,
     UNAVAILABLE, capacity, invocation_router,
 };
-use phenix_graph::{
-    ComponentDef, ContractValue, Schema,
-    compose::{Edit, Footprint, NetworkPatch},
-};
+use phenix_graph::{ComponentDef, ContractValue, Schema, compose::Edit};
 use phenix_kernel::{
     BuildOptions, CallbackError, CandidateContext, Contribution, Key, component_offers,
 };
@@ -328,15 +325,6 @@ pub struct SelectedTool {
 }
 
 impl SelectedTool {
-    /// Required component write for an explicitly selected tool placement.
-    /// This is a permission request, not an approval of plugin-supplied edits.
-    pub fn required_component(&self) -> (Key, Footprint) {
-        (
-            self.producer.clone(),
-            Footprint::Component(self.path.clone()),
-        )
-    }
-
     /// Native descriptors for the host's selected set, using selected aliases.
     /// This is not a proof of authorization; candidate construction must pass
     /// before a model can execute with this configuration.
@@ -488,12 +476,6 @@ pub(crate) fn named_edges(router: &str, tools: &BTreeMap<String, String>) -> Vec
     edits
 }
 
-pub(crate) fn named_grants(router: &str, tools: &BTreeMap<String, String>) -> Vec<Footprint> {
-    let mut grants = vec![Footprint::Component(router.into())];
-    grants.extend(NetworkPatch::new(named_edges(router, tools)).footprints());
-    grants
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_reports_ambiguity_and_does_not_grant_provider_writes() {
+    fn discovery_reports_ambiguity_and_keeps_denied_imports() {
         let mut catalog = phenix_plugin::PluginCatalog::new();
         let a = catalog.register("a", |_: ()| Ok(ExampleTool)).unwrap();
         let b = catalog.register("b", |_: ()| Ok(ExampleTool)).unwrap();
@@ -530,7 +512,6 @@ mod tests {
         options.imports.deny.insert(denied.clone());
         select_tools(&mut options, "routes", &tools, tool_port);
         assert!(options.imports.deny.contains(&denied));
-        assert!(!options.composition.contains_key(&Key::new("a", "echo")));
     }
 
     #[test]

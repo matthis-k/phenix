@@ -75,7 +75,7 @@ fn main() -> Result<(), CallbackError> {
     let host = fixture(advanced)?;
     let generation = host.active().expect("published mock generation");
     for prompt in prompts {
-        run_turn(&generation, prompt, Default::default(), |event| {
+        run_turn(&generation, prompt.into(), Default::default(), |event| {
             println!("{event:?}")
         })?;
     }

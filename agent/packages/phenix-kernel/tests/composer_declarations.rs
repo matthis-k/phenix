@@ -2,7 +2,7 @@ mod support;
 
 use phenix_graph::{
     Value,
-    compose::{ComposeError, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::{
@@ -161,21 +161,6 @@ fn multiple_offers_and_self_imports_derive_the_actual_composer_identity() {
     ]);
     let authored = patch.clone();
     let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("actual-owner", "service"),
-        patch.footprints(),
-    );
-    for name in ["service", "second"] {
-        support::grant(
-            &mut options,
-            Key::new("actual-owner", "service"),
-            [
-                Footprint::InputExport(name.into()),
-                Footprint::OutputExport(name.into()),
-            ],
-        );
-    }
     for (requirement, offer) in [("service", "service"), ("second", "secondary")] {
         options.imports.selections.insert(
             Key::new("actual-owner", requirement),
@@ -344,94 +329,6 @@ fn reserved_kind_spoofs_collide_atomically_and_noncolliding_spoofs_fail_before_p
 }
 
 #[test]
-fn self_import_preview_and_prepared_replacement_require_their_exact_write_grants() {
-    for grant_preview in [false, true] {
-        let patch = support::patch("unit", false, true, 1, "test/service@1");
-        let authored = patch.clone();
-        let mut options = BuildOptions::default();
-        support::grant(
-            &mut options,
-            Key::new("plugin", "sibling"),
-            [Footprint::Component("protected".into())],
-        );
-        support::grant(
-            &mut options,
-            Key::new("plugin", "self"),
-            if grant_preview {
-                patch.footprints()
-            } else {
-                [Footprint::Component("unrelated".into())].into()
-            },
-        );
-        let prepared = Arc::new(AtomicBool::new(false));
-        let observed = prepared.clone();
-        let snapshot = support::snapshot(
-            "plugin",
-            Declarations(move |r: &mut Registrar| {
-                let contract = Key::new(r.owner(), "definition");
-                r.add(ContractDefinition {
-                    id: "definition".into(),
-                    contract: support::contract("test/service@1"),
-                })?;
-                Contribution::new(
-                    "sibling",
-                    support::patch("protected", false, true, 10, "test/service@1"),
-                )
-                .register(r)?;
-                let observed = observed.clone();
-                let replacement = authored.clone();
-                Contribution::new("self", authored.clone())
-                    .after([Key::new(r.owner(), "sibling")])
-                    .offer("offer", "unit", contract.clone())
-                    .import("self", contract)
-                    .prepare(move |context| {
-                        observed.store(true, Ordering::SeqCst);
-                        context.bind_import("self")?;
-                        assert!(context.inspect_network().is_err());
-                        Ok(CandidateArtifacts {
-                            patch: Some(NetworkPatch::new(
-                                replacement.edits().iter().cloned().chain([Edit::Replace {
-                                    path: "protected".into(),
-                                    definition: support::definition(
-                                        false,
-                                        true,
-                                        100,
-                                        "test/service@1",
-                                    ),
-                                }]),
-                            )),
-                            ..Default::default()
-                        })
-                    })
-                    .register(r)
-            }),
-        );
-        let error = Kernel::build_with_options(
-            "authority",
-            [snapshot],
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-        )
-        .err()
-        .expect("imports must not confer write authority");
-        match error {
-            ResolutionError::Composition {
-                contribution,
-                cause,
-            } => {
-                assert_eq!(contribution, Key::new("plugin", "self"));
-                assert!(
-                    matches!(cause.downcast_ref::<ComposeError>(), Some(ComposeError::Unauthorized { footprint, .. })
-                    if *footprint == Footprint::Component(if grant_preview { "protected" } else { "unit" }.into())),
-                    "{cause}"
-                );
-            }
-            other => panic!("expected exact-grant rejection, got {other}"),
-        }
-        assert_eq!(prepared.load(Ordering::SeqCst), grant_preview);
-    }
-}
-
-#[test]
 fn repeated_after_and_route_append_and_prepare_replaces() {
     struct Source(VecDeque<String>);
     impl Producer for Source {
@@ -470,8 +367,7 @@ fn repeated_after_and_route_append_and_prepare_replaces() {
         },
     ]);
     let authored = patch.clone();
-    let mut options = BuildOptions::default();
-    support::grant(&mut options, Key::new("plugin", "a"), patch.footprints());
+    let options = BuildOptions::default();
     let log = Arc::new(Mutex::new(Vec::new()));
     let recorded = log.clone();
     let replaced = Arc::new(AtomicBool::new(false));

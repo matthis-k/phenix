@@ -169,9 +169,7 @@ fn composition_origin_scan_reports_its_existing_depth_and_instance_bounds() {
                 .register([Registration::new(
                     "bounded",
                     [],
-                    0,
                     GraphOrigin::default(),
-                    patch.footprints(),
                     patch
                 )])
                 .unwrap_err(),

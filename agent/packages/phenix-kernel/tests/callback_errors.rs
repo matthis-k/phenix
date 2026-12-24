@@ -93,19 +93,6 @@ impl PluginInstance for Plugin {
     }
 }
 
-fn live_options() -> BuildOptions {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("plugin", "callback"),
-        [
-            phenix_graph::compose::Footprint::Component("wake-sink".into()),
-            phenix_graph::compose::Footprint::InputExport("input".into()),
-        ],
-    );
-    options
-}
-
 fn assert_cause(error: &dyn Error, identity: &Arc<()>) {
     let mut source = error.source();
     while let Some(error) = source {
@@ -148,7 +135,7 @@ fn callback_boundaries_preserve_exact_source_and_contribution_phase() {
 
     // Unsupported wake registration is a live-session boundary. The
     // host's earlier Phase::Poll fixture stays an intentionally empty graph.
-    let options = live_options();
+    let options = BuildOptions::default();
     let snapshot = plugins.reload(&key, Phase::PollLive).unwrap();
     let mut kernel = Kernel::build_with_options(
         "poll",
@@ -260,7 +247,7 @@ fn wake_registration_panic_returns_typed_driver_error_and_retains_the_producer()
         .register("plugin", move |phase| Ok(Plugin(phase, captured.clone())))
         .unwrap();
     let mut plugins = catalog.instance();
-    let options = live_options();
+    let options = BuildOptions::default();
     let snapshot = plugins.load(&key, Phase::WakePanic).unwrap();
     let mut kernel = Kernel::build_with_options(
         "wake-panic",

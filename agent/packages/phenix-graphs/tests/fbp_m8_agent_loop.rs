@@ -7,7 +7,7 @@ mod agent_loop;
 use agent_loop::{memory, model, tool};
 use phenix_graph::{
     ComponentDef, GraphOrigin, Value,
-    compose::{Composer, ConnectionKey, Edit, Footprint, NetworkPatch, Registration},
+    compose::{Composer, ConnectionKey, Edit, NetworkPatch, Registration},
     network::{ConnectionDef, NetworkBuilder, PortPath},
     runtime::{NetworkSession, SessionOptions, SessionState},
 };
@@ -51,19 +51,12 @@ fn register(
     dependencies: &[&str],
     origin: GraphOrigin,
     edits: Vec<Edit>,
-    additional_grants: impl IntoIterator<Item = Footprint>,
 ) -> Registration {
-    // Trusted test host approves these exact paths, not a plugin-furnished
-    // arbitrary namespace/wildcard. Registration carries the approved grants.
     let patch = NetworkPatch::new(edits);
-    let mut grants = patch.footprints();
-    grants.extend(additional_grants);
     Registration::new(
         id,
         dependencies.iter().map(|id| (*id).to_owned()),
-        0,
         origin,
-        grants,
         patch,
     )
 }
@@ -106,7 +99,7 @@ fn preset(model_calls: Arc<AtomicUsize>, tool_calls: Arc<AtomicUsize>) -> Compos
         },
     ];
     composer
-        .register([register("preset", &[], host.child(), edits, [])])
+        .register([register("preset", &[], host.child(), edits)])
         .unwrap();
     composer
 }
@@ -156,7 +149,6 @@ fn ordinary_plugins_form_a_real_multi_activation_agent_cycle() {
             path: "model".into(),
             definition: model("alternative", model_calls.clone()),
         }],
-        [],
     );
     let patch = register(
         "compaction",
@@ -173,10 +165,6 @@ fn ordinary_plugins_form_a_real_multi_activation_agent_cycle() {
                 output: port("compaction", "output"),
             },
         ],
-        [Footprint::Connection(key(
-            ("memory", "output"),
-            ("compaction", "input"),
-        ))],
     );
     composer.register([provider, patch]).unwrap();
     let modified = receive(&mut session(&composer), "question-B");

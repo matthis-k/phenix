@@ -1,6 +1,6 @@
 mod support;
 use phenix_graph::{
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     contract::Contract,
     interface::InterfaceError,
     process::LocalProcessDispatcher,
@@ -128,34 +128,8 @@ fn selected(owner: &str) -> ImportPolicy {
     policy.selections.insert(requirement(), offer(owner));
     policy
 }
-fn options(writes: &[(&str, &str, &str)], consumer: bool) -> BuildOptions {
-    let mut options = BuildOptions::default();
-    for (owner, composer, path) in writes {
-        support::grant(
-            &mut options,
-            Key::new(*owner, *composer),
-            [Footprint::Component((*path).into())],
-        );
-    }
-    if consumer {
-        support::grant(
-            &mut options,
-            Key::new("a-consumer", "main"),
-            [
-                Footprint::InputExport("request".into()),
-                Footprint::OutputExport("result".into()),
-            ],
-        );
-    }
-    options
-}
-fn build(
-    snapshots: Vec<PluginSnapshot>,
-    policy: &ImportPolicy,
-    granted: &BuildOptions,
-) -> Result<Kernel, ResolutionError> {
+fn build(snapshots: Vec<PluginSnapshot>, policy: &ImportPolicy) -> Result<Kernel, ResolutionError> {
     let options = BuildOptions {
-        composition: granted.composition.clone(),
         imports: policy.clone(),
         ..Default::default()
     };
@@ -190,7 +164,6 @@ fn execute(kernel: &Kernel, value: i64) {
 
 #[test]
 fn every_policy_table_rejects_unknown_requirement_and_offer_keys() {
-    let granted = options(&[("z-provider", "main", "service")], true);
     let count = Arc::new(AtomicUsize::new(0));
     let mut catalog = PluginCatalog::new();
     let z = catalog.register("z-provider", |p: Provider| Ok(p)).unwrap();
@@ -232,7 +205,7 @@ fn every_policy_table_rejects_unknown_requirement_and_offer_keys() {
                     policy.deny.insert((requirement, offer));
                 }
             }
-            let error = build(plugins.snapshots().collect(), &policy, &granted)
+            let error = build(plugins.snapshots().collect(), &policy)
                 .err()
                 .expect("stale policy must fail closed");
             assert!(matches!(&error, ResolutionError::Invalid(_)), "{error:?}");
@@ -250,13 +223,6 @@ fn every_policy_table_rejects_unknown_requirement_and_offer_keys() {
 #[test]
 fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
     for module in [false, true] {
-        let granted = options(
-            &[
-                ("z-provider", "main", "first"),
-                ("y-provider", "main", "second"),
-            ],
-            true,
-        );
         let mut catalog = PluginCatalog::new();
         let z = catalog.register("z-provider", |p: Provider| Ok(p)).unwrap();
         let y = catalog.register("y-provider", |p: Provider| Ok(p)).unwrap();
@@ -280,7 +246,7 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
             .load(&y, Provider::new("second", !module, 20, &count))
             .unwrap();
         let snapshots: Vec<_> = plugins.snapshots().collect();
-        let error = build(snapshots.clone(), &ImportPolicy::default(), &granted)
+        let error = build(snapshots.clone(), &ImportPolicy::default())
             .err()
             .unwrap();
         assert!(
@@ -288,24 +254,16 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
             if key == requirement() && offers == vec![offer("y-provider"), offer("z-provider")])
         );
         assert_eq!(count.load(Ordering::SeqCst), 0);
-        let mut old = build(snapshots.clone(), &selected("z-provider"), &granted).unwrap();
+        let mut old = build(snapshots.clone(), &selected("z-provider")).unwrap();
         let mut switched = build(
             snapshots.into_iter().rev().collect(),
             &selected("y-provider"),
-            &granted,
         )
         .unwrap();
         old.start().unwrap();
         switched.start().unwrap();
         execute(&old, 1);
         execute(&switched, 1);
-        let granted = options(
-            &[
-                ("z-provider", "main", "renamed"),
-                ("y-provider", "main", "second"),
-            ],
-            true,
-        );
         let staged = plugins
             .prepare_reload(&z, Provider::new("renamed", module, 30, &count))
             .unwrap();
@@ -317,7 +275,6 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
                 .chain([candidate])
                 .collect(),
             &selected("z-provider"),
-            &granted,
         )
         .unwrap();
         plugins.commit(staged).unwrap();
@@ -330,13 +287,6 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
 
 #[test]
 fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
-    let granted = options(
-        &[
-            ("z-provider", "main", "first"),
-            ("y-provider", "main", "second"),
-        ],
-        true,
-    );
     let mut catalog = PluginCatalog::new();
     let z = catalog.register("z-provider", |p: Provider| Ok(p)).unwrap();
     let y = catalog.register("y-provider", |p: Provider| Ok(p)).unwrap();
@@ -363,9 +313,7 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
         if denied {
             policy.deny.insert((requirement(), offer("y-provider")));
         }
-        let error = build(plugins.snapshots().collect(), &policy, &granted)
-            .err()
-            .unwrap();
+        let error = build(plugins.snapshots().collect(), &policy).err().unwrap();
         let ResolutionError::Ineligible {
             requirement: key,
             offer: selected,
@@ -396,13 +344,13 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
         ..Default::default()
     };
     assert!(matches!(
-        build(plugins.snapshots().collect(), &policy, &granted),
+        build(plugins.snapshots().collect(), &policy),
         Err(ResolutionError::Missing { .. })
     ));
     policy.allow.as_mut().unwrap().insert(pair.clone());
     policy.deny.insert(pair.clone());
     assert!(matches!(
-        build(plugins.snapshots().collect(), &policy, &granted),
+        build(plugins.snapshots().collect(), &policy),
         Err(ResolutionError::Missing { .. })
     ));
     policy.selections.insert(requirement(), offer("z-provider"));
@@ -412,9 +360,7 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
             policy.deny.clear();
             policy.allow.as_mut().unwrap().remove(&pair);
         }
-        let error = build(plugins.snapshots().collect(), &policy, &granted)
-            .err()
-            .unwrap();
+        let error = build(plugins.snapshots().collect(), &policy).err().unwrap();
         assert!(
             matches!(&error, ResolutionError::Ineligible {
                 requirement: key,
@@ -436,13 +382,13 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
     }
     policy.deny.clear();
     policy.selections.clear();
-    build(plugins.snapshots().collect(), &policy, &granted).unwrap();
+    build(plugins.snapshots().collect(), &policy).unwrap();
     let mut cycle = Provider::new("first", false, 10, &count);
     cycle.requires.push(Key::new("a-consumer", "main"));
     plugins.reload(&z, cycle).unwrap();
     let before = count.load(Ordering::SeqCst);
     assert!(matches!(
-        build(plugins.snapshots().collect(), &policy, &granted),
+        build(plugins.snapshots().collect(), &policy),
         Err(ResolutionError::Cycle(_))
     ));
     assert_eq!(count.load(Ordering::SeqCst), before);
@@ -453,9 +399,7 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
         .unwrap();
     policy = selected("y-provider");
     plugins.reload(&z, foreign).unwrap();
-    let error = build(plugins.snapshots().collect(), &policy, &granted)
-        .err()
-        .unwrap();
+    let error = build(plugins.snapshots().collect(), &policy).err().unwrap();
     assert!(
         matches!(&error, ResolutionError::WrongOrigin { offer, producer, unit }
         if *offer == Key::new("z-provider", "offer") && **producer == Key::new("z-provider", "main") && unit == "second"),
@@ -463,15 +407,8 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
     );
     let mut sibling = Provider::new("first", false, 10, &count);
     sibling.actual_composer = "sibling";
-    let granted = options(
-        &[
-            ("z-provider", "sibling", "first"),
-            ("y-provider", "main", "second"),
-        ],
-        true,
-    );
     plugins.reload(&z, sibling).unwrap();
-    let error = build(plugins.snapshots().collect(), &policy, &granted)
+    let error = build(plugins.snapshots().collect(), &policy)
         .err()
         .unwrap()
         .to_string();
@@ -480,7 +417,6 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
 
 #[test]
 fn duplicate_owner_is_rejected_even_for_distinct_revisions_before_composition() {
-    let granted = BuildOptions::default();
     let mut catalog = PluginCatalog::new();
     let z = catalog.register("z-provider", |p: Provider| Ok(p)).unwrap();
     let count = Arc::new(AtomicUsize::new(0));
@@ -492,7 +428,7 @@ fn duplicate_owner_is_rejected_even_for_distinct_revisions_before_composition() 
         .prepare_reload(&z, Provider::new("new", true, 2, &count))
         .unwrap();
     assert!(
-        matches!(build(vec![old, staged.candidate().unwrap()], &ImportPolicy::default(), &granted),
+        matches!(build(vec![old, staged.candidate().unwrap()], &ImportPolicy::default()),
         Err(ResolutionError::DuplicateOwner(owner)) if owner == "z-provider")
     );
     assert_eq!(count.load(Ordering::SeqCst), 0);
@@ -533,7 +469,8 @@ fn self_imports_do_not_create_an_inter_composer_cycle() {
     let mut catalog = PluginCatalog::new();
     let key = catalog.register("combined", |_: ()| Ok(Combined)).unwrap();
     let mut plugins = catalog.instance();
-    let granted = [false, true].map(|explicit| {
+    plugins.load(&key, ()).unwrap();
+    for explicit in [false, true] {
         let mut options = BuildOptions::default();
         if explicit {
             options.imports.selections.insert(
@@ -541,18 +478,6 @@ fn self_imports_do_not_create_an_inter_composer_cycle() {
                 Key::new("combined", "offer"),
             );
         }
-        support::grant(
-            &mut options,
-            Key::new("combined", "main"),
-            [
-                Footprint::Component("provider".into()),
-                Footprint::InputExport("request".into()),
-            ],
-        );
-        options
-    });
-    plugins.load(&key, ()).unwrap();
-    for options in granted {
         let mut kernel = Kernel::build_with_options(
             "imports",
             plugins.snapshots(),

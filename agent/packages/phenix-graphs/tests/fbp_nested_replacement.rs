@@ -1,7 +1,7 @@
 //! A composite opts into exact nested replacement seams; no private edit authority.
 use phenix_graph::{
     ComponentDef, GraphOrigin, Value,
-    compose::{ComposeError, Composer, Edit, Footprint, NetworkPatch, Registration},
+    compose::{ComposeError, Composer, Edit, NetworkPatch, Registration},
     network::{NetworkBuilder, NetworkDef},
 };
 use std::{num::NonZeroUsize, sync::Arc};
@@ -69,17 +69,11 @@ fn composer(expose_inner: bool, expose_leaf: bool) -> Composer {
     Composer::new(b.build().unwrap()).unwrap()
 }
 
-fn replacement(
-    path: &str,
-    definition: Arc<ComponentDef>,
-    grants: impl IntoIterator<Item = Footprint>,
-) -> Registration {
+fn replacement(path: &str, definition: Arc<ComponentDef>) -> Registration {
     Registration::new(
         "extension",
         [],
-        0,
         GraphOrigin::default().child(),
-        grants,
         NetworkPatch::new([Edit::Replace {
             path: path.to_owned(),
             definition,
@@ -98,14 +92,10 @@ fn run(session: &mut phenix_graph::runtime::NetworkSession) -> String {
 }
 
 #[test]
-fn host_granted_deep_replacement_executes_and_revokes_without_touching_old_sessions() {
+fn deep_replacement_executes_and_revokes_without_touching_old_sessions() {
     let mut composer = composer(true, true);
     let mut old_session = composer.current().compiled().start();
-    let patch = replacement(
-        "m/inner/leaf",
-        stage("alternative"),
-        [Footprint::Component("m/inner/leaf".to_owned())],
-    );
+    let patch = replacement("m/inner/leaf", stage("alternative"));
     let origin = patch.origin().clone();
     composer.register([patch]).unwrap();
     assert_eq!(run(&mut old_session), "sibling[base[Q]]");
@@ -138,7 +128,7 @@ fn host_granted_deep_replacement_executes_and_revokes_without_touching_old_sessi
 }
 
 #[test]
-fn private_siblings_and_unexposed_ancestors_reject_even_exact_grants() {
+fn private_siblings_and_unexposed_ancestors_reject() {
     for (expose_inner, expose_leaf, path) in [
         (false, true, "m/inner/leaf"),
         (true, false, "m/inner/leaf"),
@@ -146,11 +136,7 @@ fn private_siblings_and_unexposed_ancestors_reject_even_exact_grants() {
     ] {
         let mut composer = composer(expose_inner, expose_leaf);
         let before = composer.current().compiled().processes().len();
-        let result = composer.register([replacement(
-            path,
-            stage("other"),
-            [Footprint::Component(path.to_owned())],
-        )]);
+        let result = composer.register([replacement(path, stage("other"))]);
         assert!(matches!(result, Err(ComposeError::PrivateEditScope(_))));
         assert_eq!(composer.current().compiled().processes().len(), before);
         assert_eq!(
@@ -161,33 +147,18 @@ fn private_siblings_and_unexposed_ancestors_reject_even_exact_grants() {
 }
 
 #[test]
-fn nested_replacement_checks_exact_grant_shape_and_path_atomically() {
+fn nested_replacement_checks_shape_and_path_atomically() {
     let mut composer = composer(true, true);
-    assert!(matches!(
-        composer.register([replacement("m/inner/leaf", stage("bad"), [])]),
-        Err(ComposeError::Unauthorized {
-            footprint: Footprint::Component(_),
-            ..
-        })
-    ));
     let mut different = Composer::new(composer.current().network().clone()).unwrap();
     let sink = Arc::new(ComponentDef::sink(|_: &String| {}));
     assert!(matches!(
-        different.register([replacement(
-            "m/inner/leaf",
-            sink,
-            [Footprint::Component("m/inner/leaf".to_owned())]
-        )]),
+        different.register([replacement("m/inner/leaf", sink)]),
         Err(ComposeError::Network(
             phenix_graph::network::NetworkError::Interface(_)
         ))
     ));
     for path in ["m//leaf", "m/../leaf", "m/inner/leaf/"] {
-        let result = composer.register([replacement(
-            path,
-            stage("invalid"),
-            [Footprint::Component(path.to_owned())],
-        )]);
+        let result = composer.register([replacement(path, stage("invalid"))]);
         assert!(matches!(result, Err(ComposeError::PrivateEditScope(_))));
     }
     assert_eq!(
@@ -223,11 +194,7 @@ fn unknown_composite_is_typed_but_does_not_bypass_private_seam_guards() {
         }),
     ));
     let error = composer
-        .register([replacement(
-            "absent/inner/leaf",
-            definition,
-            [Footprint::Component("absent/inner/leaf".into())],
-        )])
+        .register([replacement("absent/inner/leaf", definition)])
         .unwrap_err();
     assert_eq!(
         error,
@@ -241,7 +208,7 @@ fn unknown_composite_is_typed_but_does_not_bypass_private_seam_guards() {
     // A missing, unexposed child is still a private-scope error, not a lookup
     // error that reveals or bypasses the composite's replacement manifest.
     assert!(
-        matches!(composer.register([replacement("m/missing/leaf", stage("unused"), [Footprint::Component("m/missing/leaf".into())])]), Err(ComposeError::PrivateEditScope(path)) if path == "m/missing/leaf")
+        matches!(composer.register([replacement("m/missing/leaf", stage("unused"))]), Err(ComposeError::PrivateEditScope(path)) if path == "m/missing/leaf")
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(composer.current().active(), published.active());
@@ -289,14 +256,11 @@ fn ancestor_and_nested_replacements_conflict_unless_explicitly_dependent() {
         deps: &[&str],
         path: &str,
         definition: Arc<ComponentDef>,
-        priority: i64,
     ) -> Registration {
         Registration::new(
             id,
             deps.iter().map(|id| (*id).to_owned()),
-            priority,
             GraphOrigin::default().child(),
-            [Footprint::Component(path.to_owned())],
             NetworkPatch::new([Edit::Replace {
                 path: path.to_owned(),
                 definition,
@@ -309,9 +273,8 @@ fn ancestor_and_nested_replacements_conflict_unless_explicitly_dependent() {
         &[],
         "m",
         Arc::new(ComponentDef::composite(outer(true, true))),
-        0,
     );
-    let child = registration_named("child", &[], "m/inner/leaf", stage("new"), 0);
+    let child = registration_named("child", &[], "m/inner/leaf", stage("new"));
     let mut overlapping = composer(true, true);
     assert!(matches!(
         overlapping.register([parent.clone(), child.clone()]),
@@ -322,34 +285,10 @@ fn ancestor_and_nested_replacements_conflict_unless_explicitly_dependent() {
         "sibling[base[Q]]"
     );
 
-    // Higher priority wins as a whole, never silently replays both edits.
-    let mut winner = composer(true, true);
-    let high_parent = registration_named(
-        "parent",
-        &[],
-        "m",
-        Arc::new(ComponentDef::composite(outer(true, true))),
-        5,
-    );
-    winner.register([child.clone(), high_parent]).unwrap();
-    assert_eq!(
-        winner
-            .current()
-            .active()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>(),
-        vec!["parent"]
-    );
-    assert_eq!(
-        run(&mut winner.current().compiled().start()),
-        "sibling[base[Q]]"
-    );
-
     // Dependency makes the order explicit; the narrowed child seam survives
     // replacement of the parent definition and is applied afterward.
     let mut dependent = composer(true, true);
-    let dependent_child = registration_named("child", &["parent"], "m/inner/leaf", stage("new"), 0);
+    let dependent_child = registration_named("child", &["parent"], "m/inner/leaf", stage("new"));
     dependent.register([dependent_child, parent]).unwrap();
     assert_eq!(
         run(&mut dependent.current().compiled().start()),
@@ -388,11 +327,7 @@ fn frozen_nested_contract_requirements_survive_replacement() {
 
     // Identical ports alone cannot silently delete an established contract.
     assert!(matches!(
-        secured.register([replacement(
-            "m/inner/leaf",
-            stage("unclaimed"),
-            [Footprint::Component("m/inner/leaf".to_owned())],
-        )]),
+        secured.register([replacement("m/inner/leaf", stage("unclaimed"))]),
         Err(ComposeError::Network(_))
     ));
     assert_eq!(
@@ -402,11 +337,7 @@ fn frozen_nested_contract_requirements_survive_replacement() {
 
     let claimed_replacement = Arc::new((*stage("claimed")).clone().claim(&claim).unwrap());
     secured
-        .register([replacement(
-            "m/inner/leaf",
-            claimed_replacement,
-            [Footprint::Component("m/inner/leaf".to_owned())],
-        )])
+        .register([replacement("m/inner/leaf", claimed_replacement)])
         .unwrap();
     assert_eq!(
         run(&mut secured.current().compiled().start()),

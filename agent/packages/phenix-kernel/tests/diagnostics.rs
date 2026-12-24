@@ -80,15 +80,7 @@ fn failure(case: Case) -> ResolutionError {
                 .register(into)
         }
     }
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("plugin", "main"),
-        [match case {
-            Case::Compilation => phenix_graph::compose::Footprint::Source("missing".into()),
-            _ => phenix_graph::compose::Footprint::Component("service".into()),
-        }],
-    );
+    let options = BuildOptions::default();
     let snapshot = support::snapshot("plugin", case);
     let mut snapshots = vec![snapshot];
     if matches!(case, Case::WrongOrigin) {

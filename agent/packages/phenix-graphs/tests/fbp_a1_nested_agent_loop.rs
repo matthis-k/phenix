@@ -288,9 +288,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
         let tools = Registration::new(
             "tools",
             [],
-            0,
             tool_origin.clone(),
-            [Footprint::Component(TOOL.into())],
             NetworkPatch::new([Edit::Add {
                 path: TOOL.into(),
                 definition: tool(tool_calls.clone()),
@@ -325,7 +323,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
                 capacity: one(),
             }),
         ]);
-        let grants: BTreeSet<_> = [
+        let writes: BTreeSet<_> = [
             Footprint::NestedInputExport {
                 parent: INNER.into(),
                 name: "feedback".into(),
@@ -338,13 +336,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
             Footprint::Connection(feedback.clone()),
         ]
         .into();
-        assert_eq!(cycle.footprints(), grants);
-        let mut denied = grants.clone();
-        denied.remove(&Footprint::Connection(feedback.clone()));
-        assert!(matches!(composer.register([
-            tools.clone(),
-            Registration::new("cycle", ["tools".into()], 0, provider.child(), denied, cycle.clone()),
-        ]), Err(ComposeError::Unauthorized { footprint: Footprint::Connection(edge), .. }) if edge == feedback));
+        assert_eq!(cycle.footprints(), writes);
         memory.validate(composer.current().compiled()).unwrap();
         assert!(composer.current().active().is_empty());
         assert!(composer.current().compiled().inspect(TOOL).is_err());
@@ -352,14 +344,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
         composer
             .register([
                 tools,
-                Registration::new(
-                    "cycle",
-                    ["tools".into()],
-                    0,
-                    provider.child(),
-                    grants,
-                    cycle,
-                ),
+                Registration::new("cycle", ["tools".into()], provider.child(), cycle),
             ])
             .unwrap();
         let compiled = composer.current().compiled().clone();
@@ -456,9 +441,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
             .register([Registration::new(
                 "broken",
                 ["cycle".into()],
-                0,
                 provider.child(),
-                broken.footprints(),
                 broken,
             )])
             .unwrap_err();
@@ -472,7 +455,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
             .unwrap()
             .validate(composer.current().compiled())
             .unwrap();
-        assert_eq!(composer.current().active(), &active);
+        assert_eq!(&composer.current().active(), &active);
         assert_eq!(
             composer.current().compiled().connections(),
             compiled.connections()

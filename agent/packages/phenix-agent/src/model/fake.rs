@@ -72,7 +72,7 @@ impl ModelBackend for FakeBackend {
                 report,
                 ModelOutput::Complete,
             ],
-            ModelInput::Prompt(TurnPrompt { text, context }) => {
+            ModelInput::Prompt(TurnPrompt { text, context, .. }) => {
                 let environment = self.environment.as_ref().expect("roundtrip mode");
                 let tool = context
                     .tools
@@ -125,7 +125,9 @@ fn fake_status(responses: u64) -> ProviderStatus {
         windows: vec![
             QuotaWindow {
                 id: "requests-minute".into(),
+                label: "minute".into(),
                 scope: "account".into(),
+                model: None,
                 unit: "requests".into(),
                 limit: Some(60),
                 remaining: Some(60_u64.saturating_sub(responses)),
@@ -133,7 +135,9 @@ fn fake_status(responses: u64) -> ProviderStatus {
             },
             QuotaWindow {
                 id: "subscription-week".into(),
+                label: "week".into(),
                 scope: "subscription".into(),
+                model: None,
                 unit: "credits".into(),
                 limit: None,
                 remaining: None,

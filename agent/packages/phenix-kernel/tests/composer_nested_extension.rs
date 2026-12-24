@@ -2,7 +2,7 @@ mod support;
 
 use phenix_graph::{
     ComponentDef, Value,
-    compose::{ComposeError, Edit, Footprint, NetworkPatch},
+    compose::{ComposeError, Edit, NetworkPatch},
     network::{NetworkBuilder, NetworkError},
     process::LocalProcessDispatcher,
 };
@@ -140,7 +140,7 @@ impl PluginInstance for Extension {
     }
 }
 
-fn options(leaf_grant: Option<&str>) -> BuildOptions {
+fn options() -> BuildOptions {
     let mut options = BuildOptions::default();
     let selection = (Key::new("consumer", "outer"), Key::new("provider", "outer"));
     options
@@ -148,26 +148,6 @@ fn options(leaf_grant: Option<&str>) -> BuildOptions {
         .selections
         .insert(selection.0.clone(), selection.1.clone());
     options.imports.allow = Some([selection].into());
-    support::grant(
-        &mut options,
-        Key::new("provider", "provide"),
-        [Footprint::Component("service".into())],
-    );
-    support::grant(
-        &mut options,
-        Key::new("consumer", "consume"),
-        [
-            Footprint::InputExport("request".into()),
-            Footprint::OutputExport("reply".into()),
-        ],
-    );
-    if let Some(path) = leaf_grant {
-        support::grant(
-            &mut options,
-            Key::new("extension", "extend"),
-            [Footprint::Component(path.into())],
-        );
-    }
     options
 }
 
@@ -221,7 +201,7 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
     let candidate = host
         .prepare(
             stages,
-            options(None).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "nested",
             |_| Ok(()),
         )
@@ -248,7 +228,7 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
     let candidate = host
         .prepare(
             vec![stage],
-            options(Some(LEAF_PATH)).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
             "extended",
             |binding| {
                 let imported = binding
@@ -332,43 +312,15 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
         .map(|snapshot| (snapshot.name().to_owned(), snapshot.revision()))
         .collect();
     let claimed = support::definition(false, true, 100, LEAF);
-    for (case, expose_inner, expose_leaf, definition, grant) in [
-        ("no grant", true, true, claimed.clone(), None),
-        (
-            "ancestor grant",
-            true,
-            true,
-            claimed.clone(),
-            Some("service/inner"),
-        ),
-        (
-            "sibling grant",
-            true,
-            true,
-            claimed.clone(),
-            Some("service/inner/sibling"),
-        ),
-        (
-            "private intermediate",
-            false,
-            true,
-            claimed.clone(),
-            Some(LEAF_PATH),
-        ),
-        ("private leaf", true, false, claimed, Some(LEAF_PATH)),
-        (
-            "incompatible interface",
-            true,
-            true,
-            support::sink(|_| {}),
-            Some(LEAF_PATH),
-        ),
+    for (case, expose_inner, expose_leaf, definition) in [
+        ("private intermediate", false, true, claimed.clone()),
+        ("private leaf", true, false, claimed),
+        ("incompatible interface", true, true, support::sink(|_| {})),
         (
             "frozen contract",
             true,
             true,
             support::definition(false, false, 100, LEAF),
-            Some(LEAF_PATH),
         ),
     ] {
         // Both plugin revisions are staged, and neither may commit on failure.
@@ -389,7 +341,7 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
         let error = host
             .prepare(
                 stages,
-                options(grant).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+                options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
                 case,
                 |_| Ok(()),
             )
@@ -399,19 +351,6 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
             panic!("{case}: {error}");
         };
         match (case, error.as_ref()) {
-            (
-                "no grant" | "ancestor grant" | "sibling grant",
-                ResolutionError::Composition {
-                    contribution,
-                    cause,
-                },
-            ) => {
-                assert_eq!(*contribution, Key::new("extension", "extend"));
-                assert!(
-                    matches!(cause.downcast_ref::<ComposeError>(), Some(ComposeError::Unauthorized { footprint: Footprint::Component(path), .. }) if path == LEAF_PATH),
-                    "{case}: {error}"
-                );
-            }
             (
                 "private intermediate" | "private leaf",
                 ResolutionError::Composition {

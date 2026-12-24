@@ -1,16 +1,11 @@
-//! Validate the entire candidate registry before selecting an ephemeral plan.
+//! Order the candidate registry and reject conflicting writes before replay.
 
-use super::{
-    ComposeError, ConnectionKey, Edit, Footprint, PlanningBudget, Registration, SelectionLimits,
-    selection,
-};
+use super::{ComposeError, ConnectionKey, Edit, Footprint, PlanningBudget, Registration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
-/// Per-attempt data only; dependency replay order is not solver influence order.
-pub(super) struct SelectedPlan {
+pub(super) struct Plan {
     pub(super) order: Vec<String>,
-    pub(super) active: BTreeSet<String>,
     pub(super) footprints: BTreeMap<String, BTreeSet<Footprint>>,
 }
 
@@ -146,9 +141,8 @@ fn dependency_order(
 
 pub(super) fn plan(
     registrations: &BTreeMap<String, Registration>,
-    selection_limits: SelectionLimits,
     budget: &mut PlanningBudget<'_>,
-) -> Result<SelectedPlan, ComposeError> {
+) -> Result<Plan, ComposeError> {
     let dependencies = dependency_order(registrations, budget)?;
     let order = &dependencies.order;
     budget.charge(order.len())?;
@@ -232,25 +226,12 @@ pub(super) fn plan(
                 tails.insert(anchor.clone(), output.clone());
             }
         }
-        for footprint in &writes {
-            budget.footprint(footprint)?;
-            budget.footprint(footprint)?;
-            budget.text(id)?;
-            if !registration.grants.contains(footprint) {
-                return Err(ComposeError::Unauthorized {
-                    registration: id.clone(),
-                    footprint: footprint.clone(),
-                });
-            }
-        }
         budget.text(id)?;
         budget.text(id)?;
         budget.charge(1)?;
         footprints.insert(id.clone(), writes);
     }
-    // Fail closed on ambiguities, even when a third registration could defeat
-    // one participant. Dependency ordering is the only splice ordering key.
-    let mut blockers = Vec::new();
+    // Dependencies are the only ordering key.
     let collisions = ConflictIndex::new(registrations, order, &footprints, budget)?;
     for i in 0..order.len() {
         budget.charge(1)?;
@@ -318,48 +299,16 @@ pub(super) fn plan(
                 });
             }
             if let Some(footprint) = overlapping_write(left, right, budget)? {
-                match ra.priority.cmp(&rb.priority) {
-                    std::cmp::Ordering::Equal => {
-                        return Err(ComposeError::Conflict {
-                            first: a.clone(),
-                            second: b.clone(),
-                            footprint: Box::new(footprint.clone()),
-                        });
-                    }
-                    std::cmp::Ordering::Greater => {
-                        budget.charge(3)?;
-                        #[cfg(test)]
-                        {
-                            budget.blockers += 1;
-                        }
-                        blockers.push((i, j));
-                    }
-                    std::cmp::Ordering::Less => {
-                        budget.charge(3)?;
-                        #[cfg(test)]
-                        {
-                            budget.blockers += 1;
-                        }
-                        blockers.push((j, i));
-                    }
-                }
+                return Err(ComposeError::Conflict {
+                    first: a.clone(),
+                    second: b.clone(),
+                    footprint: Box::new(footprint.clone()),
+                });
             }
         }
     }
-    let selected = selection::select(registrations, order, &blockers, selection_limits)?;
-    let mut active = BTreeSet::new();
-    for (id, selected) in order.iter().zip(selected) {
-        budget.charge(1)?;
-        if selected {
-            budget.text(id)?;
-            budget.text(id)?;
-            budget.charge(1)?;
-            active.insert(id.clone());
-        }
-    }
-    Ok(SelectedPlan {
+    Ok(Plan {
         order: dependencies.order,
-        active,
         footprints,
     })
 }
@@ -367,7 +316,7 @@ pub(super) fn plan(
 /// The registration index stores only exact and path-prefix postings, never
 /// the O(n^2) Cartesian set of conflicting registration pairs. Query one
 /// earlier registration at a time, in lexical replay order, to keep the old
-/// first-error precedence and reject dense equal-priority collisions early.
+/// first-error precedence and reject dense collisions early.
 #[derive(Default)]
 struct ConflictIndex {
     exact: BTreeMap<Footprint, BTreeSet<usize>>,
@@ -644,7 +593,7 @@ fn conflict_candidates(
         .collect()
 }
 
-/// Exact grants remain separate. Selection conflict is broader: replacing an
+/// Selection conflict is broader than equal footprints: replacing an
 /// ancestor composite changes the definition containing every nested child.
 /// Independently selected ancestor and descendant replacements would otherwise
 /// silently erase each other depending on lexical replay order.
@@ -822,9 +771,7 @@ mod dependency_order_tests {
         Registration::new(
             id,
             dependencies,
-            0,
             GraphOrigin::default(),
-            Vec::<Footprint>::new(),
             NetworkPatch::new(Vec::<Edit>::new()),
         )
     }
@@ -1015,7 +962,7 @@ mod conflict_index_tests {
 
     fn registration(id: &str, edits: Vec<Edit>) -> Registration {
         let patch = NetworkPatch::new(edits);
-        Registration::new(id, [], 0, GraphOrigin::default(), patch.footprints(), patch)
+        Registration::new(id, [], GraphOrigin::default(), patch)
     }
 
     /// Brute-force oracle matching the previous planner's three conflict
@@ -1219,7 +1166,7 @@ mod conflict_index_tests {
     }
 
     #[test]
-    fn dense_equal_priority_collision_rejects_first_pair_without_materializing_matrix() {
+    fn dense_collision_rejects_first_pair_without_materializing_matrix() {
         let mut registrations = BTreeMap::new();
         let definition = Arc::new(ComponentDef::map(|n: i64| n));
         for i in 0..256 {
@@ -1257,90 +1204,10 @@ mod conflict_index_tests {
             255
         );
         assert!(matches!(
-            plan(&registrations, SelectionLimits::default(), &mut budget),
+            plan(&registrations, &mut budget),
             Err(ComposeError::Conflict { first, second, .. })
                 if first == "r0000" && second == "r0001"
         ));
-    }
-
-    #[test]
-    fn successful_dense_plan_has_no_ancestor_cells_and_suffix_queries_skip_earlier_owners() {
-        let n = 32;
-        let definition = Arc::new(ComponentDef::map(|n: i64| n));
-        let registrations: BTreeMap<_, _> = (0..n)
-            .map(|i| {
-                let id = format!("r{i:03}");
-                let mut registration = registration(
-                    &id,
-                    vec![Edit::Replace {
-                        path: "shared".into(),
-                        definition: definition.clone(),
-                    }],
-                );
-                registration.priority = i as i64;
-                (id, registration)
-            })
-            .collect();
-        let mut used = 0;
-        let mut budget = PlanningBudget::new(
-            super::super::PlanningLimits {
-                max_units: usize::MAX,
-            },
-            &mut used,
-        )
-        .unwrap();
-        let plan = super::plan(&registrations, SelectionLimits::default(), &mut budget).unwrap();
-        assert_eq!(plan.active, BTreeSet::from(["r031".into()]));
-        assert_eq!(budget.ancestor_cells, 0);
-        assert_eq!(budget.blockers, n * (n - 1) / 2);
-        assert_eq!(budget.posting_owners, 3 * n * (n - 1) / 2);
-        println!(
-            "dense32: ancestor_cells={} blockers={} posting_owners={} units={}",
-            budget.ancestor_cells, budget.blockers, budget.posting_owners, used
-        );
-
-        let mut used = 0;
-        let mut budget = PlanningBudget::new(
-            super::super::PlanningLimits { max_units: 10_000 },
-            &mut used,
-        )
-        .unwrap();
-        assert!(matches!(
-            super::plan(&registrations, SelectionLimits { max_work: 0 }, &mut budget),
-            Err(ComposeError::PlanningBudgetExceeded { limit: 10_000 })
-        ));
-        assert!(budget.blockers < n * (n - 1) / 2);
-        assert_eq!(budget.ancestor_cells, 0);
-
-        let mut used = 0;
-        let mut budget = PlanningBudget::new(
-            super::super::PlanningLimits {
-                max_units: usize::MAX,
-            },
-            &mut used,
-        )
-        .unwrap();
-        let index =
-            ConflictIndex::new(&registrations, &plan.order, &plan.footprints, &mut budget).unwrap();
-        let mut query_used = 0;
-        let mut query = PlanningBudget::new(
-            super::super::PlanningLimits { max_units: 128 },
-            &mut query_used,
-        )
-        .unwrap();
-        assert!(
-            index
-                .after(
-                    n - 1,
-                    &registrations,
-                    &plan.order,
-                    &plan.footprints,
-                    &mut query
-                )
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(query.posting_owners, 0);
     }
 
     #[test]

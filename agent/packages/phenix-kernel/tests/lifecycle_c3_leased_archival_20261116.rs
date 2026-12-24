@@ -2,12 +2,12 @@ mod support;
 
 use phenix_graph::{
     Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     network::NetworkError,
     process::{HandoffError, LocalProcessDispatcher},
     runtime::{RequestError, RequestStatus},
 };
-use phenix_kernel::{BuildOptions, Contribution, Key, host::KernelHost};
+use phenix_kernel::{BuildOptions, Contribution, host::KernelHost};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::sync::{
     Arc,
@@ -64,15 +64,6 @@ fn archival_requests_cloned_sessions_and_jobs_keep_authority_only_in_their_owner
         let options = || {
             let mut options = BuildOptions::default();
             options.execution.lease = Some(application.clone());
-            support::grant(
-                &mut options,
-                Key::new("native", "worker"),
-                [
-                    Footprint::Component("worker".into()),
-                    Footprint::InputExport("input".into()),
-                    Footprint::OutputExport("output".into()),
-                ],
-            );
             options
         };
         let stage = host
@@ -258,16 +249,7 @@ fn publication_and_successor_execution_do_not_wait_for_an_archival_session_lease
         .unwrap();
     let mut host = KernelHost::new(catalog.instance());
     let options = || {
-        let mut options = BuildOptions::default();
-        support::grant(
-            &mut options,
-            Key::new("native", "worker"),
-            [
-                Footprint::Component("worker".into()),
-                Footprint::InputExport("input".into()),
-                Footprint::OutputExport("output".into()),
-            ],
-        );
+        let options = BuildOptions::default();
         options.with_dispatcher(Arc::new(LocalProcessDispatcher))
     };
     let first = host
