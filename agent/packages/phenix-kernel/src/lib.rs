@@ -49,27 +49,22 @@
 //! is exclusively native `Composer` work. Self-imports are checked against a compiled,
 //! preview of the static patch; they cannot certify fabricated shapes.
 //!
-//! Host `BuildOptions` contains `imports: ImportPolicy`, `execution: SessionOptions`
-//! and `priorities: BTreeMap<Key, i64>`. Enabling a contribution approves its writes.
+//! Host `BuildOptions` contains `imports: ImportPolicy` and
+//! `execution: SessionOptions`. Enabling a contribution approves its writes.
 //! Host `inspect_network: BTreeSet<Key>` is a separate default-deny read grant.
 //! A preparation callback may call `inspect_network()` only with an exact host
 //! grant; this preserves trusted compiled exports without exposing all topology
 //! to ordinary declared-import consumers.
-//! Priorities are host decisions, never fields in plugin patch payloads.
-//! Host `selection_limits: phenix_graph::compose::SelectionLimits` defaults to
-//! `max_work: 1_000_000`. The budget applies independently to each `Composer` update
-//! and each self-import preview, not to the total kernel build. Incremental
-//! registration is unchanged: every registered prefix must independently have a
-//! unique valid selection. Budget exhaustion remains a typed `ComposeError` source
-//! in `ResolutionError::Composition`. Limits do not preempt all callbacks: ordinary
-//! preparation runs before main registration; self-import preview failure runs before
-//! that contribution's preparation. External callback effects are not rolled back.
+//! Every registered prefix must be valid on its own. Limits do not preempt all
+//! callbacks: ordinary preparation runs before main registration; self-import preview
+//! failure runs before that contribution's preparation. External callback effects are
+//! not rolled back.
 //! Host `planning_limits: phenix_graph::compose::PlanningLimits` defaults to
-//! `max_units: 1_000_000`. Unlike selection, its consumed counter is shared across
+//! `max_units: 1_000_000`. Its consumed counter is shared across
 //! all main prefix admissions and self-import previews in one build. A larger
 //! finite allowance may be required; consult `phenix_graph::compose::PlanningLimits`.
 //! Logical units include composition registry/text/dependency/footprint/index,
-//! ancestry/blocker and manifest construction, with charges before growth. They
+//! ancestry and manifest construction, with charges before growth. They
 //! exclude incoming registration construction, catalog/import matching, callback and
 //! artifact/lease bookkeeping, final offer validation, replay, base/network copying
 //! and compiler work. This is not a total build-work, byte or wall-clock cap.
@@ -172,7 +167,7 @@ pub use config_error::{CandidateError, ConfigurationError, DefinitionRole};
 use exclusive::{ExclusiveLease, ExclusiveSlot};
 use phenix_graph::{
     Value,
-    compose::{Composer, Footprint, NetworkPatch, PlanningLimits, Registration, SelectionLimits},
+    compose::{Composer, Footprint, NetworkPatch, PlanningLimits, Registration},
     contract::Contract,
     network::{BoundComponent, CompiledNetwork, NetworkBuilder, NetworkError},
     process::{ProcessDispatcher, ProcessExecutionGuard},
@@ -906,19 +901,13 @@ pub struct BuildOptions {
     /// contribution; Some selects only these keys. Dependencies must also be
     /// selected explicitly. Selection never supplies resource grants.
     /// Offers and requirements of inactive contributions are unavailable.
-    /// An explicitly selected contribution is never skipped: if a conflicting
-    /// contribution with a higher priority would defeat it, the build fails.
-    /// With None, defeated contributions are left out of the kernel.
+    /// A selected contribution is never skipped: a conflict fails the build.
     pub enabled_contributions: Option<BTreeSet<Key>>,
-    /// Host-owned selection budget per composer update, including self-import previews.
-    pub selection_limits: SelectionLimits,
     /// Cumulative logical composition planning policy for this entire build,
     /// including every prefix and self-import preview. Not a total work/time cap.
     pub planning_limits: PlanningLimits,
     /// Native session options. The kernel adds its mandatory guards and snapshot leases.
     pub execution: SessionOptions,
-    /// Which of two conflicting contributions wins. Missing entries are zero.
-    pub priorities: BTreeMap<Key, i64>,
     /// Exact contributions allowed to inspect the entire compiled candidate
     /// during preparation. Empty by default.
     pub inspect_network: BTreeSet<Key>,
@@ -981,8 +970,6 @@ pub enum ResolutionError {
         second: Key,
         footprint: Box<Footprint>,
     },
-    /// Explicitly enabled contributions that composition would leave out.
-    Defeated(Vec<Key>),
     Compilation {
         cause: NetworkError,
     },
@@ -1042,10 +1029,6 @@ impl std::fmt::Display for ResolutionError {
             } => write!(
                 f,
                 "{first:?} and {second:?} both change {footprint:?}, and neither depends on the other"
-            ),
-            Self::Defeated(keys) => write!(
-                f,
-                "enabled contributions lose to a conflicting higher priority: {keys:?}"
             ),
             Self::Compilation { cause } => cause.fmt(f),
             Self::MissingUnit { offer, unit, .. } => {

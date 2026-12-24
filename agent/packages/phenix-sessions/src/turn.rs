@@ -6,10 +6,13 @@ use phenix_agent::{
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     model::{ModelProblem, status::ProviderReport},
 };
-use phenix_kernel::{CallbackError, host::KernelHost};
+use phenix_kernel::{
+    CallbackError,
+    host::{Generation, KernelHost},
+};
 use std::{
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -187,6 +190,15 @@ impl Agent {
         self
     }
 
+    /// The composition, which stays the same as long as the agent lives.
+    pub(crate) fn generation(&self) -> Weak<Generation> {
+        self.host
+            .active()
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     /// Let the host recognize transient upstream failures.
     pub fn with_unavailability_check(
         mut self,
@@ -287,12 +299,17 @@ impl Agent {
             .with_session(|session| session.wake_listener())
             .map_err(|_| internal("could not subscribe to agent progress"))?;
         let prompt = Message::join(&messages);
+        let parts = Message::parts(&messages);
         let mut turn = {
             let mut live = feed.lock();
             let turn = self
                 .history
                 .begin(&generation, prompt, self.limits)
                 .map_err(|_| internal("could not admit prompt"))?;
+            if !parts.is_empty() {
+                turn.record_parts(parts)
+                    .map_err(|_| internal("could not store who wrote the prompt"))?;
+            }
             feed.publish(&mut live, Event::Started(messages));
             turn
         };

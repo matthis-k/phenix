@@ -378,49 +378,6 @@ fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_l
     }
 }
 
-struct CompetingSnapshot {
-    life: Life,
-}
-impl PluginInstance for CompetingSnapshot {
-    fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-        assert!(self.life.alive.load(Ordering::SeqCst));
-        support::contribution(
-            "unit",
-            support::patch("worker", false, false, 1, "test/competing@1"),
-        )
-        .register(into)
-    }
-}
-
-#[test]
-fn detached_compiled_network_does_not_pin_defeated_snapshot_revisions() {
-    let log = Log::default();
-    let winner_life = Life::new("winner", &log);
-    let winner_alive = winner_life.alive.clone();
-    let loser_life = Life::new("loser", &log);
-    let loser_alive = loser_life.alive.clone();
-    let mut options = BuildOptions::default();
-    options.priorities.insert(Key::new("winner", "unit"), 10);
-    let winner = support::snapshot("winner", CompetingSnapshot { life: winner_life });
-    let loser = support::snapshot("loser", CompetingSnapshot { life: loser_life });
-    let kernel = Kernel::build_with_options(
-        "defeated-lease",
-        [winner, loser],
-        options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-    )
-    .unwrap();
-    let detached = kernel.compiled().clone();
-    assert!(winner_alive.load(Ordering::SeqCst));
-    assert!(loser_alive.load(Ordering::SeqCst));
-    drop(kernel);
-    assert!(winner_alive.load(Ordering::SeqCst));
-    assert!(!loser_alive.load(Ordering::SeqCst));
-    assert_eq!(*log.lock().unwrap(), ["loser"]);
-    drop(detached);
-    assert!(!winner_alive.load(Ordering::SeqCst));
-    assert_eq!(*log.lock().unwrap(), ["loser", "winner"]);
-}
-
 #[test]
 fn lease_failure_pins_independently_escaping_nested_cleanup_without_changing_sources() {
     for reverse in [false, true] {

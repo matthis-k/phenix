@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 use phenix_agent::{
     ImagesCodec, ModelInput, ToolCall, ToolOutcome,
-    conversation::{Conversation, ConversationCodec},
+    conversation::{Conversation, ConversationCodec, PartsCodec},
     harness::{Composition, Environment, Models, compose_selected},
     local::workspace::edit::{CREATE, EditableWorkspace, REMOVE, WRITABLE, remove_tool},
     model::{
@@ -109,14 +109,18 @@ impl Host {
         registry
             .register(&turns, ConversationCodec.schema())
             .unwrap();
+        let parts = Address::parse("store://conversation/parts").unwrap();
         registry.register(&images, ImagesCodec.schema()).unwrap();
-        let session = registry.session([&turns, &images].map(|address| {
+        registry.register(&parts, PartsCodec.schema()).unwrap();
+        let session = registry.session([&turns, &images, &parts].map(|address| {
             Grant::new(
                 Scope::Dataset(address.clone()),
                 [Operation::Read, Operation::Write],
             )
         }));
-        let conversation = Conversation::new(session, turns, None, None).with_images(images);
+        let conversation = Conversation::new(session, turns, None, None)
+            .with_images(images)
+            .with_parts(parts);
         let mut tools = Environment::new();
         if let Files::Worktree(path) = &info.files {
             let (service, id) = (service.clone(), info.id.clone());
@@ -378,6 +382,27 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
         "{answer}"
     );
     assert!(answer.contains("helper: hi"), "{answer}");
+
+    // A stored session still knows who wrote what.
+    let stored = |id: &str| {
+        let read = |history: &Conversation, _: Option<&[Event]>| history.read_history().unwrap();
+        let history = test.service.replay(id, read).unwrap();
+        let turns = history.turns.into_iter().zip(history.parts);
+        turns
+            .map(|(turn, parts)| Message::split(turn.prompt.into(), &parts))
+            .collect::<Vec<_>>()
+    };
+    let last = stored(MAIN).pop().unwrap();
+    let written = |messages: &[Message]| {
+        let parts = messages.iter();
+        parts
+            .map(|m| (m.origin.clone(), m.prompt.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(written(&last), written(&messages));
+    let own = stored(&helper);
+    assert!(matches!(&own[0][0].origin, Origin::Session { id, .. } if id == MAIN));
+    assert_eq!(own[1], [Message::user("hi")]);
 }
 
 #[test]

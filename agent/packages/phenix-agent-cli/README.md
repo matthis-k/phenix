@@ -171,6 +171,9 @@ an existing protocol needs no Rust, only options for `phenix_provider::declared`
 - `responses` takes no options. It is the ChatGPT account variant, not a general
   Responses adapter.
 
+A connection takes a pasted key unless its provider adds its own sign-in with
+`ConnectionDefinition::with_sign_in`, as the ChatGPT connection does.
+
 A plugin offers a provider by contributing a `ProviderDefinition`, and a protocol
 by contributing a `ProtocolFactory`. A provider that is only useful with its own
 protocol can embed it with `ProtocolDefinition::new`.
@@ -250,8 +253,7 @@ package from this repository needs no `src`. The `phenix-agent` package is
   are not replaced.
 
 Outside plugins are trusted native code. Only the packages of selected plugins
-and their dependencies are compiled. `command.run` depends on the OpenAI package
-for ChatGPT sign-in.
+and their dependencies are compiled.
 
 ### Default providers
 

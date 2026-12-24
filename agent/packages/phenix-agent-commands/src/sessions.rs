@@ -2,7 +2,7 @@
 use super::{LocalFiles, binding};
 use phenix_agent::{
     ImagesCodec,
-    conversation::{Conversation, ConversationCodec},
+    conversation::{Conversation, ConversationCodec, PartsCodec},
 };
 use phenix_storage::{
     Address, Codec, Error as StorageError, Grant, Operation, Registry, Schema, Scope,
@@ -144,14 +144,18 @@ pub(super) fn open(path: &str) -> Result<(Registry, Conversation), LaunchError> 
     let turns = Address::parse("store://conversation/turns")?;
     let images = Address::parse("store://conversation/images")?;
     registry.register(&turns, ConversationCodec.schema())?;
+    let parts = Address::parse("store://conversation/parts")?;
     registry.register(&images, ImagesCodec.schema())?;
-    let session = registry.session([&turns, &images].map(|address| {
+    registry.register(&parts, PartsCodec.schema())?;
+    let session = registry.session([&turns, &images, &parts].map(|address| {
         Grant::new(
             Scope::Dataset(address.clone()),
             [Operation::Read, Operation::Write],
         )
     }));
-    let conversation = Conversation::new(session, turns, None, None).with_images(images);
+    let conversation = Conversation::new(session, turns, None, None)
+        .with_images(images)
+        .with_parts(parts);
     Ok((registry, conversation))
 }
 

@@ -19,8 +19,10 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod declared;
+mod sign_in;
 mod usage;
 pub use declared::declared;
+pub use sign_in::{SignIn, SignInAccount, SignInAttempt, SignInProgress, SignedIn};
 pub use usage::{UsageReporter, units_left, unix_time};
 
 fn fail(message: &str) -> Failure {
@@ -514,6 +516,7 @@ pub struct ConnectionDefinition {
     auth: Arc<dyn RequestAuthentication>,
     verifier: Option<Arc<dyn CredentialVerifier>>,
     usage: Option<Arc<dyn UsageReporter>>,
+    sign_in: Option<Arc<dyn SignIn>>,
     protocols: Vec<ProtocolDefinition>,
 }
 
@@ -537,6 +540,7 @@ impl ConnectionDefinition {
             auth: Arc::new(auth),
             verifier: None,
             usage: None,
+            sign_in: None,
             protocols,
         })
     }
@@ -549,6 +553,12 @@ impl ConnectionDefinition {
     /// Opt in to usage reports. See [`ProviderInstance::usage`].
     pub fn with_usage(mut self, reporter: impl UsageReporter + 'static) -> Self {
         self.usage = Some(Arc::new(reporter));
+        self
+    }
+
+    /// Users of this connection sign in instead of pasting a key.
+    pub fn with_sign_in(mut self, sign_in: impl SignIn + 'static) -> Self {
+        self.sign_in = Some(Arc::new(sign_in));
         self
     }
 }
@@ -769,6 +779,11 @@ impl ProviderFactory {
     /// Whether this connection opted in to usage reports.
     pub fn reports_usage(&self) -> bool {
         self.connection.usage.is_some()
+    }
+
+    /// How users sign in, if this connection does not take a pasted key.
+    pub fn sign_in(&self) -> Option<&dyn SignIn> {
+        self.connection.sign_in.as_deref()
     }
 
     pub fn plugin_id(&self) -> &str {

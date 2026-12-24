@@ -73,7 +73,6 @@ fn replacement(path: &str, definition: Arc<ComponentDef>) -> Registration {
     Registration::new(
         "extension",
         [],
-        0,
         GraphOrigin::default().child(),
         NetworkPatch::new([Edit::Replace {
             path: path.to_owned(),
@@ -257,12 +256,10 @@ fn ancestor_and_nested_replacements_conflict_unless_explicitly_dependent() {
         deps: &[&str],
         path: &str,
         definition: Arc<ComponentDef>,
-        priority: i64,
     ) -> Registration {
         Registration::new(
             id,
             deps.iter().map(|id| (*id).to_owned()),
-            priority,
             GraphOrigin::default().child(),
             NetworkPatch::new([Edit::Replace {
                 path: path.to_owned(),
@@ -276,9 +273,8 @@ fn ancestor_and_nested_replacements_conflict_unless_explicitly_dependent() {
         &[],
         "m",
         Arc::new(ComponentDef::composite(outer(true, true))),
-        0,
     );
-    let child = registration_named("child", &[], "m/inner/leaf", stage("new"), 0);
+    let child = registration_named("child", &[], "m/inner/leaf", stage("new"));
     let mut overlapping = composer(true, true);
     assert!(matches!(
         overlapping.register([parent.clone(), child.clone()]),
@@ -289,34 +285,10 @@ fn ancestor_and_nested_replacements_conflict_unless_explicitly_dependent() {
         "sibling[base[Q]]"
     );
 
-    // Higher priority wins as a whole, never silently replays both edits.
-    let mut winner = composer(true, true);
-    let high_parent = registration_named(
-        "parent",
-        &[],
-        "m",
-        Arc::new(ComponentDef::composite(outer(true, true))),
-        5,
-    );
-    winner.register([child.clone(), high_parent]).unwrap();
-    assert_eq!(
-        winner
-            .current()
-            .active()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>(),
-        vec!["parent"]
-    );
-    assert_eq!(
-        run(&mut winner.current().compiled().start()),
-        "sibling[base[Q]]"
-    );
-
     // Dependency makes the order explicit; the narrowed child seam survives
     // replacement of the parent definition and is applied afterward.
     let mut dependent = composer(true, true);
-    let dependent_child = registration_named("child", &["parent"], "m/inner/leaf", stage("new"), 0);
+    let dependent_child = registration_named("child", &["parent"], "m/inner/leaf", stage("new"));
     dependent.register([dependent_child, parent]).unwrap();
     assert_eq!(
         run(&mut dependent.current().compiled().start()),

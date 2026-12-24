@@ -8,8 +8,6 @@ pub(super) struct PlanningBudget<'a> {
     #[cfg(test)]
     pub(super) ancestor_cells: usize,
     #[cfg(test)]
-    pub(super) blockers: usize,
-    #[cfg(test)]
     pub(super) posting_owners: usize,
 }
 
@@ -20,8 +18,6 @@ impl<'a> PlanningBudget<'a> {
             used,
             #[cfg(test)]
             ancestor_cells: 0,
-            #[cfg(test)]
-            blockers: 0,
             #[cfg(test)]
             posting_owners: 0,
         };

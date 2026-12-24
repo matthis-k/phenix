@@ -1,7 +1,7 @@
 //! SDK owns JSON-RPC framing and dispatch. The host owns session composition.
 use crate::{
     client::{AGENT, Client as Connected, Peer, describe},
-    decode, internal, invalid, key, management, respond, single,
+    decode, inspection, internal, invalid, key, management, respond, single,
 };
 use acp::schema::{
     ProtocolVersion,
@@ -213,6 +213,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
     let revoke = tx.clone();
     let prompts = service.clone();
     let cancellation = service.clone();
+    let inspected = service.clone();
     let on_close = closed.clone();
     let connection = AgentRole
         .builder()
@@ -354,6 +355,15 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                         None => Ok(()),
                     },
                 }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: inspection::SessionGraph, reply, _peer| match inspected
+                .inspect(&request.session_id, inspection::graph)
+            {
+                Some(graph) => reply.respond(graph),
+                None => reply.respond_with_error(invalid("unknown session")),
             },
             acp::on_receive_request!(),
         )

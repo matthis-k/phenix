@@ -97,7 +97,7 @@ fn an_inactive_import_does_not_resolve_or_run_its_callback() {
 }
 
 /// Independent plugins that both provide the component `shared`.
-fn competing(priority: i64, explicit: bool) -> Result<Kernel, ResolutionError> {
+fn competing() -> Result<Kernel, ResolutionError> {
     struct Shared;
     impl PluginInstance for Shared {
         fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
@@ -109,28 +109,17 @@ fn competing(priority: i64, explicit: bool) -> Result<Kernel, ResolutionError> {
         }
     }
     let keys = ["a", "b"].map(|owner| Key::new(owner, "main"));
-    let mut options = BuildOptions {
-        enabled_contributions: explicit.then(|| keys.clone().into()),
+    let options = BuildOptions {
+        enabled_contributions: Some(keys.into()),
         ..Default::default()
     };
-    options.priorities.insert(keys[1].clone(), priority);
     let snapshots = ["a", "b"].map(|owner| support::snapshot(owner, Shared));
     Kernel::build_with_options("competing", snapshots, options)
 }
 
 #[test]
-fn explicit_selection_rejects_a_defeated_contribution() {
-    assert!(competing(1, false).is_ok());
-    let error = competing(1, true).err().unwrap();
-    assert!(
-        matches!(&error, ResolutionError::Defeated(keys) if *keys == [Key::new("a", "main")]),
-        "{error}"
-    );
-}
-
-#[test]
 fn conflicts_name_both_contributions() {
-    let error = competing(0, true).err().unwrap();
+    let error = competing().err().unwrap();
     assert!(
         matches!(
             &error,

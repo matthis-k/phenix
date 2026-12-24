@@ -56,7 +56,6 @@ fn register(
     Registration::new(
         id,
         dependencies.iter().map(|id| (*id).to_owned()),
-        0,
         origin,
         patch,
     )

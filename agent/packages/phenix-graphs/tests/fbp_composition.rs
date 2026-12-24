@@ -63,12 +63,11 @@ fn add(path: &str) -> Edit {
         definition: primitive(),
     }
 }
-fn reg(id: &str, deps: &[&str], priority: i64, edits: Vec<Edit>) -> Registration {
+fn reg(id: &str, deps: &[&str], edits: Vec<Edit>) -> Registration {
     let patch = NetworkPatch::new(edits);
     Registration::new(
         id,
         deps.iter().map(|s| (*s).into()),
-        priority,
         GraphOrigin::default(),
         patch,
     )
@@ -270,7 +269,7 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
         ),
     ] {
         let mut composer = Composer::new(base.clone()).unwrap();
-        composer.register([reg("keeper", &[], 0, vec![])]).unwrap();
+        composer.register([reg("keeper", &[], vec![])]).unwrap();
         let published = composer.current().clone();
         let output = published
             .compiled()
@@ -289,7 +288,6 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
             .register([Registration::new(
                 "bad",
                 ["keeper".into()],
-                0,
                 GraphOrigin::default(),
                 patch,
             )])
@@ -347,9 +345,7 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
             (0, "out")
         );
         assert_eq!(
-            composer
-                .register([reg("keeper", &[], 0, vec![])])
-                .unwrap_err(),
+            composer.register([reg("keeper", &[], vec![])]).unwrap_err(),
             ComposeError::DuplicateRegistration("keeper".into())
         );
         assert!(composer.revoke("bad").unwrap().is_empty());
@@ -366,7 +362,6 @@ fn invalid_edit_does_not_retain_the_rejected_factory() {
         .register([reg(
             "bad",
             &[],
-            0,
             vec![Edit::Add {
                 path: "a".into(),
                 definition,
@@ -404,11 +399,10 @@ fn introduced_add_and_replace_claims_cannot_be_stripped_by_later_registration() 
         let mut composer = Composer::new(base()).unwrap();
         let before = composer.current().network().instances()["a"].definition_key();
         let result = composer.register([
-            reg("introduce", &[], 0, vec![introduce]),
+            reg("introduce", &[], vec![introduce]),
             reg(
                 "strip",
                 &["introduce"],
-                0,
                 vec![Edit::Replace {
                     path: path.into(),
                     definition: primitive(),
@@ -436,7 +430,6 @@ fn each_edit_checkpoints_claims_even_within_one_patch() {
         composer.register([reg(
             "bad",
             &[],
-            0,
             vec![
                 Edit::Add {
                     path: "worker".into(),
@@ -465,7 +458,6 @@ fn failed_claim_stripping_preserves_published_native_bindings_and_registry() {
         .register([reg(
             "introduce",
             &[],
-            0,
             vec![Edit::Add {
                 path: "worker".into(),
                 definition: claimed(),
@@ -483,7 +475,6 @@ fn failed_claim_stripping_preserves_published_native_bindings_and_registry() {
         composer.register([reg(
             "strip",
             &["introduce"],
-            0,
             vec![Edit::Replace {
                 path: "worker".into(),
                 definition: primitive()
@@ -495,7 +486,7 @@ fn failed_claim_stripping_preserves_published_native_bindings_and_registry() {
         output.resolve(composer.current().compiled()).unwrap(),
         (0, "out")
     );
-    assert_eq!(composer.current().active(), &["introduce".into()].into());
+    assert_eq!(&composer.current().active(), &["introduce".into()].into());
     assert_eq!(
         composer
             .current()
@@ -528,7 +519,6 @@ fn replacing_an_introduced_claim_with_a_different_same_id_definition_fails() {
             reg(
                 "introduce",
                 &[],
-                0,
                 vec![Edit::Add {
                     path: "worker".into(),
                     definition: claimed()
@@ -537,7 +527,6 @@ fn replacing_an_introduced_claim_with_a_different_same_id_definition_fails() {
             reg(
                 "change",
                 &["introduce"],
-                0,
                 vec![Edit::Replace {
                     path: "worker".into(),
                     definition
@@ -578,11 +567,10 @@ fn introduced_private_requirements_survive_replacement_in_the_same_replay() {
         let mut composer = Composer::new(base()).unwrap();
         assert!(matches!(
             composer.register([
-                reg("introduce", &[], 0, vec![introduce]),
+                reg("introduce", &[], vec![introduce]),
                 reg(
                     "remove-private",
                     &["introduce"],
-                    0,
                     vec![Edit::Replace {
                         path,
                         definition: primitive()
@@ -607,7 +595,6 @@ fn preserved_claims_and_unrelated_rewire_commute_and_revoke_rebuilds_obligations
             reg(
                 "introduce",
                 &[],
-                0,
                 vec![Edit::Replace {
                     path: "a".into(),
                     definition: claimed(),
@@ -616,7 +603,6 @@ fn preserved_claims_and_unrelated_rewire_commute_and_revoke_rebuilds_obligations
             reg(
                 "replace",
                 &["introduce"],
-                0,
                 vec![Edit::Replace {
                     path: "a".into(),
                     definition: claimed(),
@@ -625,7 +611,6 @@ fn preserved_claims_and_unrelated_rewire_commute_and_revoke_rebuilds_obligations
             reg(
                 "rewire",
                 &[],
-                0,
                 vec![
                     add("c"),
                     Edit::Disconnect(key("a", "b")),
@@ -664,7 +649,6 @@ fn preserved_claims_and_unrelated_rewire_commute_and_revoke_rebuilds_obligations
         .register([reg(
             "unclaimed",
             &[],
-            0,
             vec![Edit::Replace {
                 path: "a".into(),
                 definition: primitive(),
@@ -675,11 +659,10 @@ fn preserved_claims_and_unrelated_rewire_commute_and_revoke_rebuilds_obligations
 
 #[test]
 fn plugin_a_add_b_extend_c_replace_opposite_body_and_revoke() {
-    let a = reg("A", &[], 0, vec![add("a")]);
+    let a = reg("A", &[], vec![add("a")]);
     let b = reg(
         "B",
         &["A"],
-        0,
         vec![
             add("b"),
             Edit::Connect(edge("a", "b")),
@@ -699,7 +682,7 @@ fn plugin_a_add_b_extend_c_replace_opposite_body_and_revoke() {
         path: "a".into(),
         definition: composite(),
     }]);
-    let c = Registration::new("C", ["B".into()], 0, c_origin.clone(), patch);
+    let c = Registration::new("C", ["B".into()], c_origin.clone(), patch);
     for registrations in [vec![a.clone(), b.clone(), c.clone()], vec![c, a, b]] {
         let mut composer = Composer::new(empty()).unwrap();
         composer.register(registrations).unwrap();
@@ -723,15 +706,15 @@ fn plugin_a_add_b_extend_c_replace_opposite_body_and_revoke() {
 
 #[test]
 fn independent_registrations_commute_even_when_admitted_separately() {
-    let a = reg("a", &[], 0, vec![add("a")]);
-    let b = reg("b", &[], 0, vec![add("b")]);
+    let a = reg("a", &[], vec![add("a")]);
+    let b = reg("b", &[], vec![add("b")]);
     let mut first = Composer::new(empty()).unwrap();
     first.register([a.clone()]).unwrap();
     first.register([b.clone()]).unwrap();
     let mut second = Composer::new(empty()).unwrap();
     second.register([b]).unwrap();
     second.register([a]).unwrap();
-    assert_eq!(first.current().active(), second.current().active());
+    assert_eq!(&first.current().active(), &second.current().active());
     assert_eq!(
         first
             .current()
@@ -749,70 +732,16 @@ fn independent_registrations_commute_even_when_admitted_separately() {
 }
 
 #[test]
-fn explicit_priority_defeats_prerequisite_and_all_transitive_dependents() {
-    let low = reg("low", &[], -4, vec![add("a")]);
-    let high = reg("high", &[], 5, vec![add("a")]);
-    let b = reg("b", &["low"], 100, vec![add("b")]);
-    let c = reg("c", &["b"], 200, vec![add("c")]);
-    for registrations in [
-        vec![low.clone(), high.clone(), b.clone(), c.clone()],
-        vec![c, b, high, low],
-    ] {
-        let mut composer = Composer::new(empty()).unwrap();
-        composer.register(registrations).unwrap();
-        assert_eq!(composer.current().active(), &["high".into()].into());
-        composer.revoke("high").unwrap();
-        assert_eq!(
-            composer.current().active(),
-            &["low".into(), "b".into(), "c".into()].into()
-        );
-    }
-}
-
-#[test]
-fn defeated_intermediate_cannot_suppress_an_independent_lower_priority_patch() {
+fn independent_writes_conflict_without_publishing_or_registering() {
     let mut composer = Composer::new(empty()).unwrap();
     composer
-        .register([
-            reg("high", &[], 3, vec![add("x")]),
-            reg("middle", &[], 2, vec![add("x"), add("y")]),
-            reg("low", &[], 1, vec![add("y")]),
-        ])
-        .unwrap();
-    assert_eq!(
-        composer.current().active(),
-        &["high".into(), "low".into()].into()
-    );
-}
-
-#[test]
-fn deactivated_dependent_cannot_suppress_an_eligible_patch() {
-    let mut composer = Composer::new(empty()).unwrap();
-    composer
-        .register([
-            reg("prerequisite", &[], 1, vec![add("x")]),
-            reg("winner", &[], 2, vec![add("x")]),
-            reg("dependent", &["prerequisite"], 10, vec![add("y")]),
-            reg("eligible", &[], 0, vec![add("y")]),
-        ])
-        .unwrap();
-    assert_eq!(
-        composer.current().active(),
-        &["winner".into(), "eligible".into()].into()
-    );
-}
-
-#[test]
-fn equal_priorities_reject_without_publishing_or_registering() {
-    let mut composer = Composer::new(empty()).unwrap();
-    composer
-        .register([reg("a", &[], 3, vec![add("shared")])])
+        .register([reg("a", &[], vec![add("shared")])])
         .unwrap();
     assert!(matches!(
-        composer.register([reg("b", &[], 3, vec![add("shared")])]),
+        composer.register([reg("b", &[], vec![add("shared")])]),
         Err(ComposeError::Conflict { .. })
     ));
-    assert_eq!(composer.current().active(), &["a".into()].into());
+    assert_eq!(&composer.current().active(), &["a".into()].into());
     assert!(composer.revoke("b").unwrap().is_empty());
 }
 
@@ -820,11 +749,11 @@ fn equal_priorities_reject_without_publishing_or_registering() {
 fn missing_and_cyclic_dependencies_are_atomic() {
     let mut composer = Composer::new(empty()).unwrap();
     assert!(matches!(
-        composer.register([reg("a", &["absent"], 0, vec![])]),
+        composer.register([reg("a", &["absent"], vec![])]),
         Err(ComposeError::MissingDependency { .. })
     ));
     assert!(matches!(
-        composer.register([reg("a", &["b"], 0, vec![]), reg("b", &["a"], 0, vec![])]),
+        composer.register([reg("a", &["b"], vec![]), reg("b", &["a"], vec![])]),
         Err(ComposeError::DependencyCycle)
     ));
     assert!(composer.current().active().is_empty());
@@ -836,7 +765,6 @@ fn final_compile_failure_discards_entire_candidate_and_registry() {
     let bad = reg(
         "bad",
         &[],
-        0,
         vec![add("extra"), Edit::Connect(edge("extra", "missing"))],
     );
     assert!(matches!(
@@ -856,7 +784,6 @@ fn replacement_and_unrelated_rewire_do_not_conflict_or_touch_incidents() {
     let replacement = reg(
         "replace",
         &[],
-        0,
         vec![Edit::Replace {
             path: "a".into(),
             definition: composite(),
@@ -865,7 +792,6 @@ fn replacement_and_unrelated_rewire_do_not_conflict_or_touch_incidents() {
     let rewire = reg(
         "rewire",
         &[],
-        0,
         vec![
             add("c"),
             Edit::Disconnect(key("a", "b")),
@@ -907,7 +833,6 @@ fn splice(id: &str, dependencies: &[&str]) -> Registration {
     Registration::new(
         id,
         dependencies.iter().map(|s| (*s).into()),
-        0,
         GraphOrigin::default(),
         patch,
     )
@@ -950,7 +875,6 @@ fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection
             .register([Registration::new(
                 "bad",
                 ["x".into()],
-                0,
                 GraphOrigin::default(),
                 patch
             )])
@@ -976,23 +900,12 @@ fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection
 }
 
 #[test]
-fn independent_splices_are_ambiguous_even_with_priorities() {
-    let mut composer = Composer::new(base()).unwrap();
-    let y = splice("y", &[]);
-    let high = Registration::new("y", [], 99, GraphOrigin::default(), y.patch().clone());
-    assert!(matches!(
-        composer.register([splice("x", &[]), high]),
-        Err(ComposeError::Conflict { .. })
-    ));
-}
-
-#[test]
 fn generated_splice_edges_conflict_with_explicit_writes() {
     let mut composer = Composer::new(base()).unwrap();
     assert!(matches!(
         composer.register([
             splice("x", &[]),
-            reg("other", &[], 0, vec![Edit::Connect(edge("a", "x"))])
+            reg("other", &[], vec![Edit::Connect(edge("a", "x"))])
         ]),
         Err(ComposeError::Conflict { .. })
     ));
@@ -1010,7 +923,6 @@ fn source_start_compiles_without_factory_execution() {
         .register([reg(
             "source",
             &[],
-            0,
             vec![
                 Edit::Add {
                     path: "source".into(),
@@ -1035,7 +947,7 @@ fn final_compile_checks_all_fanout_targets_and_source_contracts() {
     ] {
         let mut composer = Composer::new(base()).unwrap();
         assert!(matches!(
-            composer.register([reg("bad", &[], 0, vec![edit])]),
+            composer.register([reg("bad", &[], vec![edit])]),
             Err(ComposeError::Network(_))
         ));
         assert!(composer.current().network().interface().inputs().is_empty());
@@ -1051,7 +963,6 @@ fn interface_changing_replacement_is_atomic() {
         composer.register([reg(
             "bad",
             &[],
-            0,
             vec![Edit::Replace {
                 path: "a".into(),
                 definition
@@ -1081,7 +992,6 @@ fn composite_to_primitive_replacement_and_base_origin_restore() {
         .register([reg(
             "replace",
             &[],
-            0,
             vec![Edit::Replace {
                 path: "module".into(),
                 definition: primitive(),
@@ -1108,14 +1018,13 @@ fn composite_to_primitive_replacement_and_base_origin_restore() {
 }
 
 #[test]
-fn dependency_ordered_writes_need_no_priority_or_fractional_positions() {
+fn dependency_ordered_writes_need_no_fractional_positions() {
     let mut composer = Composer::new(empty()).unwrap();
     composer
         .register([
             reg(
                 "last",
                 &["middle"],
-                -100,
                 vec![Edit::Replace {
                     path: "module".into(),
                     definition: primitive(),
@@ -1124,7 +1033,6 @@ fn dependency_ordered_writes_need_no_priority_or_fractional_positions() {
             reg(
                 "first",
                 &[],
-                100,
                 vec![Edit::Add {
                     path: "module".into(),
                     definition: primitive(),
@@ -1133,7 +1041,6 @@ fn dependency_ordered_writes_need_no_priority_or_fractional_positions() {
             reg(
                 "middle",
                 &["first"],
-                0,
                 vec![Edit::Replace {
                     path: "module".into(),
                     definition: composite(),

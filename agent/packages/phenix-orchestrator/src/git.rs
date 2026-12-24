@@ -280,7 +280,7 @@ impl Worktree {
         Ok(change)
     }
 
-    /// Remove a worktree that was never used, and its branch.
+    /// Remove a worktree that was never used. It has no branch yet.
     pub fn discard(self) {
         let _ = run(
             git(&self.project)

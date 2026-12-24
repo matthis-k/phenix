@@ -181,16 +181,14 @@ impl Op {
 struct Spec {
     id: String,
     deps: BTreeSet<String>,
-    priority: i64,
     origin: GraphOrigin,
     ops: Vec<Op>,
 }
 impl Spec {
-    fn new(id: &str, deps: &[&str], priority: i64, ops: Vec<Op>) -> Self {
+    fn new(id: &str, deps: &[&str], ops: Vec<Op>) -> Self {
         Self {
             id: id.into(),
             deps: deps.iter().map(|s| (*s).into()).collect(),
-            priority,
             origin: GraphOrigin::default(),
             ops,
         }
@@ -202,7 +200,6 @@ impl Spec {
         Registration::new(
             &self.id,
             self.deps.clone(),
-            self.priority,
             self.origin.clone(),
             NetworkPatch::new(self.ops.iter().map(|op| op.native(definitions))),
         )
@@ -291,74 +288,11 @@ fn overlap(a: &Spec, b: &Spec, registry: &BTreeMap<String, Spec>) -> bool {
         && !a.writes().is_disjoint(&b.writes())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum SelectionFailure {
-    Conflict,
-    NoConsistent,
-    Ambiguous,
-}
-impl SelectionFailure {
-    fn assert_error(self, error: &ComposeError) {
-        assert!(
-            matches!(
-                (self, error),
-                (Self::Conflict, ComposeError::Conflict { .. })
-                    | (Self::NoConsistent, ComposeError::NoConsistentSelection)
-                    | (Self::Ambiguous, ComposeError::AmbiguousSelection)
-            ),
-            "expected {self:?}, got {error:?}"
-        );
-    }
-}
-
-// Enumerate complete truth assignments, independently of propagation/search.
-fn selection(registry: &BTreeMap<String, Spec>) -> Result<BTreeSet<String>, SelectionFailure> {
+fn conflicts(registry: &BTreeMap<String, Spec>) -> bool {
     let regs: Vec<_> = registry.values().collect();
-    assert!(
-        regs.len() <= 12,
-        "exhaustive oracle is only for tiny fixtures"
-    );
-    for (i, a) in regs.iter().enumerate() {
-        for b in &regs[i + 1..] {
-            if overlap(a, b, registry)
-                && (a.priority == b.priority
-                    || (a.ops.iter().any(|op| matches!(op, Op::Splice(..)))
-                        && b.ops.iter().any(|op| matches!(op, Op::Splice(..)))))
-            {
-                return Err(SelectionFailure::Conflict);
-            }
-        }
-    }
-    let mut solutions = vec![];
-    for mask in 0..1_usize << regs.len() {
-        let active: BTreeSet<_> = regs
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| mask & (1 << i) != 0)
-            .map(|(_, r)| r.id.clone())
-            .collect();
-        let valid = regs.iter().all(|r| {
-            let prerequisites = r.deps.is_subset(&active);
-            let blocked = regs.iter().any(|winner| {
-                active.contains(&winner.id)
-                    && winner.priority > r.priority
-                    && overlap(r, winner, registry)
-            });
-            if active.contains(&r.id) {
-                prerequisites && !blocked
-            } else {
-                !prerequisites || blocked
-            }
-        });
-        if valid {
-            solutions.push(active);
-        }
-    }
-    match solutions.len() {
-        0 => Err(SelectionFailure::NoConsistent),
-        1 => Ok(solutions.pop().unwrap()),
-        _ => Err(SelectionFailure::Ambiguous),
-    }
+    regs.iter()
+        .enumerate()
+        .any(|(i, a)| regs[i + 1..].iter().any(|b| overlap(a, b, registry)))
 }
 
 struct Harness {
@@ -409,7 +343,8 @@ impl Harness {
         }
     }
     fn check(&self) {
-        let active = selection(&self.registry).unwrap();
+        assert!(!conflicts(&self.registry));
+        let active: BTreeSet<_> = self.registry.keys().cloned().collect();
         let mut expected = self.base.clone();
         let mut done = BTreeSet::new();
         while done != active {
@@ -421,7 +356,7 @@ impl Harness {
             done.insert(next.clone());
         }
         let current = self.composer.current();
-        assert_eq!(current.active(), &active);
+        assert_eq!(current.active(), active);
         assert_eq!(
             current.footprints(),
             &active
@@ -567,7 +502,7 @@ impl Harness {
         for spec in &specs {
             assert!(candidate.insert(spec.id.clone(), spec.clone()).is_none());
         }
-        let expected = selection(&candidate);
+        let accepted = !conflicts(&candidate);
         let published = self.composer.current().clone();
         let binding = published
             .compiled()
@@ -580,68 +515,55 @@ impl Harness {
             native.reverse();
         }
         let result = self.composer.register(native);
-        match expected {
-            Ok(_) => {
-                result.unwrap();
-                self.registry = candidate;
-                assert!(matches!(
-                    binding.resolve(self.composer.current().compiled()),
-                    Err(NetworkError::ForeignScope)
-                ));
+        if accepted {
+            result.unwrap();
+            self.registry = candidate;
+            assert!(matches!(
+                binding.resolve(self.composer.current().compiled()),
+                Err(NetworkError::ForeignScope)
+            ));
+        } else {
+            assert!(matches!(result, Err(ComposeError::Conflict { .. })));
+            binding.resolve(self.composer.current().compiled()).unwrap();
+            assert_eq!(self.composer.current().active(), published.active());
+            assert_eq!(self.composer.current().footprints(), published.footprints());
+            for path in published.network().instances().keys() {
+                assert_eq!(
+                    self.composer
+                        .current()
+                        .compiled()
+                        .inspect(path)
+                        .unwrap()
+                        .declared_origin,
+                    published.compiled().inspect(path).unwrap().declared_origin
+                );
             }
-            Err(failure) => {
-                failure.assert_error(&result.unwrap_err());
-                binding.resolve(self.composer.current().compiled()).unwrap();
-                assert_eq!(self.composer.current().active(), published.active());
-                assert_eq!(self.composer.current().footprints(), published.footprints());
-                for path in published.network().instances().keys() {
-                    assert_eq!(
-                        self.composer
-                            .current()
-                            .compiled()
-                            .inspect(path)
-                            .unwrap()
-                            .declared_origin,
-                        published.compiled().inspect(path).unwrap().declared_origin
-                    );
-                }
-                for spec in self.registry.values() {
-                    assert_eq!(
-                        self.composer
-                            .register([spec.native(&self.definitions)])
-                            .unwrap_err(),
-                        ComposeError::DuplicateRegistration(spec.id.clone())
-                    );
-                }
-                binding.resolve(self.composer.current().compiled()).unwrap();
+            for spec in self.registry.values() {
+                assert_eq!(
+                    self.composer
+                        .register([spec.native(&self.definitions)])
+                        .unwrap_err(),
+                    ComposeError::DuplicateRegistration(spec.id.clone())
+                );
             }
+            binding.resolve(self.composer.current().compiled()).unwrap();
         }
         self.check();
-        if expected.is_err() {
+        if !accepted {
             for spec in specs {
                 assert!(self.composer.revoke(&spec.id).unwrap().is_empty());
             }
             self.check();
         }
-        expected.is_ok()
+        accepted
     }
     fn revoke(&mut self, id: &str) {
-        assert!(self.try_revoke(id));
-    }
-    fn try_revoke(&mut self, id: &str) -> bool {
         let removed: BTreeSet<_> = self
             .registry
             .keys()
             .filter(|other| other.as_str() == id || depends(&self.registry, other, id))
             .cloned()
             .collect();
-        let candidate = self
-            .registry
-            .iter()
-            .filter(|(id, _)| !removed.contains(*id))
-            .map(|(id, spec)| (id.clone(), spec.clone()))
-            .collect();
-        let expected = selection(&candidate);
         let published = self.composer.current().clone();
         let binding = published
             .compiled()
@@ -649,389 +571,63 @@ impl Harness {
             .unwrap()
             .output::<i64>("out")
             .unwrap();
-        let result = self.composer.revoke(id);
-        match expected {
-            Ok(_) => {
-                assert_eq!(result.unwrap(), removed);
-                assert!(matches!(
-                    binding.resolve(self.composer.current().compiled()),
-                    Err(NetworkError::ForeignScope)
-                ));
-                self.registry = candidate;
-            }
-            Err(failure) => {
-                failure.assert_error(&result.unwrap_err());
-                binding.resolve(self.composer.current().compiled()).unwrap();
-                assert_eq!(self.composer.current().active(), published.active());
-                assert_eq!(self.composer.current().footprints(), published.footprints());
-                for spec in self.registry.values() {
-                    assert_eq!(
-                        self.composer
-                            .register([spec.native(&self.definitions)])
-                            .unwrap_err(),
-                        ComposeError::DuplicateRegistration(spec.id.clone())
-                    );
-                }
-                binding.resolve(self.composer.current().compiled()).unwrap();
-            }
-        }
+        assert_eq!(self.composer.revoke(id).unwrap(), removed);
+        assert!(matches!(
+            binding.resolve(self.composer.current().compiled()),
+            Err(NetworkError::ForeignScope)
+        ));
         binding.resolve(published.compiled()).unwrap();
+        self.registry.retain(|id, _| !removed.contains(id));
         self.check();
-        expected.is_ok()
     }
 }
 
-// Reverse lexical traversal without changing dependencies, priorities or writes.
-fn relabel(specs: &[Spec]) -> Vec<Spec> {
-    let ids: BTreeSet<_> = specs.iter().map(|spec| spec.id.clone()).collect();
-    let names: BTreeMap<_, _> = ids
-        .into_iter()
-        .rev()
-        .enumerate()
-        .map(|(i, id)| (id, format!("renamed-{i:02}")))
-        .collect();
-    specs
-        .iter()
-        .map(|spec| {
-            let mut renamed = spec.clone();
-            renamed.id = names[&spec.id].clone();
-            renamed.deps = spec.deps.iter().map(|dep| names[dep].clone()).collect();
-            renamed
-        })
-        .collect()
-}
-
-fn toggle() -> Vec<Spec> {
-    vec![
-        Spec::new("a", &[], -2, vec![Op::Output("toggle-a", "a")]),
-        Spec::new("b", &[], -1, vec![Op::Output("toggle-b", "a")]),
-        Spec::new("A", &["a"], 10, vec![Op::Output("toggle-b", "a")]),
-        Spec::new("B", &["b"], 11, vec![Op::Output("toggle-a", "a")]),
-    ]
-}
-
-fn odd_ring() -> Vec<Spec> {
-    vec![
-        Spec::new("x", &[], 0, vec![Op::Output("ring-x", "a")]),
-        Spec::new("y", &[], 1, vec![Op::Output("ring-y", "a")]),
-        Spec::new("z", &[], 2, vec![Op::Output("ring-z", "a")]),
-        Spec::new("X", &["x"], 20, vec![Op::Output("ring-y", "a")]),
-        Spec::new("Y", &["y"], 21, vec![Op::Output("ring-z", "a")]),
-        Spec::new("Z", &["z"], 22, vec![Op::Output("ring-x", "a")]),
-    ]
+#[test]
+fn a_conflicting_batch_is_rejected_atomically() {
+    for reverse in [false, true] {
+        let mut h = Harness::new([A, B]);
+        assert!(h.register(
+            vec![Spec::new("existing", &[], vec![Op::Put("a", B, false)])],
+            false,
+        ));
+        let one = Spec::new("one", &[], vec![Op::Output("shared", "a")]);
+        let two = Spec::new("two", &[], vec![Op::Output("shared", "a")]);
+        assert!(!h.register(vec![one.clone(), two], reverse));
+        // The same IDs remain admissible after the failed whole batch.
+        assert!(h.register(vec![one], reverse));
+        h.revoke("one");
+        h.revoke("existing");
+    }
 }
 
 #[test]
-fn dependent_recovers_when_its_prerequisite_winner_is_later_deactivated() {
-    let specs = vec![
-        Spec::new("P", &["p"], 10, vec![Op::Put("x", A, true)]),
-        Spec::new("Q", &["q"], 5, vec![Op::Put("a", B, false)]),
-        Spec::new("R", &[], 3, vec![Op::Put("b", A, false)]),
-        Spec::new("p", &[], 0, vec![Op::Put("a", A, false)]),
-        Spec::new("q", &[], 0, vec![Op::Put("b", B, false)]),
-    ];
-    assert_eq!(
-        selection(&specs.iter().map(|s| (s.id.clone(), s.clone())).collect()),
-        Ok(["P", "R", "p"].map(String::from).into())
-    );
-    for renamed in [false, true] {
-        let specs = if renamed {
-            relabel(&specs)
-        } else {
-            specs.clone()
-        };
+fn bounded_dependency_shapes_match_the_model() {
+    for shape in 0..4 {
         for reverse in [false, true] {
             let mut h = Harness::new([A, B]);
-            assert!(h.register(specs.clone(), reverse));
-            h.revoke(&specs[2].id); // Removing R restores q and Q, defeating p and P.
-            assert_eq!(
-                h.composer.current().active(),
-                &[specs[1].id.clone(), specs[4].id.clone()].into()
-            );
-            h.revoke(&specs[1].id); // Q's removal restores both p and P again.
-            assert_eq!(
-                h.composer.current().active(),
-                &[
-                    specs[0].id.clone(),
-                    specs[3].id.clone(),
-                    specs[4].id.clone()
-                ]
-                .into()
-            );
-            h.revoke(&specs[3].id);
-            assert_eq!(h.composer.current().active(), &[specs[4].id.clone()].into());
-        }
-    }
-}
-
-#[test]
-fn unique_cyclic_defeat_retains_the_only_dependency_closed_selection() {
-    let specs = vec![
-        Spec::new(
-            "a",
-            &[],
-            1,
-            vec![Op::Output("ab", "a"), Op::Output("ac", "a")],
-        ),
-        Spec::new(
-            "b",
-            &[],
-            3,
-            vec![
-                Op::Output("ab", "a"),
-                Op::Output("Pb", "a"),
-                Op::Output("Qb", "a"),
-            ],
-        ),
-        Spec::new(
-            "c",
-            &[],
-            0,
-            vec![Op::Output("ac", "a"), Op::Output("Pc", "a")],
-        ),
-        Spec::new(
-            "P",
-            &["a"],
-            5,
-            vec![Op::Output("Pb", "a"), Op::Output("Pc", "a")],
-        ),
-        Spec::new("Q", &["c"], 6, vec![Op::Output("Qb", "a")]),
-    ];
-    assert_eq!(
-        selection(&specs.iter().map(|s| (s.id.clone(), s.clone())).collect()),
-        Ok(["a", "P"].map(String::from).into())
-    );
-    for renamed in [false, true] {
-        let specs = if renamed {
-            relabel(&specs)
-        } else {
-            specs.clone()
-        };
-        for reverse in [false, true] {
-            let mut h = Harness::new([A, B]);
-            assert!(h.register(specs.clone(), reverse));
-            assert!(!h.try_revoke(&specs[4].id));
-            assert!(!h.try_revoke(&specs[3].id));
-            h.revoke(&specs[1].id);
-            h.revoke(&specs[3].id);
-            assert_eq!(h.composer.current().active(), &[specs[0].id.clone()].into());
-        }
-    }
-}
-
-#[test]
-fn two_model_toggle_and_zero_model_odd_ring_reject_registration_atomically() {
-    for (specs, failure) in [
-        (toggle(), SelectionFailure::Ambiguous),
-        (odd_ring(), SelectionFailure::NoConsistent),
-    ] {
-        assert_eq!(
-            selection(&specs.iter().map(|s| (s.id.clone(), s.clone())).collect()),
-            Err(failure)
-        );
-        for renamed in [false, true] {
-            let specs = if renamed {
-                relabel(&specs)
-            } else {
-                specs.clone()
-            };
-            for reverse in [false, true] {
-                let mut h = Harness::new([A, B]);
-                assert!(h.register(
-                    vec![Spec::new(
-                        "existing",
-                        &[],
-                        100,
-                        vec![Op::Put("a", B, false)]
-                    )],
-                    false,
-                ));
-                assert!(!h.register(specs.clone(), reverse));
-                // The same IDs remain admissible after the failed whole batch.
-                assert!(h.register(vec![specs[0].clone()], reverse));
-                h.revoke(&specs[0].id);
-                h.revoke("existing");
-            }
-        }
-    }
-}
-
-#[test]
-fn global_conflicts_precede_zero_or_multiple_selection_models() {
-    for specs in [toggle(), odd_ring()] {
-        for reverse in [false, true] {
-            let mut h = Harness::new([A, B]);
-            let mut equal = specs.clone();
-            equal.extend([
-                Spec::new("equal-one", &[], 30, vec![Op::Output("global", "a")]),
-                Spec::new("equal-two", &[], 30, vec![Op::Output("global", "a")]),
-                Spec::new("winner", &[], 40, vec![Op::Output("global", "a")]),
-            ]);
-            // Equal-priority losers still conflict, even with a stronger winner.
-            assert!(!h.register(equal, reverse));
-
-            let mut splices = specs.clone();
-            splices.extend([
+            let specs = vec![
+                Spec::new("low", &[], vec![Op::Put("a", B, false)]),
                 Spec::new(
-                    "splice-one",
-                    &[],
-                    30,
-                    vec![Op::Put("x", A, true), Op::Splice("x", "a")],
+                    "rival",
+                    if shape & 1 != 0 { &["low"] } else { &[] },
+                    vec![Op::Put("a", A, false)],
                 ),
                 Spec::new(
-                    "splice-two",
-                    &[],
-                    31,
-                    vec![Op::Put("y", B, true), Op::Splice("y", "a")],
+                    "dependent",
+                    if shape & 2 != 0 { &["low"] } else { &[] },
+                    vec![
+                        Op::Put("x", B, true),
+                        Op::Input("extra-in", "x"),
+                        Op::Output("extra", "x"),
+                    ],
                 ),
-                Spec::new("winner", &[], 40, vec![Op::Wire(("a", "b"), false)]),
-            ]);
-            // A stronger disconnect cannot hide unordered splices of the same anchor.
-            assert!(!h.register(splices, reverse));
-        }
-    }
-}
-
-#[test]
-fn downstream_contradiction_resolves_upstream_toggle_globally_and_failed_revokes_are_atomic() {
-    let mut specs = toggle();
-    specs.extend(odd_ring());
-    specs[2].ops.push(Op::Output("gate", "a")); // A blocks x, not X.
-    specs[4].ops.push(Op::Output("gate", "a"));
-    assert_eq!(
-        selection(&specs.iter().map(|s| (s.id.clone(), s.clone())).collect()),
-        Ok(["A", "a", "Y", "y"].map(String::from).into())
-    );
-    for renamed in [false, true] {
-        let specs = if renamed {
-            relabel(&specs)
-        } else {
-            specs.clone()
-        };
-        for reverse in [false, true] {
-            let mut h = Harness::new([A, B]);
-            assert!(h.register(specs.clone(), reverse));
-            // Without A the odd ring has no model; without X both toggle choices work.
-            assert!(!h.try_revoke(&specs[2].id));
-            assert!(!h.try_revoke(&specs[7].id));
-            // Also exercise cascade rollback: removing a would remove A as well.
-            assert!(!h.try_revoke(&specs[0].id));
-            h.revoke(&specs[3].id);
-            h.revoke(&specs[7].id);
-            h.revoke(&specs[0].id);
-        }
-    }
-}
-
-#[test]
-fn bounded_generated_dependency_dags_and_conflicts_match_zero_one_many_models() {
-    let lows = ["a", "b", "c"];
-    let highs = ["A", "B", "C"];
-    let exports = ["ab", "ac", "ba", "bc", "ca", "cb"];
-    let mut outcomes = [0; 3];
-    // All 64 directed defeat graphs on three dependency pairs, with four DAG shapes.
-    for mask in 0..64 {
-        for shape in 0..4 {
-            let mut specs: Vec<_> = lows
-                .iter()
-                .enumerate()
-                .map(|(i, id)| Spec::new(id, &[], i as i64 - 3, vec![]))
-                .chain(
-                    highs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, id)| Spec::new(id, &[lows[i]], i as i64 + 3, vec![])),
-                )
-                .collect();
-            if shape & 1 != 0 {
-                specs[4].deps.insert(highs[0].into());
-            }
-            if shape & 2 != 0 {
-                specs[5].deps.insert(highs[1].into());
-            }
-            let dag: BTreeMap<_, _> = specs.iter().map(|s| (s.id.clone(), s.clone())).collect();
-            let mut bit = 0;
-            for high in 0..3 {
-                for low in 0..3 {
-                    if high == low {
-                        continue;
-                    }
-                    // Ordered registrations may both win, so cannot add the same export.
-                    if mask & (1 << bit) != 0 && !depends(&dag, highs[high], lows[low]) {
-                        specs[high + 3].ops.push(Op::Output(exports[bit], "a"));
-                        specs[low].ops.push(Op::Output(exports[bit], "a"));
-                    }
-                    bit += 1;
-                }
-            }
-            let expected = selection(&specs.iter().map(|s| (s.id.clone(), s.clone())).collect());
-            outcomes[match expected {
-                Ok(_) => 1,
-                Err(SelectionFailure::NoConsistent) => 0,
-                Err(SelectionFailure::Ambiguous) => 2,
-                Err(SelectionFailure::Conflict) => panic!("generated priorities are distinct"),
-            }] += 1;
-            for reverse in [false, true] {
-                let mut h = Harness::new([A, B]);
-                assert_eq!(
-                    h.register(specs.clone(), reverse),
-                    expected.is_ok(),
-                    "mask={mask:#08b}, shape={shape}, reverse={reverse}"
-                );
-                if expected.is_ok() {
-                    h.try_revoke(lows[mask % 3]);
-                }
-            }
-        }
-    }
-    assert!(
-        outcomes.iter().all(|count| *count > 0),
-        "0/1/many counts: {outcomes:?}"
-    );
-}
-
-#[test]
-fn bounded_priority_dependency_selections_match_independent_subsets() {
-    // 3^3 priority assignments x 4 dependency shapes x 2 batch orders = 216 cases.
-    for p in -1..=1 {
-        for q in -1..=1 {
-            for r in -1..=1 {
-                for shape in 0..4 {
-                    for reverse in [false, true] {
-                        let mut h = Harness::new([A, B]);
-                        let specs = vec![
-                            Spec::new("low", &[], p, vec![Op::Put("a", B, false)]),
-                            Spec::new(
-                                "rival",
-                                if shape & 1 != 0 { &["low"] } else { &[] },
-                                q,
-                                vec![Op::Put("a", A, false)],
-                            ),
-                            Spec::new(
-                                "dependent",
-                                if shape & 2 != 0 { &["low"] } else { &[] },
-                                r,
-                                vec![
-                                    Op::Put("x", B, true),
-                                    Op::Input("extra-in", "x"),
-                                    Op::Output("extra", "x"),
-                                ],
-                            ),
-                            Spec::new(
-                                "transitive",
-                                &["dependent"],
-                                100,
-                                vec![Op::Put("y", A, true)],
-                            ),
-                        ];
-                        h.register(specs, reverse);
-                        h.revoke("rival");
-                        h.revoke("low");
-                        h.revoke("dependent");
-                        assert!(h.registry.is_empty());
-                    }
-                }
-            }
+                Spec::new("transitive", &["dependent"], vec![Op::Put("y", A, true)]),
+            ];
+            h.register(specs, reverse);
+            h.revoke("rival");
+            h.revoke("low");
+            h.revoke("dependent");
+            assert!(h.registry.is_empty());
         }
     }
 }
@@ -1053,7 +649,6 @@ fn fixed_seed_replacement_rewire_export_and_revoke_sequences_match_model() {
         for step in 0..32 {
             let choice = next(&mut seed) % 7;
             let id = format!("s{sequence}-{step}");
-            let priority = (next(&mut seed) % 5) as i64 - 2;
             if choice == 0 && !forward.registry.is_empty() {
                 let index = next(&mut seed) as usize % forward.registry.len();
                 let victim = forward.registry.keys().nth(index).unwrap().clone();
@@ -1087,10 +682,10 @@ fn fixed_seed_replacement_rewire_export_and_revoke_sequences_match_model() {
                     5 => vec![Op::Put("x", B, true), Op::Output("side", "x")],
                     _ => vec![Op::Put("a", B, false), Op::Put("b", A, false)],
                 };
-                let mut specs = vec![Spec::new(&id, &[], priority, ops)];
+                let mut specs = vec![Spec::new(&id, &[], ops)];
                 if choice == 1 {
                     let child = format!("{id}-child");
-                    specs.push(Spec::new(&child, &[&id], 100, vec![Op::Put("d", A, true)]));
+                    specs.push(Spec::new(&child, &[&id], vec![Op::Put("d", A, true)]));
                 }
                 assert_eq!(
                     forward.register(specs.clone(), false),
@@ -1134,19 +729,16 @@ fn fixed_seed_ordered_splices_match_reference_topology_and_noncommuting_arithmet
             Spec::new(
                 "first",
                 &[],
-                9,
                 vec![Op::Put("x", x, true), Op::Splice("x", "a")],
             ),
             Spec::new(
                 "second",
                 &["first"],
-                -9,
                 vec![Op::Put("y", y, true), Op::Splice("y", "x")],
             ),
             Spec::new(
                 "replace",
                 &["second"],
-                0,
                 vec![Op::Put("a", B, false), Op::Output("middle", "x")],
             ),
         ];
@@ -1161,7 +753,6 @@ fn fixed_seed_ordered_splices_match_reference_topology_and_noncommuting_arithmet
                 Spec::new(
                     "unordered",
                     &[],
-                    -9,
                     vec![Op::Put("y", y, true), Op::Splice("y", "a")],
                 ),
             ];

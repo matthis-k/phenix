@@ -3,14 +3,19 @@ use crate::{
     Agent, Context, Event, Feed, Finished, Outcome, Parts, Problem, ProblemKind, SessionPlugin,
     TurnResult, turn::tokens,
 };
-use phenix_agent::{UserPrompt, conversation::Conversation, frontend::worker::JobWorker};
-use phenix_kernel::CallbackError;
+use phenix_agent::{
+    UserPrompt,
+    conversation::{Conversation, PromptPart, PromptSender},
+    frontend::worker::JobWorker,
+};
+use phenix_graph::network::CompiledNetwork;
+use phenix_kernel::{CallbackError, host::Generation};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -35,6 +40,9 @@ pub struct Message {
     /// Start a turn. Otherwise the message waits for the next one.
     pub wake: bool,
 }
+
+/// Between the messages of one prompt.
+const SEPARATOR: &str = "\n\n";
 
 impl Message {
     pub fn user(prompt: impl Into<UserPrompt>) -> Self {
@@ -65,12 +73,64 @@ impl Message {
     pub(crate) fn join(messages: &[Self]) -> UserPrompt {
         let texts: Vec<_> = messages.iter().map(|m| &*m.prompt.text).collect();
         UserPrompt {
-            text: texts.join("\n\n"),
+            text: texts.join(SEPARATOR),
             images: messages
                 .iter()
                 .flat_map(|message| message.prompt.images.iter().cloned())
                 .collect(),
         }
+    }
+
+    /// What [`Message::split`] needs to undo `join`. Nothing for one message of
+    /// the user.
+    pub(crate) fn parts(messages: &[Self]) -> Vec<PromptPart> {
+        if let [message] = messages
+            && message.origin == Origin::User
+        {
+            return Vec::new();
+        }
+        messages
+            .iter()
+            .map(|message| PromptPart {
+                sender: match &message.origin {
+                    Origin::User => None,
+                    Origin::Session { id, name } => Some(PromptSender {
+                        id: id.clone(),
+                        name: name.clone(),
+                    }),
+                },
+                text_bytes: message.prompt.text.len() as u64,
+                images: message.prompt.images.len() as u64,
+            })
+            .collect()
+    }
+
+    /// The messages of a stored prompt. Parts that do not fit the prompt are
+    /// ignored, and the whole prompt counts as the user's.
+    pub fn split(prompt: UserPrompt, parts: &[PromptPart]) -> Vec<Self> {
+        Self::try_split(&prompt, parts).unwrap_or_else(|| vec![Self::user(prompt)])
+    }
+
+    fn try_split(prompt: &UserPrompt, parts: &[PromptPart]) -> Option<Vec<Self>> {
+        let (mut text, mut images) = (&*prompt.text, &*prompt.images);
+        let mut messages = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                text = text.strip_prefix(SEPARATOR)?;
+            }
+            let (own, rest) = text.split_at_checked(usize::try_from(part.text_bytes).ok()?)?;
+            let (pictures, others) = images.split_at_checked(usize::try_from(part.images).ok()?)?;
+            (text, images) = (rest, others);
+            let prompt = UserPrompt {
+                text: own.into(),
+                images: pictures.to_vec(),
+            };
+            messages.push(match &part.sender {
+                Some(sender) => Self::from_session(&sender.id, &sender.name, prompt),
+                None => Self::user(prompt),
+            });
+        }
+        (!messages.is_empty() && text.is_empty() && images.is_empty()).then_some(messages)
     }
 }
 
@@ -261,6 +321,8 @@ struct Entry {
     turns: usize,
     history: Conversation,
     agent: Arc<Mutex<Agent>>,
+    /// Beside the agent, which a running turn keeps locked.
+    generation: Weak<Generation>,
     feed: Arc<Feed>,
 }
 
@@ -367,6 +429,7 @@ impl Reservation {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
             entry.history = agent.history().clone();
+            entry.generation = agent.generation();
             *lock(&entry.agent) = agent;
             if model.is_some() {
                 entry.info.model = model;
@@ -502,6 +565,13 @@ impl Service {
         lock(&self.0.table).sessions.get(id).map(Entry::info)
     }
 
+    /// Look at the network that the turns of a session run on. A running turn
+    /// does not delay it.
+    pub fn inspect<T>(&self, id: &str, look: impl FnOnce(&CompiledNetwork) -> T) -> Option<T> {
+        let generation = lock(&self.0.table).sessions.get(id)?.generation.upgrade()?;
+        Some(look(generation.compiled()))
+    }
+
     /// The sessions that `parent` started, oldest first.
     pub fn children(&self, parent: &str) -> Vec<Info> {
         let table = lock(&self.0.table);
@@ -607,6 +677,7 @@ impl Service {
                 stops: 0,
                 turns: 0,
                 history: agent.history().clone(),
+                generation: agent.generation(),
                 agent: Arc::new(Mutex::new(agent)),
                 feed,
             };
