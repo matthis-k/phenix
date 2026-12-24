@@ -299,7 +299,7 @@ function M.new_session(callback)
     end
     local capabilities = client:capabilities() or {}
     if (capabilities.management or {}).managed_session_selection == true then
-      choose_managed(client, nil, function(selection, problem, label)
+      choose_managed(client, nil, function(selection, problem, label, images)
         if retired_reply(client, callback) then return end
         if revision ~= state.active_revision then
           settled(nil, { kind = "superseded", message = "A newer session selection replaced this one" })
@@ -310,7 +310,9 @@ function M.new_session(callback)
             if failure then
               require("phenix_nvim.managed_selection").forget(client)
             elseif result then
-              state.models[result.session_id] = { label = label, selection = selection }
+              state.models[result.session_id] = {
+                label = label, selection = selection, images = images,
+              }
             end
             settled(result, failure)
           end)
@@ -393,7 +395,7 @@ local function switch_model(client, session_id, callback)
     return true
   end
   if busy() then return end
-  choose_managed(client, session_id, function(selection, problem, label)
+  choose_managed(client, session_id, function(selection, problem, label, images)
     if retired_reply(client, callback) then return end
     if problem then finish(nil, problem); return end
     if busy() then return end
@@ -402,7 +404,7 @@ local function switch_model(client, session_id, callback)
         if failure then
           require("phenix_nvim.managed_selection").forget(client)
         else
-          state.models[session_id] = { label = label, selection = selection }
+          state.models[session_id] = { label = label, selection = selection, images = images }
         end
         done(result, failure)
       end)
@@ -957,6 +959,8 @@ function M.authenticate(identity, secret, callback)
         identity.profile_id, secret, function(stored, import_problem)
           if retired_reply(client, callback) then return end
           if import_problem then
+            import_problem.message =
+              require("phenix_nvim.managed_selection").explain_key(identity, import_problem)
             if callback then callback(nil, import_problem) end
             return
           end

@@ -27,6 +27,7 @@ assert(api.can_import and not api.can_bind_environment and api.profile_id ~= met
 assert(browser.kind == "OAuthAuthorizationCode" and browser.method_id == "chatgpt-sign-in")
 assert(not browser.can_import and not browser.can_bind_environment and not browser.authenticated)
 assert(browser.profiles[1].id ~= api.profile_id)
+assert(assert(by_connection["opencode-go/api"]).can_import)
 assert(method.provider_id == "openrouter" and method.connection_id == "api")
 assert(method.can_import == true and method.can_bind_environment == false)
 assert(method.authenticated == false and type(method.profile_id) == "string")

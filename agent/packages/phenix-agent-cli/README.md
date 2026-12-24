@@ -330,6 +330,8 @@ OpenRouter uses its authenticated current-key endpoint, not the public model
 catalog. A successful response is an observation about the credential at that
 moment, not model entitlement or a persistent login state. HTTP 401 is a
 credential rejection; transport failures and other HTTP errors remain errors.
+OpenCode Go reads the subscription's usage, because its model catalog is public.
+HTTP 403 there means that the key has no active Go subscription.
 Providers without a declared verification method report unsupported. No
 inference request, credential mutation or retry is performed.
 
@@ -451,6 +453,12 @@ URLs. The environment variable names above are launcher choices, not implicit
 credential lookup. Select models compatible with the shared sequential Chat
 Completions tool and SSE format. No support for Responses or Messages native
 protocols is implied. Live calls and billing-source behavior need verification.
+
+OpenCode Go requires an ID for each conversation (`x-opencode-session`). Phenix
+sends a pseudonym that stays the same when a managed conversation is reopened,
+never its own session name. A provider asks for this with
+`ConnectionDefinition::with_conversation_header`.
+
 See https://opencode.ai/docs/console/api/inference/ and
 https://opencode.ai/docs/console/go/ for current API details.
 
@@ -608,6 +616,11 @@ journal to the new model and replays the history. The new provider receives the
 earlier conversation, including approved project reads, with the next prompt. A
 running turn is never interrupted: the request fails with "this session is busy".
 
+### Models that read images
+
+`_phenix/providers/models` returns `images` for each model: whether prompts can
+contain images, or null if the provider does not say.
+
 ### Read usage limits
 
 `_phenix/session/usage` with a `session_id` reports how much the account of that
@@ -629,6 +642,7 @@ not opt in, so its usage is unknown.
 | --- | --- |
 | Claude Code | Plan limits, as in its `/usage` |
 | OpenRouter | Budgets of the API key, not the credit balance |
+| OpenCode Go | 5-hour, weekly and monthly allowance of the subscription |
 
 ChatGPT documents no way to read usage. When it refuses a prompt because of a
 limit, the error data has `"usage_limit": true`.

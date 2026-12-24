@@ -24,6 +24,7 @@ assert(api.can_import and not api.can_bind_environment and api.profile_id ~= met
 assert(browser.kind == "OAuthAuthorizationCode" and browser.method_id == "chatgpt-sign-in")
 assert(not browser.can_import and not browser.can_bind_environment and not browser.authenticated)
 assert(browser.profiles[1].id ~= api.profile_id)
+assert(assert(by_connection["opencode-go/api"]).can_import)
 assert(method.provider_id == "openrouter" and method.can_import == true)
 assert(method.can_bind_environment == false and method.authenticated == false)
 local root = vim.fs.joinpath(vim.env.XDG_STATE_HOME, "phenix", "fbp-managed")

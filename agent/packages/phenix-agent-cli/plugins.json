@@ -37,16 +37,9 @@
     }
   },
   "provider.opencode-go": {
-    "provider": {
-      "id": "opencode-go",
-      "endpoint": "https://opencode.ai/inference/go",
-      "auth": "bearer",
-      "protocol": {
-        "chat-completions": {
-          "route": "openai/v1/chat/completions",
-          "catalog": "v1/models"
-        }
-      }
+    "plugin": {
+      "package": "phenix-provider-opencode",
+      "entry": "phenix_provider_opencode::go"
     }
   },
   "provider.deepseek": {

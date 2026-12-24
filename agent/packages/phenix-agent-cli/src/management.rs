@@ -246,11 +246,13 @@ fn credential_problem(error: SecretError) -> ManagementError {
     }
 }
 
-/// Explain a failed account request to the provider.
-fn provider_problem(failure: &phenix_graph::Failure) -> ManagementError {
+/// Explain a failed account request to the provider, or a failed key import.
+fn provider_problem(mut error: &(dyn Error + 'static)) -> ManagementError {
     use phenix_provider_sse::Error as Transport;
-    let mut error: &(dyn Error + 'static) = failure;
     loop {
+        if let Some(secret) = error.downcast_ref::<SecretError>() {
+            return credential_problem(*secret);
+        }
         if let Some(transport) = error.downcast_ref::<Transport<std::convert::Infallible>>() {
             return match transport {
                 Transport::Status(status) => unavailable_because("HttpStatus", Some(*status)),
@@ -640,6 +642,7 @@ impl Host {
         } else {
             (base, None)
         };
+        let instance = instance.for_conversation(id);
         let host = chat_host(
             &instance,
             &model.protocol_id,
@@ -846,6 +849,7 @@ impl Management for Host {
                         models.push(json!({
                             "id": model,
                             "label": catalog.labels.get(&model).unwrap_or(&model),
+                            "images": catalog.images.get(&model),
                             "connection_id": account.connection_id,
                             "protocol_id": protocol,
                             "endpoint_id": account.connection_id,
@@ -899,7 +903,7 @@ impl Management for Host {
             self.limits,
             || false,
         )
-        .map_err(|_| unavailable())?
+        .map_err(|error| provider_problem(error.as_ref()))?
         {
             CredentialVerification::Accepted => {
                 self.invalidate(&account.profile_id);

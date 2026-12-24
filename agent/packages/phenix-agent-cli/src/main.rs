@@ -487,7 +487,7 @@ fn run_acp_chat(
             let conversation =
                 session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
             let host = chat_host(
-                &instance,
+                &instance.for_conversation(id),
                 &model.protocol_id,
                 &model.model_id,
                 ChatTools::basic(&files)?,

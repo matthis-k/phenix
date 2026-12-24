@@ -9,6 +9,7 @@ local M = {}
 local names = {
   ["openai/chatgpt"] = "ChatGPT",
   ["openai/api"] = "OpenAI API",
+  ["opencode-go/api"] = "OpenCode Go",
   ["openrouter/api"] = "OpenRouter",
   ["claude-code/local"] = "Claude Code",
   ["ovhcloud-anonymous/api"] = "OVHcloud",
@@ -41,17 +42,19 @@ local function same_model(a, b)
     and a.model_id == b.model_id
 end
 
-local function explain(label, err)
+-- `retry` is what the user does to try again.
+local function explain(label, err, retry)
+  retry = retry or "press r"
   if err.kind == "cancelled" then return "Sign-in cancelled." end
   if err.provider_code == "AuthenticationRequired" then return "You are not signed in." end
   if err.reason == "CredentialStore" then
-    return "The saved sign-in cannot be read. Unlock your keyring, then press r."
+    return "The saved sign-in cannot be read. Unlock your keyring, then " .. retry .. "."
   elseif err.reason == "TokenRefresh" then
     return "The saved sign-in could not be renewed. Press r to retry, or sign in again."
   elseif err.reason == "Network" then
-    return label .. " could not be reached. Check the connection, then press r."
+    return label .. " could not be reached. Check the connection, then " .. retry .. "."
   elseif err.reason == "Response" then
-    return label .. " sent a model list that Phenix cannot read."
+    return label .. " sent an answer that Phenix cannot read."
   elseif err.reason == "HttpStatus" then
     local detail = " (HTTP " .. tostring(err.status) .. ")."
     if err.status == 401 or err.status == 403 then
@@ -60,9 +63,18 @@ local function explain(label, err)
     elseif err.status == 429 then
       return label .. " reports a usage limit" .. detail .. " Try again later."
     end
-    return label .. " is not available" .. detail .. " Press r to retry."
+    return label .. " is not available" .. detail .. " Wait a moment, then " .. retry .. "."
   end
   return err.message or vim.inspect(err)
+end
+
+---Why a new API key was not saved.
+function M.explain_key(account, err)
+  local label = connection_label(account)
+  if err.provider_code == "AuthenticationRequired" then
+    return label .. " did not accept this key."
+  end
+  return explain(label, err, "try again")
 end
 
 -- Read every page before offering a catalog. A revision change means that the
@@ -114,7 +126,8 @@ end
 ---@field current? table its present selection, if known
 ---@field authenticate fun(method: table, callback: fun(value: any, problem: any))
 
----@param callback fun(selection: table?, problem: table?, label: string?)
+---`images` tells whether the model reads images; nil if its provider does not say.
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
 function M.choose(client, choice, callback)
   local cached = catalogs[client] or {}
   catalogs[client] = cached
@@ -148,7 +161,8 @@ function M.choose(client, choice, callback)
           choice.authenticate(method, function(_, failure)
             if not view or not view.valid() then return end
             if failure then
-              account.folder.message = explain(account.folder.label, failure)
+              account.folder.message = method.kind == "ApiKey"
+                and M.explain_key(account, failure) or explain(account.folder.label, failure)
               refresh()
             else
               load(account)
@@ -170,9 +184,11 @@ function M.choose(client, choice, callback)
         model_id = model.id, revision = catalog.revision,
       }
       local label = model.label or model.id
+      local images
+      if type(model.images) == "boolean" then images = model.images end
       folder.entries[#folder.entries + 1] = {
         label = label, detail = label ~= model.id and model.id or nil,
-        value = { selection = selection, label = label },
+        value = { selection = selection, label = label, images = images },
         current = same_model(selection, choice.current),
       }
     end
@@ -267,7 +283,7 @@ function M.choose(client, choice, callback)
         title = choice.continues and "Change model" or "Choose a model",
         note = note, folders = folders, open = open,
         on_choose = function(value)
-          callback(value.selection, nil, M.describe(value.selection, value.label))
+          callback(value.selection, nil, M.describe(value.selection, value.label), value.images)
         end,
         on_cancel = function() callback(nil, problem("cancelled", "Model selection cancelled")) end,
         on_reload = function(folder)

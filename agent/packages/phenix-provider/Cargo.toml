@@ -12,5 +12,5 @@ phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev =
 phenix-provider-json = { path = "../phenix-provider-json" }
 serde_json = "1"
 url = "2"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 zeroize = "1"

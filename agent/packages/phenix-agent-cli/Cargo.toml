@@ -21,6 +21,7 @@ phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev =
 phenix-provider-json = { path = "../phenix-provider-json" }
 phenix-provider-claude-code = { path = "../phenix-provider-claude-code" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
+phenix-provider-opencode = { path = "../phenix-provider-opencode" }
 phenix-provider-openrouter = { path = "../phenix-provider-openrouter" }
 phenix-provider-sse = { path = "../phenix-provider-sse" }
 phenix-storage = { path = "../phenix-storage" }

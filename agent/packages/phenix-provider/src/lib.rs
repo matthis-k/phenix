@@ -7,7 +7,7 @@ use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet,
 use phenix_provider_json::Codecs;
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -252,6 +252,7 @@ pub struct RequestTarget {
     credential: Option<Arc<dyn SecretSource>>,
     active: Arc<AtomicBool>,
     lease: ProviderLease,
+    conversation: Option<(ConversationHeader, Uuid)>,
 }
 
 impl RequestTarget {
@@ -266,7 +267,11 @@ impl RequestTarget {
             .authorize(&self.url, self.credential.as_deref())
             .map_err(|error| error.with_lease(self.lease.clone()))?;
         require_active(&self.active)?;
-        Ok(authorization)
+        let Some((header, id)) = &self.conversation else {
+            return Ok(authorization);
+        };
+        let id = format!("{}{}", header.prefix, id.as_simple());
+        authorization.with_header(&header.name, Zeroizing::new(id))
     }
 }
 
@@ -279,6 +284,8 @@ pub struct RequestAuthority {
     credential: Option<Arc<dyn SecretSource>>,
     active: Arc<AtomicBool>,
     lease: ProviderLease,
+    /// Set for inference only.
+    conversation: Option<(ConversationHeader, Uuid)>,
 }
 
 impl RequestAuthority {
@@ -290,6 +297,7 @@ impl RequestAuthority {
             credential: self.credential.clone(),
             active: self.active.clone(),
             lease: self.lease.clone(),
+            conversation: self.conversation.clone(),
         })
     }
 }
@@ -337,11 +345,17 @@ pub trait CredentialVerifier: Send + Sync {
 pub struct ModelListing {
     pub id: String,
     pub label: Option<String>,
+    /// Whether prompts can contain images. `None` if the provider does not say.
+    pub images: Option<bool>,
 }
 
 impl From<String> for ModelListing {
     fn from(id: String) -> Self {
-        Self { id, label: None }
+        Self {
+            id,
+            label: None,
+            images: None,
+        }
     }
 }
 
@@ -370,7 +384,9 @@ pub struct ModelCatalog {
     pub account: AccountIdentity,
     pub instance: InstanceId,
     pub models: Vec<String>,
-    pub labels: std::collections::BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
+    /// See [`ModelListing::images`]. Absent models did not say.
+    pub images: BTreeMap<String, bool>,
 }
 
 /// A protocol offered by a plugin. Provider declarations refer to it by ID and
@@ -506,12 +522,19 @@ struct ResolvedProtocol {
 }
 
 #[derive(Clone)]
+struct ConversationHeader {
+    name: String,
+    prefix: String,
+}
+
+#[derive(Clone)]
 pub struct ConnectionDefinition {
     id: String,
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
     verifier: Option<Arc<dyn CredentialVerifier>>,
     usage: Option<Arc<dyn UsageReporter>>,
+    conversation: Option<ConversationHeader>,
     protocols: Vec<ProtocolDefinition>,
 }
 
@@ -535,6 +558,7 @@ impl ConnectionDefinition {
             auth: Arc::new(auth),
             verifier: None,
             usage: None,
+            conversation: None,
             protocols,
         })
     }
@@ -548,6 +572,18 @@ impl ConnectionDefinition {
     pub fn with_usage(mut self, reporter: impl UsageReporter + 'static) -> Self {
         self.usage = Some(Arc::new(reporter));
         self
+    }
+
+    /// Send a pseudonym of the conversation with each inference request, as
+    /// `prefix` and 32 hexadecimal digits. For providers that ask for one, for
+    /// example to keep a conversation on the server that cached its start.
+    pub fn with_conversation_header(mut self, name: &str, prefix: &str) -> Result<Self, Failure> {
+        Authorization::header(name, Zeroizing::new(format!("{prefix}0")))?;
+        self.conversation = Some(ConversationHeader {
+            name: name.into(),
+            prefix: prefix.into(),
+        });
+        Ok(self)
     }
 }
 
@@ -812,16 +848,19 @@ impl ProviderFactory {
         {
             return Err(fail("invalid account display label"));
         }
+        let id = InstanceId(Uuid::new_v4());
         Ok(ProviderInstance {
             factory: self.clone(),
             account,
-            id: InstanceId(Uuid::new_v4()),
+            id,
+            conversation: id.as_uuid(),
             authority: RequestAuthority {
                 endpoint: self.connection.endpoint.clone(),
                 auth: self.connection.auth.clone(),
                 credential,
                 active: Arc::new(AtomicBool::new(true)),
                 lease: self.lease.clone(),
+                conversation: None,
             },
         })
     }
@@ -834,6 +873,7 @@ pub struct ProviderInstance {
     factory: ProviderFactory,
     account: AccountIdentity,
     id: InstanceId,
+    conversation: Uuid,
     authority: RequestAuthority,
 }
 
@@ -859,6 +899,16 @@ impl PluginInstance for BoundModel {
 }
 
 impl ProviderInstance {
+    /// The same grant for one conversation, whose `name` is unique to the
+    /// account. Providers see a pseudonym that survives a restart, never the
+    /// name. Without this, one instance counts as one conversation.
+    pub fn for_conversation(&self, name: &str) -> Self {
+        Self {
+            conversation: Uuid::new_v5(&self.account.id.as_uuid(), name.as_bytes()),
+            ..self.clone()
+        }
+    }
+
     pub fn id(&self) -> InstanceId {
         self.id
     }
@@ -962,12 +1012,19 @@ impl ProviderInstance {
         limits: Limits,
     ) -> Result<BoundModel, Failure> {
         let protocol = self.protocol(plugins, protocol)?;
+        let mut authority = self.authority.clone();
+        authority.conversation = self
+            .factory
+            .connection
+            .conversation
+            .clone()
+            .map(|header| (header, self.conversation));
         let model = protocol
             .protocol
             .model(ModelBuild {
                 provider: self.factory.provider.clone(),
                 model: model.into(),
-                authority: self.authority.clone(),
+                authority,
                 codecs,
                 limits,
             })
@@ -1005,18 +1062,23 @@ impl ProviderInstance {
             return Err(fail("model catalog request cancelled"));
         }
         require_active(&self.authority.active)?;
-        let mut labels = std::collections::BTreeMap::new();
+        let mut labels = BTreeMap::new();
+        let mut images = BTreeMap::new();
         let models = listings
             .into_iter()
             .map(|listing| {
                 if let Some(label) = listing.label {
                     labels.insert(listing.id.clone(), label);
                 }
+                if let Some(accepted) = listing.images {
+                    images.insert(listing.id.clone(), accepted);
+                }
                 listing.id
             })
             .collect();
         Ok(ModelCatalog {
             labels,
+            images,
             plugin: self.factory.plugin.clone(),
             revision: self.factory.revision,
             provider: self.factory.provider.clone(),
@@ -1140,6 +1202,59 @@ mod tests {
         );
         instance.revoke();
         assert!(verify().is_err());
+    }
+
+    /// Reports the inference headers as the model name.
+    struct Headers;
+
+    impl ModelProtocol for Headers {
+        fn id(&self) -> &str {
+            "fixture"
+        }
+
+        fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
+            let headers = build.authority.target("chat")?.authorize()?.into_headers();
+            let shown: Vec<_> = headers.iter().map(|header| header.as_str()).collect();
+            Err(fail(&shown.join("|")))
+        }
+    }
+
+    #[test]
+    fn a_conversation_header_is_a_stable_pseudonym_for_inference_only() {
+        let connection = || {
+            ConnectionDefinition::new(
+                "api",
+                Endpoint::new("https://example.org/v1").unwrap(),
+                Anonymous,
+                vec![ProtocolDefinition::new(Headers).unwrap()],
+            )
+            .unwrap()
+        };
+        assert!(connection().with_conversation_header("host", "").is_err());
+        let connection = connection()
+            .with_conversation_header("x-session", "ses_")
+            .unwrap();
+        let (plugins, _) = loaded(ProviderDefinition::new("custom", vec![connection]).unwrap());
+        let account = account("local");
+        let open = || {
+            select(&plugins)
+                .authorize_anonymous(&plugins, account.clone())
+                .unwrap()
+        };
+        let sent = |instance: &ProviderInstance| {
+            let model = instance.model(&plugins, "fixture", "m", Codecs::new(), Limits::default());
+            model.err().unwrap().to_string()
+        };
+        let instance = open();
+        let first = sent(&instance.for_conversation("s-1"));
+        let id = first.split_once("x-session: ses_").unwrap().1;
+        assert_eq!(id.len(), 32);
+        assert_eq!(sent(&open().for_conversation("s-1")), first);
+        assert_ne!(sent(&instance.for_conversation("s-2")), first);
+        assert_eq!(sent(&instance), sent(&instance));
+        assert_ne!(sent(&instance), sent(&open()));
+        let observation = instance.authority.target("models").unwrap();
+        assert!(observation.authorize().unwrap().into_headers().is_empty());
     }
 
     #[test]

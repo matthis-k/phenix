@@ -32,7 +32,7 @@ function client:get_provider_models(provider, connection, options, cb)
   if problems[provider] then cb(nil, problems[provider]) return end
   if held then held[#held + 1] = cb return end
   local function model(id, label, selectable)
-    return { id = id, label = label, connection_id = connection, protocol_id = "responses",
+    return { id = id, label = label, images = id == "m-1" and vim.NIL or false, connection_id = connection, protocol_id = "responses",
       selectable = selectable ~= false }
   end
   if not options.cursor then
@@ -43,10 +43,10 @@ function client:get_provider_models(provider, connection, options, cb)
   end
 end
 
-local result, failure, label, settled
+local result, failure, label, images, settled
 local signed_in = {}
 local function open(extra)
-  result, failure, label, settled = nil, nil, nil, 0
+  result, failure, label, images, settled = nil, nil, nil, nil, 0
   picker.choose(client, vim.tbl_extend("force", {
     anonymous = anonymous,
     authenticate = function(method, cb)
@@ -54,8 +54,8 @@ local function open(extra)
       problems[method.provider_id] = nil
       cb({ kind = "authenticated" }, nil)
     end,
-  }, extra or {}), function(value, problem, name)
-    result, failure, label, settled = value, problem, name, settled + 1
+  }, extra or {}), function(value, problem, name, sees)
+    result, failure, label, images, settled = value, problem, name, sees, settled + 1
   end)
   assert(tree.open(), "picker must take focus")
 end
@@ -105,7 +105,7 @@ tree.press("r")
 assert(#calls == before + 2, vim.inspect(calls))
 tree.enter("Model Two")
 assert(result.profile_id == "p2" and result.model_id == "m-2" and result.revision == 7
-  and result.connection_id == "api" and not result.anonymous)
+  and result.connection_id == "api" and not result.anonymous and images == false)
 
 -- Signing in happens inside the folder and continues with its models.
 open()
@@ -115,7 +115,7 @@ tree.enter("Sign in with ChatGPT")
 assert(signed_in[1].method_id == "browser" and signed_in[1].profile_id == nil)
 shows("Model One")
 tree.enter("Model One")
-assert(result.provider_id == "openai" and label == "ChatGPT / Model One")
+assert(result.provider_id == "openai" and label == "ChatGPT / Model One" and images == nil)
 
 -- Problems are explained in the folder they belong to.
 picker.forget(client)
@@ -136,6 +136,11 @@ for _, case in ipairs({
   tree.press("q")
 end
 problems = {}
+
+assert(picker.explain_key({ provider_id = "opencode-go", connection_id = "api" },
+  { reason = "HttpStatus", status = 403 }):find("OpenCode Go refused this account (HTTP 403)", 1, true))
+assert(picker.explain_key({ provider_id = "openai", connection_id = "api" },
+  { provider_code = "AuthenticationRequired" }) == "OpenAI API did not accept this key.")
 
 -- Late contents do not move the selection, and never revive a closed picker.
 picker.forget(client)

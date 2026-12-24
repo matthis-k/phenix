@@ -33,8 +33,8 @@ how much is left and when it resets. It turns to a warning at 20% left and to an
 error when the limit is reached. A narrow window shortens the text and drops it
 first, unless the limit is close or reached. `:Phenix usage` lists every limit.
 
-Only providers that report their usage appear here: Claude Code (plan limits) and
-OpenRouter (budgets of the key). ChatGPT offers no such report, so the bar shows
+Only providers that report their usage appear here: Claude Code (plan limits),
+OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT offers no such report, so the bar shows
 only "usage limit reached" after ChatGPT refuses a prompt, without a reset time.
 Phenix reads the numbers when a chat opens and after an answer, at most once a
 minute.
@@ -183,6 +183,9 @@ Providers that you can use come first, then those that need a sign-in:
   does not see that sign-in. If `ANTHROPIC_API_KEY` is set where Neovim starts,
   Claude Code bills that key instead. In the Advanced package
   Claude can ask to read project files; you approve each call.
+- **OpenCode Go**: open the folder and enter a key from the OpenCode Console. It
+  uses your Go subscription. After a limit, OpenCode charges your balance only if
+  you allowed that in the Console.
 - **OpenAI API** and **OpenRouter**: open the folder and enter a key.
   Your provider can charge for inference.
 - **OVHcloud** offers the remote Olala model without a key.

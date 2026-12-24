@@ -4,7 +4,7 @@ use super::{Limits, fail};
 use phenix_graph::Failure;
 use phenix_provider::{Authorization, ModelDiscovery, ModelListing, ObservationContext};
 use serde_json::Value;
-use std::{borrow::Cow, collections::BTreeSet};
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// Catalog format shared by compatible providers. Its route can differ from
 /// the inference route; credentials and provider identity are not embedded.
@@ -22,6 +22,10 @@ impl OpenAiCatalog {
 
 impl ModelDiscovery for OpenAiCatalog {
     fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure> {
+        Ok(ids(self.listings(context)?))
+    }
+
+    fn listings(&self, context: ObservationContext<'_>) -> Result<Vec<ModelListing>, Failure> {
         let target = context.authority.target(&self.route)?;
         fetch_models(
             target.url(),
@@ -37,7 +41,7 @@ fn fetch_models(
     authorize: impl FnOnce() -> Result<Authorization, Failure>,
     limits: Limits,
     cancelled: impl Fn() -> bool,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Vec<ModelListing>, Failure> {
     if cancelled() {
         return Err(fail("model catalog request cancelled"));
     }
@@ -61,21 +65,55 @@ fn fetch_models(
     Ok(models)
 }
 
-fn parse(body: &[u8]) -> Result<Vec<String>, Failure> {
+fn ids(models: Vec<ModelListing>) -> Vec<String> {
+    models.into_iter().map(|model| model.id).collect()
+}
+
+/// `name`, `type` and the input types are extensions of compatible providers.
+/// OpenRouter: <https://openrouter.ai/docs/api/api-reference/models/get-models>
+/// OpenCode: <https://opencode.ai/docs/console/api/models>
+fn parse(body: &[u8]) -> Result<Vec<ModelListing>, Failure> {
     let invalid = || fail("invalid model catalog response");
     let value: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
     let data = value["data"].as_array().ok_or_else(invalid)?;
-    let mut models = BTreeSet::new();
+    let mut models = BTreeMap::new();
     for entry in data {
         let id = entry["id"]
             .as_str()
             .filter(|id| !id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace()))
             .ok_or_else(invalid)?;
-        if !models.insert(id.to_owned()) {
+        // Such catalogs also list models for embeddings and decisions.
+        let chat = entry["type"].as_str().is_none_or(|kind| kind == "chat");
+        let label = entry["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control));
+        let inputs = [
+            &entry["modalities"]["input"],
+            &entry["architecture"]["input_modalities"],
+        ];
+        let listing = ModelListing {
+            id: id.to_owned(),
+            label: label.map(str::to_owned),
+            images: inputs
+                .into_iter()
+                .find_map(Value::as_array)
+                .map(|inputs| inputs.iter().any(is_image)),
+        };
+        if models.insert(listing.id.clone(), (chat, listing)).is_some() {
             return Err(invalid());
         }
     }
-    Ok(models.into_iter().collect())
+    Ok(models
+        .into_values()
+        .filter_map(|(chat, listing)| chat.then_some(listing))
+        .collect())
+}
+
+/// A general type, or a media type such as `image/png`.
+fn is_image(input: &Value) -> bool {
+    input
+        .as_str()
+        .is_some_and(|input| input.split('/').next() == Some("image"))
 }
 
 /// Only the official OpenAI declaration may use this authenticated catalog
@@ -113,7 +151,7 @@ impl AccountCatalog {
 
     fn parse_listings(&self, body: &[u8]) -> Result<Vec<ModelListing>, Failure> {
         match self {
-            Self::Api => Ok(parse(body)?.into_iter().map(ModelListing::from).collect()),
+            Self::Api => parse(body),
             Self::Plan => super::chatgpt::siwc_models::parse_chatgpt_models(body)
                 .map(|entries| {
                     entries
@@ -121,6 +159,7 @@ impl AccountCatalog {
                         .map(|model| ModelListing {
                             id: model.slug,
                             label: Some(model.display_name),
+                            images: None,
                         })
                         .collect()
                 })
@@ -145,11 +184,7 @@ impl phenix_provider::CredentialVerifier for AccountCatalog {
 
 impl ModelDiscovery for AccountCatalog {
     fn discover(&self, context: ObservationContext<'_>) -> Result<Vec<String>, Failure> {
-        Ok(self
-            .listings(context)?
-            .into_iter()
-            .map(|model| model.id)
-            .collect())
+        Ok(ids(self.listings(context)?))
     }
 
     fn listings(&self, context: ObservationContext<'_>) -> Result<Vec<ModelListing>, Failure> {
@@ -196,7 +231,7 @@ mod tests {
     #[test]
     fn catalog_is_deterministic_and_rejects_malformed_entries() {
         assert_eq!(
-            parse(br#"{"data":[{"id":"z","extra":1},{"id":"a"}]}"#).unwrap(),
+            ids(parse(br#"{"data":[{"id":"z","extra":1},{"id":"a"}]}"#).unwrap()),
             vec!["a".to_owned(), "z".to_owned()]
         );
         assert!(parse(br#"{"data":[]}"#).unwrap().is_empty());
@@ -208,6 +243,30 @@ mod tests {
         ] {
             assert!(parse(body.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn catalog_extensions_name_models_and_their_inputs() {
+        let models = parse(
+            br#"{"data":[
+            {"id":"a","name":"Model A","type":"chat","modalities":{"input":["text","image/png"]}},
+            {"id":"b","name":"Model B","architecture":{"input_modalities":["text"]}},
+            {"id":"c","name":" "},
+            {"id":"d","type":"embedding"}]}"#,
+        )
+        .unwrap();
+        let shown: Vec<_> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_deref(), m.images))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a", Some("Model A"), Some(true)),
+                ("b", Some("Model B"), Some(false)),
+                ("c", None, None),
+            ]
+        );
     }
 
     #[test]
@@ -279,7 +338,7 @@ mod tests {
             );
             server.join().unwrap();
             if succeeds {
-                assert_eq!(result.unwrap(), vec!["fixture".to_owned()]);
+                assert_eq!(ids(result.unwrap()), vec!["fixture".to_owned()]);
             } else {
                 assert!(result.is_err());
             }

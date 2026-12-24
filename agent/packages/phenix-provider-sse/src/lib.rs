@@ -71,6 +71,8 @@ struct Transfer<C, W, E> {
     refusal: Vec<u8>,
 }
 
+/// Some providers refuse clients that do not name themselves.
+const USER_AGENT: &str = concat!("phenix-agent/", env!("CARGO_PKG_VERSION"));
 const EVENT_STREAM: &str = "text/event-stream";
 /// Enough for a structured error; longer bodies are cut.
 const REFUSAL_BYTES: usize = 16 * 1024;
@@ -207,6 +209,7 @@ fn exchange<E>(
     });
     let configured = (|| -> Result<(), curl::Error> {
         handle.url(request.endpoint)?;
+        handle.useragent(USER_AGENT)?;
         if post.is_some() {
             handle.post(true)?;
             handle.post_fields_copy(request.body)?;
