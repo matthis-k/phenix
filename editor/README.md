@@ -209,6 +209,8 @@ Enter opens a folder or chooses a model, `h` goes back, `/` filters, and `q`
 closes the picker and keeps your draft.
 Providers that you can use come first. `<leader>pn` opens an empty chat, and
 `<leader>pm` opens the picker before you write or in a running chat.
+Next to the model, the window bar shows how much of your Claude Code plan or
+OpenRouter budget is left and when it resets. `:Phenix usage` lists every limit.
 
 | Folder | Setup |
 | --- | --- |
