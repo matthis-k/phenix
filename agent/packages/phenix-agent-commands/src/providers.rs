@@ -68,6 +68,7 @@ pub fn descriptions(plugins: &PluginSet) -> Result<serde_json::Value, Failure> {
                     "protocols": factory.protocol_ids().collect::<Vec<_>>(),
                     "requires_credential": factory.requires_credential(),
                     "supports_credential_verification": factory.supports_credential_verification(),
+                    "reports_usage": factory.reports_usage(),
                 }));
             }
             providers.push(serde_json::json!({

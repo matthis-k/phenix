@@ -1,3 +1,5 @@
+local ffi = require("ffi")
+
 local M = {}
 
 ---@class PhenixBarsSignColumnConfig
@@ -18,58 +20,55 @@ local function supported_window(win)
     and vim.api.nvim_win_get_config(win).relative == ""
 end
 
-local function default_fold_info(lnum, win)
-  local target = normalize_window(win) or vim.api.nvim_get_current_win()
-  if type(lnum) ~= "number" or not supported_window(target) then
-    return nil
-  end
+-- Vimscript cannot tell adjacent open folds apart; Neovim's own fold lookup can.
+ffi.cdef([[
+  typedef struct { int type; char *msg; } PhenixError;
+  typedef struct { int start; int level; int low_level; int lines; } PhenixFoldInfo;
+  void *phenix_find_window(int handle, PhenixError *err) asm("find_window_by_handle");
+  PhenixFoldInfo phenix_fold_info(void *win, int lnum) asm("fold_info");
+]])
 
-  return vim.api.nvim_win_call(target, function()
-    local line_count = vim.api.nvim_buf_line_count(0)
-    if lnum < 1 or lnum > line_count then
-      return nil
-    end
-
-    local level = vim.fn.foldlevel(lnum)
-    if level <= 0 then
-      return { start = 0, ["end"] = 0, level = 0, lines = 0 }
-    end
-
-    local closed_start = vim.fn.foldclosed(lnum)
-    if closed_start ~= -1 then
-      local closed_end = vim.fn.foldclosedend(lnum)
-      return {
-        start = closed_start,
-        ["end"] = closed_end,
-        level = vim.fn.foldlevel(closed_start),
-        lines = closed_end - closed_start + 1,
-      }
-    end
-
-    -- foldlevel() cannot distinguish adjacent open folds at the same depth.
-    -- Neovim draws the exact boundaries with %C; report only the depth here.
-    return {
-      start = 0,
-      ["end"] = 0,
-      level = level,
-      lines = 0,
-    }
-  end)
-end
-
-local fold_info_provider = default_fold_info
-
----@param provider fun(lnum: integer, win?: integer): table|nil
-function M.configure_fold_provider(provider)
-  vim.validate("provider", provider, "function")
-  fold_info_provider = provider
-end
+---@class PhenixBarsFold
+---@field start integer First line of the innermost fold; 0 outside folds.
+---@field level integer
+---@field low_level integer Lowest level of the folds that start on the line.
+---@field lines integer Length of a closed fold; 0 when open.
 
 ---@param lnum integer
 ---@param win? integer|string
----@return table|nil
+---@return PhenixBarsFold?
 function M.fold_info(lnum, win)
-  return fold_info_provider(lnum, normalize_window(win))
+  local target = normalize_window(win) or vim.api.nvim_get_current_win()
+  if not supported_window(target)
+    or lnum < 1
+    or lnum > vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(target))
+  then
+    return nil
+  end
+  local handle = ffi.C.phenix_find_window(target, ffi.new("PhenixError", { type = -1 }))
+  return handle ~= nil and ffi.C.phenix_fold_info(handle, lnum) or nil
+end
+
+--- Whether `lnum` belongs to the innermost fold around the cursor.
+---@param lnum integer
+---@param win integer
+---@return boolean
+local function in_cursor_fold(lnum, win)
+  local cursor = vim.api.nvim_win_get_cursor(win)[1]
+  local fold = M.fold_info(cursor, win)
+  if not fold or fold.level == 0 or lnum < fold.start then
+    return false
+  end
+  if fold.lines > 0 then
+    return lnum < fold.start + fold.lines
+  end
+  for line = cursor + 1, lnum do
+    local info = M.fold_info(line, win)
+    if not info or info.level < fold.level or (info.start == line and info.low_level <= fold.level) then
+      return false
+    end
+  end
+  return true
 end
 
 local function assign_sign_columns(snapshot)
@@ -117,8 +116,6 @@ local function snapshot_window(win)
     first_line = vim.fn.line("w0", win),
     last_line = vim.fn.line("w$", win),
     namespaces = {},
-    cursor_line = nil,
-    current_fold = nil,
   }
 
   local wo = vim.wo[win]
@@ -155,16 +152,6 @@ local function snapshot_window(win)
   assign_sign_columns(snapshot)
   cache[win] = snapshot
   return snapshot
-end
-
-local function update_cursor_fold(snapshot)
-  local cursor_line = vim.api.nvim_win_get_cursor(snapshot.win)[1]
-  if snapshot.cursor_line == cursor_line then
-    return
-  end
-  snapshot.cursor_line = cursor_line
-  local current = M.fold_info(cursor_line, snapshot.win)
-  snapshot.current_fold = current and current.level > 0 and current or nil
 end
 
 ---@param name string
@@ -222,20 +209,6 @@ function M.get(win)
     return nil
   end
   local snapshot = cache[win] or snapshot_window(win)
-  return snapshot
-end
-
----@param win integer|string
----@return table|nil
-function M.get_with_cursor(win)
-  win = normalize_window(win)
-  if not supported_window(win) then
-    return nil
-  end
-  local snapshot = cache[win] or snapshot_window(win)
-  if snapshot then
-    update_cursor_fold(snapshot)
-  end
   return snapshot
 end
 
@@ -311,6 +284,7 @@ function M.number_part(opts)
   }
 end
 
+--- A caret where a fold starts, and the cursor's fold highlighted.
 ---@param opts? table
 ---@return PhenixBarsPart
 function M.fold_part(opts)
@@ -318,18 +292,22 @@ function M.fold_part(opts)
   return {
     name = opts.name or "fold",
     on_click = opts.on_click,
-    text = "%C",
-    hl = function()
-      if vim.v.virtnum ~= 0 then
-        return opts.hl or ""
+    enabled = function()
+      local win = normalize_window(vim.g.statusline_winid)
+      return supported_window(win) and vim.wo[win].foldcolumn ~= "0"
+    end,
+    text = function()
+      local lnum = vim.v.lnum
+      local fold = vim.v.virtnum == 0 and M.fold_info(lnum, vim.g.statusline_winid)
+      if not fold or fold.level == 0 or fold.start ~= lnum then
+        return " "
       end
-      -- OPTIMIZATION: use get_with_cursor to update cursor fold once per render cycle
-      local snapshot = M.get_with_cursor(vim.g.statusline_winid)
-      local current = snapshot and snapshot.current_fold
-      if current and (
-        (current.start == 0 and vim.v.lnum == snapshot.cursor_line)
-        or (vim.v.lnum >= current.start and vim.v.lnum <= current["end"])
-      ) then
+      local fillchars = vim.opt.fillchars:get()
+      return fold.lines > 0 and (fillchars.foldclose or "+") or (fillchars.foldopen or "-")
+    end,
+    hl = function()
+      local win = normalize_window(vim.g.statusline_winid)
+      if supported_window(win) and in_cursor_fold(vim.v.lnum, win) then
         return opts.current_hl or opts.hl or ""
       end
       return opts.hl or ""
