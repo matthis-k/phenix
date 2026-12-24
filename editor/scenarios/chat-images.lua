@@ -17,11 +17,14 @@ return scenario("send two pictures", {
   wait_for("[image 1] dot.png  [image 2] second.png"),
   keys("A"),
   input("What do they show?"),
+  -- The prompt stays as typed, also outside of insert mode.
+  keys("<Esc>"),
+  expect("[image 1] [image 2] What do they show?"),
   look(),
-  keys("<Esc><CR>", { interval_ms = 50 }),
+  keys("<CR>"),
   wait_for("I see 2 pictures."),
   expect("[image 1] [image 2] What do they show?"),
-  expect("[image 1] PNG · 1 KB"),
-  expect("[image 2] PNG · 1 KB"),
+  expect("[image 1] dot.png"),
+  expect("[image 2] second.png"),
   look(),
 }, chat.open)

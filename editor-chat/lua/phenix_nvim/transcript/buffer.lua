@@ -76,19 +76,33 @@ local function author(node)
   return node.role == "user" and "You" or "Assistant"
 end
 
+---@class phenix.Definition
+---@field line string
+---@field target? phenix.Reference
+---@field picture? table
+
 -- What a prompt refers to stands above its text: first the pictures, then the
 -- quotes and places. So a marker in the text names something already seen.
+---@return phenix.Definition[]
 local function definitions(node)
   local _, references = reference.parse(node.text)
-  local lines = {}
-  for index, picture in ipairs(node.images or {}) do
-    table.insert(lines, string.format("[image %d] %s · %s", index,
-      (picture.mime_type:gsub("^image/", ""):upper()), image.size_label(#picture.data * 3 / 4)))
-  end
+  local pictures_first, others, numbered = {}, {}, {}
   for _, target in ipairs(references) do
-    table.insert(lines, string.format("[%d] %s", target.number, reference.label(target)))
+    local entry = { line = reference.marker(target) .. " " .. reference.label(target), target = target }
+    if target.kind == "image" and (node.images or {})[target.image] ~= nil then
+      numbered[target.image] = entry
+    else
+      table.insert(others, entry)
+    end
   end
-  return lines
+  for index, picture in ipairs(node.images or {}) do
+    -- Other clients send pictures without a name.
+    local entry = numbered[index] or { line = string.format("%s · %s",
+      (picture.mime_type:gsub("^image/", ""):upper()), image.size_label(#picture.data * 3 / 4)) }
+    entry.picture = picture
+    table.insert(pictures_first, entry)
+  end
+  return vim.list_extend(pictures_first, others)
 end
 
 -- How many lines of a message come before what was said.
@@ -104,7 +118,9 @@ local function user_lines(node)
   local body = reference.parse(node.text)
   local lines = { author(node), "" }
   local defined = definitions(node)
-  append(lines, defined)
+  for _, entry in ipairs(defined) do
+    table.insert(lines, entry.line)
+  end
   if #defined > 0 and body ~= "" then
     table.insert(lines, "")
   end
@@ -511,25 +527,19 @@ end
 
 local function style_user_extras(view, node, start_row, lines)
   local target = M.ensure(view.key)
-  local _, references = reference.parse(node.text)
   local first = start_row + 2
-  for index, picture in ipairs(node.images or {}) do
-    local ok, bytes = pcall(vim.base64.decode, picture.data)
+  local markers = {}
+  for index, entry in ipairs(definitions(node)) do
+    local ok, bytes = pcall(vim.base64.decode, entry.picture ~= nil and entry.picture.data or nil)
     if ok then
       pictures.show(target, node.id .. "#" .. index, { row = first + index - 1, bytes = bytes,
-        mime_type = picture.mime_type, max_rows = PICTURE_ROWS, width = picture_width(view) })
+        mime_type = entry.picture.mime_type, max_rows = PICTURE_ROWS, width = picture_width(view) })
     end
-  end
-  for index, line in ipairs(definitions(node)) do
     vim.api.nvim_buf_set_extmark(target, style_namespace, first + index - 1, 0,
-      { end_col = #line, hl_group = "Comment", priority = 111 })
-  end
-  local markers = {}
-  for _, wanted in ipairs(references) do
-    markers[#markers + 1] = string.format("[%d]", wanted.number)
-  end
-  for index in ipairs(node.images or {}) do
-    markers[#markers + 1] = string.format("[image %d]", index)
+      { end_col = #entry.line, hl_group = "Comment", priority = 111 })
+    if entry.target ~= nil then
+      markers[#markers + 1] = reference.marker(entry.target)
+    end
   end
   for _, marker in ipairs(markers) do
     for index, line in ipairs(lines) do
@@ -822,23 +832,13 @@ function M.link(win)
   local _, references = reference.parse(node.text)
   local line = vim.api.nvim_get_current_line()
   for _, target in ipairs(references) do
-    local marker = string.format("[%d]", target.number)
+    local marker = reference.marker(target)
     local from, to = line:find(marker, 1, true)
     while from ~= nil do
       -- A line of the list above the text belongs to its reference entirely.
       if from == 1 and line == marker .. " " .. reference.label(target)
         or cursor[2] >= from - 1 and cursor[2] < to then
         return vim.tbl_extend("force", target, { message = node.id })
-      end
-      from, to = line:find(marker, to + 1, true)
-    end
-  end
-  for index in ipairs(node.images or {}) do
-    local marker = string.format("[image %d]", index)
-    local from, to = line:find(marker, 1, true)
-    while from ~= nil do
-      if cursor[2] >= from - 1 and cursor[2] < to then
-        return { kind = "image", number = index, message = node.id }
       end
       from, to = line:find(marker, to + 1, true)
     end
@@ -852,9 +852,14 @@ function M.reveal(win, target)
   local key = window_keys[win]
   local place
   if key ~= nil and target.kind == "image" then
-    local row = node_rows(store(key), target.message) + 1 + target.number
-    local title = vim.api.nvim_buf_get_lines(M.ensure(key), row, row + 1, false)[1]
-    place = { row = row, col = 0, end_row = row, end_col = #title }
+    local view = store(key)
+    local node = view.last_projection.nodes[target.message]
+    for index, entry in ipairs(definitions(node)) do
+      if entry.target ~= nil and entry.target.number == target.number then
+        local row = node_rows(view, node.id) + 1 + index
+        place = { row = row, col = 0, end_row = row, end_col = #entry.line }
+      end
+    end
   elseif key ~= nil then
     place = find_quote(store(key), target, target.message)
   end

@@ -322,23 +322,18 @@ function M.document_for_buffer(target)
   return nil
 end
 
-function M.marker(item)
-  return string.format(item.kind == "image" and "[image %d]" or "[%d]", item.number or 0)
-end
+M.marker = reference.marker
 
--- References count on through the whole session, so that `[2]` means one thing
--- in it. Pictures count per prompt, because the model gets them that way.
+-- Numbers count on through the whole session, so that `[2]` means one thing in it.
 local function next_number(document, item)
-  local last = item.kind ~= "image" and document.last_reference or 0
+  local last = document.last_reference or 0
   for _, other in pairs(document.items) do
-    if other ~= item and (other.kind == "image") == (item.kind == "image") then
+    if other ~= item then
       last = math.max(last, other.number or 0)
     end
   end
-  if item.kind ~= "image" then
-    document.last_reference = last + 1
-  end
-  return last + 1
+  document.last_reference = last + 1
+  return document.last_reference
 end
 
 local function mark(document, item, row, column)

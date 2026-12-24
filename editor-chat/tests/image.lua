@@ -150,13 +150,14 @@ assert(only().height == 4)
 vim.cmd("Phenix send")
 host.eventually(function() return #host.prompts == 1 end)
 local prompt = host.prompts[1].prompt
-assert(prompt[1].text:find("[image 1]", 1, true) and #prompt == 2)
+assert(prompt[1].text == "Look at [image 1]\n\nReferences:\n[image 1] Attached image 1: a.png" and #prompt == 2,
+  prompt[1].text)
 assert(prompt[2].type == "image" and prompt[2].mimeType == "image/png")
 assert(vim.base64.decode(prompt[2].data) == png(400, 300))
 assert(#compose.references(host.surface().compose) == 0)
 host.start(1, "A picture.")
 host.finish(1)
-host.shows("You\n\n[image 1] PNG · 1 KB\n\nLook at [image 1]\n\nAssistant\n\nA picture.")
+host.shows("You\n\n[image 1] a.png\n\nLook at [image 1]\n\nAssistant\n\nA picture.")
 host.eventually(function() pictures.refresh(); return next(shown) ~= nil end)
 assert(only().height == 15, vim.inspect(shown))
 local before = sent

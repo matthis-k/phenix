@@ -108,10 +108,10 @@ end
 local function title_line(document, view, images, previews)
   local cells, total = {}, 1
   for index, item in ipairs(images) do
-    local marker = string.format("[image %d]", item.number)
+    local marker = reference.marker(item)
     -- Cells are not twice as high as wide in every font.
     local columns = previews and math.ceil(columns_of(document, view, item) * 1.15) or 0
-    local title = marker .. " " .. (item.name or item.mime_type):gsub("[%c%s]+", " ")
+    local title = marker .. " " .. reference.label(reference.from_item(item))
     cells[index] = { id = item.id, marker = marker, title = title,
       least = math.max(columns, #marker), wide = math.max(columns, vim.fn.strdisplaywidth(title)) }
     total = total + cells[index].wide + GAP
@@ -154,7 +154,7 @@ function M.render(document, width, rows)
       lines[#lines + 1] = string.format(" +%d more", left)
     else
       local item = references[index]
-      local marker = string.format("[%d]", item.number)
+      local marker = reference.marker(item)
       local line = shorten(" " .. marker .. " " .. reference.label(reference.from_item(item)), width)
       view.titles[item.id] = { row = #lines, first = 1, last = #line, marker = 1 + #marker }
       lines[#lines + 1] = line

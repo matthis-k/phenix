@@ -46,7 +46,7 @@ The bar above the transcript shows the open chats, what this one does (ready, wo
 
 ## References
 
-Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Numbers count on through the session, so `[2]` means one thing in it.
+Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Quotes, code and pictures share one count through the session, so `2` means one thing in it. A marker says what it is unless it is text, such as `[image 3]`.
 
 In the prompt and in a sent message, what the markers mean stands above the text: pictures first, then one line per quote or place. While the cursor is on a `[1]`, the transcript highlights its passage.
 
