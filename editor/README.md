@@ -204,24 +204,28 @@ nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-managed
 ```
 
 Open `:Phenix new`, enter a prompt, then press Enter in normal mode or
-run `:Phenix send`. Choose where to send the conversation.
+run `:Phenix send`. The picker shows each provider as a folder of models.
+Enter opens a folder or chooses a model, `h` goes back, `/` filters, and `q`
+closes the picker and keeps your draft.
 
-| Destination | Setup |
+| Folder | Setup |
 | --- | --- |
-| OVHcloud, Olala | Choose the anonymous model. It is remote and rate limited. Send only non-sensitive text. |
-| ChatGPT | Unlock Secret Service. Run `:Phenix auth`, select `openai` and **Sign in with ChatGPT**. Finish in a browser on the same host. Select the verified `chatgpt` account and a model when sending. |
-| OpenAI API | Choose `openai` and **API key** in `:Phenix auth`. This uses API billing. |
-| OpenRouter | Unlock Secret Service. Run `:Phenix auth`, select `openrouter`, choose `Enter API key` and use the masked prompt. When sending, choose the verified account and a compatible model. Provider charges can apply. |
+| ChatGPT | Choose **Sign in with ChatGPT** in the folder. Finish in a browser on the same host. The models of your plan then appear. |
+| Claude Code | Install Claude Code, run `claude` in a terminal and sign in. |
+| OpenAI API | Choose **Enter an API key** in the folder. This uses API billing. |
+| OpenRouter | Choose **Enter an API key** in the folder. Provider charges can apply. |
+| OVHcloud | Nothing. The model is remote and rate limited. Send only non-sensitive text. |
 
 No provider environment variables are required. The selected provider
-receives your prompts and chat history. Cancel the picker to keep your draft.
-Start a new chat to change models. Use `:Phenix cancel` to interrupt a reply.
+receives your prompts and chat history. Run `:Phenix model` to continue the
+chat with another model. Use `:Phenix cancel` to interrupt a reply.
 
 Use `:Phenix session select` or `:Phenix session load` in the same project
 to choose a saved chat by its title (`session 1`, `session 2`, and so on) and reopen it.
 The launcher stores plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`
 or `~/.local/state/phenix/fbp-managed`. Only one process can own this
-directory at a time. Keys stay in Secret Service. Clearing or replacing a
+directory at a time. Sign-ins and keys stay in your desktop keyring, or in
+private unencrypted files if there is none. Clearing or replacing a
 key prevents replay of chats from the previous enrollment. Re-enter keys
 from earlier previews. Old unbound chats cannot be resumed.
 
@@ -238,7 +242,7 @@ nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-advanced
 ```
 
 Open `:Phenix new`, ask the model to read a specific file, then run
-`:Phenix send`. Choose a tool-capable model. Advanced extends the Basic graph with the same ChatGPT, OpenAI API, OpenRouter and anonymous choices. Tool calling
+`:Phenix send`. Choose a tool-capable model. Advanced extends the Basic graph with the same folders. Tool calling
 depends on the model.
 
 Review the provider, root and relative path. Choose **Allow once** to send
