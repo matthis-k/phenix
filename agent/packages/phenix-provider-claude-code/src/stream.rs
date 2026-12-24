@@ -14,7 +14,7 @@ pub(crate) const NOT_INSTALLED: ModelProblem = ModelProblem::new(
     "Claude Code is not installed, or `claude` is not on the PATH that started Phenix.",
 );
 pub(crate) const SIGNED_OUT: ModelProblem = ModelProblem::new(
-    "Claude Code is not signed in. Run `claude` in a terminal, sign in, then send again.",
+    "Claude Code is not signed in. Run `claude auth login` in a terminal, then try again.",
 );
 pub(crate) const LIMITED: ModelProblem = ModelProblem::new(
     "Claude Code reached a usage or rate limit. Run `claude` and enter /usage to see when it resets.",

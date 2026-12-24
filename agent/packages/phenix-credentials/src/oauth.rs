@@ -15,9 +15,13 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod callback;
 mod loopback;
+mod pkce;
 mod transport;
+pub use callback::{CallbackError, CallbackRequest, LoopbackHost, OAuthLoopbackListener};
 pub use loopback::LoopbackLogin;
+pub use pkce::GeneratedPkce;
 pub use transport::TokenHttp;
 
 type Client = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;

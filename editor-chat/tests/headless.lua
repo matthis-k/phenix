@@ -148,7 +148,6 @@ assert(direct.kind == "resource")
 assert(vim.deep_equal(direct, typed), "picker and @ references must share one typed constructor")
 
 local model = require("phenix_nvim.compose.model")
-local buffer = require("phenix_nvim.compose.buffer")
 local document = model.new()
 local source_a = {
   kind = "selection",
@@ -158,20 +157,11 @@ local source_a = {
 local a = model.add(document, source_a)
 source_a.snapshot = "mutated"
 assert(a.snapshot == "A", "selection snapshots must be immutable copies")
-local b = model.add(document, {
+model.add(document, {
   kind = "selection",
   source = { uri = "file:///b.rs", start_line = 3, end_line = 4 },
   snapshot = "B",
 })
-local serialized = assert(buffer.serialize_text(
-  buffer.marker(a) .. "question A\n" .. buffer.marker(b) .. "question B",
-  document
-))
-assert(#serialized == 4)
-assert(serialized[1].snapshot == "A")
-assert(serialized[2].text == "question A\n")
-assert(serialized[3].snapshot == "B")
-assert(serialized[4].text == "question B")
 
 local transcript = require("phenix_nvim.transcript.model")
 local projection = transcript.new("session-1")

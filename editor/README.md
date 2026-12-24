@@ -209,14 +209,15 @@ Enter opens a folder or chooses a model, `h` goes back, `/` filters, and `q`
 closes the picker and keeps your draft.
 Providers that you can use come first. `<leader>pn` opens an empty chat, and
 `<leader>pm` opens the picker before you write or in a running chat.
-Next to the model, the window bar shows how much of your Claude Code plan or
-OpenRouter budget is left and when it resets. `:Phenix usage` lists every limit.
+Next to the model, the window bar shows how much of your Claude Code plan, OpenCode
+Go subscription or OpenRouter budget is left and when it resets. `:Phenix usage` lists every limit.
 
 | Folder | Setup |
 | --- | --- |
 | ChatGPT | Choose **Sign in with ChatGPT** in the folder. Finish in a browser on the same host. The models of your plan then appear. |
 | Claude Code | Install Claude Code, run `claude` in a terminal and sign in. |
 | OpenAI API | Choose **Enter an API key** in the folder. This uses API billing. |
+| OpenCode Go | Choose **Enter an API key** in the folder. The key comes from the OpenCode Console and needs a Go subscription. |
 | OpenRouter | Choose **Enter an API key** in the folder. Provider charges can apply. |
 | OVHcloud | Nothing. The model is remote and rate limited. Send only non-sensitive text. |
 

@@ -65,6 +65,7 @@ pub fn descriptions(plugins: &PluginSet) -> Result<serde_json::Value, Failure> {
                 let factory = ProviderFactory::select(plugins, snapshot.name(), id, connection)?;
                 connections.push(serde_json::json!({
                     "id": connection,
+                    "label": factory.label(),
                     "protocols": factory.protocol_ids().collect::<Vec<_>>(),
                     "requires_credential": factory.requires_credential(),
                     "supports_credential_verification": factory.supports_credential_verification(),

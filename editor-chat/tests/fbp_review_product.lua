@@ -71,7 +71,7 @@ frontend.disconnect()
 local original_select = vim.ui.select
 local picked = false
 vim.ui.select = function(items, opts, cb)
-  assert(opts.prompt == "Phenix sessions" and #items == 1 and items[1] == "session 1")
+  assert(opts.prompt == "Phenix sessions" and #items == 1 and vim.startswith(items[1], first))
   picked = true
   cb(items[1])
 end

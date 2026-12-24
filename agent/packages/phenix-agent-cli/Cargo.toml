@@ -14,8 +14,10 @@ phenix-launcher = { path = "../phenix-launcher" }
 phenix-agent-commands = { path = "../phenix-agent-commands" }
 phenix-orchestrator = { path = "../phenix-orchestrator" }
 phenix-provider = { path = "../phenix-provider" }
+phenix-provider-anthropic = { path = "../phenix-provider-anthropic" }
 phenix-provider-claude-code = { path = "../phenix-provider-claude-code" }
 phenix-provider-openai = { path = "../phenix-provider-openai" }
+phenix-provider-opencode = { path = "../phenix-provider-opencode" }
 phenix-provider-openrouter = { path = "../phenix-provider-openrouter" }
 
 [build-dependencies]

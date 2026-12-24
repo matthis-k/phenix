@@ -9,14 +9,18 @@ return scenario("choose a model before sending", {
   keys("<Esc><Space>pm", { interval_ms = 100 }),
   wait_for({ type = "window", filetype = "phenix-tree", current = true }),
   wait_for({ type = "text", text = "Ready to use", window = 0 }),
-  expect({ type = "text", text = "Claude Code/", window = 0 }),
   expect({ type = "text", text = "Sign in to use", window = 0 }),
-  expect({ type = "text", text = "ChatGPT/", window = 0 }),
+  -- Each way to pay has its own folder. Claude Code itself reports that
+  -- nobody is signed in.
+  wait_for({ type = "text", text = "not ready", window = 0 }),
+  expect({ type = "text", text = "Claude plan/", window = 0 }),
+  expect({ type = "text", text = "Anthropic API/", window = 0 }),
+  expect({ type = "text", text = "ChatGPT plan/", window = 0 }),
   expect({ type = "text", text = "OpenAI API/", window = 0 }),
   look({ window = 0 }),
 
   -- Into a folder and back.
-  keys("j<CR>"),
+  keys("gg<CR>"),
   wait_for({ type = "window", title = "Choose a model / OVHcloud" }),
   expect({ type = "text", text = "..", window = 0 }),
   look({ window = 0 }),

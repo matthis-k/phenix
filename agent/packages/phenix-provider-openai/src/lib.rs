@@ -155,6 +155,7 @@ impl PluginInstance for Protocols {
 pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
     use phenix_provider::{
         ApiKey, ConnectionDefinition, Endpoint, ProtocolDefinition, ProviderDefinition,
+        sign_in::SignIn,
     };
     let endpoint = Endpoint::new("https://api.openai.com/v1")?;
     let api = ConnectionDefinition::new(
@@ -166,6 +167,7 @@ pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
             json!({ "route": "chat/completions", "catalog": "models" }),
         )?],
     )?
+    .with_label("OpenAI API")
     .with_verifier(catalog::AccountCatalog::Api);
     let plan = ConnectionDefinition::new(
         "chatgpt",
@@ -173,8 +175,13 @@ pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
         ApiKey::bearer(),
         vec![ProtocolDefinition::named(RESPONSES, json!({}))?],
     )?
-    .with_verifier(catalog::AccountCatalog::Plan)
-    .with_sign_in(chatgpt::ChatGpt);
+    .with_label("ChatGPT plan")
+    .with_sign_in(SignIn::for_session(
+        chatgpt::METHOD,
+        "Sign in with ChatGPT",
+        |slot, account| Arc::new(chatgpt::Account::new(slot, account.as_uuid())),
+    ))
+    .with_verifier(catalog::AccountCatalog::Plan);
     ProviderDefinition::new("openai", vec![api, plan])
 }
 
