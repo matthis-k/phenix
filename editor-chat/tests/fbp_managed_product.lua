@@ -54,7 +54,7 @@ local function choose(drive)
   return await(function(cb) runtime.new_session(cb) drive() end)
 end
 local cancelled, cancel_problem = choose(function()
-  tree.enter("ChatGPT/")
+  tree.enter("ChatGPT plan/")
   assert(vim.wait(5000, function()
     return table.concat(tree.lines(), "\n"):find("Sign in with ChatGPT", 1, true)
   end, 10), table.concat(tree.lines(), "\n"))

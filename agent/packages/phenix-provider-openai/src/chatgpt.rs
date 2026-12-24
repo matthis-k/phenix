@@ -5,24 +5,24 @@
 //! Keep those fields here, use openidconnect for PKCE and signed claims, and
 //! keep the callback open until the exact verified account is saved.
 //! <https://developers.openai.com/siwc/token-sharing-open-source/sign-in>
-use phenix_credentials::{SecretError, SecretSource, SecretStore};
+use phenix_credentials::{
+    SecretError, SecretSource, SecretStore,
+    oauth::{CallbackError, GeneratedPkce, LoopbackHost, OAuthLoopbackListener},
+};
+use phenix_provider::sign_in::{AccountSession, Begun, PendingSignIn, Pin, Progress};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-mod oauth_loopback;
 mod oauth_oidc;
-mod oauth_pkce;
 mod siwc;
 pub(super) mod siwc_models;
 mod siwc_transport;
 mod siwc_verified;
 
 use SecretError::{InvalidEncoding, InvalidOAuthCallback, OAuthExchangeFailed, Unavailable};
-use oauth_loopback::{CallbackError, OAuthLoopbackListener};
-use oauth_pkce::GeneratedPkce;
 use siwc::{AuthorizationAttempt, Registration};
 use siwc_transport::{exchange_token, issuer_jwks};
 use siwc_verified::{
@@ -55,9 +55,6 @@ fn now() -> Result<u64, SecretError> {
         .map_err(|_| Unavailable)?
         .as_secs())
 }
-
-/// One verified enrollment and read access to its current token.
-pub type Pin = (Uuid, Arc<dyn SecretSource>);
 
 /// Share this coordinator between every model and catalog in one account.
 /// The launcher holds its private account registry lock for the whole process.
@@ -96,13 +93,15 @@ impl Account {
             serde_json::to_string(record).map_err(|_| InvalidEncoding)?,
         ))
     }
+}
 
+impl AccountSession for Account {
     /// Keep identity hints and bearer tokens out of the ACP browser URL.
-    pub fn begin(&self) -> Result<(Pending, String), SecretError> {
+    fn begin(&self) -> Result<Begun, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let saved = self.read()?;
-        let listener =
-            OAuthLoopbackListener::bind(Duration::from_secs(300)).map_err(|_| Unavailable)?;
+        let listener = OAuthLoopbackListener::bind(LoopbackHost::Address, Duration::from_secs(300))
+            .map_err(|_| Unavailable)?;
         let pending = Pending {
             account: self.clone(),
             host_id: self.host.urn().to_string(),
@@ -116,12 +115,10 @@ impl Account {
             .attempt()
             .authorization_url()
             .map_err(|_| InvalidOAuthCallback)?;
-        Ok((pending, url))
+        Ok((Box::new(pending), url))
     }
 
-    /// `None` means that nobody is signed in, as opposed to a store that
-    /// cannot be read.
-    pub fn pin(&self) -> Result<Option<Pin>, SecretError> {
+    fn pin(&self) -> Result<Option<Pin>, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let Some(record) = self.read()? else {
             return Ok(None);
@@ -142,8 +139,7 @@ impl Account {
     }
 
     /// Always clear local tokens, retaining just the registration for reauthorization.
-    /// The result distinguishes confirmed remote revocation from local sign-out.
-    pub fn sign_out(&self) -> Result<bool, SecretError> {
+    fn sign_out(&self) -> Result<bool, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let mut record = self.read()?.ok_or(Unavailable)?;
         let Some(login) = record.login.take() else {
@@ -157,7 +153,7 @@ impl Account {
     }
 }
 
-pub struct Pending {
+struct Pending {
     account: Account,
     host_id: String,
     redirect: String,
@@ -167,10 +163,25 @@ pub struct Pending {
     enrollment: Option<Uuid>,
 }
 
-pub enum Progress {
-    Waiting,
-    Expired,
-    Complete,
+impl PendingSignIn for Pending {
+    fn poll(&mut self) -> Result<Progress, SecretError> {
+        let callback = match self.listener.poll() {
+            Ok(Some(request)) => request,
+            Ok(None) => return Ok(Progress::Waiting),
+            Err(CallbackError::Expired) => return Ok(Progress::Expired),
+            Err(_) => return Err(InvalidOAuthCallback),
+        };
+        match self.complete(callback.uri()) {
+            Ok(_) => {
+                let _ = callback.confirm();
+                Ok(Progress::Complete)
+            }
+            Err(error) => {
+                let _ = callback.reject();
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Pending {
@@ -189,25 +200,6 @@ impl Pending {
             state: self.pkce.state(),
             nonce: self.pkce.nonce(),
             pkce_challenge: self.pkce.challenge(),
-        }
-    }
-
-    pub fn poll(&mut self) -> Result<Progress, SecretError> {
-        let callback = match self.listener.poll() {
-            Ok(Some(request)) => request,
-            Ok(None) => return Ok(Progress::Waiting),
-            Err(CallbackError::Expired) => return Ok(Progress::Expired),
-            Err(_) => return Err(InvalidOAuthCallback),
-        };
-        match self.complete(callback.uri()) {
-            Ok(identity) => {
-                let _ = callback.confirm_verified(identity.verified_subject());
-                Ok(Progress::Complete)
-            }
-            Err(error) => {
-                let _ = callback.reject();
-                Err(error)
-            }
         }
     }
 
@@ -398,5 +390,56 @@ mod tests {
         assert!(Account::new(slot.clone(), Uuid::new_v4()).pin().is_err());
         slot.clear().unwrap();
         assert!(account.pin().is_err());
+    }
+
+    #[test]
+    fn real_loopback_callback_remains_unverified_until_provider_oidc() {
+        use std::{
+            io::{Read, Write},
+            net::TcpStream,
+        };
+
+        let generated = GeneratedPkce::new();
+        let mut listener =
+            OAuthLoopbackListener::bind(LoopbackHost::Address, Duration::from_secs(30)).unwrap();
+        let redirect_uri = listener.redirect_uri();
+        let attempt = AuthorizationAttempt {
+            registration: Registration::First { app_name: "Phenix" },
+            host_id: "urn:uuid:123e4567-e89b-12d3-a456-426614174000",
+            redirect_uri: &redirect_uri,
+            state: generated.state(),
+            nonce: generated.nonce(),
+            pkce_challenge: generated.challenge(),
+        };
+        assert!(attempt.authorization_url().unwrap().starts_with("https://"));
+        let callback_uri = format!(
+            "{redirect_uri}?state={}&code=short-lived-code&client_id=oaiapp_issued",
+            generated.state()
+        );
+        let host = redirect_uri
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let target = callback_uri
+            .strip_prefix(&format!("http://{host}"))
+            .unwrap();
+        let mut browser = TcpStream::connect(host).unwrap();
+        write!(browser, "GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let candidate = listener.poll().unwrap().unwrap();
+        let correlated = attempt.accept_callback(candidate.uri()).unwrap();
+        assert_eq!(correlated.issued_client_id(), "oaiapp_issued");
+        let form = correlated.exchange_form(generated.verifier()).unwrap();
+        assert!(form.contains("grant_type=authorization_code"));
+        assert!(!form.contains("client_secret"));
+
+        // State correlation and a code are not OIDC proof: the browser must
+        // not see a successful sign-in before the verified provider finishes.
+        candidate.reject().unwrap();
+        let mut result = String::new();
+        browser.read_to_string(&mut result).unwrap();
+        assert!(result.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(!result.contains("short-lived-code"));
     }
 }

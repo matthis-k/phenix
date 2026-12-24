@@ -5,7 +5,9 @@
 //!   `Result<impl PluginInstance, Failure>`. It can contribute anything.
 //!   `package` names the Cargo dependency that owns `entry`, for tools that
 //!   edit Cargo dependencies.
-//! - `provider`: data for a provider (`id`, `endpoint`, `auth`, `protocol`).
+//! - `provider`: data for a provider (`id`, `label`, `endpoint`, `auth`,
+//!   `protocol`). The optional `label` names what it draws from, such as
+//!   "Groq API".
 //!   `protocol` maps protocol IDs to options for the plugin offering them.
 //!
 //! Unknown keys and malformed entry paths are errors here. Endpoints,
@@ -31,6 +33,7 @@ struct Entry {
 #[serde(deny_unknown_fields)]
 struct Provider {
     id: String,
+    label: Option<String>,
     endpoint: String,
     auth: Auth,
     protocol: BTreeMap<String, serde_json::Value>,
@@ -75,6 +78,7 @@ fn constructor(plugin: Plugin) -> Result<String, String> {
     };
     let Provider {
         id,
+        label,
         endpoint,
         auth,
         protocol,
@@ -89,7 +93,7 @@ fn constructor(plugin: Plugin) -> Result<String, String> {
         .map(|(id, options)| (id, options.to_string()))
         .collect();
     Ok(format!(
-        "provider({id:?}, {endpoint:?}, {auth}, &{protocols:?})"
+        "provider({id:?}, {label:?}, {endpoint:?}, {auth}, &{protocols:?})"
     ))
 }
 

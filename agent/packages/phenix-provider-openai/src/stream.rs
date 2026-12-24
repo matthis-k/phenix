@@ -8,20 +8,11 @@ use phenix_agent::model::{
     status::{ProviderStatus, Usage},
 };
 use phenix_graph::{Failure, process::Cancellation};
+use phenix_provider::response::{Response, stream};
 use phenix_provider_sse::{Error as TransportError, Request, post};
 use serde_json::Value;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
-    },
-    thread::{self, JoinHandle},
-    time::Duration,
-};
+use std::sync::Arc;
 use zeroize::Zeroizing;
-
-type Item = Result<ModelOutput, Failure>;
 
 pub(super) fn start(
     endpoint: String,
@@ -32,109 +23,18 @@ pub(super) fn start(
     activation: Option<Cancellation>,
     protocol: super::Wire,
 ) -> Result<ModelStream, Failure> {
-    let (sender, receiver) = sync_channel(8);
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let worker_cancelled = cancelled.clone();
-    let worker_activation = activation.clone();
-    let worker = thread::Builder::new()
-        .name("openai-sse".into())
-        .spawn(move || {
-            if sender.send(Ok(ModelOutput::Info)).is_err() {
-                return;
-            }
-            let result = run(
-                &endpoint,
-                &headers,
-                &body,
-                (limits, protocol),
-                sender.clone(),
-                worker_cancelled,
-                worker_activation,
-            );
-            match result {
-                Ok(completed) => {
-                    let terminal = match completed.call {
-                        Some(call) => exchange
-                            .accept_with_reasoning(call, completed.text, completed.reasoning)
-                            .map(ModelOutput::Tool),
-                        None => Ok(ModelOutput::Complete),
-                    };
-                    if sender
-                        .send(Ok(ModelOutput::Status(completed.status)))
-                        .is_ok()
-                    {
-                        let _ = sender.send(terminal);
-                    }
-                }
-                Err(error) => {
-                    let _ = sender.send(Err(error));
-                }
-            }
-        })
-        .map_err(|_| fail("OpenAI stream worker could not start"))?;
-    Ok(Box::new(Stream {
-        receiver: Some(receiver),
-        cancelled,
-        activation,
-        worker: Some(worker),
-        terminal: false,
-    }))
-}
-
-struct Stream {
-    receiver: Option<Receiver<Item>>,
-    cancelled: Arc<AtomicBool>,
-    activation: Option<Cancellation>,
-    worker: Option<JoinHandle<()>>,
-    terminal: bool,
-}
-
-impl Iterator for Stream {
-    type Item = Item;
-
-    fn next(&mut self) -> Option<Item> {
-        if self.terminal {
-            return None;
-        }
-        let item = loop {
-            if self
-                .activation
-                .as_ref()
-                .is_some_and(Cancellation::is_cancelled)
-            {
-                self.cancelled.store(true, Ordering::Release);
-                break Err(fail("model activation cancelled"));
-            }
-            match self
-                .receiver
-                .as_ref()
-                .expect("live receiver")
-                .recv_timeout(Duration::from_millis(20))
-            {
-                Ok(item) => break item,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    break Err(fail("OpenAI stream worker ended without completion"));
-                }
-            }
+    stream("openai-sse", activation, move |response| {
+        let completed = run(&endpoint, &headers, &body, (limits, protocol), response)?;
+        let end = match completed.call {
+            Some(call) => ModelOutput::Tool(exchange.accept_with_reasoning(
+                call,
+                completed.text,
+                completed.reasoning,
+            )?),
+            None => ModelOutput::Complete,
         };
-        self.terminal = matches!(
-            &item,
-            Ok(ModelOutput::Complete | ModelOutput::Tool(_)) | Err(_)
-        );
-        Some(item)
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-        // Disconnect before joining: a worker blocked on backpressure must wake.
-        self.receiver.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
+        Ok((completed.status, end))
+    })
 }
 
 struct Decoder {
@@ -352,9 +252,7 @@ fn run(
     authorization: &[Zeroizing<String>],
     body: &[u8],
     (limits, protocol): (Limits, super::Wire),
-    sender: SyncSender<Item>,
-    cancelled: Arc<AtomicBool>,
-    activation: Option<Cancellation>,
+    response: &Response,
 ) -> Result<Completed, Failure> {
     let mut decoder = Decoder::new(1024 * 1024);
     decoder.responses = matches!(protocol, super::Wire::Responses);
@@ -369,17 +267,8 @@ fn run(
             response_bytes: limits.response_bytes,
         },
         &mut refusal,
-        || {
-            cancelled.load(Ordering::Acquire)
-                || activation.as_ref().is_some_and(Cancellation::is_cancelled)
-        },
-        |bytes| {
-            decoder.feed(bytes, |text| {
-                sender
-                    .send(Ok(ModelOutput::Delta(text)))
-                    .map_err(|_| fail("OpenAI stream consumer disconnected"))
-            })
-        },
+        || response.is_cancelled(),
+        |bytes| decoder.feed(bytes, |text| response.delta(text)),
     );
     sent.map_err(|error| match error {
         TransportError::Consumer(failure) => failure,
@@ -401,6 +290,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc::sync_channel, thread};
 
     const FIRST: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hé\"},\"finish_reason\":null}]}\n\n";
     const LAST: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n";
@@ -565,17 +455,18 @@ mod tests {
             )
             .unwrap();
         });
-        let error = run(
-            &endpoint,
-            &[],
-            b"{}",
-            (Limits::default(), crate::Wire::Responses),
-            sync_channel(1).0,
-            Default::default(),
+        let mut stream = start(
+            endpoint,
+            vec![],
+            b"{}".to_vec(),
+            Limits::default(),
+            Arc::new(Exchange::default()),
             None,
+            crate::Wire::Responses,
         )
-        .err()
         .unwrap();
+        assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));
+        let error = stream.next().unwrap().err().unwrap();
         server.join().unwrap();
         assert_eq!(
             ModelProblem::from_error(&error).unwrap().message(),

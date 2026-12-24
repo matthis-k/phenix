@@ -136,6 +136,7 @@ An endpoint that speaks an existing protocol is data:
   "provider.example": {
     "provider": {
       "id": "example",
+      "label": "Example API",
       "endpoint": "https://api.example.com/v1",
       "auth": "bearer",
       "protocol": {
@@ -146,6 +147,7 @@ An endpoint that speaks an existing protocol is data:
 }
 ```
 
+- `label` names what a request draws from. Clients show it. It is optional.
 - `auth` is `"bearer"`, `"anonymous"` or `{ "header": "x-api-key" }`.
 - `protocol` maps protocol IDs to their options. A loaded plugin must offer each one.
 - The connection ID is always `api`.
@@ -253,17 +255,30 @@ phenix-agent run --frontend acp --profile local --provider deepseek \
   --credential env:DEEPSEEK_API_KEY --session-root /private/session-root
 ```
 
-OpenAI Responses, Anthropic Messages, and Gemini GenerateContent remain distinct
+OpenAI Responses and Gemini GenerateContent remain distinct
 protocol work, not new endpoint declarations. ChatGPT subscription auth requires
 its own supported login lifecycle. xAI's current Responses interface is a
 target of the Responses adapter rather than adding a new legacy integration.
+
+### Claude with an API key
+
+The `anthropic` provider uses the Messages API with a key from the Claude
+Console. It bills that organization, never a Claude plan. Anthropic reports no
+usage limits for such a key.
+
+```sh
+phenix-agent run --frontend terminal --profile local --provider anthropic \
+  --connection api --protocol messages --model claude-opus-5-6 \
+  --credential env:ANTHROPIC_API_KEY --database :memory:
+```
 
 ### Claude through Claude Code
 
 The `claude-code` provider runs your installed Claude Code (`claude -p`) once per
 turn. Claude Code signs in and contacts Anthropic itself. Phenix never sees
-the credential, so the connection counts as anonymous. Install Claude Code, run
-`claude` in a terminal and sign in first. Phenix does not offer that sign-in:
+the credential, so the connection counts as anonymous. Install Claude Code and run
+`claude auth login` in a terminal first. Managed clients learn from
+`claude auth status` whether that is done. Phenix does not offer that sign-in:
 [Anthropic does not permit it in third-party applications](https://code.claude.com/docs/en/legal-and-compliance).
 
 ```sh

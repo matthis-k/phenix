@@ -716,6 +716,12 @@ local function granted_accounts(capabilities)
   return { capabilities }
 end
 
+-- A provider without a name of its own leaves it to its connections.
+local function provider_name(provider, connection)
+  if provider.label and provider.label ~= provider.id then return provider.label end
+  return connection.label and (connection.label:gsub(" API$", "")) or provider.id
+end
+
 -- Provider registration is not authentication; combine the installed
 -- catalog with the exact admitted credential identities. No provider is
 -- inferred to be usable simply because its name is in the catalog.
@@ -728,6 +734,7 @@ function M.list_authentication_methods(callback)
     client:list_providers(function(page, problem)
       if retired_reply(client, callback) then return end
       if problem then if callback then callback(nil, problem) end; return end
+      require("phenix_nvim.managed_selection").learn(page)
       client:credential_capabilities(function(granted, denial)
         if retired_reply(client, callback) then return end
         -- A failed capability query is *no* API-key authority, not a failed
@@ -747,7 +754,7 @@ function M.list_authentication_methods(callback)
                       if not seen[key] then
                         seen[key] = true
                         methods[#methods + 1] = {
-                          provider_id = provider.id, provider_name = provider.label,
+                          provider_id = provider.id, provider_name = provider_name(provider, connection),
                           connection_id = connection.id, connection_name = connection.label,
                           method_id = method.id, label = method.label, kind = method.kind,
                           environment_variable = method.environment_variable,
@@ -780,7 +787,7 @@ function M.list_authentication_methods(callback)
                 if not seen[key] then
                   seen[key] = true
                   methods[#methods + 1] = {
-                    provider_id = provider.id, provider_name = provider.label,
+                    provider_id = provider.id, provider_name = provider_name(provider, connection),
                     connection_id = connection.id, connection_name = connection.label,
                     method_id = method.id, label = method.label, kind = method.kind,
                     authenticated = false, profiles = {},

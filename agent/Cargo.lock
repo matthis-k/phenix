@@ -71,6 +71,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
+name = "anthropic"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54d8cbcce1b727cb8ae735542a34955073bc35cb2ae5f0dd758fd60de349f06f"
+dependencies = [
+ "anthropic-wire-derive",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hmac 0.13.0",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "js-sys",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.11.1",
+ "sync_wrapper",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+ "web-time",
+]
+
+[[package]]
+name = "anthropic-wire-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b3bb975f2b98e56660868461888d5ca2a848a3513d9cb4099dc6864ed4a62a0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1888,6 +1927,7 @@ dependencies = [
  "phenix-kernel",
  "phenix-plugin",
  "phenix-provider",
+ "phenix-provider-anthropic",
  "phenix-provider-claude-code",
  "phenix-provider-json",
  "phenix-provider-openai",
@@ -1987,6 +2027,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "phenix-provider-anthropic"
+version = "0.1.0"
+dependencies = [
+ "anthropic",
+ "phenix-agent",
+ "phenix-credentials",
+ "phenix-graph",
+ "phenix-plugin",
+ "phenix-provider",
+ "phenix-provider-json",
+ "phenix-provider-sse",
+ "serde_json",
+ "sse-parse",
+ "zeroize",
+]
+
+[[package]]
 name = "phenix-provider-claude-code"
 version = "0.1.0"
 dependencies = [
@@ -2051,10 +2108,13 @@ name = "phenix-provider-openrouter"
 version = "0.1.0"
 dependencies = [
  "phenix-agent",
+ "phenix-credentials",
  "phenix-graph",
  "phenix-provider",
  "phenix-provider-sse",
  "serde_json",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -2915,6 +2975,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync_wrapper"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
+dependencies = [
+ "futures-core",
+]
+
+[[package]]
 name = "synstructure"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3285,6 +3354,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]

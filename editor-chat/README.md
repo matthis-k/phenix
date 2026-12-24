@@ -163,7 +163,8 @@ The picker opens on the first send. Run `:Phenix model` to choose before you
 write, or to continue the current chat with another model. The new model gets
 the chat history, so its provider receives that text too.
 
-The picker works like a file browser. Each provider is a folder of models.
+The picker works like a file browser. Each folder is one way to pay, with its
+own sign-in and models. Phenix never replaces one with another.
 Providers that you can use come first, then those that need a sign-in:
 
 | Key | Action |
@@ -175,19 +176,22 @@ Providers that you can use come first, then those that need a sign-in:
 | `r` | Load again |
 | `q` `Esc` | Close and keep your draft |
 
-- **ChatGPT**: open the folder, choose **Sign in with ChatGPT**, and finish in
+- **ChatGPT plan**: open the folder, choose **Sign in with ChatGPT**, and finish in
   the browser on the same machine. The models of your plan then appear. The
   launcher supports one ChatGPT registration per account directory.
-- **Claude Code** uses your installed Claude Code. Run
-  `claude` in a terminal and sign in first; a Claude subscription works. Phenix
-  does not see that sign-in. If `ANTHROPIC_API_KEY` is set where Neovim starts,
-  Claude Code bills that key instead. In the Advanced package
+- **Claude plan** uses your installed Claude Code. Run `claude auth login` in a
+  terminal first. Phenix does not see that sign-in; it asks Claude Code whether
+  there is one. If `ANTHROPIC_API_KEY` is set where Neovim starts, Claude Code
+  bills that key instead, and the folder says **Claude Code with API key**. In the Advanced package
   Claude can ask to read project files; you approve each call.
 - **OpenCode Go**: open the folder and enter a key from the OpenCode Console. It
   uses your Go subscription. After a limit, OpenCode charges your balance only if
   you allowed that in the Console.
-- **OpenAI API** and **OpenRouter**: open the folder and enter a key.
-  Your provider can charge for inference.
+- **OpenAI API** and **Anthropic API**: open the folder and enter a key. Its
+  organization pays per use, not your ChatGPT or Claude plan.
+- **OpenRouter** uses your credit. Choose **Sign in with OpenRouter**, which
+  creates a key named "Phenix" in your account, or enter a key. Signing out
+  removes the key from this computer only. Delete it in OpenRouter's settings.
 - **OVHcloud** offers the remote Olala model without a key.
   The provider receives your prompt and chat history. Use non-sensitive text.
 

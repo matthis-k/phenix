@@ -21,11 +21,22 @@ function client:credential_capabilities(cb)
 end
 function client:list_providers(cb)
   cb({ providers = {
-    { id = "openai", connections = { { id = "chatgpt", auth_methods = {
-      { id = "browser", label = "Sign in with ChatGPT", kind = "OAuthAuthorizationCode" } } } } },
-    { id = "openrouter", connections = { { id = "api", auth_methods = {
+    { id = "openai", connections = {
+      { id = "chatgpt", label = "ChatGPT plan", auth_methods = {
+        { id = "browser", label = "Sign in with ChatGPT", kind = "OAuthAuthorizationCode" } } },
+      { id = "api", label = "OpenAI API" } } },
+    { id = "openrouter", connections = { { id = "api", label = "OpenRouter", auth_methods = {
+      { id = "openrouter-sign-in", label = "Sign in with OpenRouter",
+        kind = "OAuthAuthorizationCode" },
       { id = "api-key", label = "API key", kind = "ApiKey" } } } } },
+    { id = "opencode-go", connections = { { id = "api", label = "OpenCode Go" } } },
+    { id = "claude-code", connections = { { id = "local", label = "Claude plan" } } },
   } })
+end
+local readiness = {}
+function client:get_provider_auth_status(provider, _, cb)
+  if readiness[provider] then cb({ profiles = {}, readiness = readiness[provider] })
+  else cb(nil, { message = "unknown" }) end
 end
 function client:get_provider_models(provider, connection, options, cb)
   calls[#calls + 1] = provider .. ":" .. (options.cursor or "first")
@@ -67,10 +78,10 @@ local function origin() assert(not tree.open(), "focus must return to the editor
 -- Folders in a stable order, unknown connections by identifier.
 problems.openai = { provider_code = "AuthenticationRequired", message = "x" }
 open()
-assert(text():match("Ready to use.*Claude Code/.*OpenRouter/.*unknown / somewhere/.*Sign in to use.*ChatGPT/"),
+assert(text():match("Ready to use.*Claude plan/.*OpenRouter/.*unknown / somewhere/.*Sign in to use.*ChatGPT plan/"),
   text())
 -- The selection starts at a usable provider, and skips headings.
-assert(vim.api.nvim_get_current_line():find("Claude Code", 1, true), vim.api.nvim_get_current_line())
+assert(vim.api.nvim_get_current_line():find("Claude plan", 1, true), vim.api.nvim_get_current_line())
 for _ = 1, 9 do tree.press("j") end
 assert(vim.api.nvim_get_current_line():find("ChatGPT", 1, true))
 tree.press("k")
@@ -79,20 +90,38 @@ shows("not signed in")
 shows("2 models")
 
 -- Enter a folder, go back to the same row, cancel.
-tree.enter("Claude Code/")
+tree.enter("Claude plan/")
 shows("sonnet")
 hides("OpenRouter")
 tree.press("h")
-assert(vim.api.nvim_get_current_line():find("Claude Code", 1, true), "back must keep the row")
+assert(vim.api.nvim_get_current_line():find("Claude plan", 1, true), "back must keep the row")
 tree.press("q")
 origin()
 assert(settled == 1 and failure.kind == "cancelled")
 
 -- A keyless offer is returned exactly.
 open()
-tree.pick("Claude Code", "opus")
+tree.pick("Claude plan", "opus")
 origin()
-assert(vim.deep_equal(result, anonymous[2]) and label == "Claude Code / opus" and settled == 1)
+assert(vim.deep_equal(result, anonymous[2]) and label == "Claude plan / opus" and settled == 1)
+
+-- A connection that signs in elsewhere says what is missing, and what it draws
+-- from. Reloading asks again.
+readiness["claude-code"] = { ready = false, message = "Run `claude auth login`.",
+  draws_from = vim.NIL }
+open()
+assert(text():match("Sign in to use.*Claude plan/"), text())
+tree.enter("Claude plan/")
+shows("Run `claude auth login`.")
+hides("sonnet")
+readiness["claude-code"] = { ready = true, message = vim.NIL,
+  draws_from = "Claude Code with API key" }
+tree.press("r")
+shows("sonnet")
+tree.press("h")
+assert(text():match("Ready to use.*Claude Code with API key/.*Sign in to use"), text())
+tree.press("q")
+readiness = {}
 
 -- All pages of a catalog, without models that cannot be used. The second
 -- picker reuses the first catalog; "r" reads it again.
@@ -109,13 +138,13 @@ assert(result.profile_id == "p2" and result.model_id == "m-2" and result.revisio
 
 -- Signing in happens inside the folder and continues with its models.
 open()
-tree.enter("ChatGPT/")
+tree.enter("ChatGPT plan/")
 shows("You are not signed in.")
 tree.enter("Sign in with ChatGPT")
 assert(signed_in[1].method_id == "browser" and signed_in[1].profile_id == nil)
 shows("Model One")
 tree.enter("Model One")
-assert(result.provider_id == "openai" and label == "ChatGPT / Model One" and images == nil)
+assert(result.provider_id == "openai" and label == "ChatGPT plan / Model One" and images == nil)
 
 -- Problems are explained in the folder they belong to.
 picker.forget(client)
@@ -130,7 +159,7 @@ for _, case in ipairs({
   problems.openai = case[1]
   open()
   shows("not available")
-  tree.enter("ChatGPT/")
+  tree.enter("ChatGPT plan/")
   shows(case[2])
   shows("Sign in with ChatGPT")
   tree.press("q")
@@ -184,7 +213,7 @@ assert(vim.deep_equal(vim.tbl_map(vim.trim, vim.api.nvim_buf_get_lines(list, 0, 
   { "OpenRouter/Model Two   m-2" }), vim.inspect(vim.api.nvim_buf_get_lines(list, 0, -1, false)))
 tree.press("<Esc>")
 assert(tree.open())
-shows("Claude Code/")
+shows("Claude plan/")
 tree.press("/")
 vim.api.nvim_buf_set_lines(0, 0, -1, false, { "sonnet" })
 vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })

@@ -509,13 +509,19 @@ fn select_provider(
     provider: &str,
     connection: &str,
 ) -> Result<ProviderFactory, Box<dyn Error + Send + Sync>> {
-    if provider == "openai" && connection == phenix_provider_openai::chatgpt::CONNECTION {
-        return Err(
-            io::Error::other("ChatGPT requires browser sign-in through managed ACP").into(),
-        );
+    let factory = providers::select(provider, connection)
+        .ok_or_else(|| io::Error::other("unknown provider or connection"))?;
+    if factory
+        .sign_in()
+        .is_some_and(|sign_in| sign_in.owns_credential())
+    {
+        return Err(io::Error::other(format!(
+            "{} requires browser sign-in through managed ACP",
+            factory.label()
+        ))
+        .into());
     }
-    providers::select(provider, connection)
-        .ok_or_else(|| io::Error::other("unknown provider or connection").into())
+    Ok(factory)
 }
 
 fn require_protocol(factory: &ProviderFactory, protocol: &str) -> io::Result<()> {

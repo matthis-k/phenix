@@ -1,6 +1,6 @@
 //! Provider authoring: the selected protocol creates an ordinary Model plugin.
 //! No second runtime, credential registry or agent loop.
-use phenix_agent::model::{Model, status::ProviderStatus};
+use phenix_agent::model::{Model, ModelProblem, status::ProviderStatus};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
@@ -18,6 +18,8 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub mod response;
+pub mod sign_in;
 mod usage;
 pub use usage::{UsageReporter, units_left, unix_time};
 
@@ -327,6 +329,24 @@ pub struct ObservationContext<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
 }
 
+/// Whether a connection that signs in outside Phenix can answer now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Readiness {
+    /// What the user must do first. `None` if nothing is known to be missing.
+    pub problem: Option<ModelProblem>,
+    /// What an answer draws from now, if that differs from the connection's
+    /// label.
+    pub draws_from: Option<String>,
+}
+
+/// Provider-owned check of a sign-in that Phenix does not hold, for example
+/// that of an installed program.
+pub trait ReadinessCheck: Send + Sync {
+    /// Report a failed or unreadable check as an error: it is unknown, not
+    /// signed out.
+    fn check(&self, context: ObservationContext<'_>) -> Result<Readiness, Failure>;
+}
+
 /// A current observation of a credential at a provider-owned endpoint.
 /// Acceptance is neither proof of model entitlement nor a durable login state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -530,10 +550,13 @@ struct ConversationHeader {
 #[derive(Clone)]
 pub struct ConnectionDefinition {
     id: String,
+    label: Option<String>,
+    sign_in: Option<sign_in::SignIn>,
     endpoint: Endpoint,
     auth: Arc<dyn RequestAuthentication>,
     verifier: Option<Arc<dyn CredentialVerifier>>,
     usage: Option<Arc<dyn UsageReporter>>,
+    readiness: Option<Arc<dyn ReadinessCheck>>,
     conversation: Option<ConversationHeader>,
     protocols: Vec<ProtocolDefinition>,
 }
@@ -554,13 +577,29 @@ impl ConnectionDefinition {
         }
         Ok(Self {
             id: id.into(),
+            label: None,
+            sign_in: None,
             endpoint,
             auth: Arc::new(auth),
             verifier: None,
             usage: None,
+            readiness: None,
             conversation: None,
             protocols,
         })
+    }
+
+    /// Name what the connection draws from, such as "ChatGPT plan" or "OpenAI
+    /// API". Users choose between ways to pay, not between protocols.
+    pub fn with_label(mut self, label: &str) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Offer a browser sign-in. See [`sign_in::SignIn`].
+    pub fn with_sign_in(mut self, sign_in: sign_in::SignIn) -> Self {
+        self.sign_in = Some(sign_in);
+        self
     }
 
     pub fn with_verifier(mut self, verifier: impl CredentialVerifier + 'static) -> Self {
@@ -571,6 +610,12 @@ impl ConnectionDefinition {
     /// Opt in to usage reports. See [`ProviderInstance::usage`].
     pub fn with_usage(mut self, reporter: impl UsageReporter + 'static) -> Self {
         self.usage = Some(Arc::new(reporter));
+        self
+    }
+
+    /// Without a check, a connection that needs no credential counts as ready.
+    pub fn with_readiness(mut self, check: impl ReadinessCheck + 'static) -> Self {
+        self.readiness = Some(Arc::new(check));
         self
     }
 
@@ -800,6 +845,18 @@ impl ProviderFactory {
         self.connection.verifier.is_some()
     }
 
+    /// What the connection draws from, or its identifiers.
+    pub fn label(&self) -> String {
+        self.connection
+            .label
+            .clone()
+            .unwrap_or_else(|| format!("{} / {}", self.provider, self.connection.id))
+    }
+
+    pub fn sign_in(&self) -> Option<&sign_in::SignIn> {
+        self.connection.sign_in.as_ref()
+    }
+
     /// Whether this connection opted in to usage reports.
     pub fn reports_usage(&self) -> bool {
         self.connection.usage.is_some()
@@ -956,6 +1013,27 @@ impl ProviderInstance {
         }
         require_active(&self.authority.active)?;
         Ok(outcome)
+    }
+
+    /// See [`ReadinessCheck`]. A connection without one is ready.
+    pub fn readiness(
+        &self,
+        plugins: &PluginSet,
+        limits: Limits,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Readiness, Failure> {
+        self.factory.require_current(plugins)?;
+        require_active(&self.authority.active)?;
+        let Some(check) = &self.factory.connection.readiness else {
+            return Ok(Readiness::default());
+        };
+        check
+            .check(ObservationContext {
+                authority: &self.authority,
+                limits,
+                cancelled: &cancelled,
+            })
+            .map_err(|error| error.with_lease(self.factory.lease.clone()))
     }
 
     /// Ask how much of its limits this account has left, without inference.

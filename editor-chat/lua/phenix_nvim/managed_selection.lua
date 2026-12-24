@@ -5,18 +5,23 @@ local tree = require("phenix_nvim.ui.tree")
 
 local M = {}
 
--- Presentation only. An unknown connection shows its identifiers.
-local names = {
-  ["openai/chatgpt"] = "ChatGPT",
-  ["openai/api"] = "OpenAI API",
-  ["opencode-go/api"] = "OpenCode Go",
-  ["openrouter/api"] = "OpenRouter",
-  ["claude-code/local"] = "Claude Code",
-  ["ovhcloud-anonymous/api"] = "OVHcloud",
-}
+-- What each connection draws from, as its provider names it. Presentation
+-- only. An unnamed connection shows its identifiers.
+local names = {}
 
 -- Catalogs stay valid for a runtime process, so a second picker opens at once.
 local catalogs = setmetatable({}, { __mode = "k" })
+
+---Learn the names from a provider list.
+function M.learn(page)
+  for _, provider in ipairs(page and page.providers or {}) do
+    for _, connection in ipairs(provider.connections or {}) do
+      if type(connection.label) == "string" and connection.label ~= "" then
+        names[provider.id .. "/" .. connection.id] = connection.label
+      end
+    end
+  end
+end
 
 function M.forget(client)
   catalogs[client] = nil
@@ -31,7 +36,7 @@ local function connection_label(item)
     or item.provider_id .. " / " .. item.connection_id
 end
 
----The name to show for a selection, such as "ChatGPT / GPT 6.1 Sol".
+---The name to show for a selection, such as "ChatGPT plan / GPT 6.1 Sol".
 function M.describe(selection, label)
   return connection_label(selection) .. " / " .. (label or selection.model_id)
 end
@@ -131,15 +136,17 @@ end
 function M.choose(client, choice, callback)
   local cached = catalogs[client] or {}
   catalogs[client] = cached
-  local folders, accounts, by_folder = {}, {}, {}
+  local folders, accounts, by_folder, keyless = {}, {}, {}, {}
   local view
 
   for _, offer in ipairs(choice.anonymous or {}) do
     local id = offer.provider_id .. "/" .. offer.connection_id
     local folder = by_folder[id]
     if not folder then
-      folder = { id = id, label = connection_label(offer), entries = {} }
+      folder = { id = id, entries = {} }
       by_folder[id] = folder
+      keyless[#keyless + 1] = { folder = folder, entries = folder.entries,
+        provider_id = offer.provider_id, connection_id = offer.connection_id }
       folders[#folders + 1] = folder
     end
     folder.entries[#folder.entries + 1] = {
@@ -150,6 +157,28 @@ function M.choose(client, choice, callback)
   end
 
   local function refresh() if view then view.refresh() end end
+
+  -- A keyless connection can sign in elsewhere, as Claude Code does. Only its
+  -- provider knows. A failed check is unknown, so the models stay offered.
+  local function check(connection)
+    client:get_provider_auth_status(connection.provider_id, connection.connection_id,
+      function(status)
+        local readiness = type(status) == "table" and status.readiness
+        if type(readiness) ~= "table" then return end
+        local folder = connection.folder
+        local missing = readiness.ready == false
+        folder.section = missing and 2 or 1
+        folder.entries = missing and {} or connection.entries
+        folder.detail = missing and "not ready" or count(folder.entries)
+        folder.message = missing and type(readiness.message) == "string"
+          and readiness.message or nil
+        if type(readiness.draws_from) == "string" then
+          names[folder.id] = readiness.draws_from
+        end
+        folder.label = connection_label(connection)
+        refresh()
+      end)
+  end
 
   local load
   local function sign_in_entries(account)
@@ -222,6 +251,10 @@ function M.choose(client, choice, callback)
     if failure then callback(nil, failure); return end
     client:list_providers(function(page, list_failure)
       if list_failure then callback(nil, list_failure); return end
+      M.learn(page)
+      for _, connection in ipairs(keyless) do
+        connection.folder.label = connection_label(connection)
+      end
       local methods = {}
       for _, provider in ipairs(page.providers or {}) do
         for _, connection in ipairs(provider.connections or {}) do
@@ -241,7 +274,7 @@ function M.choose(client, choice, callback)
             provider_id = grant.provider_id, connection_id = grant.connection_id,
             method_id = method.id, kind = method.kind, label = method.label or method.id,
             -- The prompt reads "OpenAI API key".
-            provider_name = account.folder.label:gsub(" API$", ""),
+            provider_name = (account.folder.label:gsub(" API$", "")),
             profile_id = method.kind == "ApiKey" and grant.profile_id or nil,
             can_import = grant.import == true,
             can_bind_environment = grant.bind_environment == true,
@@ -287,11 +320,15 @@ function M.choose(client, choice, callback)
         end,
         on_cancel = function() callback(nil, problem("cancelled", "Model selection cancelled")) end,
         on_reload = function(folder)
+          for _, connection in ipairs(keyless) do
+            if not folder or connection.folder == folder then check(connection) end
+          end
           for _, account in ipairs(accounts) do
             if not folder or account.folder == folder then load(account) end
           end
         end,
       })
+      for _, connection in ipairs(keyless) do check(connection) end
       for _, account in ipairs(pending) do load(account) end
     end)
   end)

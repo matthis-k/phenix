@@ -111,6 +111,7 @@ in
               --frontend acp --profile ${profile} ${grants} --credential-store auto \
               --grant-provider openrouter/api --grant-provider openai/api \
               --grant-provider openai/chatgpt --grant-provider opencode-go/api \
+              --grant-provider anthropic/api \
               --session-root "$root" \
               --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B \
               --grant-anonymous-model claude-code/local/claude-code/sonnet \

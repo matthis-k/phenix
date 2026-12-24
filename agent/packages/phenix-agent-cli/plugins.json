@@ -5,6 +5,12 @@
       "entry": "phenix_provider_openai::protocols"
     }
   },
+  "provider.anthropic": {
+    "plugin": {
+      "package": "phenix-provider-anthropic",
+      "entry": "phenix_provider_anthropic::definition"
+    }
+  },
   "provider.claude-code": {
     "plugin": {
       "package": "phenix-provider-claude-code",
@@ -26,6 +32,7 @@
   "provider.opencode-zen": {
     "provider": {
       "id": "opencode-zen",
+      "label": "OpenCode Zen",
       "endpoint": "https://opencode.ai/inference",
       "auth": "bearer",
       "protocol": {
@@ -45,6 +52,7 @@
   "provider.deepseek": {
     "provider": {
       "id": "deepseek",
+      "label": "DeepSeek API",
       "endpoint": "https://api.deepseek.com",
       "auth": "bearer",
       "protocol": {
@@ -58,6 +66,7 @@
   "provider.groq": {
     "provider": {
       "id": "groq",
+      "label": "Groq API",
       "endpoint": "https://api.groq.com/openai/v1",
       "auth": "bearer",
       "protocol": {
@@ -71,6 +80,7 @@
   "provider.gemini": {
     "provider": {
       "id": "gemini",
+      "label": "Gemini API",
       "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
       "auth": "bearer",
       "protocol": {
@@ -84,6 +94,7 @@
   "provider.mistral": {
     "provider": {
       "id": "mistral",
+      "label": "Mistral API",
       "endpoint": "https://api.mistral.ai/openai/v1",
       "auth": "bearer",
       "protocol": {
@@ -96,6 +107,7 @@
   "provider.together": {
     "provider": {
       "id": "together",
+      "label": "Together API",
       "endpoint": "https://api.together.ai/v1",
       "auth": "bearer",
       "protocol": {
@@ -108,6 +120,7 @@
   "provider.cerebras": {
     "provider": {
       "id": "cerebras",
+      "label": "Cerebras API",
       "endpoint": "https://api.cerebras.ai/v1",
       "auth": "bearer",
       "protocol": {
@@ -120,6 +133,7 @@
   "provider.zai": {
     "provider": {
       "id": "zai",
+      "label": "Z.ai API",
       "endpoint": "https://api.z.ai/api/paas/v4",
       "auth": "bearer",
       "protocol": {
@@ -132,6 +146,7 @@
   "provider.ovhcloud-anonymous": {
     "provider": {
       "id": "ovhcloud-anonymous",
+      "label": "OVHcloud",
       "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
       "auth": "anonymous",
       "protocol": {

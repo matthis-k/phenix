@@ -473,6 +473,7 @@ end
 
 local function start_authentication(method, secret, callback)
   local identity = authentication_identity(method)
+  local shown = method.provider_name or authentication_provider_id(method)
   if identity == nil then
     finish_authentication(callback, nil, {
       kind = "invalid_input",
@@ -506,12 +507,12 @@ local function start_authentication(method, secret, callback)
     end
     local kind = authentication_kind(result)
     if kind == "authenticated" then
-      util.notify(identity.provider_id .. " authentication completed", vim.log.levels.INFO)
+      util.notify(shown .. " authentication completed", vim.log.levels.INFO)
       complete(result, nil)
       return
     end
     if kind == "stored" and result.verified == false then
-      util.notify(identity.provider_id .. " API key stored for profile "
+      util.notify(shown .. " API key stored for profile "
         .. tostring(result.profile_id) .. "; authentication not yet verified",
         vim.log.levels.INFO)
       complete(result, nil)
@@ -539,7 +540,7 @@ local function start_authentication(method, secret, callback)
     end
     oauth_attempt = { identity = result, attempt_id = result.attempt_id,
       generation = generation }
-    auth_progress = auth_ui.pending("Phenix / " .. identity.provider_id, function()
+    auth_progress = auth_ui.pending("Phenix / " .. shown, function()
       if generation ~= auth_generation then return end
       -- Disarm the local callback generation first: an in-flight poll may
       -- return Completed while cancellation is racing with the runtime.
@@ -569,7 +570,7 @@ local function start_authentication(method, secret, callback)
           end
           local state = authentication_kind(status)
           if state == "authenticated" then
-            util.notify(identity.provider_id .. " authentication completed",
+            util.notify(shown .. " authentication completed",
               vim.log.levels.INFO)
             complete(status, nil)
           elseif state == "pending" then
@@ -778,10 +779,15 @@ local function authentication_label(method)
   local name = method.label or method.name or method.method_id or method.id or "authentication"
   local label = provider
   if type(connection) == "string" and connection ~= "" then
-    label = label .. " / " .. connection
+    -- Do not repeat a provider that is named by its connection.
+    label = vim.startswith(connection, provider) and connection
+      or label .. " / " .. connection
   end
   label = label .. " / " .. name
-  if type(method.profile_id) == "string" and method.profile_id ~= "" then
+  -- A generated identifier tells the user nothing.
+  if type(method.profile_id) == "string" and method.profile_id ~= ""
+    and not method.profile_id:match("^%x+%-%x+%-%x+%-%x+%-%x+$")
+  then
     label = label .. " [" .. method.profile_id .. "]"
   end
   if method.description ~= nil and method.description ~= "" then
@@ -811,6 +817,19 @@ local function choose_authentication_method(methods, prompt, callback)
   end)
 end
 
+-- A provider without a name of its own is known by what its connections draw
+-- from, for example "OpenAI API, ChatGPT plan".
+local function provider_title(provider)
+  if provider.label and provider.label ~= provider.id then return provider.label end
+  local names = {}
+  for _, connection in ipairs(provider.connections or {}) do
+    if type(connection.label) == "string" and connection.label ~= connection.id then
+      names[#names + 1] = connection.label
+    end
+  end
+  return #names > 0 and table.concat(names, ", ") or provider.id
+end
+
 function M.providers()
   runtime.list_providers(function(result, problem)
     if problem then
@@ -826,7 +845,7 @@ function M.providers()
     end
     auth_ui.select(providers, {
       prompt = "Installed Phenix providers (not authenticated)",
-      format_item = function(item) return item.label or item.id end,
+      format_item = provider_title,
     }, function(provider)
       if not provider then return end
       local connections = {}
@@ -838,7 +857,7 @@ function M.providers()
         connections[#connections + 1] = (connection.label or connection.id)
           .. " (" .. (#methods == 0 and "no auth" or table.concat(methods, ", ")) .. ")"
       end
-      util.notify((provider.label or provider.id)
+      util.notify(provider_title(provider)
         .. " — registered, not authenticated: " .. table.concat(connections, "; "),
         vim.log.levels.INFO)
     end)
@@ -949,7 +968,7 @@ function M.authenticate()
     auth_ui.select(providers, {
       prompt = "Phenix provider (declared, not authenticated)",
       format_item = function(item)
-        local label = item.label or item.id
+        local label = provider_title(item)
         if not has_method(item) and #item.connections > 0 then
           return label .. "  (no sign-in method)"
         end
@@ -974,13 +993,13 @@ function M.authenticate()
           end
         end
         if #offered == 0 then
-          util.notify((provider.label or provider.id)
+          util.notify(provider_title(provider)
             .. " is declared, but has no authorized authentication method",
             vim.log.levels.WARN)
           return
         end
         choose_authentication_method(offered,
-          "Authenticate " .. (provider.label or provider.id))
+          "Authenticate " .. provider_title(provider))
       end)
     end)
   end)

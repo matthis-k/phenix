@@ -27,7 +27,7 @@ fn a_declaration_needs_no_crate() {
     )
     .unwrap();
     for expected in [
-        r#"provider("x", "https://example.com/v1""#,
+        r#"provider("x", None, "https://example.com/v1""#,
         r#"ApiKey::header("x-api-key")?"#,
         r#"("chat-completions", "{\"route\":\"chat\"}")"#,
     ] {

@@ -23,6 +23,7 @@ pub fn go() -> Result<ProviderDefinition, Failure> {
             json!({ "route": "openai/v1/chat/completions", "catalog": "v1/models" }),
         )?],
     )?
+    .with_label("OpenCode Go")
     .with_verifier(Subscription)
     .with_usage(Subscription)
     .with_conversation_header("x-opencode-session", "ses_")?;

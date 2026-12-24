@@ -1,0 +1,203 @@
+//! The Claude API with a Console API key. A Claude plan is a different way to
+//! pay with its own provider, `claude-code`; neither replaces the other.
+//! <https://platform.claude.com/docs/en/api/messages>
+use anthropic::types::messages::{
+    CacheControlEphemeral, MessageCreateParams, ToolChoice, ToolChoiceAuto,
+};
+use phenix_agent::{
+    ModelInput,
+    model::{Model, ModelBackend, ModelProfile, ModelStream},
+};
+use phenix_graph::{Failure, process::Cancellation};
+use phenix_provider::{
+    ApiKey, Authorization, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelDiscovery,
+    ModelProtocol, ProtocolDefinition, ProviderDefinition,
+};
+use phenix_provider_json::Codecs;
+use std::sync::Arc;
+
+mod catalog;
+mod problem;
+mod stream;
+mod turn;
+
+#[cfg(test)]
+mod roundtrip;
+
+/// The API version of the SDK's types.
+const VERSION_HEADER: &str = "anthropic-version: 2026-10-21";
+/// The API requires a limit. Every current model accepts this one, and it
+/// leaves room for thinking, which counts towards it.
+const COMPLETION_TOKENS: u32 = 64_000;
+
+pub fn definition() -> Result<ProviderDefinition, Failure> {
+    let connection = ConnectionDefinition::new(
+        "api",
+        Endpoint::new("https://api.anthropic.com/v1")?,
+        ApiKey::header("x-api-key")?,
+        vec![ProtocolDefinition::new(Messages)?],
+    )?
+    .with_label("Anthropic API")
+    .with_verifier(catalog::Catalog);
+    ProviderDefinition::new("anthropic", vec![connection])
+}
+
+struct Messages;
+
+impl ModelProtocol for Messages {
+    fn id(&self) -> &str {
+        "messages"
+    }
+
+    fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
+        Some(Arc::new(catalog::Catalog))
+    }
+
+    fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
+        let ModelBuild {
+            provider,
+            model,
+            authority,
+            codecs,
+            limits,
+        } = build;
+        let target = authority.target("messages")?;
+        if model.trim().is_empty()
+            || limits.request_bytes == Some(0)
+            || limits.response_bytes == Some(0)
+            || limits.completion_tokens == Some(0)
+            || limits.timeout.is_some_and(|timeout| timeout.is_zero())
+        {
+            return Err(fail("invalid Anthropic model configuration"));
+        }
+        Ok(Model::new(
+            format!("{provider}-model"),
+            // Advertise only capabilities backed by evidence for this model.
+            ModelProfile::new(provider, model),
+            move || Backend {
+                endpoint: target.url().into(),
+                authorize: {
+                    let target = target.clone();
+                    Arc::new(move || target.authorize())
+                },
+                limits,
+                codecs: codecs.clone(),
+                turn: None,
+            },
+        ))
+    }
+}
+
+type Authorize = Arc<dyn Fn() -> Result<Authorization, Failure> + Send + Sync>;
+
+struct Backend {
+    endpoint: String,
+    authorize: Authorize,
+    limits: Limits,
+    codecs: Codecs,
+    turn: Option<turn::Turn>,
+}
+
+impl ModelBackend for Backend {
+    fn respond(
+        &mut self,
+        input: ModelInput,
+        profile: &ModelProfile,
+        cancellation: Option<Cancellation>,
+    ) -> Result<ModelStream, Failure> {
+        match input {
+            ModelInput::Prompt(prompt) => {
+                self.turn = Some(turn::Turn::new(
+                    &prompt.text,
+                    &prompt.context,
+                    &self.codecs,
+                )?);
+            }
+            ModelInput::ToolResult(result) => {
+                self.turn
+                    .as_mut()
+                    .ok_or_else(|| fail("tool feedback without Anthropic turn"))?
+                    .feedback(&result, &self.codecs)?;
+            }
+        }
+        let turn = self.turn.as_ref().expect("active turn");
+        let body = request(&profile.model, turn, self.limits)?;
+        let mut headers = (self.authorize)()?.into_headers();
+        headers.push(VERSION_HEADER.to_owned().into());
+        stream::start(
+            self.endpoint.clone(),
+            headers,
+            body,
+            self.limits,
+            turn.exchange.clone(),
+            cancellation,
+        )
+    }
+}
+
+/// Thinking and effort keep each model's defaults, because models reject
+/// settings that they do not support.
+fn request(model: &str, turn: &turn::Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+    let tokens = limits.completion_tokens.unwrap_or(COMPLETION_TOKENS);
+    let mut params = MessageCreateParams::new(model, turn.messages.clone(), tokens.into())
+        // Each request repeats the conversation. Cached input costs less.
+        .cache_control(CacheControlEphemeral::new());
+    if !turn.instructions.is_empty() {
+        params = params.system(turn.instructions.clone());
+    }
+    let tools = turn.exchange.declarations()?;
+    if !tools.is_empty() {
+        params = params.tools(tools).tool_choice(ToolChoice::Auto(
+            ToolChoiceAuto::new().disable_parallel_tool_use(true),
+        ));
+    }
+    let mut body = serde_json::to_value(&params)
+        .map_err(|error| Failure::external("Anthropic request serialization failed", error))?;
+    // The SDK's streaming method sets this field, so its parameters lack it.
+    body["stream"] = true.into();
+    let body = body.to_string().into_bytes();
+    if limits.request_bytes.is_some_and(|max| body.len() > max) {
+        return Err(fail("Anthropic request exceeds byte limit"));
+    }
+    Ok(body)
+}
+
+fn fail(message: impl Into<String>) -> Failure {
+    Failure::application_message(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_matches_the_sdk_types() {
+        assert_eq!(
+            VERSION_HEADER,
+            format!("anthropic-version: {}", anthropic::Client::API_VERSION)
+        );
+    }
+
+    #[test]
+    fn limits_apply_to_the_request() {
+        let turn = turn::Turn::new("hello", &Default::default(), &Codecs::new()).unwrap();
+        let limits = |completion_tokens, request_bytes| Limits {
+            completion_tokens,
+            request_bytes,
+            ..Default::default()
+        };
+        let body = request("claude-opus-5-6", &turn, limits(Some(17), None)).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "model": "claude-opus-5-6",
+                "max_tokens": 17,
+                "messages": [{"role": "user", "content": "hello"}],
+                "cache_control": {"type": "ephemeral"},
+                "stream": true
+            })
+        );
+        assert!(request("claude-opus-5-6", &turn, limits(None, Some(1))).is_err());
+    }
+}

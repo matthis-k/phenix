@@ -79,6 +79,7 @@ fn load(manifest: Manifest) -> Result<PluginSet, String> {
 #[allow(dead_code)] // Called by the generated list; a manifest may have none.
 fn provider(
     id: &str,
+    label: Option<&str>,
     endpoint: &str,
     auth: impl RequestAuthentication + 'static,
     protocols: &[(&str, &str)],
@@ -91,7 +92,11 @@ fn provider(
             ProtocolDefinition::named(id, options)
         })
         .collect::<Result<_, _>>()?;
-    let connection = ConnectionDefinition::new("api", Endpoint::new(endpoint)?, auth, protocols)?;
+    let mut connection =
+        ConnectionDefinition::new("api", Endpoint::new(endpoint)?, auth, protocols)?;
+    if let Some(label) = label {
+        connection = connection.with_label(label);
+    }
     Ok(Box::new(ProviderDefinition::new(id, vec![connection])?))
 }
 
@@ -128,6 +133,7 @@ pub fn descriptions() -> Result<serde_json::Value, Failure> {
                 let factory = ProviderFactory::select(plugins(), snapshot.name(), id, connection)?;
                 connections.push(serde_json::json!({
                     "id": connection,
+                    "label": factory.label(),
                     "protocols": factory.protocol_ids().collect::<Vec<_>>(),
                     "requires_credential": factory.requires_credential(),
                     "supports_credential_verification": factory.supports_credential_verification(),
@@ -207,6 +213,7 @@ mod tests {
         fn unknown_option() -> Result<Box<dyn PluginInstance>, Failure> {
             provider(
                 "example",
+                None,
                 "https://example.com/v1",
                 phenix_provider::ApiKey::bearer(),
                 &[("chat-completions", r#"{"route": "chat", "typo": 1}"#)],

@@ -15,8 +15,8 @@ use phenix_frontend_acp::{
 use phenix_frontend_acp::{ListSessionsResponse, Session, SessionAction, SessionInfo};
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
+    sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
 };
-use phenix_provider_openai::chatgpt;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
@@ -35,15 +35,36 @@ struct Grant {
     identity: AccountIdentity,
     factory: ProviderFactory,
     slot: Arc<dyn SecretStore>,
-    browser: Option<chatgpt::Account>,
+    /// Owns the slot's content instead of a key.
+    session: Option<Arc<dyn AccountSession>>,
 }
 
+const KEY_METHOD: &str = "api-key";
+
 impl Grant {
-    fn method(&self) -> &'static str {
-        if self.browser.is_some() {
-            chatgpt::METHOD
-        } else {
-            "api-key"
+    fn sign_in(&self) -> Option<&SignIn> {
+        self.factory.sign_in()
+    }
+
+    /// How this account can be enrolled, the shortest way first.
+    fn methods(&self) -> Vec<Value> {
+        let browser = self.sign_in().map(|sign_in| {
+            json!({"id": sign_in.id(), "label": sign_in.label(),
+                "kind": "OAuthAuthorizationCode"})
+        });
+        let key = self
+            .session
+            .is_none()
+            .then(|| json!({"id": KEY_METHOD, "label": "API key", "kind": "ApiKey"}));
+        browser.into_iter().chain(key).collect()
+    }
+
+    /// The kind of credential in the slot. A sign-in that issues a key leaves
+    /// an ordinary one.
+    fn method(&self) -> &str {
+        match (&self.session, self.sign_in()) {
+            (Some(_), Some(sign_in)) => sign_in.id(),
+            _ => KEY_METHOD,
         }
     }
 }
@@ -51,7 +72,7 @@ impl Grant {
 struct Attempt {
     id: String,
     selector: AccountSelector,
-    pending: chatgpt::Pending,
+    pending: Box<dyn PendingSignIn>,
 }
 
 struct Catalog {
@@ -408,18 +429,21 @@ impl Host {
             let slot = store
                 .ok_or_else(|| io::Error::other("managed accounts require a credential store"))?
                 .slot(&format!("fbp.account.{provider}.{connection}.{profile_id}"))?;
-            let browser = if *provider == "openai" && *connection == chatgpt::CONNECTION {
-                // ACP begin selects a connection. Never guess which account
-                // to overwrite if multiple browser grants would match.
-                if grants.iter().any(|grant: &Grant| grant.browser.is_some()) {
-                    return Err(io::Error::other("ambiguous ChatGPT account grants").into());
-                }
-                Some(chatgpt::Account::new(slot.clone(), id.as_uuid()))
-            } else {
-                None
-            };
+            // Beginning a sign-in names only a connection. Never guess which
+            // account to overwrite.
+            if factory.sign_in().is_some()
+                && grants.iter().any(|grant: &Grant| {
+                    grant.selector.provider_id == *provider
+                        && grant.selector.connection_id == *connection
+                })
+            {
+                return Err(io::Error::other("ambiguous browser sign-in grants").into());
+            }
+            let session = factory
+                .sign_in()
+                .and_then(|sign_in| sign_in.session(slot.clone(), id));
             grants.push(Grant {
-                browser,
+                session,
                 selector,
                 identity: AccountIdentity {
                     id,
@@ -502,8 +526,8 @@ impl Host {
     }
 
     fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
-        if let Some(browser) = &grant.browser {
-            let (enrollment, source) = browser
+        if let Some(session) = &grant.session {
+            let (enrollment, source) = session
                 .pin()
                 .map_err(credential_problem)?
                 .ok_or_else(sign_in_required)?;
@@ -566,6 +590,26 @@ impl Host {
         let factory =
             providers::select(&model.provider_id, &model.connection_id).ok_or_else(denied)?;
         crate::authorize_provider(&factory, "anonymous").map_err(|_| denied())
+    }
+
+    /// For a connection without an account in Phenix. Null values are unknown.
+    fn readiness(&self, provider: &str, connection: &str) -> ManagementResult<Value> {
+        let model = self
+            .anonymous
+            .iter()
+            .find(|model| model.provider_id == provider && model.connection_id == connection)
+            .ok_or_else(denied)?;
+        let instance = self.anonymous_instance(model)?;
+        let checked = instance.readiness(providers::plugins(), self.limits, || false);
+        instance.revoke();
+        Ok(match checked {
+            Ok(readiness) => json!({
+                "ready": readiness.problem.is_none(),
+                "message": readiness.problem.as_ref().map(|problem| problem.message()),
+                "draws_from": readiness.draws_from,
+            }),
+            Err(_) => json!({"ready": null, "message": null, "draws_from": null}),
+        })
     }
 
     fn select(&self, selection: Value) -> ManagementResult<(Model, Access, ProviderInstance)> {
@@ -684,17 +728,10 @@ impl Management for Host {
                     grant.selector.provider_id == id
                         && grant.selector.connection_id == connection_id
                 });
-                let auth = match granted {
-                    Some(grant) if grant.browser.is_some() => json!([{"id":grant.method(),
-                        "label":"Sign in with ChatGPT","kind":"OAuthAuthorizationCode"}]),
-                    Some(grant) => {
-                        json!([{"id": grant.method(), "label": "API key", "kind": "ApiKey"}])
-                    }
-                    None => json!([]),
-                };
+                let auth = granted.map(Grant::methods).unwrap_or_default();
                 connections.push(json!({
                     "id": connection_id,
-                    "label": connection_id,
+                    "label": connection["label"],
                     "auth_methods": auth,
                     "protocols": connection["protocols"],
                 }));
@@ -718,7 +755,7 @@ impl Management for Host {
                     "provider_id": grant.selector.provider_id,
                     "connection_id": grant.selector.connection_id,
                     "profile_id": grant.selector.profile_id,
-                    "import": grant.browser.is_none(),
+                    "import": grant.session.is_none(),
                     "revoke": true,
                     "bind_environment": false,
                 })
@@ -748,14 +785,15 @@ impl Management for Host {
                 })
             })
             .collect();
-        if profiles.is_empty() {
-            return Err(denied());
-        }
-        Ok(json!({
+        let mut status = json!({
             "provider_id": provider,
             "connection_id": connection,
             "profiles": profiles,
-        }))
+        });
+        if profiles.is_empty() {
+            status["readiness"] = self.readiness(provider, connection)?;
+        }
+        Ok(status)
     }
 
     fn auth_begin(
@@ -768,17 +806,19 @@ impl Management for Host {
             .grants
             .iter()
             .find(|grant| {
-                grant.selector.provider_id == provider
-                    && grant.selector.connection_id == connection
-                    && grant.method() == method
+                grant.selector.provider_id == provider && grant.selector.connection_id == connection
             })
             .ok_or_else(denied)?;
-        let (pending, url) = grant
-            .browser
-            .as_ref()
-            .ok_or_else(denied)?
-            .begin()
-            .map_err(|_| unavailable())?;
+        let sign_in = grant
+            .sign_in()
+            .filter(|sign_in| sign_in.id() == method)
+            .ok_or_else(denied)?;
+        let (pending, url) = match (&grant.session, sign_in.key()) {
+            (Some(session), _) => session.begin(),
+            (None, Some(key)) => key.begin(),
+            (None, None) => return Err(denied()),
+        }
+        .map_err(|_| unavailable())?;
         let id = Uuid::new_v4().to_string();
         self.attempt = Some(Attempt {
             id: id.clone(),
@@ -800,23 +840,33 @@ impl Management for Host {
 
     fn auth_poll(&mut self, provider: &str, connection: &str, id: &str) -> ManagementResult<Value> {
         let mut attempt = self.take_attempt(provider, connection, id)?;
-        match attempt.pending.poll() {
-            Ok(chatgpt::Progress::Waiting) => {
+        let saved = match attempt.pending.poll() {
+            Ok(Progress::Waiting) => {
                 self.attempt = Some(attempt);
-                Ok(json!("Pending"))
+                return Ok(json!("Pending"));
             }
-            Ok(chatgpt::Progress::Expired) => Ok(json!("Expired")),
-            Ok(chatgpt::Progress::Complete) => {
+            Ok(Progress::Expired) => return Ok(json!("Expired")),
+            Ok(Progress::Complete) => {
                 self.invalidate(&attempt.selector.profile_id);
-                let grant = self.grant(&attempt.selector)?;
-                Ok(json!({"Completed":{"profile":{
-                    "id":grant.selector.profile_id, "method_id":grant.method(),
-                    "label":grant.identity.label.as_deref().unwrap_or(&grant.selector.profile_id)
-                }}}))
+                true
             }
-            Err(_) => Ok(json!({"Failed":{"reason":{"code":"AuthenticationRequired",
-                "message":"ChatGPT sign-in failed. Check plan access and credential storage, then sign in again."}}})),
+            Ok(Progress::Key(key)) => self.import(attempt.selector.clone(), key).is_ok(),
+            Err(_) => false,
+        };
+        let grant = self.grant(&attempt.selector)?;
+        if !saved {
+            let message = format!(
+                "{} sign-in failed. Check the account and credential storage, then sign in again.",
+                grant.factory.label()
+            );
+            return Ok(json!({"Failed": {"reason": {
+                "code": "AuthenticationRequired", "message": message,
+            }}}));
         }
+        Ok(json!({"Completed": {"profile": {
+            "id": grant.selector.profile_id, "method_id": grant.method(),
+            "label": grant.identity.label.as_deref().unwrap_or(&grant.selector.profile_id),
+        }}}))
     }
 
     fn models(
@@ -891,7 +941,7 @@ impl Management for Host {
         secret: Zeroizing<String>,
     ) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
-        if grant.browser.is_some() {
+        if grant.session.is_some() {
             return Err(denied());
         }
         match credentials::enroll(
@@ -1099,9 +1149,9 @@ impl Management for Host {
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
-        if let Some(browser) = grant.browser.clone() {
+        if let Some(session) = grant.session.clone() {
             self.invalidate(&account.profile_id);
-            return sign_out_result(browser.sign_out().map_err(|_| unavailable())?);
+            return sign_out_result(session.sign_out().map_err(|_| unavailable())?);
         }
         grant.slot.clear().map_err(|_| unavailable())?;
         self.invalidate(&account.profile_id);
@@ -1196,7 +1246,7 @@ fn both_presets_keep_granted_authentication_and_reject_key_import_for_browser_lo
         host.import(account, Zeroizing::new("not-a-token".into()))
             .is_err()
     );
-    assert!(host.auth_begin("openai", "api", chatgpt::METHOD).is_err());
+    assert!(host.auth_begin("openai", "api", "chatgpt-sign-in").is_err());
     assert!(host.auth_begin("openai", "chatgpt", "api-key").is_err());
     assert!(host.auth_poll("openai", "chatgpt", "stale").is_err());
     let openai = before["providers"]
@@ -1206,15 +1256,45 @@ fn both_presets_keep_granted_authentication_and_reject_key_import_for_browser_lo
         .find(|p| p["id"] == "openai")
         .unwrap();
     let connections = openai["connections"].as_array().unwrap();
-    assert!(
-        connections
-            .iter()
-            .any(|c| c["id"] == "chatgpt"
-                && c["auth_methods"][0]["kind"] == "OAuthAuthorizationCode")
-    );
+    assert!(connections.iter().any(|c| c["id"] == "chatgpt"
+        && c["label"] == "ChatGPT plan"
+        && c["auth_methods"][0]["kind"] == "OAuthAuthorizationCode"));
     assert!(
         connections
             .iter()
             .any(|c| c["id"] == "api" && c["auth_methods"][0]["kind"] == "ApiKey")
     );
+    // A sign-in that issues a key is offered next to entering one.
+    let openrouter = before["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "openrouter")
+        .unwrap();
+    let methods = openrouter["connections"][0]["auth_methods"]
+        .as_array()
+        .unwrap();
+    assert_eq!(methods[0]["id"], "openrouter-sign-in");
+    assert_eq!(methods[1]["kind"], "ApiKey");
+    assert_eq!(capabilities["profiles"][2]["import"], true);
+    let begun = host
+        .auth_begin("openrouter", "api", "openrouter-sign-in")
+        .unwrap();
+    let attempt = begun["OpenBrowser"]["attempt_id"].as_str().unwrap();
+    assert_eq!(
+        host.auth_poll("openrouter", "api", attempt).unwrap(),
+        "Pending"
+    );
+    host.auth_cancel("openrouter", "api", attempt).unwrap();
+    assert!(host.auth_poll("openrouter", "api", attempt).is_err());
+}
+
+#[test]
+fn a_keyless_connection_reports_readiness_only_if_granted() {
+    let offers = ["ovhcloud-anonymous/api/chat-completions/model".to_owned()];
+    let mut host = Host::new(None, &[], &offers, Limits::default()).unwrap();
+    let status = host.status("ovhcloud-anonymous", "api").unwrap();
+    assert_eq!(status["readiness"]["ready"], true);
+    assert_eq!(status["profiles"], json!([]));
+    assert!(host.status("claude-code", "local").is_err());
 }
