@@ -305,6 +305,17 @@
         phenix-qt-controls-style = phenixControlsStyle;
         phenix-qml-style-test = phenixStyleTest;
         phenix-wayland-activation = waylandActivation;
+        phenix-secret-prompt = pkgs.kdePackages.callPackage ../tools/secret-prompt/package.nix {
+          phenix-qml-style = phenixStyle;
+        };
+        phenix-keyring-unlock = pkgs.writeShellApplication {
+          name = "phenix-keyring-unlock";
+          runtimeInputs = [
+            pkgs.oo7
+            pkgs.systemd
+          ];
+          text = builtins.readFile ../tools/secret-prompt/unlock-at-login.sh;
+        };
         inherit kitty quickshell;
         wayland-utils = waylandUtils;
         inherit (pkgs) fish starship;

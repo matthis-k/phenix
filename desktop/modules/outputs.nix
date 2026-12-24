@@ -21,6 +21,7 @@ in
       hyprland = hyprlandModule;
       phenixGreeter = import ./nixos/phenix-greeter.nix { inherit inputs; };
       phenixLock = import ./nixos/phenix-lock.nix { inherit inputs; };
+      phenixKeyring = import ./nixos/keyring.nix { inherit inputs; };
       hyprlandCache = import ./nixos/nix-cache.nix;
       stylix = stylixModule;
       fish = fishModule;
