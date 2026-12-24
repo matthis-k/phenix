@@ -20,6 +20,9 @@ pub(crate) const NO_MODEL: ModelProblem =
 pub(crate) const PLAN_LIMIT: ModelProblem = ModelProblem::usage_limit(
     "ChatGPT reports a usage limit. It can apply to Phenix alone. See https://chatgpt.com/settings/usage",
 );
+const NO_SUBSCRIPTION: ModelProblem = ModelProblem::new(
+    "This key has no active subscription with the provider. Subscribe, or use another provider.",
+);
 const NO_CREDIT: ModelProblem = ModelProblem::usage_limit(
     "OpenAI reports that this account has no quota left (insufficient_quota).",
 );
@@ -43,6 +46,7 @@ fn known(code: &str) -> Option<ModelProblem> {
         "subscription_sharing_invalid_user" => SIGN_IN,
         "model_not_found" => NO_MODEL,
         "context_length_exceeded" => TOO_LONG,
+        "EntitlementError" => NO_SUBSCRIPTION,
         _ => return None,
     })
 }
@@ -53,12 +57,19 @@ fn details(error: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|key| error[key].as_str())
 }
 
+/// Some compatible providers name the cause in `type` instead of `code`.
+fn cause(error: &Value) -> Option<ModelProblem> {
+    ["code", "type"]
+        .into_iter()
+        .find_map(|key| error[key].as_str().and_then(known))
+}
+
 /// Explain a refused HTTP request. `None` keeps the upstream observation, so
 /// that callers can still tell a temporary outage from a wrong request.
 pub(crate) fn refused(status: u32, body: &[u8], plan: bool) -> Option<ModelProblem> {
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
     let error = &body["error"];
-    if let Some(problem) = error["code"].as_str().and_then(known)
+    if let Some(problem) = cause(error)
         && (plan || !(status == 429 || status >= 500))
     {
         return Some(problem);
@@ -77,7 +88,7 @@ pub(crate) fn refused(status: u32, body: &[u8], plan: bool) -> Option<ModelProbl
 
 /// Explain a response that failed after its stream opened.
 pub(crate) fn failed(event: &str, error: &Value) -> ModelProblem {
-    error["code"].as_str().and_then(known).unwrap_or_else(|| {
+    cause(error).unwrap_or_else(|| {
         ModelProblem::detailed(
             "The provider ended the answer",
             std::iter::once(event).chain(details(error)),
@@ -117,6 +128,11 @@ mod tests {
         assert_eq!(
             shown(400, r#"{"error":{"code":"sk-<key> & prose"}}"#, true).unwrap(),
             "The provider refused the request (HTTP 400)."
+        );
+        let unsubscribed = r#"{"error":{"type":"EntitlementError","message":"secret prose"}}"#;
+        assert_eq!(
+            refused(403, unsubscribed.as_bytes(), false),
+            Some(NO_SUBSCRIPTION)
         );
         let limit = r#"{"error":{"code":"insufficient_quota"}}"#;
         assert_eq!(refused(429, limit.as_bytes(), true), Some(NO_CREDIT));

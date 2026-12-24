@@ -28,6 +28,7 @@ use std::{
 
 mod prompt;
 mod session;
+mod sign_in;
 mod stream;
 mod tools;
 mod usage;
@@ -51,6 +52,8 @@ pub fn definition() -> Result<ProviderDefinition, Failure> {
                 Anonymous,
                 vec![ProtocolDefinition::new(ClaudeCode::new(EXECUTABLE))?],
             )?
+            .with_label("Claude plan")
+            .with_readiness(sign_in::Status(EXECUTABLE.into()))
             .with_usage(usage::PlanUsage(EXECUTABLE.into())),
         ],
     )

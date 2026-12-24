@@ -496,7 +496,7 @@ fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
     let providers = catalog["result"]["providers"].as_array().unwrap();
     let openrouter = providers.iter().find(|p| p["id"] == "openrouter").unwrap();
     assert_eq!(
-        openrouter["connections"][0]["auth_methods"][0]["kind"],
+        openrouter["connections"][0]["auth_methods"][1]["kind"],
         "ApiKey"
     );
     let (capabilities, _) = client.request(4, "_phenix/credentials/capabilities", json!({}));

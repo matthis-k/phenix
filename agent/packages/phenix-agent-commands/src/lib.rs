@@ -518,7 +518,10 @@ fn run_acp_chat(
             let conversation =
                 session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
             let host = chat_host(
-                chat,
+                ChatModel {
+                    instance: &chat.instance.for_conversation(id),
+                    ..chat
+                },
                 ChatTools::basic(&files)?,
                 Composition {
                     extensions: vec![conversation.extension()],
@@ -538,10 +541,13 @@ fn select_provider(
 ) -> Result<ProviderFactory, Box<dyn Error + Send + Sync>> {
     let factory = providers::select(plugins, provider, connection)
         .ok_or_else(|| io::Error::other("unknown provider or connection"))?;
-    if let Some(sign_in) = factory.sign_in() {
+    if factory
+        .sign_in()
+        .is_some_and(|sign_in| sign_in.owns_credential())
+    {
         let error = format!(
-            "{:?} is only available through managed ACP",
-            sign_in.label()
+            "{} requires browser sign-in through managed ACP",
+            factory.label()
         );
         return Err(io::Error::other(error).into());
     }
@@ -740,9 +746,11 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             let (Some(provider), Some(connection)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            if providers::select(plugins, provider, connection)
-                .is_some_and(|factory| factory.sign_in().is_some())
-            {
+            if providers::select(plugins, provider, connection).is_some_and(|factory| {
+                factory
+                    .sign_in()
+                    .is_some_and(|sign_in| sign_in.owns_credential())
+            }) {
                 return Err(io::Error::other(format!(
                     "use --grant-provider {provider}/{connection} with a private session root"
                 ))

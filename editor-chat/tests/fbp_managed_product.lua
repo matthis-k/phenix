@@ -14,19 +14,25 @@ local function await(invoke)
 end
 local methods, err = await(runtime.list_authentication_methods)
 assert(methods and not err, vim.inspect(err))
-local by_connection = {}
+local by_connection, issuing = {}, {}
 for _, entry in ipairs(methods.methods) do
   local key = entry.provider_id .. "/" .. entry.connection_id
-  assert(not by_connection[key], "ambiguous managed grant")
-  by_connection[key] = entry
+  -- OpenRouter's browser sign-in issues a key for the same account.
+  local found = entry.method_id == "openrouter-sign-in" and issuing or by_connection
+  assert(not found[key], "ambiguous managed grant")
+  found[key] = entry
 end
 local method = assert(by_connection["openrouter/api"])
+local issued = assert(issuing["openrouter/api"])
+assert(issued.kind == "OAuthAuthorizationCode")
 local api = assert(by_connection["openai/api"])
 local browser = assert(by_connection["openai/chatgpt"])
 assert(api.can_import and not api.can_bind_environment and api.profile_id ~= method.profile_id)
 assert(browser.kind == "OAuthAuthorizationCode" and browser.method_id == "chatgpt-sign-in")
 assert(not browser.can_import and not browser.can_bind_environment and not browser.authenticated)
 assert(browser.profiles[1].id ~= api.profile_id)
+assert(assert(by_connection["opencode-go/api"]).can_import)
+assert(assert(by_connection["anthropic/api"]).can_import)
 assert(method.provider_id == "openrouter" and method.connection_id == "api")
 assert(method.can_import == true and method.can_bind_environment == false)
 assert(method.authenticated == false and type(method.profile_id) == "string")
@@ -53,7 +59,7 @@ local function choose(drive)
   return await(function(cb) runtime.new_session(cb) drive() end)
 end
 local cancelled, cancel_problem = choose(function()
-  tree.enter("ChatGPT/")
+  tree.enter("ChatGPT plan/")
   assert(vim.wait(5000, function()
     return table.concat(tree.lines(), "\n"):find("Sign in with ChatGPT", 1, true)
   end, 10), table.concat(tree.lines(), "\n"))
@@ -77,13 +83,14 @@ local function picker()
 end
 vim.cmd("Phenix auth")
 local providers = picker()
-assert(providers[3]:match("1  openai$") and providers[4]:match("2  openrouter$"), vim.inspect(providers))
-assert(providers[5]:find("no sign-in method", 1, true))
+assert(providers[3]:match("1  Anthropic API$") and providers[6]:match("4  OpenRouter$"),
+  vim.inspect(providers))
+assert(providers[7]:find("no sign-in method", 1, true))
 -- The account accepts only a typed key, so the next step asks for it.
 local util = require("phenix_nvim.util")
 local input_secret, asked = util.input_secret, nil
 util.input_secret = function(prompt, cb) asked = prompt cb(nil) end
-vim.fn.maparg("2", "n", false, true).callback()
+vim.fn.maparg("1", "n", false, true).callback()
 assert(vim.wait(5000, function() return asked end, 10) and asked:find("API key", 1, true))
 util.input_secret = input_secret
 vim.cmd("Phenix new")
