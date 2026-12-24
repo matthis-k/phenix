@@ -4,10 +4,12 @@ local compose_model = require("phenix_nvim.compose.model")
 local context = require("phenix_nvim.context")
 local image = require("phenix_nvim.image")
 local logs = require("phenix_nvim.logs")
+local reference = require("phenix_nvim.reference")
 local runtime = require("phenix_nvim.runtime")
 local sessions = require("phenix_nvim.sessions")
 local sidebar = require("phenix_nvim.sidebar")
 local state = require("phenix_nvim.state")
+local transcript = require("phenix_nvim.transcript.buffer")
 local util = require("phenix_nvim.util")
 local auth_ui = require("phenix_nvim.ui.auth")
 
@@ -15,15 +17,15 @@ local M = {}
 local submissions = setmetatable({}, { __mode = "k" })
 local connection_generation = 0
 
--- A prompt completion belongs to one editor surface, session and transport
--- generation. It is never permission to clear a reused compose buffer.
+-- A prompt completion belongs to one chat, session and transport generation.
+-- The chat may be hidden behind another one of its window by then. It is never
+-- permission to clear a reused compose buffer.
 local function submission_current(pending)
   return submissions[pending.document] == pending
     and pending.generation == connection_generation
-    and not pending.surface.closing
-    and sidebar.surface_for_document(pending.document) == pending.surface
-    and pending.surface.session_id == pending.session_id
-    and (pending.surface.session_binding_generation or 0) == pending.binding_generation
+    and sidebar.surface_for_chat(pending.chat) ~= nil
+    and pending.chat.session_id == pending.session_id
+    and pending.chat.binding_generation == pending.binding_generation
 end
 
 local function target_surface(options)
@@ -47,8 +49,11 @@ local function insert(item, options)
   end
   local document = options and options.document or surface.compose
   local win = sidebar.focus_compose(surface)
+  document.last_reference = math.max(document.last_reference or 0,
+    transcript.last_reference(surface.transcript_key))
   local stored = compose_model.add(document, item)
-  local inserted, error = compose.insert(document, stored, win)
+  local inserted, error = compose.insert(document, stored, win,
+    { spaced = not (options and options.before) })
   if not inserted then
     compose_model.remove(document, stored.id)
     util.notify(error or "could not insert compose attachment", vim.log.levels.ERROR)
@@ -57,7 +62,110 @@ local function insert(item, options)
   return stored
 end
 
+-- Put a reference into the prompt and go on typing there. Insert mode also
+-- keeps a second Enter from sending the prompt.
+local function refer(new_item)
+  if vim.fn.mode():find("^[vV\22]") then
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx", false)
+  end
+  local item = insert(new_item)
+  if item == nil then
+    return
+  end
+  -- The marker and a space are left of the cursor, which cannot stand behind
+  -- the last character before insert mode starts.
+  local column = compose.end_of(sidebar.current_compose(), item.id)
+  if column == nil or column + 1 >= #vim.api.nvim_get_current_line() then
+    vim.cmd("startinsert!")
+  else
+    vim.cmd.startinsert()
+  end
+end
+
+-- Show what a reference points to: a passage of this chat or a place in a file.
+local function follow(target)
+  local surface = sidebar.current_surface()
+  if surface == nil then
+    return
+  end
+  if target.kind == "quote" then
+    vim.api.nvim_set_current_win(surface.transcript_win)
+    if not transcript.reveal(surface.transcript_win, target) then
+      util.notify("This passage is not visible in the transcript", vim.log.levels.INFO)
+    end
+    return
+  end
+  if target.path:match("^[%a][%w+.-]+://") then
+    vim.ui.open(target.path)
+    return
+  end
+  local file = vim.fn.bufadd(vim.fn.fnamemodify(target.path, ":p"))
+  vim.bo[file].buflisted = true
+  local window
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local shown = vim.api.nvim_win_get_buf(win)
+    if vim.api.nvim_win_get_config(win).relative == "" and not sidebar.is_host(win)
+      and (shown == file or window == nil and vim.bo[shown].buftype == "") then
+      window = win
+    end
+  end
+  if window ~= nil then
+    vim.api.nvim_set_current_win(window)
+  else
+    vim.cmd.tabnew()
+  end
+  vim.api.nvim_win_set_buf(0, file)
+  if target.first ~= nil then
+    pcall(vim.api.nvim_win_set_cursor, 0, { target.first, 0 })
+  end
+end
+
+function M.follow_marker(document)
+  local target = compose.reference_at_cursor(document)
+  if target == nil then
+    vim.cmd.normal({ bang = true, args = { "gd" } })
+    return
+  end
+  follow(target)
+end
+
+---Enter in the transcript. A selection becomes a reference, a tool call opens
+---or closes, a reference leads to its source, and on other text the passage
+---under the cursor becomes a reference.
+function M.transcript_enter()
+  local win = vim.api.nvim_get_current_win()
+  if not vim.fn.mode():find("^[vV\22]") then
+    local target, session_id = transcript.link(win)
+    if target ~= nil then
+      follow(target)
+      return
+    end
+    if session_id ~= nil then
+      M.load_session(session_id)
+      return
+    end
+    if transcript.toggle_tool(win) then
+      return
+    end
+  end
+  local item = transcript.quote(win)
+  if item ~= nil then
+    refer(item)
+  end
+end
+
+local function in_transcript()
+  return vim.w.phenix_sidebar_role == "transcript"
+end
+
 function M.reference()
+  if in_transcript() then
+    local quote = transcript.quote(vim.api.nvim_get_current_win())
+    if quote ~= nil then
+      refer(quote)
+    end
+    return
+  end
   local mode = vim.fn.mode(1)
   local item, error
   if mode == "v" or mode == "V" or mode == "\22" then
@@ -69,11 +177,19 @@ function M.reference()
     util.notify(error, vim.log.levels.ERROR)
     return
   end
-  insert(item)
+  refer(item)
 end
 
 function M.reference_range(start_line, end_line)
-  insert(context.line_selection(start_line, end_line))
+  local item
+  if in_transcript() then
+    item = transcript.quote(vim.api.nvim_get_current_win(), { start_line, end_line })
+  else
+    item = context.line_selection(start_line, end_line)
+  end
+  if item ~= nil then
+    refer(item)
+  end
 end
 
 function M.reference_at(value)
@@ -82,7 +198,7 @@ function M.reference_at(value)
     util.notify(error, vim.log.levels.ERROR)
     return
   end
-  insert(item)
+  refer(item)
 end
 
 function M.reference_picker()
@@ -92,7 +208,7 @@ function M.reference_picker()
       return
     end
     if item ~= nil then
-      insert(item)
+      refer(item)
     end
   end)
 end
@@ -142,7 +258,29 @@ local function submit(pending)
   if not submission_current(pending) then
     return
   end
-  runtime.prompt(pending.session_id, pending.content, function(_, error)
+  local surface = sidebar.surface_for_chat(pending.chat)
+  if surface.deck.current == pending.chat then
+    transcript.set_follow_tail(true, surface.transcript_win, pending.chat.transcript_key)
+  end
+  -- A host that queues prompts takes over at once: the prompt shows in the
+  -- transcript and the next one can be written and sent.
+  local saved
+  if runtime.can_queue ~= nil and runtime.can_queue() then
+    submissions[pending.document] = nil
+    saved = compose.take(pending.document)
+  end
+  runtime.prompt(pending.session_id, reference.compile(pending.content), function(_, error)
+    if saved ~= nil then
+      if error == nil then
+        return
+      end
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
+      if sidebar.surface_for_chat(pending.chat) ~= nil and pending.chat.session_id == pending.session_id
+        and compose.is_empty(pending.document) then
+        compose.put(pending.document, saved)
+      end
+      return
+    end
     local current = submission_current(pending)
     if submissions[pending.document] == pending then
       submissions[pending.document] = nil
@@ -167,14 +305,8 @@ function M.send(options)
   if surface == nil then
     return
   end
-  local document = options and options.document or surface.compose
-  if document ~= surface.compose then
-    surface = sidebar.surface_for_document(document)
-    if surface == nil then
-      util.notify("compose document is not attached to a Phenix chat window", vim.log.levels.ERROR)
-      return
-    end
-  end
+  local document = surface.compose
+  local chat = surface.deck.current
 
   local content, error = compose.serialize(document)
   if content == nil then
@@ -198,12 +330,12 @@ function M.send(options)
   end
   local pending = {
     document = document,
-    surface = surface,
-    session_id = surface.session_id,
+    chat = chat,
+    session_id = chat.session_id,
     content = content,
     revision = compose_snapshot(document),
     generation = connection_generation,
-    binding_generation = surface.session_binding_generation or 0,
+    binding_generation = chat.binding_generation,
   }
   submissions[document] = pending
 
@@ -229,8 +361,8 @@ function M.send(options)
       return
     end
     pending.session_id = session_id
-    sidebar.bind_session(session_id, surface)
-    pending.binding_generation = surface.session_binding_generation or 0
+    sidebar.bind_chat(chat, session_id)
+    pending.binding_generation = chat.binding_generation
     submit(pending)
   end)
 end
@@ -256,12 +388,20 @@ function M.cancel()
   runtime.cancel_active()
 end
 
+-- A chat without a session and a draft: the next session can take its place.
+local function is_blank(chat)
+  return chat.session_id == nil and compose.is_empty(chat.compose)
+end
+
 local function create_session(surface, callback)
+  local chat = surface and surface.deck.current
   sessions.new(function(value, error)
-    if error == nil and surface ~= nil then
-      local session_id = value and (value.session_id or value.id)
-      if session_id ~= nil then
-        sidebar.bind_session(session_id, surface)
+    local session_id = value and (value.session_id or value.id)
+    if error == nil and chat ~= nil and session_id ~= nil then
+      if chat.session_id ~= nil then
+        sidebar.add_chat(surface, session_id)
+      else
+        sidebar.bind_chat(chat, session_id)
       end
     end
     if callback ~= nil then
@@ -276,8 +416,9 @@ function M.new_session(callback)
   create_session(target_surface(), callback)
 end
 
----Show an empty chat. A host that fixes a model per conversation creates it
----on the first send or with `:Phenix model`, so opening one asks nothing.
+---Show an empty chat next to the open ones. A host that fixes a model per
+---conversation creates it on the first send or with `:Phenix model`, so opening
+---one asks nothing.
 function M.empty_session()
   local surface = target_surface()
   runtime.leave_session(function(left, problem)
@@ -286,23 +427,86 @@ function M.empty_session()
     elseif not left then
       create_session(surface)
     elseif surface ~= nil then
-      sidebar.bind_session(nil, surface)
+      if not is_blank(surface.deck.current) then
+        sidebar.add_chat(surface)
+      end
       sidebar.focus_compose(surface)
     end
   end)
 end
 
+---Take the chat out of its window. The session stays saved and, where the
+---runtime keeps sessions running, goes on: `:Phenix session select` reopens it.
 function M.close_session()
-  local surface = target_surface()
-  local session_id = surface and surface.session_id or runtime.active_session()
-  sessions.close(session_id, function(_, error)
-    if error ~= nil then
-      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
+  local surface = sidebar.current_surface()
+  if surface == nil then
+    util.notify("no Phenix chat window is open", vim.log.levels.WARN)
+    return
+  end
+  local chat = surface.deck.current
+  if not compose.is_empty(chat.compose)
+    and vim.fn.confirm("Discard the prompt that you did not send?", "&Discard\n&Keep", 2) ~= 1
+  then
+    return
+  end
+  sidebar.remove_chat(chat, surface)
+  compose.clear(chat.compose)
+end
+
+---Show a session in this window: the chat that already has it, else the empty
+---one, else a new one.
+function M.open_session(session_id, surface)
+  surface = surface or target_surface()
+  if surface == nil then
+    return
+  end
+  for _, chat in ipairs(surface.deck.chats) do
+    if chat.session_id == session_id then
+      sidebar.show_chat(chat, surface)
+      sidebar.focus_compose(surface)
       return
     end
-    if surface ~= nil then
-      sidebar.bind_session(nil, surface)
+  end
+  if is_blank(surface.deck.current) then
+    sidebar.bind_chat(surface.deck.current, session_id)
+  else
+    sidebar.add_chat(surface, session_id)
+  end
+  sidebar.focus_compose(surface)
+end
+
+---Open a session that may not be loaded yet, such as one that another started.
+function M.load_session(session_id)
+  local surface = target_surface()
+  local open = runtime.is_open(session_id)
+  local load = open and runtime.activate_session or runtime.resume_session
+  load(session_id, function(_, error)
+    if error ~= nil then
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
+    else
+      M.open_session(session_id, surface)
     end
+  end)
+end
+
+---Choose among the sessions that belong together: an orchestrator and those
+---that it started.
+function M.choose_worker()
+  local surface = target_surface()
+  local current = surface and surface.session_id
+  local root = current and (runtime.agent(current) or {}).parent or current
+  if root == nil or next(runtime.workers(root)) == nil then
+    util.notify("This session has started no others", vim.log.levels.INFO)
+    return
+  end
+  sessions.choose(function(session_id, error)
+    if error ~= nil then
+      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
+    elseif session_id ~= nil then
+      M.open_session(session_id, surface)
+    end
+  end, function(item)
+    return item.session_id == root or (item.agent or {}).parent == root
   end)
 end
 
@@ -314,9 +518,13 @@ function M.choose_session()
       return
     end
     if surface ~= nil and session_id ~= nil then
-      sidebar.bind_session(session_id, surface)
+      M.open_session(session_id, surface)
     end
   end)
+end
+
+function M.cycle_session(offset)
+  sidebar.cycle_chat(offset)
 end
 
 local function presentation_kind(item)

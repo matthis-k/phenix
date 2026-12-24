@@ -54,39 +54,108 @@ assert(image.close(id))
 assert(calls[3].kind == "del" and calls[3].id == id)
 assert(attachment.bytes == "immutable-snapshot", "renderer lifecycle must not mutate attachment bytes")
 
-local model = require("phenix_nvim.compose.model")
+vim.ui.img = nil
+
+-- From here on a terminal that remembers what it shows.
+local shown, next_image, sent = {}, 100, 0
+vim.ui.img = {
+  set = function(value, opts)
+    local id = value
+    if type(value) == "string" then
+      assert(value:sub(1, 8) == "\137PNG\r\n\26\n", "the terminal only understands PNG")
+      next_image, sent = next_image + 1, sent + 1
+      id = next_image
+    end
+    shown[id] = { row = opts.row, col = opts.col, height = opts.height }
+    return id
+  end,
+  del = function(id) local found = shown[id] ~= nil; shown[id] = nil; return found end,
+}
+local function number(value)
+  return string.char(0, 0, math.floor(value / 256), value % 256)
+end
+local function png(width, height)
+  return "\137PNG\r\n\26\n" .. "\0\0\0\13IHDR" .. number(width) .. number(height) .. "\8\2\0\0\0"
+end
+local width, height = image.png_size(png(400, 300))
+assert(width == 400 and height == 300)
+assert(image.png_size("GIF89a") == nil)
+
+local source = debug.getinfo(1, "S").source:sub(2)
+local host = dofile(vim.fs.joinpath(vim.fs.dirname(source), "session_host.lua"))
+local pictures = require("phenix_nvim.pictures")
 local compose = require("phenix_nvim.compose.buffer")
-local document = model.new()
-local target = compose.ensure(document)
-local win = vim.api.nvim_get_current_win()
-vim.api.nvim_win_set_buf(win, target)
-compose.attach_window(document, win)
+local function only()
+  pictures.refresh()
+  assert(vim.tbl_count(shown) == 1, vim.inspect(shown))
+  return select(2, next(shown))
+end
 
-local stored = model.add(document, attachment)
-local before_insert = #calls
-compose.insert(document, stored, win)
-assert(#calls > before_insert, "image marker insertion must create a preview when a renderer exists")
-assert(calls[before_insert + 1].value == attachment.bytes)
-local before_detach = #calls
-compose.detach_window(win)
-assert(#calls == before_detach + 1 and calls[#calls].kind == "del", "view teardown must close previews")
+-- In the prompt: a thumbnail below the marker, gone with it and back with undo.
+vim.cmd("Phenix")
+host.write("Look at")
+local path = vim.fn.tempname() .. ".png"
+local handle = assert(io.open(path, "wb"))
+handle:write(png(400, 300))
+handle:close()
+vim.cmd("Phenix image " .. path)
+os.remove(path)
+assert(host.lines(0)[1]:find("[image 1]", 1, true))
+assert(only().height == 4)
+local marker = vim.fn.screenpos(0, 1, 1)
+assert(only().row == marker.row + 1 and only().col > marker.col)
+-- Typed changes are separate undo steps by themselves.
+vim.cmd("let &undolevels = &undolevels")
+vim.cmd.normal({ bang = true, args = { "dd" } })
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+assert(next(shown) == nil, "a picture must go with its marker")
+vim.cmd.normal({ bang = true, args = { "u" } })
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+assert(only().height == 4)
 
-compose.attach_window(document, win)
-assert(calls[#calls].kind == "set", "reopening the compose view must restore image previews")
-local before_marker_delete = #calls
-vim.api.nvim_buf_set_lines(target, 0, -1, false, { "" })
-compose.refresh_previews(document, win)
-assert(
-  #calls > before_marker_delete and calls[#calls].kind == "del",
-  "deleting an image marker must close its preview"
-)
+-- Sent as an image block, and larger in the transcript.
+vim.cmd("Phenix send")
+host.eventually(function() return #host.prompts == 1 end)
+local prompt = host.prompts[1].prompt
+assert(prompt[1].text:find("[image 1]", 1, true) and #prompt == 2)
+assert(prompt[2].type == "image" and prompt[2].mimeType == "image/png")
+assert(vim.base64.decode(prompt[2].data) == png(400, 300))
+assert(#compose.references(host.surface().compose) == 0)
+host.start(1, "A picture.")
+host.finish(1)
+host.shows("[image 1] PNG · 1 KB\n\nAssistant\n\nA picture.")
+host.eventually(function() pictures.refresh(); return next(shown) ~= nil end)
+assert(only().height == 15, vim.inspect(shown))
+local before = sent
 
-compose.clear(document)
-local second = model.add(document, attachment)
-compose.insert(document, second, win)
-local before_wipe = #calls
-vim.api.nvim_buf_delete(target, { force = true })
-assert(#calls > before_wipe and calls[#calls].kind == "del", "buffer teardown must close image previews")
-assert(second.bytes == "immutable-snapshot", "preview cleanup must not mutate the attachment snapshot")
+-- A window above hides it; no other window may be drawn over.
+local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false,
+  { relative = "editor", row = only().row, col = only().col, width = 10, height = 3, zindex = 200 })
+pictures.refresh()
+assert(next(shown) == nil, "a picture must not cover a window above it")
+vim.api.nvim_win_close(float, true)
+assert(only().height == 15)
+
+-- Scrolled out in part it shrinks, and then it goes.
+local top = only().row
+local win = host.surface().transcript_win
+host.update("s-1", "agent_message_chunk", ("line\n"):rep(60))
+host.eventually(function() return #host.lines(win) > 60 end)
+host.eventually(function() pictures.refresh(); return next(shown) == nil end)
+vim.api.nvim_win_call(win, function() vim.fn.winrestview({ topline = 5, topfill = 6, lnum = 5 }) end)
+assert(only().height == 6 and only().row < top, vim.inspect(shown))
+
+-- Another chat in the same window has its own pictures.
+vim.cmd("Phenix session new")
+host.eventually(function() return #host.surface().deck.chats == 2 end)
+pictures.refresh()
+assert(next(shown) == nil)
+host.press("H")
+assert(only().height == 6)
+vim.cmd("Phenix toggle")
+pictures.refresh()
+assert(next(shown) == nil, "closing the window must remove its pictures")
 
 vim.ui.img = original
+print("Pictures follow their lines")
+vim.cmd("qa!")

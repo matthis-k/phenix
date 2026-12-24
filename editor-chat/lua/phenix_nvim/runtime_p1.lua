@@ -5,6 +5,8 @@ local ACP = require("phenix_client.acp")
 local Config = require("phenix_nvim.config")
 local Transcript = require("phenix_client.transcript")
 local auth_ui = require("phenix_nvim.ui.auth")
+local reference = require("phenix_nvim.reference")
+local session_title = require("phenix_nvim.session_title")
 
 local M = {}
 local state = {
@@ -19,9 +21,16 @@ local state = {
   -- may be observed but cannot replace a newer user-selected active session.
   active_revision = 0,
   replay_revision = {},
+  -- Sessions whose replay was asked for and has not ended.
+  loading = {},
   -- What this editor chose or was told per session: { label, selection? }.
   models = {},
+  -- How many prompts of this editor wait for their response, per session.
   running = {},
+  -- What a host with managed sessions says about each: phenix.Agent.
+  agents = {},
+  -- Prompts that wait until the session is free, per session, oldest first.
+  queued = {},
   -- Per session: phenix.Usage of its account, plus when to ask again.
   usage = {},
   listeners = {},
@@ -97,6 +106,28 @@ local function resolved_config()
   return state.config or Config.get()
 end
 
+local function managed(client)
+  return ((client and client:capabilities() or {}).session_operations or {}).managed == true
+end
+
+local function learn_agent(session_id, agent)
+  state.agents[session_id] = agent
+  if agent.parent then session_title.name(session_id, agent.name) end
+  if agent.model and not state.models[session_id] then
+    state.models[session_id] = { label = agent.model }
+  end
+end
+
+local function unqueue(session_id, text)
+  local waiting = state.queued[session_id] or {}
+  for index, item in ipairs(waiting) do
+    if item == text then
+      table.remove(waiting, index)
+      return
+    end
+  end
+end
+
 function M.active()
   return resolved_config().backend == "p1"
 end
@@ -151,6 +182,9 @@ function M.connect(callback)
     -- Neovim owns the dialog; the ACP response is restricted to the
     -- request and choices supplied by Phenix.
     local entry = { session = event.session_id }
+    if event.session_id ~= state.active then
+      event = vim.tbl_extend("force", event, { session_title = session_title.title(event.session_id) })
+    end
     state.permissions[event.request_id] = entry
     vim.schedule(function()
       if state.client ~= client or state.permissions[event.request_id] ~= entry then return end
@@ -178,8 +212,27 @@ function M.connect(callback)
     })
     if event.session_id == state.active then emit("status", M.status()) end
   end)
+  client:on("session.changed", function(event)
+    if state.client ~= client then return end
+    learn_agent(event.session_id, event.agent)
+    emit("status", M.status())
+  end)
   client:on("session.updated", function(event)
     if state.client ~= client then return end
+    local loading = state.loading[event.session_id]
+    if loading then
+      -- An update from before the replay is part of the replay too.
+      if event.replay then
+        loading.replayed = true
+      elseif managed(client) and not loading.replayed then
+        return
+      end
+    end
+    local content = event.update.sessionUpdate == "user_message_chunk" and event.update.content
+    if type(content) == "table" and content.type == "text" then
+      session_title.name(event.session_id, (reference.parse(content.text)), true)
+      if not event.replay then unqueue(event.session_id, content.text) end
+    end
     if state.projection:apply(event) then
       emit("sessions", state.projection:session_state())
       emit("status", M.status())
@@ -212,6 +265,9 @@ function M.disconnect()
   state.turns = {}
   state.models = {}
   state.running = {}
+  state.agents = {}
+  state.queued = {}
+  state.loading = {}
   state.usage = {}
   dismiss_session()
   state.replay_revision = {}
@@ -345,8 +401,11 @@ local function reload(client, session_id, revision, load, callback)
   state.replay_revision[session_id] = (state.replay_revision[session_id] or 0) + 1
   local replay_revision = state.replay_revision[session_id]
   state.projection:clear(session_id)
+  local loading = {}
+  state.loading[session_id] = loading
   load(function(result, problem)
     if retired_reply(client, callback) then return end
+    if state.loading[session_id] == loading then state.loading[session_id] = nil end
     if state.replay_revision[session_id] ~= replay_revision then
       if callback then callback(nil, {
         kind = "superseded", message = "A newer replay replaced this session load",
@@ -387,7 +446,7 @@ local function switch_model(client, session_id, callback)
     if callback then callback(value, problem) end
   end
   local function busy()
-    if not state.running[session_id] then return false end
+    if M.status(session_id).execution_state ~= "running" then return false end
     finish(nil, { kind = "busy",
       message = "Wait for the answer, or stop it with :Phenix cancel, before changing the model" })
     return true
@@ -453,6 +512,11 @@ function M.list_sessions(callback)
             callback(nil, { kind = "protocol", message = "Repeated session ID" }); return
           end
           ids[item.session_id] = true
+          if item.agent then learn_agent(item.session_id, item.agent) end
+          -- The host names a chat after its first prompt, else after its ID.
+          if type(item.title) == "string" and not item.title:find(item.session_id, 1, true) then
+            session_title.name(item.session_id, item.title, true)
+          end
           if not state.models[item.session_id] and type(item.title) == "string" then
             local label = item.title:match("^(.+)  %(")
             if label then state.models[item.session_id] = { label = label } end
@@ -473,6 +537,44 @@ function M.list_sessions(callback)
   end)
 end
 
+---Whether the transcript of this session is complete and kept up to date.
+function M.is_open(session_id)
+  return state.known[session_id] == true
+end
+
+---@class phenix.Agent
+---@field parent? string the session that started this one
+---@field name? string
+---@field state? "running"|"idle"|"failed"|"stopped"
+---@field model? string
+---@field problem? string why its last turn failed
+---@field queued integer
+
+---@return phenix.Agent?
+function M.agent(session_id)
+  return state.agents[session_id]
+end
+
+---The sessions that this one started.
+---@return table<string, phenix.Agent>
+function M.workers(session_id)
+  local workers = {}
+  for id, agent in pairs(state.agents) do
+    if session_id ~= nil and agent.parent == session_id then workers[id] = agent end
+  end
+  return workers
+end
+
+---Whether a session takes another prompt while it still answers.
+function M.can_queue()
+  return managed(state.client)
+end
+
+---@return string[]
+function M.queued(session_id)
+  return state.queued[session_id] or {}
+end
+
 function M.close_session(_, callback)
   unavailable("session close", callback)
 end
@@ -485,8 +587,9 @@ function M.active_session_object()
   return nil
 end
 
-local function blocks(segments)
+local function blocks(segments, session_id)
   local result = {}
+  local operations = (state.client and state.client:capabilities() or {}).session_operations or {}
   for _, item in ipairs(segments or {}) do
     if item.kind == "text" and type(item.text) == "string" then
       result[#result + 1] = { type = "text", text = item.text }
@@ -501,9 +604,19 @@ local function blocks(segments)
       if type(item.snapshot) == "string" and item.snapshot ~= "" then
         result[#result + 1] = { type = "text", text = item.snapshot }
       end
+    elseif item.kind == "image" and type(item.bytes) == "string" then
+      local model = state.models[session_id] or {}
+      if operations.images ~= true or model.images == false then
+        return nil, { kind = "unsupported", message = model.images == false
+          and string.format("%s cannot see images. Choose another model with :Phenix model.",
+            model.label or "This model")
+          or "This Phenix agent does not accept images" }
+      end
+      result[#result + 1] = { type = "image", mimeType = item.mime_type,
+        data = vim.base64.encode(item.bytes) }
     else
       return nil, { kind = "unsupported",
-        message = "P1 supports only text and resource-link inputs" }
+        message = "P1 supports only text, image and resource-link inputs" }
     end
   end
   return result
@@ -514,7 +627,7 @@ function M.prompt(session_id, segments, callback)
     if callback then callback(nil, { kind = "not_found", message = "Unknown P1 session" }) end
     return
   end
-  local content, err = blocks(segments)
+  local content, err = blocks(segments, session_id)
   if err then if callback then callback(nil, err) end; return end
   if #content == 0 then
     if callback then callback(nil, { kind = "invalid_input", message = "Empty prompt" }) end
@@ -524,11 +637,19 @@ function M.prompt(session_id, segments, callback)
     if problem then if callback then callback(nil, problem) end; return end
     local before = state.projection:sequence(session_id)
     local revision = state.replay_revision[session_id]
-    state.running[session_id] = true
+    local queues = managed(client)
+    local text = content[1].type == "text" and content[1].text or ""
+    if queues and M.status(session_id).execution_state == "running" then
+      state.queued[session_id] = state.queued[session_id] or {}
+      table.insert(state.queued[session_id], text)
+    end
+    state.running[session_id] = (state.running[session_id] or 0) + 1
     emit("status", M.status())
     client:send_content(session_id, content, function(result, send_error)
       if retired_reply(client, callback) then return end
-      state.running[session_id] = nil
+      local left = state.running[session_id] - 1
+      state.running[session_id] = left > 0 and left or nil
+      unqueue(session_id, text)
       local refused = send_error ~= nil and send_error.usage_limit == true
       if refused or (result and result.stop_reason == "end_turn") then
         state.usage[session_id] = state.usage[session_id] or { windows = {} }
@@ -552,7 +673,7 @@ function M.prompt(session_id, segments, callback)
         notice = "Turn cancelled."
       end
       if notice and state.replay_revision[session_id] == revision
-        and state.projection:interrupt(session_id, before, notice) then
+        and state.projection:interrupt(session_id, before, notice, not queues) then
         emit("sessions", state.projection:session_state())
       end
       if callback then callback(result, send_error) end
@@ -1224,13 +1345,17 @@ function M.tick() end
 function M.status(session_id)
   local id = session_id or state.active
   local model = id and state.models[id]
+  local agent = id and state.agents[id]
+  local running = id and state.running[id] ~= nil or agent and agent.state == "running"
   return {
     connection = state.connection,
     error = state.error,
     session_id = id,
     model_name = model and model.label or nil,
     usage = id and vim.deepcopy(state.usage[id]) or nil,
-    execution_state = id and state.running[id] and "running" or nil,
+    execution_state = running and "running"
+      or agent and (agent.state == "failed" or agent.state == "stopped") and agent.state or nil,
+    queued = id and #M.queued(id) or 0,
   }
 end
 

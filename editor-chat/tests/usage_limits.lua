@@ -60,6 +60,7 @@ end
 local function start(value)
   runtime.disconnect()
   report, asked = value, 0
+  if require("phenix_nvim.sidebar").current_surface() then vim.cmd("Phenix session close") end
   vim.cmd("Phenix session new")
   assert(vim.wait(1000, function() return runtime.status().connection == "ready" end, 5))
   vim.cmd("Phenix model")

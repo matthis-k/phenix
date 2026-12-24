@@ -162,6 +162,19 @@ function Backend:_request(method, params, callback)
   end
 end
 
+-- What a host that manages several sessions says about one of them.
+local function agent_info(value)
+  if type(value) ~= "table" then return nil end
+  local function text(field)
+    local item = value[field]
+    return type(item) == "string" and item ~= "" and not item:find("%c") and item or nil
+  end
+  local info = { parent = text("parent"), name = text("name"), state = text("state"),
+    model = text("model"), problem = type(value.problem) == "string" and value.problem or nil }
+  info.queued = count(value.queued) and value.queued or 0
+  return info
+end
+
 function Backend:_response(frame)
   if type(frame) ~= "table" or frame.jsonrpc ~= "2.0" then
     self:_fail(error_value("invalid JSON-RPC envelope", "protocol"))
@@ -183,7 +196,21 @@ function Backend:_response(frame)
         callback({
           type = "session.updated", session_id = params.sessionId,
           update = params.update,
+          replay = type(params._meta) == "table"
+            and params._meta["io.github.matthis-k.phenix-ai/replay"] == true,
         })
+      end
+    end
+    return
+  end
+  if frame.method == "_phenix/session/changed" then
+    local params = frame.params
+    local agent = agent_info(params)
+    if agent and type(params.sessionId) == "string" and params.sessionId ~= "" then
+      local listeners = {}
+      for _, callback in ipairs(self.subscribers) do listeners[#listeners + 1] = callback end
+      for _, callback in ipairs(listeners) do
+        callback({ type = "session.changed", session_id = params.sessionId, agent = agent })
       end
     end
     return
@@ -381,7 +408,10 @@ function Backend:start(callback)
   self.job = job
   self:_request("initialize", {
     protocolVersion = 1,
-    clientCapabilities = { _meta = { ["io.github.matthis-k.phenix-ai/liveUserMessage"] = true } },
+    clientCapabilities = { _meta = {
+      ["io.github.matthis-k.phenix-ai/liveUserMessage"] = true,
+      ["io.github.matthis-k.phenix-ai/managedSessions"] = true,
+    } },
   }, function(value, err)
     if err then self:_fail(err); return end
     if not value or value.protocolVersion ~= 1 then
@@ -425,6 +455,9 @@ function Backend:start(callback)
         load = caps.loadSession == true,
         send = true,
         cancel = true,
+        -- Sessions go on while hidden, prompts queue, and changes are announced.
+        managed = meta["io.github.matthis-k.phenix-ai/managedSessions"] == true,
+        images = type(caps.promptCapabilities) == "table" and caps.promptCapabilities.image == true,
       },
       -- Runtime control operations are not yet published by the P1 ACP host.
       management = { models = false, model_selection = false,
@@ -1010,6 +1043,8 @@ function Backend:call(op, args, callback)
         end
         sessions[#sessions + 1] = {
           session_id = item.sessionId, title = not nullish(item.title) and item.title or item.sessionId,
+          agent = type(item._meta) == "table"
+            and agent_info(item._meta["io.github.matthis-k.phenix-ai/agent"]) or nil,
         }
       end
       finish(callback, { sessions = sessions, next_cursor = not nullish(value.nextCursor) and value.nextCursor or nil }, nil)

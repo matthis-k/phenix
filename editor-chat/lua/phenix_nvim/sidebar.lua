@@ -15,7 +15,7 @@ local hosts = {}
 local children = {}
 local next_surface_id = 0
 local reconciling = false
-local primary_states = {}
+local primary_decks = {}
 local primary_compose_claimed = false
 
 local function valid_window(win)
@@ -106,8 +106,17 @@ end
 
 local function remember_cursor(surface)
   if surface ~= nil and valid_window(surface.compose_win) then
-    surface.state.compose_cursor = vim.api.nvim_win_get_cursor(surface.compose_win)
+    surface.deck.current.compose_cursor = vim.api.nvim_win_get_cursor(surface.compose_win)
   end
+end
+
+-- What the rest of the client reads: the chat that this window shows now.
+local function mirror(surface)
+  local chat = surface.deck.current
+  surface.session_id = chat.session_id
+  surface.compose = chat.compose
+  surface.transcript_key = chat.transcript_key
+  surface.session_binding_generation = chat.binding_generation
 end
 
 local function untrack_child(win)
@@ -266,6 +275,9 @@ local function ensure_float(surface, role, target)
   close_window(win)
   win = vim.api.nvim_open_win(target, false, float_config(surface, role))
   surface[field] = win
+  if role == "compose" then
+    pcall(vim.api.nvim_win_set_cursor, win, surface.deck.current.compose_cursor)
+  end
   children[win] = surface
   vim.w[win].phenix_sidebar_role = role
   vim.w[win].phenix_surface_id = surface.id
@@ -273,16 +285,32 @@ local function ensure_float(surface, role, target)
   return win
 end
 
+local function focus_child(surface, role)
+  if surface == nil or not valid_tab(surface.tab) or vim.api.nvim_get_current_tabpage() ~= surface.tab then
+    return
+  end
+  local win = surface[role .. "_win"]
+  if valid_window(win) then
+    surface.selected_role = role
+    runtime.activate_session(surface.session_id)
+    vim.api.nvim_set_current_win(win)
+  end
+end
+
 local function sync_surface(surface)
   if surface == nil or surface.closing or not repair_host(surface) then
     return false
   end
   apply_host_options(surface)
-  transcript_controller.bind(surface.transcript_key, surface.state.session_id)
+  transcript_controller.bind(surface.transcript_key, surface.session_id)
   local transcript_win = ensure_float(surface, "transcript", transcript.ensure(surface.transcript_key))
-  local compose_win = ensure_float(surface, "compose", compose.ensure(surface.state.compose))
+  local compose_win = ensure_float(surface, "compose", compose.ensure(surface.compose))
   transcript.attach_window(surface.transcript_key, transcript_win)
-  compose.attach_window(surface.state.compose, compose_win)
+  compose.attach_window(surface.compose, compose_win)
+  local transcript_key = surface.transcript_key
+  compose.on_references(surface.compose, function(references)
+    transcript.set_draft_references(transcript_key, references)
+  end)
   winbar.attach(transcript_win, compose_win, surface)
   local transcript_buffer = vim.api.nvim_win_get_buf(transcript_win)
   local function prompt_insert()
@@ -324,6 +352,27 @@ local function sync_surface(surface)
     end
   end
 
+  -- The keys that Neovim and this distribution use for the next and previous
+  -- buffer swap the chats of this window.
+  for key, offset in pairs({ ["]b"] = 1, ["[b"] = -1, L = 1, H = -1 }) do
+    map_children(key, function()
+      M.cycle_chat(offset * vim.v.count1, surface)
+    end, offset > 0 and "Next chat in this window" or "Previous chat in this window")
+  end
+  -- Neovim looks for a neighbour among the windows below the floats, so the
+  -- two parts of one chat would not find each other.
+  for key, role in pairs({ ["<C-w>k"] = "transcript", ["<C-w>j"] = "compose" }) do
+    for _, lhs in ipairs({ key, key:gsub("(.)$", function(last) return "<C-" .. last .. ">" end) .. "" }) do
+      map_children(lhs, function()
+        if vim.api.nvim_get_current_win() == surface[role .. "_win"] then
+          vim.api.nvim_set_current_win(surface.host_win)
+          vim.cmd.wincmd(role == "transcript" and "k" or "j")
+        else
+          focus_child(surface, role)
+        end
+      end, "Go to the Phenix " .. (role == "compose" and "prompt" or "transcript"))
+    end
+  end
   map_children("<C-w>n", function()
     M.new("sidebar", surface, { command = "aboveleft new" })
   end, "Open a new Phenix chat in a new split")
@@ -376,21 +425,6 @@ local function reconcile_surface(surface)
   return surface
 end
 
-local function focus_child(surface, role)
-  if surface == nil or not valid_tab(surface.tab) or vim.api.nvim_get_current_tabpage() ~= surface.tab then
-    return
-  end
-  local win = surface[role .. "_win"]
-  if valid_window(win) then
-    surface.selected_role = role
-    runtime.activate_session(surface.session_id)
-    vim.api.nvim_set_current_win(win)
-    if role == "compose" then
-      pcall(vim.api.nvim_win_set_cursor, win, surface.state.compose_cursor)
-    end
-  end
-end
-
 local function surface_for_window(win)
   return hosts[win] or children[win]
 end
@@ -435,26 +469,25 @@ local function redirect_host_focus(surface)
   end)
 end
 
-local function primary_state(tab)
-  local value = primary_states[tab]
+local function primary_deck(tab)
+  local value = primary_decks[tab]
   if value == nil then
     if not primary_compose_claimed then
       primary_compose_claimed = true
-      value = {
-        session_id = nil,
+      value = state.new_deck(state.new_chat({
         compose = state.compose,
         compose_cursor = vim.deepcopy(state.remembered_compose_cursor),
         transcript_key = transcript.default_key(),
-      }
+      }))
     else
-      value = state.new_surface()
+      value = state.new_deck()
     end
-    primary_states[tab] = value
+    primary_decks[tab] = value
   end
   return value
 end
 
-local function create_surface(host_win, surface_state, metadata)
+local function create_surface(host_win, deck, metadata)
   -- :Phenix can open the first chat before the user calls setup().
   transcript_controller.start()
   next_surface_id = next_surface_id + 1
@@ -466,17 +499,15 @@ local function create_surface(host_win, surface_state, metadata)
     host_buffer = nil,
     transcript_win = nil,
     compose_win = nil,
-    state = surface_state or state.new_surface(),
+    deck = deck or state.new_deck(),
     selected_role = "compose",
     redirecting_host_focus = false,
     closing = false,
     presentation = metadata.presentation or "sidebar",
     restore_host = metadata.restore_host,
   }
+  mirror(surface)
   vim.api.nvim_win_set_buf(host_win, ensure_host_buffer(surface))
-  surface.compose = surface.state.compose
-  surface.session_id = surface.state.session_id
-  surface.transcript_key = surface.state.transcript_key or surface
   surfaces[surface.id] = surface
   hosts[host_win] = surface
   apply_host_options(surface)
@@ -527,10 +558,27 @@ function M.current_surface()
   return current_surface()
 end
 
+function M.surface_by_id(id)
+  local surface = surfaces[id]
+  return surface ~= nil and not surface.closing and surface or nil
+end
+
 function M.surface_for_document(document)
   for _, surface in pairs(surfaces) do
     if not surface.closing and surface.compose == document then
       return surface
+    end
+  end
+  return nil
+end
+
+---@return phenix.Chat?
+function M.chat_for_document(document)
+  for _, surface in pairs(surfaces) do
+    for _, chat in ipairs(surface.closing and {} or surface.deck.chats) do
+      if chat.compose == document then
+        return chat
+      end
     end
   end
   return nil
@@ -553,11 +601,11 @@ function M.open()
   end
 
   local tab = vim.api.nvim_get_current_tabpage()
-  local surface_state = primary_state(tab)
-  if surface_state.session_id == nil then
-    surface_state.session_id = runtime.active_session()
+  local deck = primary_deck(tab)
+  if #deck.chats == 1 and deck.current.session_id == nil then
+    deck.current.session_id = runtime.active_session()
   end
-  surface = create_surface(create_sidebar_host(), surface_state, { presentation = "sidebar" })
+  surface = create_surface(create_sidebar_host(), deck, { presentation = "sidebar" })
   focus_child(surface, "compose")
   return surface
 end
@@ -599,8 +647,8 @@ function M.new(mode, origin, options)
 
   local surface = create_surface(host, nil, metadata)
   if options.session_id ~= nil then
-    surface.state.session_id = options.session_id
-    surface.session_id = options.session_id
+    surface.deck.current.session_id = options.session_id
+    mirror(surface)
     sync_surface(surface)
   end
   focus_child(surface, "compose")
@@ -661,9 +709,9 @@ end
 function M.focus_compose(target)
   local surface = type(target) == "table" and target.id ~= nil and target or current_surface()
   local document = type(target) == "table" and target.id == nil and target or nil
-  if document ~= nil and (surface == nil or surface.state.compose ~= document) then
+  if document ~= nil and (surface == nil or surface.compose ~= document) then
     for _, candidate in pairs(surfaces) do
-      if candidate.state.compose == document then
+      if candidate.compose == document then
         surface = candidate
         break
       end
@@ -678,24 +726,154 @@ function M.focus_compose(target)
   return surface and surface.compose_win or nil
 end
 
+---The window that has this chat open, shown or not.
+---@param chat phenix.Chat
+function M.surface_for_chat(chat)
+  for _, surface in pairs(surfaces) do
+    if not surface.closing and vim.tbl_contains(surface.deck.chats, chat) then
+      return surface
+    end
+  end
+  return nil
+end
+
+---Give a chat its session. The chat may be hidden behind another one.
+---@param chat phenix.Chat
+---@param session_id? string
+function M.bind_chat(chat, session_id)
+  local surface = M.surface_for_chat(chat)
+  if surface == nil then
+    return nil
+  end
+  if chat.session_id ~= session_id then
+    -- Distinguish A -> B -> A from a session that never switched. An old
+    -- editor callback may not become current again by matching an ID.
+    chat.binding_generation = chat.binding_generation + 1
+  end
+  if chat.session_id ~= nil and chat.session_id ~= session_id then
+    chat.compose.last_reference = nil
+  end
+  chat.session_id = session_id
+  if session_id ~= nil then
+    session_title.title(session_id)
+  end
+  transcript_controller.bind(chat.transcript_key, session_id)
+  if surface.deck.current == chat then
+    mirror(surface)
+    sync_surface(surface)
+  else
+    winbar.refresh()
+  end
+  return surface
+end
+
 function M.bind_session(session_id, surface)
   surface = surface or current_surface()
   if surface == nil or surface.closing then
     return nil
   end
-  if surface.session_id ~= session_id then
-    -- Distinguish A -> B -> A from a session that never switched. An old
-    -- editor callback may not become current again by matching an ID.
-    surface.session_binding_generation = (surface.session_binding_generation or 0) + 1
+  return M.bind_chat(surface.deck.current, session_id)
+end
+
+---Show another chat in the same window and keep the cursor's role.
+---@param chat phenix.Chat
+function M.show_chat(chat, surface)
+  surface = surface or current_surface()
+  if surface == nil or surface.closing then
+    return nil
   end
-  surface.state.session_id = session_id
-  surface.session_id = session_id
-  if session_id ~= nil then
-    session_title.title(session_id)
+  local deck = surface.deck
+  if not vim.tbl_contains(deck.chats, chat) then
+    table.insert(deck.chats, chat)
   end
-  transcript_controller.bind(surface.transcript_key, session_id)
-  sync_surface(surface)
+  if deck.current == chat then
+    chat.unread = nil
+    winbar.refresh()
+    return surface
+  end
+  local focused = children[vim.api.nvim_get_current_win()] == surface
+  local transcript_win, compose_win = surface.transcript_win, surface.compose_win
+  if valid_window(transcript_win) and valid_window(compose_win) then
+    remember_cursor(surface)
+    deck.current.transcript_view = {
+      follow = transcript.is_following_tail(transcript_win, surface.transcript_key),
+      view = vim.api.nvim_win_call(transcript_win, vim.fn.winsaveview),
+    }
+    transcript.detach_window(transcript_win)
+    compose.detach_window(compose_win)
+    -- Reuse the windows, so that a swap neither flickers nor moves the focus.
+    vim.api.nvim_win_set_buf(transcript_win, transcript.ensure(chat.transcript_key))
+    vim.api.nvim_win_set_buf(compose_win, compose.ensure(chat.compose))
+  end
+  deck.current = chat
+  chat.unread = nil
+  mirror(surface)
+  if not sync_surface(surface) then
+    return nil
+  end
+  pcall(vim.api.nvim_win_set_cursor, surface.compose_win, chat.compose_cursor)
+  local saved = chat.transcript_view
+  if saved == nil or saved.follow then
+    transcript.set_follow_tail(true, surface.transcript_win, chat.transcript_key)
+  else
+    vim.api.nvim_win_call(surface.transcript_win, function()
+      vim.fn.winrestview(saved.view)
+    end)
+    transcript.set_follow_tail(false, surface.transcript_win, chat.transcript_key)
+  end
+  if focused then
+    focus_child(surface, surface.selected_role)
+  end
+  winbar.refresh()
   return surface
+end
+
+---@param session_id? string
+---@return phenix.Chat
+function M.add_chat(surface, session_id)
+  local chat = state.new_chat()
+  chat.session_id = session_id
+  M.show_chat(chat, surface)
+  return chat
+end
+
+---Show the chat `offset` places further, or the one at `index`.
+function M.cycle_chat(offset, surface, index)
+  surface = surface or current_surface()
+  if surface == nil then
+    return nil
+  end
+  local chats = surface.deck.chats
+  if index == nil then
+    for position, chat in ipairs(chats) do
+      if chat == surface.deck.current then
+        index = (position - 1 + offset) % #chats + 1
+      end
+    end
+  end
+  local chat = chats[index]
+  return chat and M.show_chat(chat, surface)
+end
+
+---Take a chat out of its window. Its session stays saved and keeps running.
+function M.remove_chat(chat, surface)
+  surface = surface or M.surface_for_chat(chat)
+  if surface == nil then
+    return
+  end
+  local chats = surface.deck.chats
+  for position, candidate in ipairs(chats) do
+    if candidate == chat then
+      if #chats == 1 then
+        M.add_chat(surface)
+      elseif surface.deck.current == chat then
+        M.show_chat(chats[position + 1] or chats[position - 1], surface)
+      end
+      table.remove(chats, position)
+      break
+    end
+  end
+  winbar.refresh()
 end
 
 function M.current_compose()
@@ -708,7 +886,7 @@ function M.buffers(surface)
   if surface == nil then
     return transcript.ensure(), compose.ensure(state.compose)
   end
-  return transcript.ensure(surface.transcript_key), compose.ensure(surface.state.compose)
+  return transcript.ensure(surface.transcript_key), compose.ensure(surface.compose)
 end
 
 function M.windows(surface)
@@ -750,6 +928,23 @@ function M.reconcile()
     end
   end)
 end
+
+-- Mark a hidden chat whose session just finished something to read.
+runtime.on_event(function(kind)
+  if kind ~= "status" then
+    return
+  end
+  for _, surface in pairs(surfaces) do
+    for _, chat in ipairs(surface.deck.chats) do
+      local running = chat.session_id ~= nil
+        and runtime.status(chat.session_id).execution_state == "running"
+      if chat.was_running and not running and chat ~= surface.deck.current then
+        chat.unread = true
+      end
+      chat.was_running = running
+    end
+  end
+end)
 
 vim.api.nvim_create_autocmd("WinClosed", {
   group = group,

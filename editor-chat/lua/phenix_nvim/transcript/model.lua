@@ -183,11 +183,22 @@ function M.apply(projection, update)
         id = message_id(projection, update.sequence),
         kind = "message",
         role = role,
+        origin = change.origin,
         text = text,
         content = change.message and change.message.content or {},
         final = true,
       })
     end
+  elseif kind == "attachment" then
+    local node = projection.nodes[projection.order[#projection.order]]
+    if node == nil or node.kind ~= "message" or node.role ~= "user" then
+      node = { id = message_id(projection, update.sequence), kind = "message", role = "user",
+        text = "", content = {}, final = true }
+      upsert(projection, node)
+    end
+    node.images = node.images or {}
+    table.insert(node.images, change.content)
+    changed = node.id
   elseif kind == "text_delta" then
     local node_id = assistant_id(projection, change.execution_id)
     local node = projection.nodes[node_id]

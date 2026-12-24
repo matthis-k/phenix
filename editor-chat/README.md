@@ -22,9 +22,39 @@ require("phenix_nvim").setup({ auto_connect = true })
 
 The Basic package supplies its exact ACP executable without needing a PATH lookup. Editor presentation overrides such as `side`, `width` and `compose_height` are permitted. The client must not configure Phenix's credentials, process environment, state store, graph, logging policy or execution limits.
 
-Use `:Phenix new` to open a chat, write into the compose window, and press Enter in normal mode or write the buffer to submit. The transcript, tool activity, multiple Neovim chat surfaces and status projection are rendered by the existing client UI. `:Phenix session load` or `:Phenix session select` opens a picker of saved session titles (currently `session 1`, `session 2`, and so on) and restores the selected durable session from the runtime's journal. Session identifiers stay internal to the client. `:Phenix cancel` requests cancellation, and `:Phenix capabilities` displays capabilities advertised by the connected runtime.
+Use `:Phenix new` to open a chat, write into the compose window, and press Enter in normal mode or write the buffer to submit. `:Phenix cancel` stops the answer, and `:Phenix capabilities` displays capabilities advertised by the connected runtime.
 
-Model identity is read from ACP session configuration; `:Phenix model` selects from currently authorized runtime choices. The opt-in OpenAI API preset supports `:Phenix auth` for the specifically admitted profile. The default Basic preset remains scripted and its provider management can be metadata-only. Session listing is partial (sessions known to this connection). The combined P1 auth package provides a separately authorized ChatGPT OAuth connection; this does not establish a particular ChatGPT subscription entitlement. Full cross-provider routing, arbitrary account switching, client-side tool admission, logs, and image prompts remain unsupported and must not fall back to a legacy client. Text and resource-link prompts are supported.
+## Sessions
+
+One window holds any number of chats. Showing another one stops nothing: the hidden session goes on, and each chat keeps its draft and its place. With two or more chats the window bar shows them as tabs, with `◌` while one answers, `●` when a hidden one has something new to read, and `×` when its last turn failed.
+
+| Command | Key in the chat | Effect |
+|---|---|---|
+| `:Phenix session new` | | An empty chat beside the open ones |
+| `:Phenix session next`, `previous` | `]b` `L`, `[b` `H`, or click a tab | Swap |
+| `:Phenix session select` | | Open a saved session, or go to it if it is open |
+| `:Phenix session workers` | | Choose among the sessions that this one started |
+| `:Phenix session close` | middle click on a tab | Take the chat out of the window; the session stays |
+
+A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that another session wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
+
+If the agent queues prompts, you can send the next one during an answer. It shows as `Waiting` until its turn. If a turn fails, its prompt comes back to the compose window, unless you began another one.
+
+`<C-w>k` and `<C-w>j` go between the transcript and the prompt.
+
+## References
+
+Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Numbers count on through the session, so `[2]` means one thing in it.
+
+The agent gets the marker where you put it and the quoted text or code below your prompt. Enter on a marker in the transcript, or `gd` on one in the prompt, goes to its source. Delete the marker to drop the reference; undo brings it back.
+
+## Images
+
+`:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. It is sent with the prompt, saved with the session and shown in both windows.
+
+Neovim draws pictures only in terminals with the Kitty graphics protocol, such as kitty, WezTerm and Ghostty. Elsewhere you see the name and size. Formats other than PNG, and PNGs over 1 MB, need ImageMagick to be shown, but not to be sent.
+
+Model identity is read from ACP session configuration; `:Phenix model` selects from currently authorized runtime choices. The opt-in OpenAI API preset supports `:Phenix auth` for the specifically admitted profile. The default Basic preset remains scripted and its provider management can be metadata-only. Session listing is partial (sessions known to this connection). The combined P1 auth package provides a separately authorized ChatGPT OAuth connection; this does not establish a particular ChatGPT subscription entitlement. Full cross-provider routing, arbitrary account switching, client-side tool admission and logs remain unsupported and must not fall back to a legacy client.
 
 ## Usage limits
 
