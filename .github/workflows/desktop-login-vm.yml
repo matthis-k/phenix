@@ -1,5 +1,6 @@
-# Boots a VM and logs in. PRs run it for changes to the greeter and the lock
-# screen; a relock runs it once, after the merge.
+# Boots a VM and logs in, or shares its desktop with an agent. PRs run it for
+# changes to the greeter, the lock screen and the shell's MCP server; a relock
+# runs it once, after the merge.
 name: Desktop login VM
 
 on:
@@ -10,6 +11,9 @@ on:
       - "desktop/configs/lock/**"
       - "desktop/modules/greeter.nix"
       - "desktop/modules/package.nix"
+      - "desktop/modules/shell-mcp.nix"
+      - "desktop/modules/nixos/hyprland/share-picker.nix"
+      - "desktop/tools/shell-mcp/**"
       - "desktop/modules/nixos/hyprland/display-manager.nix"
       - "desktop/modules/nixos/hyprland/screen-lock.nix"
       - "desktop/modules/nixos/phenix-*.nix"
@@ -22,6 +26,9 @@ on:
       - "desktop/configs/lock/**"
       - "desktop/modules/greeter.nix"
       - "desktop/modules/package.nix"
+      - "desktop/modules/shell-mcp.nix"
+      - "desktop/modules/nixos/hyprland/share-picker.nix"
+      - "desktop/tools/shell-mcp/**"
       - "desktop/modules/nixos/hyprland/display-manager.nix"
       - "desktop/modules/nixos/hyprland/screen-lock.nix"
       - "desktop/modules/nixos/phenix-*.nix"
@@ -37,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [greeter, lock]
+        component: [greeter, lock, share]
     concurrency:
       group: phenix-graphical-auth-${{ github.ref }}-${{ matrix.component }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
