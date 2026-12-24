@@ -57,6 +57,13 @@ class Client:
             [base64.b64decode(c["data"]) for c in content if c["type"] == "image"],
         )
 
+    def accepts(self, tool, /, **arguments):
+        """Whether the server accepts the arguments."""
+        try:
+            return self.call(tool, **arguments)[0]
+        except AssertionError:
+            return False
+
     def act(self, *steps):
         ok, texts, _ = self.call("act", steps=list(steps))
         assert ok, texts
@@ -75,6 +82,18 @@ class Client:
 
 def keys(text):
     return {"do": "keys", "keys": text}
+
+
+def text(wanted, **more):
+    return {"type": "text", "text": wanted, **more}
+
+
+def wait_for(condition, **more):
+    return {"do": "wait_for", "for": condition, **more}
+
+
+def expect(condition, **more):
+    return {"do": "expect", "that": condition, **more}
 
 
 def isolated(client, directory):
@@ -110,11 +129,9 @@ def isolated(client, directory):
 
     # Text that comes later can be waited for.
     client.act(keys(":call timer_start(600, {-> setline(1, 'la' . 'ter')})<CR>"))
-    client.act({"do": "wait_for", "shown": "later"}, {"do": "wait_for", "gone": "<Esc>"})
-    problem = client.refuse(
-        {"do": "wait_for", "shown": "never", "seconds": 0.2}, keys("ggdG")
-    )
-    assert "did not appear" in problem, problem
+    client.act(wait_for(text("later")), wait_for(text("<Esc>"), **{"not": True}))
+    problem = client.refuse(wait_for(text("never"), seconds=0.2), keys("ggdG"))
+    assert "after 0.2 seconds" in problem and "never" in problem, problem
     assert "later" in client.act()[0], "nothing runs after a failure"
     assert "outside" in client.refuse({"do": "click", "at": [80, 0]})
     assert "not on the screen" in client.refuse({"do": "click", "text": "nowhere"})
@@ -132,15 +149,129 @@ def isolated(client, directory):
     client.act(keys(":lua vim.keymap.set('n', 'gz', 'j', {buffer=0, desc='Go on'})<CR>"))
     assert {"keys": "gz", "does": "Go on", "scope": "buffer"} in client.inspect("keys")
 
+    # One window with its border, by itself or in the middle of a chain.
+    for part in ({"window": 0}, {"buffer": windows[1]["buffer"], "text_only": True}):
+        ok, texts, images = client.call("look", **part)
+        lines = texts[0].split("\n")
+        assert ok and len(lines) == 6 and len(lines[0]) == 22 and "Pick" in lines[0], texts
+        assert len(images) == (0 if "text_only" in part else 1)
+    assert not client.call("look", buffer=9999)[0]
+    started = time.monotonic()
+    ok, texts, images = client.call(
+        "act",
+        steps=[
+            keys("i"),
+            {"do": "type", "text": "<on", "interval_ms": 100},
+            {"do": "look", "window": 0},
+            {"do": "keys", "keys": "ce<Esc>", "interval_ms": 100},
+        ],
+    )
+    assert ok and time.monotonic() - started > 0.6, texts
+    assert "<once" in texts[0] and texts[2] == "Step 3:" and len(images) == 1, texts
+    assert "<on" in texts[3] and "<once" not in texts[3], "a look shows its own moment"
+
+    conditions(client)
+
+    ok, texts, _ = client.call("lua", code="local a = 1\nreturn {n = a + 1}, 'x', nil, print")
+    assert ok, texts
+    assert texts[0].split("\n")[:3] == ['{"n":2}', '"x"', "null"], texts
+    assert "function" in texts[0], "what JSON cannot hold is described"
+    assert client.call("lua", code="vim.g.mark = 7")[:2] == (True, [""])
+    assert client.call("lua", code="return vim.g.mark")[1] == ["7"]
+    for code, reason in (("return (", "expected"), ("error('told you')", "told you")):
+        ok, texts, _ = client.call("lua", code=code)
+        assert not ok and reason in texts[0], texts
+
     ok, texts, images = client.call("look")
     assert ok and images[0].startswith(b"\x89PNG"), texts
 
     _, state = client.act({"do": "resize", "size": [100, 30]})
     assert state["size"] == [100, 30], state
 
-    ok, texts, _ = client.call("act", steps=[keys(":qa!<CR>"), keys("x")])
-    assert ok and "exited" in texts[0], texts
+    client.call("lua", code="vim.keymap.set('n', 'gq', '<Cmd>qa!<CR>')")
+    ok, texts, _ = client.call("act", steps=[keys("gq"), expect(text("x"))])
+    assert not ok and "step 2: Neovim exited early" in texts[0], texts
+    ok, texts, _ = client.call("act", steps=[keys(":qa!<CR>")])
+    assert ok and "session is over" in texts[0], texts
     assert not client.call("look")[0], "the session ended with the editor"
+
+
+def conditions(client):
+    client.act(
+        expect({"type": "window", "title": "Pick", "current": True}),
+        expect({"type": "window", "title": "Pick", "filetype": "none"}, **{"not": True}),
+        expect({"type": "mode", "mode": "normal"}),
+        expect({"type": "lua", "code": "return 1 < 2"}),
+        expect(text("Pick", window=0)),
+        expect(text("[No Name]")),
+        expect(text("[No Name]", window=0), **{"not": True}),
+    )
+    assert "does not hold" in client.refuse(expect({"type": "mode", "mode": "insert"}))
+    assert "still holds" in client.refuse(expect(text("Pick"), **{"not": True}))
+    assert "name something" in client.refuse(expect({"type": "window"}))
+    assert "told you" in client.refuse(expect({"type": "lua", "code": "error('told you')"}))
+
+    # An event counts from the start of the chain, each occurrence once.
+    fire = keys(":doautocmd User Ready<CR>")
+    ready = {"type": "event", "event": "User", "pattern": "Ready"}
+    client.act(expect(ready, **{"not": True}), fire, {"do": "wait", "ms": 200}, wait_for(ready))
+    problem = client.refuse(fire, wait_for(ready), wait_for(ready, seconds=0.2))
+    assert problem.startswith("step 3"), problem
+    assert "step 1" in client.refuse(expect(ready)), "events of an earlier chain are over"
+    problem = client.refuse(wait_for({"type": "event", "event": "NoSuchEvent"}))
+    assert "cannot listen" in problem and "NoSuchEvent" in problem, problem
+    ok, texts, _ = client.call(
+        "lua", code="return pcall(vim.api.nvim_get_autocmds, {group = 'nvim-mcp'})"
+    )
+    assert ok and texts[0].startswith("false"), "nothing stays behind"
+
+    ok = client.accepts("act", steps=[{"do": "look", "windw": 0}])
+    assert not ok, "a misspelled field is refused"
+
+
+SCENARIO = """
+local function write(text)
+  return { keys("i"), input(text), keys("<Esc>") }
+end
+return scenario("%s", {
+  expect("from a file"),
+  keys("gg0"),
+  write("<b> "),
+  look(),
+  lua("vim.g.ready = true"),
+  wait_for({ type = "lua", code = "return vim.g.ready" }),
+  expect_no("nowhere"),
+  %s
+}, { size = { 60, 10 }, files = { ["sub/a.txt"] = "from a file" }, arguments = { "sub/a.txt" } })
+"""
+
+
+def scenarios(client, command, directory):
+    directory = Path(directory) / "scenarios"
+    directory.mkdir()
+    good, bad = directory / "a-good.lua", directory / "b-bad.lua"
+    good.write_text(SCENARIO % ("good", 'expect("<b> from a file")'))
+    bad.write_text(SCENARIO % ("bad", 'expect("absent")'))
+    line = 1 + bad.read_text().split("\n").index('  expect("absent")')
+
+    ok, texts, images = client.call("play", file=str(good))
+    assert ok and texts[0].startswith("PASS good") and len(images) == 1, texts
+    ok, texts, images = client.call("play", file=str(bad))
+    assert not ok and f"b-bad.lua:{line}: this does not hold" in texts[0], texts
+    assert "<b> from a file" in texts[-1] and len(images) == 2, texts
+
+    pictures = directory / "pictures"
+    done = subprocess.run(
+        [*command, "play", "--artifacts", pictures, directory], capture_output=True, text=True
+    )
+    assert done.returncode == 1 and "PASS good" in done.stdout and "FAIL bad" in done.stdout, done
+    assert (pictures / "b-bad" / "failure.png").exists(), "a failure leaves a picture"
+    assert len(list((pictures / "a-good").iterdir())) == 1
+    assert subprocess.run([*command, "play", good], capture_output=True).returncode == 0
+
+    good.write_text("return scenario('x', { kyes('a') })")
+    ok, texts, _ = client.call("play", file=str(good))
+    assert not ok and "kyes" in texts[0], texts
 
 
 def attached(client, editor, directory):
@@ -194,8 +325,10 @@ def main(server, editor, *fonts):
         os.environ["SECRET_KEY"] = "secret"
         os.environ["XDG_RUNTIME_DIR"] = directory
         arguments = [argument for font in fonts for argument in ("--font", font)]
-        client = Client(server, "--editor", editor, *arguments)
+        command = [server, "--editor", editor, *arguments]
+        client = Client(*command)
         isolated(client, directory)
+        scenarios(client, command, directory)
         attached(client, editor, directory)
 
         # Ending the server ends its editor.

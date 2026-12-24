@@ -2,8 +2,11 @@
 
 use crate::screen::Screen;
 use nvim_rs::{Handler, Neovim, UiAttachOptions, Value};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -15,12 +18,16 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Instant};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+/// Columns and rows, unless asked otherwise.
+const SIZE: (u32, u32) = (120, 36);
 /// No drawing for this long counts as finished.
 const QUIET: Duration = Duration::from_millis(100);
 /// A spinner never stops drawing, so do not wait for it longer than this.
 const RESTLESS: Duration = Duration::from_millis(1500);
 /// Neovim answers within this time unless it is busy.
 const ANSWER: Duration = Duration::from_secs(5);
+/// It handles input for longer than this only when it hangs.
+pub const HANDLED: Duration = Duration::from_secs(10);
 /// The first start may compile caches.
 const START: Duration = Duration::from_secs(60);
 
@@ -64,14 +71,27 @@ impl Handler for Display {
     }
 }
 
-pub struct Launch {
-    pub editor: PathBuf,
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Open {
+    /// Arguments for Neovim: files, or options such as `-c`.
+    #[serde(default)]
     pub arguments: Vec<String>,
+    /// Directory to start in. The editor and its agent work on the real files
+    /// there. Default: an empty temporary one.
     pub directory: Option<PathBuf>,
-    /// Use the person's settings, sign-ins and sessions.
+    /// Files to create in the temporary directory: relative path and content.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+    /// Columns and rows. Default: [120, 36].
+    pub size: Option<(u32, u32)>,
+    /// Use the person's own settings, sign-ins and sessions. Default: a fresh,
+    /// temporary home without any.
+    #[serde(default)]
     pub personal: bool,
+    /// Extra environment variables.
+    #[serde(default)]
     pub environment: BTreeMap<String, String>,
-    pub size: (u32, u32),
 }
 
 /// A process this server started, with the directories made for it.
@@ -89,7 +109,7 @@ pub struct Editor {
 
 /// What Neovim is doing after the input was handled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Condition {
+pub enum Activity {
     /// It has nothing left to do. A plugin may still be asking for a key.
     Idle,
     /// It needs a key to go on, as after `r` or at "Press ENTER", and runs nothing until then.
@@ -113,15 +133,23 @@ where
 }
 
 impl Editor {
-    pub async fn start(launch: &Launch) -> Result<Self, String> {
-        let home = tempfile::Builder::new()
-            .prefix("nvim-mcp-")
-            .tempdir()
-            .map_err(|e| format!("temporary directory: {e}"))?;
-        let mut command = command(launch, home.path()).map_err(|e| format!("temporary directory: {e}"))?;
+    pub async fn start(program: &Path, open: &Open) -> Result<Self, String> {
+        let size = open.size.unwrap_or(SIZE);
+        check_size(size)?;
+        let home = temporary_home()?;
+        let project = home.path().join("project");
+        write_files(&project, open)?;
+        let mut command =
+            command(program, home.path(), open.personal).map_err(|e| format!("temporary directory: {e}"))?;
+        command
+            .envs(&open.environment)
+            .current_dir(open.directory.as_ref().unwrap_or(&project))
+            .arg("--embed")
+            .args(&open.arguments)
+            .stdin(Stdio::piped());
         let mut child = command
             .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", launch.editor.display()))?;
+            .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
         let output = child.stdout.take().ok_or("no stdout")?;
         let input = child.stdin.take().ok_or("no stdin")?;
         let display = Display::default();
@@ -133,7 +161,7 @@ impl Editor {
             owned: Some(Owned { child, _home: home }),
         };
         // Neovim waits for this before it reads its configuration.
-        editor.show(launch.size, START).await?;
+        editor.show(size, START).await?;
         editor.settle(START).await;
         Ok(editor)
     }
@@ -196,18 +224,39 @@ impl Editor {
         }
     }
 
-    /// Run a Lua chunk that returns JSON.
-    pub async fn lua(&self, code: &str) -> Result<String, String> {
-        if self.settle(ANSWER).await == Condition::AwaitsKey {
+    /// Run a Lua chunk that returns text. It gets `args` as `...`.
+    pub async fn lua(&self, code: &str, args: Vec<Value>) -> Result<String, String> {
+        if self.handled(ANSWER).await == Activity::AwaitsKey {
             return Err("Neovim waits for a key and runs nothing until it gets one; see `look`".into());
         }
         let answer = self
-            .call("nvim_exec_lua", vec![code.into(), Value::Array(vec![])], ANSWER)
+            .call("nvim_exec_lua", vec![code.into(), Value::Array(args)], ANSWER)
             .await?;
         answer
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| "unreadable answer".into())
+    }
+
+    /// Run somebody's Lua and describe what it returns, one value per line.
+    pub async fn run(&self, code: &str) -> Result<String, String> {
+        self.lua(include_str!("lua/run.lua"), vec![code.into()]).await
+    }
+
+    /// The part of the screen that a window takes, with its border; 0 is the
+    /// current one. `None` if neither a window nor a buffer is named.
+    pub async fn part(&self, window: Option<u64>, buffer: Option<u64>) -> Result<Option<Screen>, String> {
+        let wanted = match (window, buffer) {
+            (None, None) => return Ok(None),
+            (Some(window), None) => json!({"window": window}),
+            (None, Some(buffer)) => json!({"buffer": buffer}),
+            (Some(_), Some(_)) => return Err("name either `window` or `buffer`".into()),
+        };
+        let answer = self
+            .lua(include_str!("lua/area.lua"), vec![wanted.to_string().into()])
+            .await?;
+        let area = serde_json::from_str(&answer).map_err(|e| format!("unreadable answer: {e}"))?;
+        Ok(Some(self.screen().part(area)))
     }
 
     /// Type keys in Neovim's notation, such as `:help<CR>`.
@@ -245,7 +294,7 @@ impl Editor {
     }
 
     /// Wait until the input so far was handled and the screen stopped changing.
-    pub async fn settle(&self, limit: Duration) -> Condition {
+    pub async fn settle(&self, limit: Duration) -> Activity {
         let condition = self.handled(limit).await;
         let start = Instant::now();
         while start.elapsed() < RESTLESS && !self.has_exited() {
@@ -261,13 +310,13 @@ impl Editor {
 
     /// Neovim runs an ordinary request only once it has no input left. While it
     /// needs a key to go on it runs none, but still tells that it does.
-    async fn handled(&self, limit: Duration) -> Condition {
+    async fn handled(&self, limit: Duration) -> Activity {
         let ordinary = self.neovim.call("nvim_eval", vec!["1".into()]);
         tokio::pin!(ordinary);
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
             if let Ok(_answer) = timeout(Duration::from_millis(50), &mut ordinary).await {
-                return Condition::Idle;
+                return Activity::Idle;
             }
             let mode = self.call("nvim_get_mode", vec![], Duration::from_millis(500)).await;
             let blocking = mode.ok().is_some_and(|mode| {
@@ -275,10 +324,10 @@ impl Editor {
                 entries.any(|(key, value)| key.as_str() == Some("blocking") && value.as_bool() == Some(true))
             });
             if blocking {
-                return Condition::AwaitsKey;
+                return Activity::AwaitsKey;
             }
         }
-        Condition::Busy
+        Activity::Busy
     }
 
     /// Quit an editor this server started. Leave one that it joined.
@@ -300,11 +349,66 @@ impl Drop for Editor {
     }
 }
 
-fn command(launch: &Launch, home: &Path) -> std::io::Result<Command> {
-    let mut command = Command::new(&launch.editor);
-    let project = home.join("project");
-    std::fs::create_dir(&project)?;
-    if launch.personal {
+fn temporary_home() -> Result<TempDir, String> {
+    let home = tempfile::Builder::new().prefix("nvim-mcp-").tempdir();
+    home.map_err(|e| format!("temporary directory: {e}"))
+}
+
+fn write_files(project: &Path, open: &Open) -> Result<(), String> {
+    if open.directory.is_some() && !open.files.is_empty() {
+        return Err("`files` are for the temporary directory; leave out `directory`".into());
+    }
+    std::fs::create_dir(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    for (name, content) in &open.files {
+        let path = Path::new(name);
+        if !path.components().all(|part| matches!(part, Component::Normal(_))) {
+            return Err(format!("`{name}` is not a relative path below the directory"));
+        }
+        let path = project.join(path);
+        let directory = path.parent().unwrap_or(project);
+        std::fs::create_dir_all(directory)
+            .and_then(|()| std::fs::write(&path, content))
+            .map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn check_size((width, height): (u32, u32)) -> Result<(), String> {
+    if (20..=400).contains(&width) && (5..=200).contains(&height) {
+        Ok(())
+    } else {
+        Err("the size is [columns, rows], from [20, 5] to [400, 200]".into())
+    }
+}
+
+/// Run a Lua script with Neovim's `-l` and return what it writes. No editor
+/// opens and no personal setting applies.
+pub async fn script(program: &Path, code: &str, argument: &Path) -> Result<String, String> {
+    let home = temporary_home()?;
+    let script = home.path().join("script.lua");
+    std::fs::write(&script, code).map_err(|e| format!("{}: {e}", script.display()))?;
+    let mut command = command(program, home.path(), false).map_err(|e| format!("temporary directory: {e}"))?;
+    let run = command
+        .arg("-l")
+        .arg(script)
+        .arg(argument)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    let output = timeout(START, run)
+        .await
+        .map_err(|_| "it did not finish".to_owned())?
+        .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+fn command(program: &Path, home: &Path, personal: bool) -> std::io::Result<Command> {
+    let mut command = Command::new(program);
+    if personal {
         for name in ["NVIM", "NVIM_LISTEN_ADDRESS", "VIMRUNTIME"] {
             command.env_remove(name);
         }
@@ -330,11 +434,6 @@ fn command(launch: &Launch, home: &Path) -> std::io::Result<Command> {
         }
     }
     command
-        .envs(&launch.environment)
-        .current_dir(launch.directory.as_ref().unwrap_or(&project))
-        .arg("--embed")
-        .args(&launch.arguments)
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
