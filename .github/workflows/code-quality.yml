@@ -3,7 +3,7 @@ name: Code quality
 on:
   pull_request:
   push:
-    branches: [dev, main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -20,4 +20,7 @@ jobs:
     timeout-minutes: 5
     continue-on-error: true
     steps:
-      - uses: matthis-k/phenix-flake-ci/quality@e43cbfac0dd1c81644721904b88c78f4b155cca5
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+      - uses: ./ci/quality

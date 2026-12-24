@@ -9,13 +9,13 @@ Pull requests compare the GitHub merge tree with its first parent (the PR
 base). Pushes compare the last commit with its first parent. Manual runs
 show the current inventory. The `code-quality` artifact contains `report.md`,
 `report.json` and a short `summary.md`. Both sides use the head policy.
-Read the [review guide](https://github.com/matthis-k/phenix/blob/dev/docs/code-quality.md)
+Read the [review guide](https://github.com/matthis-k/phenix/blob/main/docs/code-quality.md)
 for design questions that require human judgment.
 
 ## Run locally
 
 From the checkout to inspect, set `quality` to this directory in a separate
-trusted checkout of phenix-flake-ci. Use Python 3.11 or newer and Git.
+trusted checkout of this repository. Use Python 3.11 or newer and Git.
 
 ```sh
 venv=$(mktemp -d)

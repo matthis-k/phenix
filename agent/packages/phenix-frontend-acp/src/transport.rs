@@ -1,7 +1,7 @@
 //! SDK owns JSON-RPC framing and dispatch. The host owns session composition.
 use crate::{
     client::{AGENT, Client as Connected, Peer, describe},
-    decode, inspection, internal, invalid, key, management, respond, single,
+    decode, inspection, internal, invalid, key, management, refused, respond, single,
 };
 use acp::schema::{
     ProtocolVersion,
@@ -16,7 +16,9 @@ use acp::{Agent as AgentRole, Responder};
 use agent_client_protocol as acp;
 use futures::SinkExt;
 use phenix_kernel::CallbackError;
-use phenix_sessions::{Agent, Info, Service};
+use phenix_sessions::{
+    Agent, Compose, Info, Management, Service, SessionAction, Source, Workspace,
+};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead},
@@ -28,9 +30,6 @@ use std::{
     },
     time::Duration,
 };
-
-/// Management calls take turns with sessions that start others.
-pub type SharedManagement = Arc<Mutex<dyn management::Management + Send>>;
 
 const MODEL_SELECTION: &str = key!("modelSelection");
 /// `session/load` accepts a model selection for an existing session.
@@ -132,14 +131,6 @@ fn stdio(closed: Arc<AtomicBool>) -> impl acp::ConnectTo<AgentRole> {
     acp::Lines::new(outgoing, receiver)
 }
 
-/// The launcher chooses whether a session may be reopened and maps the
-/// opaque ID to an explicitly granted conversation store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionAction {
-    Create,
-    Load,
-}
-
 fn valid_id(id: &str) -> bool {
     id.len() <= 96
         && id.starts_with("s-")
@@ -147,50 +138,31 @@ fn valid_id(id: &str) -> bool {
         && id.len() > 2
 }
 
-/// Stable ACP v1; load is advertised only for a restorable session factory.
-/// The workspace resolver validates client paths and supplies the host's
-/// workspace identity, including for loads of already-open sessions.
-/// Cancellation retires the request without waiting for a running native job.
-pub fn serve(
+/// Stable ACP v1 over stdin and stdout. Load is advertised only for stored
+/// sessions. Cancellation retires the request without waiting for a running
+/// native job.
+pub(crate) fn serve(
     service: &Service,
     restorable: bool,
-    workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
-    make_session: impl FnMut(SessionAction, &str, &str) -> Result<Agent, CallbackError>,
+    source: Source,
 ) -> Result<(), CallbackError> {
-    serve_on(
-        service,
-        restorable,
-        workspace_key,
-        make_session,
-        None,
-        stdio,
-    )
-}
-
-/// Only the trusted launcher installs a management grant.
-pub fn serve_with_management(
-    service: &Service,
-    restorable: bool,
-    management: SharedManagement,
-) -> Result<(), CallbackError> {
-    serve_on(
-        service,
-        restorable,
-        |_| Err(io::Error::other("managed host owns workspace resolution").into()),
-        |_, _, _| Err(io::Error::other("managed host owns session composition").into()),
-        Some(management),
-        stdio,
-    )
+    serve_on(service, restorable, source, stdio)
 }
 
 pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
     service: &Service,
     restorable: bool,
-    workspace_key: impl Fn(&Path) -> Result<String, CallbackError>,
-    mut make_session: impl FnMut(SessionAction, &str, &str) -> Result<Agent, CallbackError>,
-    management: Option<SharedManagement>,
+    source: Source,
     transport: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
 ) -> Result<(), CallbackError> {
+    let no_workspace = |_: &Path| Err("the managed host finds the workspace".into());
+    let mut no_session = |_: SessionAction, _: &str, _: &str| -> Result<Agent, CallbackError> {
+        Err("the managed host composes sessions".into())
+    };
+    let (management, workspace_key, make_session): (_, Workspace, Compose) = match source {
+        Source::Managed(host) => (Some(host), &no_workspace, &mut no_session),
+        Source::Preselected { workspace, compose } => (None, workspace, compose),
+    };
     let client = Arc::new(Connected::default());
     service.listen(client.clone());
     // The workspaces of sessions that this host did not bind itself.
@@ -450,7 +422,8 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                             .ok_or_else(|| {
                                 invalid("explicit account and model selection required")
                             })?;
-                        host.create_session(&id, &request.cwd, selection)?
+                        host.create_session(&id, &request.cwd, selection)
+                            .map_err(refused)?
                     } else {
                         let workspace = workspace_key(&request.cwd)
                             .map_err(|_| invalid("workspace unavailable"))?;
@@ -478,7 +451,9 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                             std::env::current_dir().map_err(|_| internal("project unavailable"))?
                         }
                     };
-                    let (sessions, next) = host.list_sessions(&cwd, request.cursor.as_deref())?;
+                    let (sessions, next) = host
+                        .list_sessions(&cwd, request.cursor.as_deref())
+                        .map_err(refused)?;
                     let sessions = sessions
                         .into_iter()
                         .map(|(stored, title)| {
@@ -526,10 +501,10 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                         }
                         let (session, info) = if let Some(host) = host.as_deref_mut() {
                             match selection {
-                                Some(selection) => {
-                                    host.switch_session(&id, &request.cwd, selection)?
-                                }
-                                None => host.load_session(&id, &request.cwd)?,
+                                Some(selection) => host
+                                    .switch_session(&id, &request.cwd, selection)
+                                    .map_err(refused)?,
+                                None => host.load_session(&id, &request.cwd).map_err(refused)?,
                             }
                         } else {
                             let workspace = workspace_key(&request.cwd)
@@ -562,8 +537,10 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                         return replay();
                     };
                     let (session, info) = match selection {
-                        Some(selection) => host.switch_session(&id, &request.cwd, selection)?,
-                        None => host.load_session(&id, &request.cwd)?,
+                        Some(selection) => host
+                            .switch_session(&id, &request.cwd, selection)
+                            .map_err(refused)?,
+                        None => host.load_session(&id, &request.cwd).map_err(refused)?,
                     };
                     // The old composition has no authority any more, so replace it
                     // even if the replay fails.
@@ -574,14 +551,16 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
             }
             Command::Usage(request, reply) => {
                 let query = match host.as_ref() {
-                    Some(host) => host.session_usage(&request.session_id),
+                    Some(host) => host.session_usage(&request.session_id).map_err(refused),
                     None => Err(acp::Error::method_not_found()),
                 };
                 match query {
                     Ok(query) => {
                         // Read-only and bounded by the provider, so shutdown
                         // does not wait for it.
-                        std::thread::spawn(move || reply.respond_with_result(query()));
+                        std::thread::spawn(move || {
+                            reply.respond_with_result(query().map_err(refused))
+                        });
                     }
                     Err(error) => {
                         let _ = reply.respond_with_error(error);
@@ -609,7 +588,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
 fn capabilities(
     restorable: bool,
     echo_user: bool,
-    host: Option<&(dyn management::Management + Send + 'static)>,
+    host: Option<&(dyn Management + Send + 'static)>,
 ) -> AgentCapabilities {
     let mut capabilities = AgentCapabilities::new()
         .load_session(restorable)

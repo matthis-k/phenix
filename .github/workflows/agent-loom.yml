@@ -12,7 +12,7 @@ on:
       - agent/verification/fbp-session-loom/**
       - .github/workflows/agent-loom.yml
   push:
-    branches: [dev]
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 

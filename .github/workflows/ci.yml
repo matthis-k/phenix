@@ -6,6 +6,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
+    # dev stays here until main takes pull requests: it records what passed.
     branches: [dev, main]
   workflow_dispatch:
 
@@ -80,7 +81,7 @@ jobs:
         with:
           name: plan
       # What the group builds and does not download: a patched Quickshell, the
-      # former agent, and for the editor the current one. Pushes to dev or main
+      # former agent, and for the editor the current one. Pushes to main
       # save it once per key.
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:

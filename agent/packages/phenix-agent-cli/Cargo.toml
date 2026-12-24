@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 phenix-launcher = { path = "../phenix-launcher" }
 phenix-agent-commands = { path = "../phenix-agent-commands" }
+phenix-frontend-acp = { path = "../phenix-frontend-acp" }
+phenix-frontend-terminal = { path = "../phenix-frontend-terminal" }
 phenix-orchestrator = { path = "../phenix-orchestrator" }
 phenix-provider = { path = "../phenix-provider" }
 phenix-provider-anthropic = { path = "../phenix-provider-anthropic" }

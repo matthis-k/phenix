@@ -41,7 +41,10 @@ in
     programs.hyprland = {
       enable = true;
       package = runtime.selectedPackage;
-      inherit (cfg) portalPackage;
+      portalPackage = import ./share-picker.nix {
+        inherit pkgs;
+        portal = cfg.portalPackage;
+      };
       withUWSM = true;
       xwayland.enable = true;
     };

@@ -3,7 +3,11 @@ use base64::prelude::{BASE64_STANDARD, Engine};
 use phenix_agent::{
     PromptImage, ToolCall, ToolOutcome, UserPrompt, conversation::ConversationHistory,
 };
-use phenix_sessions::{Event, Message, Origin, Outcome, Problem, ProblemKind, Stats, TurnResult};
+use phenix_sessions::{
+    Event, Frontend, Message, Origin, Outcome, Problem, ProblemKind, Refusal, RefusalKind, Stats,
+    TurnResult,
+};
+use std::convert::Infallible;
 
 use acp::schema::v1::{
     ContentBlock, ContentChunk, ImageContent, MessageId, PromptRequest, PromptResponse,
@@ -20,9 +24,11 @@ mod management;
 #[cfg(test)]
 mod tests;
 mod transport;
-pub use agent_client_protocol::{Error as ManagementError, Result as ManagementResult};
-pub use management::{AccountSelector, Composed, Management, StoredSessions, UsageQuery};
-pub use transport::{SessionAction, SharedManagement, serve, serve_with_management};
+
+/// Plugin entry point.
+pub fn frontend() -> Result<Frontend, Infallible> {
+    Ok(Frontend::hosting("acp", transport::serve))
+}
 
 macro_rules! key {
     ($name:literal) => {
@@ -43,6 +49,13 @@ fn invalid(message: &str) -> acp::Error {
 
 fn internal(message: &str) -> acp::Error {
     acp::Error::internal_error().data(message)
+}
+
+fn refused(refusal: Refusal) -> acp::Error {
+    match refusal.kind {
+        RefusalKind::Invalid => acp::Error::invalid_params().data(refusal.data),
+        RefusalKind::Unsupported => acp::Error::method_not_found(),
+    }
 }
 
 /// Only validated protocol content becomes a message.

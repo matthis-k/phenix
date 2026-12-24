@@ -12,6 +12,7 @@ members = [
   "packages/phenix-launcher",
   "packages/phenix-orchestrator",
   "packages/phenix-frontend-acp",
+  "packages/phenix-frontend-terminal",
   "packages/phenix-sessions",
   "packages/phenix-credentials",
   "packages/phenix-credentials-secret-service",

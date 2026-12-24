@@ -8,11 +8,18 @@
 //! A [`SessionPlugin`] adds tools and instructions to sessions. Plugins reach
 //! the service only through it, so removing the plugin removes the feature.
 mod approval;
+mod frontend;
+mod host;
 mod plugin;
 mod service;
 mod turn;
 
 pub use approval::ToolApproval;
+pub use frontend::{Frontend, Run, frontends};
+pub use host::{
+    AccountSelector, Compose, Composed, Management, Refusal, RefusalKind, SessionAction,
+    SharedManagement, Source, StoredSessions, UsageQuery, Workspace,
+};
 pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};
 pub use service::{
     Factory, Files, Info, Limits, Listener, Message, ModelInfo, NewSession, Origin, Project,

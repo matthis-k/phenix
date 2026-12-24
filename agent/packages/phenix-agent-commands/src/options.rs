@@ -7,13 +7,13 @@ use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 #[derive(Args)]
 pub struct RunArgs {
-    /// Frontend identity (terminal or acp).
+    /// How to use the agent: the name of a front-end plugin, such as acp or terminal.
     #[arg(long)]
     pub frontend: String,
     /// Host composition profile (local, managed, advanced or read-fixture).
     #[arg(long)]
     pub profile: String,
-    /// Provider identity; omit for managed or advanced ACP with model selection.
+    /// Provider identity; omit for managed or advanced sessions with model selection.
     #[arg(long)]
     pub provider: Option<String>,
     /// Host-granted account identity PROVIDER/CONNECTION/UUID[=LABEL].
@@ -22,7 +22,7 @@ pub struct RunArgs {
     /// Provision a stable local account for this trusted PROVIDER/CONNECTION.
     #[arg(long)]
     pub grant_provider: Vec<String>,
-    /// Allow one anonymous PROVIDER/CONNECTION/PROTOCOL/MODEL in managed ACP.
+    /// Allow one anonymous PROVIDER/CONNECTION/PROTOCOL/MODEL in managed sessions.
     #[arg(long, requires = "session_root")]
     pub grant_anonymous_model: Vec<String>,
     /// Where managed accounts keep secrets: auto, keyring or file.
@@ -40,13 +40,13 @@ pub struct RunArgs {
     /// Credential source, not a secret value.
     #[arg(long)]
     pub credential: Option<String>,
-    /// Terminal database; :memory: selects ephemeral storage.
+    /// Database of the session, for a front end with only one, such as terminal; :memory: selects ephemeral storage.
     #[arg(long, conflicts_with_all = ["session_root", "ephemeral"])]
     pub database: Option<String>,
-    /// Private ACP session root.
+    /// Private session root, for a front end that opens its own sessions, such as acp.
     #[arg(long, conflicts_with = "ephemeral")]
     pub session_root: Option<String>,
-    /// Ephemeral ACP fixture storage.
+    /// Ephemeral fixture storage instead of a session root.
     #[arg(long)]
     pub ephemeral: bool,
     #[command(flatten)]

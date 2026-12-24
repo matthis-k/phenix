@@ -6,7 +6,7 @@ on:
       - ".github/workflows/agent-provider-sdk.yml"
       - "agent/packages/phenix-provider-json/**"
   push:
-    branches: [dev]
+    branches: [main]
     paths:
       - "agent/verification/provider-sdk/**"
       - ".github/workflows/agent-provider-sdk.yml"

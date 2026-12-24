@@ -1,10 +1,22 @@
 # Contributing to Phenix
 
-This guide applies to humans and agents. It covers ownership, reports and
-review. Branches, PRs and promotion to `main` follow the
-[lifecycle](ci/docs/lifecycle.md). Its pin rules no longer apply, because the
-programs live together; only `phenix-hosts` still selects a commit of this
-repository.
+This guide applies to humans and agents. It covers branches, ownership, reports
+and review.
+
+## Branches and releases
+
+- `main` is the only long-lived branch. It changes through pull requests that
+  pass `gate`: the source checks and the flake checks the change affects. A pull
+  request need not run again because `main` moved.
+- Every merge runs the same checks on `main`, plus benchmarks and other slow
+  workflows. If that run fails, fix or revert before merging anything else.
+- Squash a topic. Use a merge commit when another open pull request builds on
+  the branch or when it brings in history.
+- Draft pull requests run nothing. Several slow workflows also start by hand.
+- A release is the commit that `phenix-hosts` locks. Lock only commits whose run
+  on `main` passed.
+
+[`ci/checks.py`](ci/checks.py) explains how the affected checks are found.
 
 ## Find the owner
 
@@ -17,7 +29,7 @@ repository.
 | `editor-chat/` | Neovim client for the agent. |
 | `qt/` | Qt Quick Controls style and shared QML components. Usable without Quickshell. |
 | `plugin-lib/` | Rust plugin registration and loading shared by the agent and the canvas. |
-| `ci/` | Test helpers, maintenance commands and the generated workflow. |
+| `ci/` | Which checks a CI run builds, and the advisory code quality report. |
 | `nix/` | Which folder uses which inputs, and the outputs of the root flake. |
 
 Host settings, secrets and installers live in
@@ -36,7 +48,7 @@ users in one pull request.
 | A question or an early idea | Answer in the conversation. Ask for clarification only when the answer changes the work. |
 | A bug report | Use an issue and name the folder. Record what happened and what should have happened. The reporter can leave the cause unknown. |
 | A feature request | Use an issue. Describe who needs what, give an example and state how to recognize success. An implementation proposal is optional. |
-| A reviewable fix, feature or documentation change | Open a PR against `dev`. Link any issue that defines the outcome. A self-contained correction can go straight to review. |
+| A reviewable fix, feature or documentation change | Open a PR against `main`. Link any issue that defines the outcome. A self-contained correction can go straight to review. |
 | Feedback on an open change | Reply in the PR thread. Update the same branch for fixes, tests and CI retries. Track an independent problem separately. |
 
 A bug with a suggested fix is still a report until there is a diff to review.
@@ -106,7 +118,7 @@ event.” The PR can then show the fix and the result of repeating that gesture.
 - One issue can take several PRs. One cohesive PR can cover related issues.
   Link each outcome to its test. Keep unrelated fixes separate. Prefer short
   stacks with explicit dependencies. Explain large inseparable changes.
-- Use `Refs owner/repo#123` for dev, partial or cross-repository work. Reserve
+- Use `Refs owner/repo#123` for partial or cross-repository work. Reserve
   `Closes #123` for a default-branch merge that satisfies every criterion.
   If post-merge CI, device testing or consumer adoption remains, close the
   issue manually after evidence on main. Leave parent trackers open until
@@ -164,7 +176,7 @@ findings without weakening checks. Consult these references as needed.
 | A feature changes observable behavior | [Test-driven development][tdd] | Exercise a public interface through one failing example, make it pass and refactor. Use a consumer test for shared contracts. |
 | A PR is ready for review | [Code review][review] and [PR evidence][pr] | Review the diff against the requested behavior and repository conventions separately. Include relevant before and after evidence and rollback risk. |
 | Review feedback challenges a decision | [Receiving code review][feedback] | Verify the claim against the implementation. Explain the decision and cite the test or example that settled it. |
-| A fix or promotion is declared ready | [Verification before completion][verify] | Identify the tested revision, run the relevant checks and distinguish passed, failed, skipped and untested behavior. |
+| A fix or release is declared ready | [Verification before completion][verify] | Identify the tested revision, run the relevant checks and distinguish passed, failed, skipped and untested behavior. |
 | Work is consolidated | [Triage][triage] and [architecture review][architecture] | Reconcile overlapping work. Inspect frequently changed areas for duplicated policy or awkward interfaces. Prioritize one concrete improvement when warranted. |
 
 For a typo, a focused diff review is enough. For a shared edge handle,
@@ -187,10 +199,9 @@ of copying it. Discuss proposed definitions on the issue and review edits on the
 
 ### Keeping guidance current
 
-This guide defines ownership, shared language, review expectations and
-release composition. The [lifecycle](ci/docs/lifecycle.md) defines branch, PR and
-promotion policy. A folder's `AGENTS.md` gives local commands and
-constraints and links to both instead of repeating them. Keep long rationale
+This guide defines ownership, branches, shared language and review
+expectations. A folder's `AGENTS.md` gives local commands and constraints and
+links here instead of repeating them. Keep long rationale
 and the work queue out of agent instructions. See
 [writing for agents][writing] for advice on short instructions.
 
@@ -230,7 +241,7 @@ A useful PR description answers four questions.
 
 ## Reconcile documentation
 
-Before promoting, a reviewer inspects the diff from the previous checkpoint
+Before a release, a reviewer inspects the diff from the previous one
 and affected consumers. Read README examples, flake outputs, contracts,
 diagrams, glossaries, decisions and agent guidance. Compare actual locked and
 standalone behavior. Run changed examples. Classify each claim by meaning.
@@ -245,7 +256,7 @@ For example, a diagram showing a retired provider needs an edit. A gate that
 silently accepts a forbidden provider needs a regression test and fix.
 
 Record each material finding with the claim, classification, evidence,
-decision and linked fix or open issue. Hold promotion for unmet requirements
+decision and linked fix or open issue. Hold the release for unmet requirements
 unless the maintainer explicitly revises scope.
 
 ## Pause and resume
@@ -254,5 +265,5 @@ Use one root tracking issue for the current queue
 ([#54](https://github.com/matthis-k/phenix/issues/54)). Record the
 checkpoint, PR links, unsubmitted work, blockers and next action. Use the
 dispositions **keep**, **extract**, **superseded** and **defer**. During a
-pause, hold promotions and new feature starts, and preserve branch tips and
+pause, hold releases and new feature starts, and preserve branch tips and
 local worktrees. Compare content before closing or deleting anything.
