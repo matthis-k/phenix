@@ -33,7 +33,7 @@ pub enum Access {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     session_id: String,
@@ -203,20 +203,23 @@ impl Editable {
         &self.current.value
     }
 
-    /// A concurrent change is a conflict.
-    pub fn rebind(self, model: Model, access: Access) -> Result<Binding> {
-        let binding = Binding {
+    pub fn rebound(&self, model: Model, access: Access) -> Binding {
+        Binding {
             model,
             access,
-            ..self.current.value
-        };
+            ..self.current.value.clone()
+        }
+    }
+
+    /// A concurrent change is a conflict.
+    pub fn store(self, binding: &Binding) -> Result<()> {
         self.session.compare_exchange(
             &self.address,
             "binding",
             Some(&self.current.revision),
-            &binding,
+            binding,
             &BindingCodec,
         )?;
-        Ok(binding)
+        Ok(())
     }
 }

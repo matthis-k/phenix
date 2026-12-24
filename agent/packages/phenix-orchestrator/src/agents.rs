@@ -66,7 +66,7 @@ The user can open every agent and write to it directly. You then get a note.
 
 An agent with files \"write\" works in its own Git worktree, made from the last commit \
 of the project. Its changes are committed to a branch after each turn. Nothing is \
-merged: tell the user the branch.";
+merged, and you have no tool to merge: tell the user the branch.";
 
 const WORKER: &str = "\
 Another session, the orchestrator, started you and writes to you. The user may also \

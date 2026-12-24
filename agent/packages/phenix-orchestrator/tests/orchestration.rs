@@ -564,13 +564,13 @@ fn stopping_one_reviewer_ends_the_review() {
     // Let the turn begin, so that the stop is not taken for one before it.
     thread::sleep(Duration::from_millis(100));
     test.service.stop(&test.child("halt-1-one").id);
-    test.wait(|| {
-        test.service.info(MAIN).unwrap().queued == 0 && {
-            !test.service.is_writer(&test.child("halt-1-one").id)
-        }
-    });
+    // The note about it waits for the user's next message. It is quiet, so
+    // nothing tells when it is there.
     assert!(test.turns.recv_timeout(Duration::from_millis(300)).is_err());
-    test.write("what happened");
-    let (messages, _) = test.turn();
-    assert!(messages[0].prompt.text.contains("was stopped in round"));
+    test.wait(|| {
+        test.write("what happened");
+        let (messages, _) = test.turn();
+        messages.len() == 2 && messages[0].prompt.text.contains("was stopped in round")
+    });
+    assert!(!test.service.is_writer(&test.child("halt-1-one").id));
 }
