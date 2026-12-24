@@ -84,6 +84,11 @@ function M.new(session_id)
     order = {},
     nodes = {},
     streaming_execution_id = nil,
+    -- Per execution, how many pieces its text has so far, and which piece the
+    -- next words belong to. A tool call ends a piece, so that text and calls
+    -- stay in the order they happened.
+    pieces = {},
+    open_piece = {},
   }
 end
 
@@ -106,6 +111,7 @@ local function apply_execution(projection, execution_id, change)
     return changed
   end
   if kind == "tool_call" then
+    projection.open_piece = {}
     return upsert(projection, {
       id = tool_id(projection, execution_id, change.call_id),
       kind = "tool",
@@ -171,7 +177,11 @@ function M.apply(projection, update)
     if role == "assistant" and projection.streaming_execution_id ~= nil then
       local streaming_id = assistant_id(projection, projection.streaming_execution_id)
       local streaming = projection.nodes[streaming_id]
-      if streaming ~= nil and streaming.kind == "message" then
+      if (projection.pieces[projection.streaming_execution_id] or 0) > 1 then
+        -- The whole text again; its pieces are already in place.
+        changed = projection.open_piece[projection.streaming_execution_id] or streaming_id
+        projection.nodes[changed].final = true
+      elseif streaming ~= nil and streaming.kind == "message" then
         streaming.text = text
         streaming.content = change.message.content
         streaming.final = true
@@ -200,27 +210,38 @@ function M.apply(projection, update)
     table.insert(node.images, change.content)
     changed = node.id
   elseif kind == "text_delta" then
-    local node_id = assistant_id(projection, change.execution_id)
-    local node = projection.nodes[node_id]
+    local execution_id = change.execution_id
+    local node = projection.nodes[projection.open_piece[execution_id]]
+    local text = change.text or ""
     if node == nil then
-      node = {
-        id = node_id,
-        kind = "message",
-        role = "assistant",
-        text = "",
-        content = {},
-        final = false,
-        execution_id = change.execution_id,
-      }
-      upsert(projection, node)
+      -- Models put blank lines around a tool call. They begin no piece.
+      text = text:gsub("^%s*\n", "")
+      if text:match("%S") then
+        local piece = (projection.pieces[execution_id] or 0) + 1
+        projection.pieces[execution_id] = piece
+        node = {
+          id = assistant_id(projection, execution_id) .. (piece > 1 and ":" .. piece or ""),
+          kind = "message",
+          role = "assistant",
+          text = "",
+          content = {},
+          final = false,
+          execution_id = execution_id,
+          continued = piece > 1,
+        }
+        projection.open_piece[execution_id] = upsert(projection, node)
+      end
     end
-    node.text = node.text .. (change.text or "")
-    projection.streaming_execution_id = change.execution_id
-    changed = node_id
+    if node ~= nil then
+      node.text = node.text .. text
+      projection.streaming_execution_id = execution_id
+    end
+    changed = node ~= nil and node.id
   elseif kind == "execution" then
     changed, err = apply_execution(projection, change.execution_id, change.update)
   elseif kind == "diagnostic" then
     local diagnostic = change.diagnostic or {}
+    projection.open_piece = {}
     changed = upsert(projection, {
       id = change.replaces_echo and message_id(projection, change.replaces_echo)
         or diagnostic_id(projection, update.sequence),
