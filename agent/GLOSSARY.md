@@ -143,6 +143,26 @@ _Avoid_: Network session, plugin host
 One submitted conversation turn, whether completed or interrupted. Its tool attempts distinguish recorded outcomes from unknown effects.
 _Avoid_: Committed turn, request scope
 
+**Session**:
+A conversation with its composed model, tools, message queue and state in the session service.
+_Avoid_: Thread, network session, storage session
+
+**Orchestrator**:
+A session that started others and receives their reports.
+_Avoid_: Manager, parent agent
+
+**Agent**:
+A session that another session started for a task.
+_Avoid_: Subagent, worker
+
+**Review run**:
+One change that two agents write and review in turns until both approve the same commit.
+_Avoid_: Debate, tandem
+
+**Finding**:
+A concrete problem that a reviewer recorded in a review run. It is open until one of the two agents closes it.
+_Avoid_: Comment, issue
+
 **Recovery review**:
 An explicit acknowledgement of an interrupted **turn attempt** after its effects have been inspected. The acknowledgement does not change an unknown outcome into a success or failure.
 _Avoid_: Retry, rollback, cancellation

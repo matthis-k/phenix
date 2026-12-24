@@ -201,6 +201,13 @@ Run it with `phenix-agent example --name you`. Two plugins cannot provide the
 same command or alias. `run`, `provider`, `credential` and `recovery` are
 added this way by the `command.*` plugins.
 
+### Add tools to sessions
+
+A plugin changes ACP sessions of the managed and Advanced profiles by contributing a
+`phenix_sessions::SessionExtension`, which wraps a `SessionPlugin`. Its `extend` adds
+tools and instructions when a session is composed, `finished` runs after each
+turn, and `start` gets the `Service`, to follow all sessions as a `Listener`.
+
 ### Select plugins with Nix
 
 `mkPhenixAgent` builds a launcher from a list of plugins. Only those are compiled,
@@ -626,6 +633,73 @@ The client can replay the full history. An interrupted tool attempt requires
 explicit review before the next prompt. Review never repeats the operation.
 Both presets can share an account store. Run one launcher per session root
 at a time. Listing and reopening require the original preset.
+
+### Agents and reviews
+
+In a managed or Advanced ACP chat, the model can start other sessions and direct
+them. Ask for it in words, for example "let two agents compare these parsers".
+You talk to the chat you opened, and it reports what the agents found.
+
+| Plugin | Adds |
+| --- | --- |
+| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them |
+| `session.review` | Tools to let two models work on one change until both approve it |
+| `session.log` | A log of turns and reviews, and `phenix-agent churn` |
+
+Remove an entry from `plugins.json` to remove the feature. `options` of
+`session.agents` limits what one chat can start: `sessions` in total, `running` at
+the same time, `turns` that you did not start for each agent, and `tokens` of all
+agents together, without cached input. `rounds` of `session.review` is the default
+round limit. Your own messages are never limited.
+
+An agent is an ordinary session. `session/list` names its parent, and `session/load`
+opens it, also while it works. You can write to it; the chat that started it gets
+a note. A message to a busy session waits. Cancelling the first chat also stops its
+agents. After a restart, agents are listed as stopped and continue with the next
+message. A review does not continue by itself after a restart, but its branch stays.
+
+Agents have no files by default. Two options give them a Git project:
+
+```sh
+phenix-agent run --frontend acp --profile managed --session-root /private/session-root \
+  --grant-anonymous-model claude-code/local/claude-code/opus \
+  --grant-anonymous-model claude-code/local/claude-code/sonnet \
+  --agent-project /absolute/project --agent-check 'test=["cargo","test"]'
+```
+
+- `--agent-project` lets agents read the project **without asking you for each
+  file**, and send its content to their provider. This includes untracked files.
+- Agents write only in private worktrees below the session root (Linux). They start
+  from the last commit, so uncommitted changes are missing. The host commits their
+  work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout
+  or your branches and merges nothing. Worktrees that were unused for two weeks
+  are removed; branches stay.
+- `--agent-check` adds a command that the host runs in a worktree after each change.
+  Agents can also run it, but cannot change it. It **runs code that a model wrote,
+  with your permissions**, gets only a few harmless environment variables, and ends
+  after 30 minutes. What it changes in tracked files is undone.
+
+A review goes like this:
+
+1. Both models read the project and assess the task without seeing each other.
+2. Each criticizes the other's assessment once.
+3. The first one writes. The host commits and runs the checks.
+4. The other one reviews the commit and records findings.
+5. They swap. The run ends when both approve the same commit and its checks pass.
+6. At the round limit the chat shows you both positions. Your decision continues the
+   review.
+
+`phenix-agent churn --session-root PATH [NAME] [--json]` shows where work was done
+twice: lines that one model wrote and the other replaced, findings that came back,
+and rounds that changed code without closing a finding. The log is in `log/` in the
+session root, stays on your computer and contains no messages, only the text of
+findings and why a turn failed.
+
+A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
+capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
+`parent`, `name`, `kind`, `model`, `state` (`idle`, `running`, `failed`, `stopped`),
+`queued`, `problem` and `tokens`. A `user_message_chunk` that another session wrote
+has an `origin` in its `_meta`. Updates that `session/load` replays have `replay`.
 
 ### Change the model of a conversation
 

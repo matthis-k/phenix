@@ -39,6 +39,6 @@ impl PluginInstance for LogPlugin {
     }
 }
 
-pub fn log() -> impl PluginInstance {
-    LogPlugin(SessionExtension::new("log", log::Log))
+pub fn log() -> Result<impl PluginInstance, Error> {
+    Ok(LogPlugin(SessionExtension::new("log", log::Log)))
 }

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Mutex, PoisonError},
     thread,
@@ -65,11 +65,11 @@ static BUSY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 struct Busy(PathBuf);
 
 impl Busy {
-    fn wait(path: &PathBuf, cancelled: &dyn Fn() -> bool) -> Option<Self> {
+    fn wait(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<Self> {
         while !cancelled() {
             let mut busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
-            if busy.insert(path.clone()) {
-                return Some(Self(path.clone()));
+            if busy.insert(path.to_owned()) {
+                return Some(Self(path.to_owned()));
             }
             drop(busy);
             thread::sleep(INTERVAL);

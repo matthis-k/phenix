@@ -258,7 +258,7 @@ impl Test {
         let loaded = [
             load("agents", Box::new(agents)),
             load("review", Box::new(review)),
-            load("log", Box::new(phenix_orchestrator::log())),
+            load("log", Box::new(phenix_orchestrator::log().unwrap())),
         ];
         let mut plugins = catalog.instance();
         for (key, plugin) in loaded {
@@ -388,6 +388,14 @@ fn stopping_the_orchestrator_stops_its_agents_without_a_new_turn() {
     test.write("go");
     test.turn();
     test.wait(|| test.child("slow").state == State::Running);
+    // Whoever opens the session now sees the unfinished turn once.
+    test.wait(|| {
+        let show = |history: &Conversation, live: Option<&[Event]>| {
+            assert!(history.read_history().unwrap().turns.is_empty());
+            matches!(live, Some([Event::Started(messages)]) if messages.len() == 1)
+        };
+        test.service.replay(&test.child("slow").id, show).unwrap()
+    });
     test.service.stop(MAIN);
     test.wait(|| test.service.info(MAIN).unwrap().queued == 0);
     assert_eq!(test.child("slow").state, State::Stopped);

@@ -528,7 +528,10 @@ impl Service {
 
     /// How often this session was stopped since it was opened.
     pub fn stops(&self, id: &str) -> Option<u64> {
-        lock(&self.0.table).sessions.get(id).map(|entry| entry.stops)
+        lock(&self.0.table)
+            .sessions
+            .get(id)
+            .map(|entry| entry.stops)
     }
 
     /// The session need not be open.

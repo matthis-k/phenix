@@ -202,7 +202,7 @@ impl Grants {
     }
 }
 
-/// What sessions started by another session may use. Nobody is asked again.
+// What sessions started by another session may use. Nobody is asked again.
 #[derive(Args, Default)]
 pub struct AgentArgs {
     /// Git project that agents may read, and change in worktrees of their own.

@@ -152,7 +152,12 @@ let
         cp ${manifest} "$sourceRoot/Cargo.toml"
         ${prepare}
       '';
-      nativeBuildInputs = [ pkgs.clippy ] ++ lib.optional (hasCurl || hasSqlite) pkgs.pkg-config;
+      nativeBuildInputs = [
+        pkgs.clippy
+        # Tests of worktrees.
+        pkgs.gitMinimal
+      ]
+      ++ lib.optional (hasCurl || hasSqlite) pkgs.pkg-config;
       buildInputs =
         lib.optionals hasCurl [
           pkgs.curl
@@ -183,6 +188,8 @@ let
     name:
     lib.hasInfix "integration" name
     || name == "phenix-launcher"
+    || name == "phenix-orchestrator"
+    || name == "phenix-sessions"
     || name == "phenix-agent"
     || lib.hasPrefix "phenix-agent-" name
     || lib.hasPrefix "phenix-frontend-" name
