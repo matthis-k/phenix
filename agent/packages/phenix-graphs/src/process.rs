@@ -833,7 +833,7 @@ impl CancelledProcess {
 impl ProcessHandoff {
     pub fn new(process: Box<dyn Process>) -> Self {
         let owner = NEXT_OWNER
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .expect("process owner identity exhausted");
         Self {
             owner,

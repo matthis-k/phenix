@@ -37,7 +37,7 @@ pub(crate) struct DirectDrainScope<'a>(&'a AtomicUsize);
 impl<'a> DirectDrainScope<'a> {
     pub(crate) fn enter(owner: &'a AtomicUsize) -> Option<Self> {
         owner
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < DRIVER_OWNER - 1).then(|| count + 1)
             })
             .ok()

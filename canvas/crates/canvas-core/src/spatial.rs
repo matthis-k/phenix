@@ -53,7 +53,7 @@ impl AdaptiveIndex{
         Ok(self.index.get())
     }
     pub(crate) fn observe(&self,scanned:usize){
-        let _=self.scanned.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|Some(n.saturating_add(scanned)));
+        let _=self.scanned.try_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|Some(n.saturating_add(scanned)));
     }
     fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges){
         if let Some(index)=self.index.get_mut(){

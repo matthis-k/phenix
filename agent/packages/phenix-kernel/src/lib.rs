@@ -200,7 +200,7 @@ static NEXT_KERNEL_SESSION_ID: AtomicUsize = AtomicUsize::new(1);
 
 fn next_kernel_session_id() -> usize {
     NEXT_KERNEL_SESSION_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("kernel session identity exhausted")
 }
 

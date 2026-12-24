@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 pub(super) fn session_id() -> u64 {
     NEXT_SESSION
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("session identity exhausted")
 }
 
