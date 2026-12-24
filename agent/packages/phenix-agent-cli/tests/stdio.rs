@@ -178,18 +178,39 @@ fn generated_help_and_provider_inventory_are_available() {
 }
 
 #[test]
-fn a_missing_front_end_is_named() {
-    let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-        .args(["run", "--frontend", "window", "--profile", "local"])
-        .args(["--provider", "fake", "--database", ":memory:"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        error.contains(r#"no plugin provides the front end "window""#),
-        "{error}"
-    );
+fn an_unusable_front_end_is_explained() {
+    let local = &["--profile", "local", "--provider", "fake"][..];
+    for (frontend, options, expected) in [
+        (
+            "window",
+            local,
+            r#"no plugin provides the front end "window""#,
+        ),
+        (
+            "terminal",
+            local,
+            r#"the front end "terminal" requires --database"#,
+        ),
+        (
+            "acp",
+            local,
+            r#"the front end "acp" requires --session-root or --ephemeral"#,
+        ),
+        (
+            "terminal",
+            &["--profile", "managed"][..],
+            r#"the front end "terminal" cannot open managed sessions"#,
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+            .args(["run", "--frontend", frontend])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]

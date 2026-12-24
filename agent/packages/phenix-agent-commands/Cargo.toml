@@ -8,7 +8,6 @@ clap = { version = "=4.6.7", default-features = false, features = ["std", "deriv
 phenix-agent = { path = "../phenix-agent" }
 phenix-credentials = { path = "../phenix-credentials" }
 phenix-credentials-secret-service = { path = "../phenix-credentials-secret-service" }
-phenix-frontend-acp = { path = "../phenix-frontend-acp" }
 phenix-graph = { path = "../phenix-graphs" }
 phenix-kernel = { path = "../phenix-kernel" }
 phenix-launcher = { path = "../phenix-launcher" }

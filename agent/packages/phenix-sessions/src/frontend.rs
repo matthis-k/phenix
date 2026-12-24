@@ -1,28 +1,45 @@
 //! What a plugin contributes to let people use a session.
-use crate::Service;
+use crate::{Service, Source};
 use phenix_kernel::CallbackError;
 use phenix_plugin::{Contribution, Failure, PluginInstance, PluginSet, Registrar};
 use std::collections::BTreeMap;
 
-type Run = fn(&Service, &str) -> Result<(), CallbackError>;
+/// How a front end gets its sessions.
+#[derive(Clone, Copy)]
+pub enum Run {
+    /// Shows one open session, given by ID, until the user is done with it. A
+    /// failed turn that should end the program is returned as its [`crate::Problem`].
+    One(fn(&Service, &str) -> Result<(), CallbackError>),
+    /// Opens sessions itself from the source, until the user is done with them.
+    /// The flag tells whether they are stored and can be opened again.
+    Hosting(fn(&Service, bool, Source) -> Result<(), CallbackError>),
+}
 
-/// Shows one open session, given by ID, until the user is done with it. A failed
-/// turn that should end the program is returned as its [`crate::Problem`].
-///
-/// It is itself a loadable plugin.
+/// Lets people use sessions. It is itself a loadable plugin.
 #[derive(Clone, Copy)]
 pub struct Frontend {
     id: &'static str,
-    run: Run,
+    pub run: Run,
 }
 
 impl Frontend {
-    pub fn new(id: &'static str, run: Run) -> Self {
-        Self { id, run }
+    /// A front end for one session.
+    pub fn new(id: &'static str, run: fn(&Service, &str) -> Result<(), CallbackError>) -> Self {
+        Self {
+            id,
+            run: Run::One(run),
+        }
     }
 
-    pub fn run(&self, service: &Service, session: &str) -> Result<(), CallbackError> {
-        (self.run)(service, session)
+    /// A front end that opens its own sessions.
+    pub fn hosting(
+        id: &'static str,
+        run: fn(&Service, bool, Source) -> Result<(), CallbackError>,
+    ) -> Self {
+        Self {
+            id,
+            run: Run::Hosting(run),
+        }
     }
 }
 

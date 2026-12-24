@@ -21,13 +21,14 @@ mod providers;
 mod recovery;
 mod sessions;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
+use phenix_kernel::CallbackError;
 use phenix_launcher::{Command, Plugins};
 use phenix_plugin::PluginSet;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
 };
 use phenix_provider_json::Codecs;
-use phenix_sessions::{Frontend, Info, Problem, ProblemKind, Service, Setup};
+use phenix_sessions::{Info, Problem, ProblemKind, Run, Service, SessionAction, Setup, Source};
 use sessions::{Binding, history, open as open_history};
 use std::{
     collections::BTreeMap,
@@ -40,9 +41,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// The front end that opens its own sessions.
-const ACP: &str = "acp";
-/// The only session of any other front end.
+/// A front end that opens its own sessions.
+type HostedRun = fn(&Service, bool, Source) -> Result<(), CallbackError>;
+/// The only session of a front end that does not.
 const NATIVE: &str = "native";
 
 fn fake_model(profile: &str) -> binding::Model {
@@ -63,7 +64,8 @@ fn fixture_tools() -> Environment {
     }))
 }
 
-fn run_acp(
+fn host_fake(
+    serve: HostedRun,
     profile: &str,
     root: Option<&Path>,
     limits: TurnLimits,
@@ -76,39 +78,42 @@ fn run_acp(
     };
     let _lock = root.map(lock_session_root).transpose()?;
     let files = LocalFiles::default();
-    phenix_frontend_acp::serve(
-        &phenix_sessions::Service::new(),
+    serve(
+        &Service::new(),
         root.is_some(),
-        |cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
-        |action, id, workspace| {
-            let conversation = match root {
-                Some(root) => {
-                    let binding = Binding::new(id, workspace.into(), fake_model(profile), &files);
-                    session_history(root, action, id, &binding, identity.adopt_unbound_session)?
-                }
-                None => open_history(":memory:")?.1,
-            };
-            let additional = if advanced {
-                BTreeMap::from([("reference".into(), fixture_tools())])
-            } else {
-                BTreeMap::new()
-            };
-            let host = harness::compose(
-                |_| fake::tool_roundtrip(if advanced { "reference" } else { "local" }),
-                fixture_tools(),
-                additional,
-                Composition {
-                    extensions: vec![conversation.extension()],
-                    ..Default::default()
-                },
-            )?;
-            Ok(phenix_sessions::Agent::new(host, conversation, limits))
+        Source::Preselected {
+            workspace: &|cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
+            compose: &mut |action, id, workspace| {
+                let conversation = match root {
+                    Some(root) => {
+                        let binding =
+                            Binding::new(id, workspace.into(), fake_model(profile), &files);
+                        session_history(root, action, id, &binding, identity.adopt_unbound_session)?
+                    }
+                    None => open_history(":memory:")?.1,
+                };
+                let additional = if advanced {
+                    BTreeMap::from([("reference".into(), fixture_tools())])
+                } else {
+                    BTreeMap::new()
+                };
+                let host = harness::compose(
+                    |_| fake::tool_roundtrip(if advanced { "reference" } else { "local" }),
+                    fixture_tools(),
+                    additional,
+                    Composition {
+                        extensions: vec![conversation.extension()],
+                        ..Default::default()
+                    },
+                )?;
+                Ok(phenix_sessions::Agent::new(host, conversation, limits))
+            },
         },
     )
 }
 
 /// Launcher-owned file grants. The model only receives alias names and the
-/// read-only capability; neither the model nor ACP may open a path.
+/// read-only capability; neither the model nor a front end may open a path.
 #[derive(Default)]
 struct LocalFiles {
     files: BTreeMap<String, String>,
@@ -324,36 +329,39 @@ fn command_environment(
     Err(io::Error::other("command grants require Linux").into())
 }
 
-fn run_acp_read_fixture(
+fn host_read_fixture(
+    serve: HostedRun,
     files: LocalFiles,
     limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    phenix_frontend_acp::serve(
-        &phenix_sessions::Service::new(),
+    serve(
+        &Service::new(),
         false,
-        |cwd| Ok(files.workspace_key(Some(cwd), None)?),
-        |_, _, _| {
-            let conversation = open_history(":memory:")?.1;
-            let local = files.environment()?;
-            let host = harness::compose(
-                |context| MockModel {
-                    tool_by_prompt: files
-                        .files
-                        .keys()
-                        .map(|alias| (alias.clone(), READ_TEXT.into()))
-                        .chain(std::iter::once(("missing".into(), READ_TEXT.into())))
-                        .collect(),
-                    available_tools: context.tools["local"].clone(),
-                    ..Default::default()
-                },
-                local,
-                BTreeMap::new(),
-                Composition {
-                    extensions: vec![conversation.extension()],
-                    ..Default::default()
-                },
-            )?;
-            Ok(phenix_sessions::Agent::new(host, conversation, limits))
+        Source::Preselected {
+            workspace: &|cwd| Ok(files.workspace_key(Some(cwd), None)?),
+            compose: &mut |_, _, _| {
+                let conversation = open_history(":memory:")?.1;
+                let local = files.environment()?;
+                let host = harness::compose(
+                    |context| MockModel {
+                        tool_by_prompt: files
+                            .files
+                            .keys()
+                            .map(|alias| (alias.clone(), READ_TEXT.into()))
+                            .chain(std::iter::once(("missing".into(), READ_TEXT.into())))
+                            .collect(),
+                        available_tools: context.tools["local"].clone(),
+                        ..Default::default()
+                    },
+                    local,
+                    BTreeMap::new(),
+                    Composition {
+                        extensions: vec![conversation.extension()],
+                        ..Default::default()
+                    },
+                )?;
+                Ok(phenix_sessions::Agent::new(host, conversation, limits))
+            },
         },
     )
 }
@@ -426,7 +434,7 @@ fn chat_host(
     )
 }
 
-/// Exclusive launcher ownership prevents two ACP processes executing tools
+/// Exclusive launcher ownership prevents two processes executing tools
 /// against the same history. The OS releases the lock on process exit.
 #[cfg(unix)]
 fn lock_session_root(root: &Path) -> io::Result<File> {
@@ -453,7 +461,7 @@ fn lock_session_root(_: &Path) -> io::Result<File> {
 
 fn session_history(
     root: &Path,
-    action: phenix_frontend_acp::SessionAction,
+    action: SessionAction,
     id: &str,
     binding: &Binding,
     adopt: bool,
@@ -464,10 +472,9 @@ fn session_history(
 #[cfg(unix)]
 fn session_database(
     root: &Path,
-    action: phenix_frontend_acp::SessionAction,
+    action: SessionAction,
     id: &str,
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
-    use phenix_frontend_acp::SessionAction;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if !id.starts_with("s-")
         || id.len() <= 2
@@ -500,13 +507,14 @@ fn session_database(
 #[cfg(not(unix))]
 fn session_database(
     _: &Path,
-    _: phenix_frontend_acp::SessionAction,
+    _: SessionAction,
     _: &str,
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
     Err(io::Error::other("private session storage requires Unix").into())
 }
 
-fn run_acp_chat(
+fn host_chat(
+    serve: HostedRun,
     chat: ChatModel,
     root: &Path,
     files: LocalFiles,
@@ -514,24 +522,26 @@ fn run_acp_chat(
     identity: &options::SessionIdentityArgs,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let _lock = lock_session_root(root)?;
-    phenix_frontend_acp::serve(
-        &phenix_sessions::Service::new(),
+    serve(
+        &Service::new(),
         true,
-        |cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
-        |action, id, workspace| {
-            let binding = Binding::new(id, workspace.into(), chat.model.clone(), &files);
-            let conversation =
-                session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
-            let host = chat_host(
-                chat,
-                ChatTools::basic(&files)?,
-                Composition {
-                    extensions: vec![conversation.extension()],
-                    ..Default::default()
-                },
-            )?;
-            Ok(phenix_sessions::Agent::new(host, conversation, limits)
-                .with_unavailability_check(upstream_unavailable))
+        Source::Preselected {
+            workspace: &|cwd| Ok(files.workspace_key(Some(cwd), identity.workspace_id.as_deref())?),
+            compose: &mut |action, id, workspace| {
+                let binding = Binding::new(id, workspace.into(), chat.model.clone(), &files);
+                let conversation =
+                    session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
+                let host = chat_host(
+                    chat,
+                    ChatTools::basic(&files)?,
+                    Composition {
+                        extensions: vec![conversation.extension()],
+                        ..Default::default()
+                    },
+                )?;
+                Ok(phenix_sessions::Agent::new(host, conversation, limits)
+                    .with_unavailability_check(upstream_unavailable))
+            },
         },
     )
 }
@@ -545,7 +555,7 @@ fn select_provider(
         .ok_or_else(|| io::Error::other("unknown provider or connection"))?;
     if let Some(sign_in) = factory.sign_in() {
         let error = format!(
-            "{:?} is only available through managed ACP",
+            "{:?} is only available in managed sessions",
             sign_in.label()
         );
         return Err(io::Error::other(error).into());
@@ -700,6 +710,10 @@ fn run_provider(
 }
 
 fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let frontend = phenix_sessions::frontends(plugins)?
+        .get(args.frontend.as_str())
+        .ok_or_else(|| format!("no plugin provides the front end {:?}", args.frontend))?
+        .run;
     let limits = TurnLimits::from(&args.turn);
     let provider_limits = args.provider_limits.limits()?;
     let grants = args.grants.specs()?;
@@ -713,7 +727,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
     if args.profile == "managed" || advanced {
         if identity.workspace_id.is_some() || identity.adopt_unbound_session {
             return Err(io::Error::other(
-                "managed ACP requires its own project and account binding",
+                "managed sessions require their own project and account binding",
             )
             .into());
         }
@@ -725,8 +739,14 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         } else {
             None
         };
-        if args.frontend != ACP
-            || args.provider.is_some()
+        let Run::Hosting(serve) = frontend else {
+            return Err(format!(
+                "the front end {:?} cannot open managed sessions",
+                args.frontend
+            )
+            .into());
+        };
+        if args.provider.is_some()
             || args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
@@ -736,7 +756,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             || (!advanced && !grants.is_empty())
         {
             return Err(io::Error::other(
-                "managed ACP accepts account grants, not a preselected model or local tool grants",
+                "managed sessions accept account grants, not a preselected model or local tool grants",
             )
             .into());
         }
@@ -804,38 +824,32 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                 directory: root.canonicalize()?,
             })?;
         }
-        return phenix_frontend_acp::serve_with_management(&service, restorable, management);
+        return serve(&service, restorable, Source::Managed(management));
     }
     if !args.agents.is_empty() {
-        return Err(io::Error::other("agent options require managed ACP").into());
+        return Err(io::Error::other("agent options require managed sessions").into());
     }
     if args.credential_store.is_some()
         || !args.grant_account.is_empty()
         || !args.grant_provider.is_empty()
         || !args.grant_anonymous_model.is_empty()
     {
-        return Err(io::Error::other("account grants require managed ACP").into());
+        return Err(io::Error::other("account grants require managed sessions").into());
     }
     let provider = args
         .provider
         .as_deref()
         .ok_or_else(|| io::Error::other("run requires --provider"))?;
-    // ACP opens its own sessions. Any other front end gets one.
-    let frontend = match args.frontend.as_str() {
-        ACP => None,
-        name => Some(
-            *phenix_sessions::frontends(plugins)?
-                .get(name)
-                .ok_or_else(|| format!("no plugin provides the front end {name:?}"))?,
-        ),
+    // The options themselves exclude each other.
+    let missing = match frontend {
+        Run::One(_) if args.database.is_none() => Some("--database"),
+        Run::Hosting(_) if args.session_root.is_none() && !args.ephemeral => {
+            Some("--session-root or --ephemeral")
+        }
+        _ => None,
     };
-    if frontend.is_some() != args.database.is_some()
-        || frontend.is_none() && args.session_root.is_none() && !args.ephemeral
-    {
-        return Err(
-            "ACP requires --session-root or --ephemeral; other front ends require --database"
-                .into(),
-        );
+    if let Some(option) = missing {
+        return Err(format!("the front end {:?} requires {option}", args.frontend).into());
     }
 
     if provider == "fake" {
@@ -849,23 +863,33 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                 io::Error::other("fake provider does not accept remote provider options").into(),
             );
         }
-        if args.profile == "advanced" && frontend.is_none() && args.ephemeral && !grants.is_empty()
+        if let Run::Hosting(serve) = frontend
+            && args.profile == "advanced"
+            && args.ephemeral
+            && !grants.is_empty()
         {
-            return advanced::fixture(advanced::project(&grants)?, limits);
+            return advanced::fixture(serve, advanced::project(&grants)?, limits);
         }
-        if args.profile == "read-fixture" && frontend.is_none() && args.ephemeral {
-            return run_acp_read_fixture(LocalFiles::parse(&grants)?, limits);
+        if let Run::Hosting(serve) = frontend
+            && args.profile == "read-fixture"
+            && args.ephemeral
+        {
+            return host_read_fixture(serve, LocalFiles::parse(&grants)?, limits);
         }
         if !matches!(args.profile.as_str(), "local" | "advanced") || !grants.is_empty() {
             return Err(io::Error::other("invalid fake composition or grant").into());
         }
-        let Some(frontend) = frontend else {
-            return run_acp(
-                &args.profile,
-                args.session_root.as_deref().map(Path::new),
-                limits,
-                identity,
-            );
+        let show = match frontend {
+            Run::One(show) => show,
+            Run::Hosting(serve) => {
+                return host_fake(
+                    serve,
+                    &args.profile,
+                    args.session_root.as_deref().map(Path::new),
+                    limits,
+                    identity,
+                );
+            }
         };
         let conversation =
             native_history(&args, fake_model(&args.profile), &LocalFiles::default())?;
@@ -884,7 +908,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
                 ..Default::default()
             },
         )?;
-        return run_frontend(frontend, conversation, host, limits);
+        return run_frontend(show, conversation, host, limits);
     }
 
     if args.profile != "local" || args.ephemeral {
@@ -926,18 +950,22 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
         model: &model,
         limits: provider_limits,
     };
-    let Some(frontend) = frontend else {
-        return run_acp_chat(
-            chat,
-            Path::new(
-                args.session_root
-                    .as_deref()
-                    .expect("validated session root"),
-            ),
-            files,
-            limits,
-            identity,
-        );
+    let show = match frontend {
+        Run::One(show) => show,
+        Run::Hosting(serve) => {
+            return host_chat(
+                serve,
+                chat,
+                Path::new(
+                    args.session_root
+                        .as_deref()
+                        .expect("validated session root"),
+                ),
+                files,
+                limits,
+                identity,
+            );
+        }
     };
 
     let conversation = native_history(&args, model.clone(), &files)?;
@@ -949,7 +977,7 @@ fn run_agent(plugins: Plugins, args: options::RunArgs) -> Result<(), Box<dyn Err
             ..Default::default()
         },
     )?;
-    run_frontend(frontend, conversation, host, limits)
+    run_frontend(show, conversation, host, limits)
 }
 
 fn native_history(
@@ -968,7 +996,7 @@ fn native_history(
 
 /// Open the one preselected session and leave it to a front end.
 fn run_frontend(
-    frontend: Frontend,
+    show: fn(&Service, &str) -> Result<(), CallbackError>,
     conversation: Conversation,
     host: phenix_kernel::host::KernelHost,
     limits: TurnLimits,
@@ -977,7 +1005,7 @@ fn run_frontend(
     let agent = phenix_sessions::Agent::new(host, conversation, limits)
         .with_unavailability_check(upstream_unavailable);
     service.open(Info::new(NATIVE), agent)?;
-    let result = frontend.run(&service, NATIVE);
+    let result = show(&service, NATIVE);
     result.and(service.close())
 }
 
@@ -1009,8 +1037,9 @@ fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Binding, LocalFiles, fake_model, lock_session_root, session_history};
-    use phenix_frontend_acp::SessionAction;
+    use super::{
+        Binding, LocalFiles, SessionAction, fake_model, lock_session_root, session_history,
+    };
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]

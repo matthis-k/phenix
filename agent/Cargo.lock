@@ -1881,6 +1881,7 @@ version = "0.1.0"
 dependencies = [
  "phenix-agent",
  "phenix-agent-commands",
+ "phenix-frontend-acp",
  "phenix-frontend-terminal",
  "phenix-launcher",
  "phenix-orchestrator",
@@ -1901,7 +1902,6 @@ dependencies = [
  "phenix-agent",
  "phenix-credentials",
  "phenix-credentials-secret-service",
- "phenix-frontend-acp",
  "phenix-graph",
  "phenix-kernel",
  "phenix-launcher",
@@ -2121,6 +2121,7 @@ dependencies = [
  "phenix-plugin",
  "phenix-storage",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

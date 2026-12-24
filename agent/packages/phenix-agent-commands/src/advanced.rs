@@ -1,7 +1,7 @@
 //! Advanced is an explicit host composition. Only the project environment
 //! gets a directory handle. History search sees this session's completed text.
 use super::{BTreeMap, Conversation, Environment, Error, File, LocalFiles, Tool, io};
-use phenix_sessions::ToolApproval;
+use phenix_sessions::{Source, ToolApproval};
 use serde_json::{Value, json};
 
 const RECENT: usize = 12;
@@ -122,53 +122,59 @@ pub fn extend(
     Err(io::Error::other("Advanced project reads require Linux openat2").into())
 }
 
-/// Explicit ephemeral fixture for installed ACP clients. Uses the real
+/// Explicit ephemeral fixture for installed clients. Uses the real
 /// Advanced tools and policy with deterministic model requests.
-pub fn fixture(root: File, limits: super::TurnLimits) -> Result<(), LaunchError> {
+pub fn fixture(
+    serve: super::HostedRun,
+    root: File,
+    limits: super::TurnLimits,
+) -> Result<(), LaunchError> {
     use super::{Composition, MockModel, harness};
     let workspace = LocalFiles {
         workspace: Some(root),
         ..Default::default()
     };
-    phenix_frontend_acp::serve(
+    serve(
         &phenix_sessions::Service::new(),
         false,
-        |cwd| Ok(workspace.workspace_key(Some(cwd), None)?),
-        |_, _, _| {
-            let conversation = super::open_history(":memory:")?.1;
-            let base = ChatTools::basic(&LocalFiles::default())?;
-            let root = workspace
-                .workspace
-                .as_ref()
-                .expect("granted fixture workspace");
-            let (tools, gate) = extend(base, root, &conversation, "offline fixture".into())?;
-            let host = harness::compose(
-                |_| MockModel {
-                    environment: PROJECT.into(),
-                    environment_by_prompt: BTreeMap::from([("recall".into(), "local".into())]),
-                    tool_by_prompt: BTreeMap::from([
-                        ("read".into(), "workspace-read".into()),
-                        ("list".into(), "workspace-list".into()),
-                        ("link".into(), "workspace-read".into()),
-                        ("recall".into(), SEARCH.into()),
-                    ]),
-                    arguments_by_prompt: BTreeMap::from([
-                        ("read".into(), "sample.txt".to_owned().into()),
-                        ("list".into(), ".".to_owned().into()),
-                        ("link".into(), "link.txt".to_owned().into()),
-                        ("recall".into(), "read".to_owned().into()),
-                    ]),
-                    ..Default::default()
-                },
-                tools.local,
-                tools.additional,
-                Composition {
-                    extensions: vec![conversation.extension()],
-                    ..Default::default()
-                },
-            )?;
-            Ok(phenix_sessions::Agent::new(host, conversation, limits)
-                .with_read_only_approval(gate))
+        Source::Preselected {
+            workspace: &|cwd| Ok(workspace.workspace_key(Some(cwd), None)?),
+            compose: &mut |_, _, _| {
+                let conversation = super::open_history(":memory:")?.1;
+                let base = ChatTools::basic(&LocalFiles::default())?;
+                let root = workspace
+                    .workspace
+                    .as_ref()
+                    .expect("granted fixture workspace");
+                let (tools, gate) = extend(base, root, &conversation, "offline fixture".into())?;
+                let host = harness::compose(
+                    |_| MockModel {
+                        environment: PROJECT.into(),
+                        environment_by_prompt: BTreeMap::from([("recall".into(), "local".into())]),
+                        tool_by_prompt: BTreeMap::from([
+                            ("read".into(), "workspace-read".into()),
+                            ("list".into(), "workspace-list".into()),
+                            ("link".into(), "workspace-read".into()),
+                            ("recall".into(), SEARCH.into()),
+                        ]),
+                        arguments_by_prompt: BTreeMap::from([
+                            ("read".into(), "sample.txt".to_owned().into()),
+                            ("list".into(), ".".to_owned().into()),
+                            ("link".into(), "link.txt".to_owned().into()),
+                            ("recall".into(), "read".to_owned().into()),
+                        ]),
+                        ..Default::default()
+                    },
+                    tools.local,
+                    tools.additional,
+                    Composition {
+                        extensions: vec![conversation.extension()],
+                        ..Default::default()
+                    },
+                )?;
+                Ok(phenix_sessions::Agent::new(host, conversation, limits)
+                    .with_read_only_approval(gate))
+            },
         },
     )
 }

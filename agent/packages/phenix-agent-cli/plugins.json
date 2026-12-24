@@ -45,6 +45,13 @@
       "command.run"
     ]
   },
+  "frontend.acp": {
+    "package": "phenix-frontend-acp",
+    "entry": "phenix_frontend_acp::frontend",
+    "requires": [
+      "command.run"
+    ]
+  },
   "frontend.terminal": {
     "package": "phenix-frontend-terminal",
     "entry": "phenix_frontend_terminal::frontend",
