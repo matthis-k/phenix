@@ -25,16 +25,50 @@ function M.resume(session_id, callback)
   runtime.resume_session(session_id, callback)
 end
 
-function M.close(session_id, callback)
-  session_id = session_id or runtime.active_session()
-  if session_id == nil then
-    util.safe_call(callback, nil, { message = "no active Phenix session" })
-    return
+-- Workers follow their orchestrator, wherever the runtime listed them.
+local function nested(items)
+  local children, roots, listed = {}, {}, {}
+  for _, item in ipairs(items) do
+    listed[item.session_id or item.id or ""] = true
   end
-  runtime.close_session(session_id, callback)
+  for _, item in ipairs(items) do
+    local parent = (item.agent or {}).parent
+    if parent ~= nil and listed[parent] then
+      children[parent] = children[parent] or {}
+      table.insert(children[parent], item)
+    else
+      roots[#roots + 1] = item
+    end
+  end
+  local result, seen = {}, {}
+  local function add(item, depth)
+    if seen[item] then return end
+    seen[item] = true
+    result[#result + 1] = { item = item, depth = depth }
+    for _, child in ipairs(children[item.session_id or item.id] or {}) do
+      add(child, depth + 1)
+    end
+  end
+  for _, item in ipairs(roots) do add(item, 0) end
+  return result
 end
 
-function M.choose(callback)
+local function label(item, depth)
+  local text = session_title.title(item.session_id or item.id)
+  local agent = item.agent
+    or runtime.agent ~= nil and runtime.agent(item.session_id or item.id) or nil
+  if agent == nil then
+    return text
+  end
+  local parts = { text }
+  if agent.state ~= nil and agent.state ~= "idle" then parts[#parts + 1] = agent.state end
+  if agent.model ~= nil then parts[#parts + 1] = agent.model end
+  return (depth > 0 and string.rep("  ", depth - 1) .. "└ " or "") .. table.concat(parts, "  ·  ")
+end
+
+---@param callback? fun(session_id?: string, error?: table)
+---@param keep? fun(item: table): boolean which sessions to offer
+function M.choose(callback, keep)
   generation = generation + 1
   local picker_generation = generation
   runtime.list_sessions(function(result, error)
@@ -51,8 +85,10 @@ function M.choose(callback)
     end
     local source = result and (result.sessions or result) or {}
     local sessions = {}
-    for _, item in ipairs(source) do sessions[#sessions + 1] = item end
-    if result and result.partial then
+    for _, item in ipairs(source) do
+      if keep == nil or keep(item) then sessions[#sessions + 1] = item end
+    end
+    if result and result.partial and keep == nil then
       local seen = {}
       for _, item in ipairs(sessions) do seen[item.session_id or item.id] = true end
       for _, session_id in ipairs(session_title.ids()) do
@@ -71,10 +107,15 @@ function M.choose(callback)
       return
     end
     local choices, by_title = {}, {}
-    for _, item in ipairs(sessions) do
-      local session_id = item.session_id or item.id
+    for _, entry in ipairs(nested(sessions)) do
+      local session_id = entry.item.session_id or entry.item.id
       if type(session_id) == "string" and session_id ~= "" then
-        local title = session_title.title(session_id)
+        local name = label(entry.item, entry.depth)
+        local title, copies = name, 1
+        while by_title[title] ~= nil do
+          copies = copies + 1
+          title = name .. " (" .. copies .. ")"
+        end
         choices[#choices + 1] = title
         by_title[title] = session_id
       end
@@ -90,7 +131,10 @@ function M.choose(callback)
         util.safe_call(callback, nil, nil)
         return
       end
-      runtime.resume_session(session_id, function(value, resume_error)
+      -- An open session is up to date and may be answering: only show it.
+      local open = runtime.is_open ~= nil and runtime.is_open(session_id)
+      local load = open and runtime.activate_session or runtime.resume_session
+      load(session_id, function(_, resume_error)
         if picker_generation ~= generation then
           return
         end

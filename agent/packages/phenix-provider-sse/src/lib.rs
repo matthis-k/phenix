@@ -71,6 +71,9 @@ struct Transfer<C, W, E> {
     refusal: Vec<u8>,
 }
 
+/// Some providers refuse clients that do not name themselves.
+const USER_AGENT: &str = concat!("phenix-agent/", env!("CARGO_PKG_VERSION"));
+const JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 /// Enough for a structured error; longer bodies are cut.
 const REFUSAL_BYTES: usize = 16 * 1024;
@@ -173,10 +176,24 @@ pub fn get_json(
         return Err(Error::Configuration);
     }
     let mut body = Vec::new();
-    exchange(request, None, "application/json", cancelled, |bytes| {
+    exchange(request, None, JSON, cancelled, |bytes| {
         body.extend_from_slice(bytes);
         Ok(())
     })?;
+    Ok(body)
+}
+
+/// POST a JSON document and read the JSON answer, with the policy of [`post`].
+pub fn post_json(
+    request: Request<'_>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, Error<std::convert::Infallible>> {
+    let mut body = Vec::new();
+    let receive = |bytes: &[u8]| {
+        body.extend_from_slice(bytes);
+        Ok(())
+    };
+    exchange(request, Some(&mut Vec::new()), JSON, cancelled, receive)?;
     Ok(body)
 }
 
@@ -207,6 +224,7 @@ fn exchange<E>(
     });
     let configured = (|| -> Result<(), curl::Error> {
         handle.url(request.endpoint)?;
+        handle.useragent(USER_AGENT)?;
         if post.is_some() {
             handle.post(true)?;
             handle.post_fields_copy(request.body)?;

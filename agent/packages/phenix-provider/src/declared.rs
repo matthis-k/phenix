@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 struct Options {
     id: String,
+    /// What a request draws from, such as "Groq API".
+    label: Option<String>,
     endpoint: String,
     auth: Auth,
     /// Protocol IDs to options for the plugin offering them.
@@ -29,6 +31,7 @@ enum Auth {
 pub fn declared(options: &str) -> Result<ProviderDefinition, Failure> {
     let Options {
         id,
+        label,
         endpoint,
         auth,
         protocol,
@@ -39,13 +42,16 @@ pub fn declared(options: &str) -> Result<ProviderDefinition, Failure> {
         .into_iter()
         .map(|(id, options)| ProtocolDefinition::named(&id, options))
         .collect::<Result<_, _>>()?;
-    let connection = match auth {
+    let mut connection = match auth {
         Auth::Bearer => ConnectionDefinition::new("api", endpoint, ApiKey::bearer(), protocols),
         Auth::Anonymous => ConnectionDefinition::new("api", endpoint, Anonymous, protocols),
         Auth::Header(name) => {
             ConnectionDefinition::new("api", endpoint, ApiKey::header(&name)?, protocols)
         }
     }?;
+    if let Some(label) = label {
+        connection = connection.with_label(&label);
+    }
     ProviderDefinition::new(&id, vec![connection])
 }
 

@@ -359,8 +359,11 @@ function Client:send_content(session_id, content, callback)
     elseif item.type == "resource_link" then
       assert(type(item.uri) == "string" and item.uri ~= "")
       assert(type(item.name) == "string" and item.name ~= "")
+    elseif item.type == "image" then
+      assert(type(item.data) == "string" and item.data ~= "")
+      assert(type(item.mimeType) == "string" and item.mimeType ~= "")
     else
-      error("P1 input supports only ACP text and resource_link blocks")
+      error("P1 input supports only ACP text, image and resource_link blocks")
     end
   end
   self:_call("send", { session_id = session_id, content = content }, callback)

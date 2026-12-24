@@ -1,10 +1,14 @@
 local clipboard = require("phenix_nvim.clipboard")
 local image = require("phenix_nvim.image")
 local model = require("phenix_nvim.compose.model")
+local pictures = require("phenix_nvim.pictures")
+local reference = require("phenix_nvim.reference")
 
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-compose")
-local preview_group = vim.api.nvim_create_augroup("phenix-compose-preview", { clear = true })
+local group = vim.api.nvim_create_augroup("phenix-compose", { clear = true })
+-- A thumbnail: the prompt window is small, and the transcript shows it larger.
+local PICTURE_ROWS = 4
 local stores = setmetatable({}, { __mode = "k" })
 local next_buffer_id = 0
 
@@ -22,47 +26,11 @@ local function store(document)
       name = nil,
       markers = {},
       attached_windows = {},
-      previews = {},
       recreating = true,
     }
     stores[document] = value
   end
   return value
-end
-
-local function close_preview(view, win, id)
-  local window_previews = view.previews[win]
-  local preview = window_previews and window_previews[id] or nil
-  if preview ~= nil then
-    image.close(preview)
-    window_previews[id] = nil
-  end
-  if window_previews ~= nil and next(window_previews) == nil then
-    view.previews[win] = nil
-  end
-end
-
-local function close_item_previews(view, id)
-  for win in pairs(view.previews) do
-    close_preview(view, win, id)
-  end
-end
-
-local function close_window_previews(view, win)
-  local window_previews = view.previews[win]
-  if window_previews == nil then
-    return
-  end
-  for id in pairs(window_previews) do
-    close_preview(view, win, id)
-  end
-  view.previews[win] = nil
-end
-
-local function close_previews(view)
-  for win in pairs(view.previews) do
-    close_window_previews(view, win)
-  end
 end
 
 local function marker_position(view, item)
@@ -84,20 +52,8 @@ local function marker_position(view, item)
   return row, column
 end
 
-local function placement(win, row, column)
-  local position = vim.fn.screenpos(win, row + 1, column + 1)
-  if type(position) ~= "table" or position.row == nil or position.col == nil then
-    return nil
-  end
-  if position.row <= 0 or position.col <= 0 then
-    return nil
-  end
-  return {
-    row = position.row,
-    col = position.col,
-  }
-end
-
+---Match the attachments to the markers that are still in the text. An undone
+---deletion brings the marker's extmark back, and with it the attachment.
 function M.reconcile_markers(document)
   local view = store(document)
   local target = view.buffer
@@ -105,86 +61,87 @@ function M.reconcile_markers(document)
     return
   end
   local active = {}
-  local stale = {}
   for id in pairs(view.markers) do
-    local item = model.get(document, id)
+    local item = model.get(document, id) or document.parked[id]
     if item ~= nil and marker_position(view, item) ~= nil then
       active[id] = true
-    else
-      table.insert(stale, id)
     end
-  end
-  for _, id in ipairs(stale) do
-    local extmark = view.markers[id]
-    if extmark ~= nil then
-      pcall(vim.api.nvim_buf_del_extmark, target, namespace, extmark)
-    end
-    view.markers[id] = nil
-    close_item_previews(view, id)
   end
   model.reconcile(document, active)
 end
 
-local function refresh_window(document, view, win)
-  local target = view.buffer
-  if target == nil or not vim.api.nvim_buf_is_valid(target) then
-    close_window_previews(view, win)
-    view.attached_windows[win] = nil
-    return
-  end
-  if not valid_window(win) or vim.api.nvim_win_get_buf(win) ~= target then
-    close_window_previews(view, win)
-    view.attached_windows[win] = nil
-    return
-  end
+---The column behind an attachment's marker.
+function M.end_of(document, id)
+  local item = model.get(document, id)
+  local row, column
+  if item ~= nil then row, column = marker_position(store(document), item) end
+  return row ~= nil and column + #M.marker(item) or nil
+end
 
-  local window_previews = view.previews[win] or {}
-  view.previews[win] = window_previews
-  for id in pairs(window_previews) do
-    local item = model.get(document, id)
-    if item == nil or item.kind ~= "image" or view.markers[id] == nil then
-      close_preview(view, win, id)
-    end
-  end
-
+---The reference whose marker is under the cursor.
+---@return phenix.Reference?
+function M.reference_at_cursor(document)
+  local view = store(document)
+  local cursor = vim.api.nvim_win_get_cursor(0)
   for id in pairs(view.markers) do
     local item = model.get(document, id)
-    if item == nil or item.kind ~= "image" then
-      close_preview(view, win, id)
-    else
-      local row, column = marker_position(view, item)
-      local where = row ~= nil and placement(win, row, column) or nil
-      if where == nil then
-        close_preview(view, win, id)
-      elseif window_previews[id] ~= nil then
-        if not image.update(window_previews[id], where) then
-          close_preview(view, win, id)
-          window_previews = view.previews[win] or {}
-          view.previews[win] = window_previews
-          window_previews[id] = image.preview(item, where)
-        end
-      else
-        window_previews[id] = image.preview(item, where)
-      end
+    local row, column
+    if item ~= nil then row, column = marker_position(view, item) end
+    if row == cursor[1] - 1 and cursor[2] >= column and cursor[2] < column + #M.marker(item) then
+      return reference.from_item(item)
     end
+  end
+  return nil
+end
+
+---@return phenix.Reference[]
+function M.references(document)
+  local result = {}
+  for _, item in pairs(document.items) do
+    local target = item.number ~= nil and reference.from_item(item) or nil
+    if target ~= nil then
+      result[#result + 1] = target
+    end
+  end
+  table.sort(result, function(left, right) return left.number < right.number end)
+  return result
+end
+
+---Tell `callback` which references the draft has, now and after each change.
+---@param callback fun(references: phenix.Reference[])
+function M.on_references(document, callback)
+  store(document).on_references = callback
+  callback(M.references(document))
+end
+
+local function report_references(document)
+  local callback = store(document).on_references
+  if callback ~= nil then
+    callback(M.references(document))
   end
 end
 
-function M.refresh_previews(document, win)
-  if document ~= nil then
-    local view = store(document)
-    if win ~= nil then
-      refresh_window(document, view, win)
-      return
-    end
-    for attached in pairs(view.attached_windows) do
-      refresh_window(document, view, attached)
-    end
+---Show the attached pictures below their markers.
+function M.refresh_previews(document)
+  local view = store(document)
+  local target = view.buffer
+  if target == nil or not vim.api.nvim_buf_is_valid(target) then
     return
   end
-  for current_document, view in pairs(stores) do
-    for attached in pairs(view.attached_windows) do
-      refresh_window(current_document, view, attached)
+  local width = vim.o.columns
+  for win in pairs(view.attached_windows) do
+    if valid_window(win) then
+      width = math.min(width, vim.api.nvim_win_get_width(win))
+    end
+  end
+  for id in pairs(view.markers) do
+    local item = model.get(document, id)
+    local row = item ~= nil and item.kind == "image" and marker_position(view, item) or nil
+    if row ~= nil and next(view.attached_windows) ~= nil then
+      pictures.show(target, id, { row = row, bytes = item.bytes, mime_type = item.mime_type,
+        max_rows = PICTURE_ROWS, width = width })
+    else
+      pictures.remove(target, id)
     end
   end
 end
@@ -198,7 +155,8 @@ end
 
 local function paste(document, key)
   if clipboard.register_uses_system_clipboard(vim.v.register) then
-    local attached = require("phenix_nvim.actions").attach_image("clipboard", { quiet = true, document = document })
+    local attached = require("phenix_nvim.actions").attach_image("clipboard",
+      { quiet = true, document = document, before = key == "P" })
     if attached ~= nil then
       return
     end
@@ -224,7 +182,6 @@ function M.ensure(document)
   view.buffer = target
   view.markers = {}
   view.attached_windows = {}
-  view.previews = {}
   vim.bo[target].buflisted = false
   vim.bo[target].buftype = "acwrite"
   vim.bo[target].bufhidden = "hide"
@@ -240,6 +197,13 @@ function M.ensure(document)
   end, {
     buf = target,
     desc = "Send Phenix prompt",
+    silent = true,
+  })
+  vim.keymap.set("n", "gd", function()
+    require("phenix_nvim.actions").follow_marker(document)
+  end, {
+    buf = target,
+    desc = "Show what the reference under the cursor points to",
     silent = true,
   })
   vim.keymap.set("n", "p", function()
@@ -271,6 +235,7 @@ function M.ensure(document)
       model.touch(document)
       M.reconcile_markers(document)
       M.refresh_previews(document)
+      report_references(document)
       if vim.api.nvim_buf_is_valid(target) then
         vim.bo[target].modified = false
       end
@@ -290,7 +255,7 @@ function M.ensure(document)
       if view.buffer ~= target then
         return
       end
-      close_previews(view)
+      pictures.clear(target)
       view.markers = {}
       view.attached_windows = {}
       model.clear(document)
@@ -305,6 +270,16 @@ function M.ensure(document)
     end,
   })
   return target
+end
+
+---True without text and attachments.
+function M.is_empty(document)
+  local view = store(document)
+  if next(document.items) ~= nil then
+    return false
+  end
+  return view.buffer == nil or not vim.api.nvim_buf_is_valid(view.buffer)
+    or table.concat(vim.api.nvim_buf_get_lines(view.buffer, 0, -1, false)):match("%S") == nil
 end
 
 function M.attach_window(document, win)
@@ -322,24 +297,20 @@ function M.attach_window(document, win)
   vim.wo[win].signcolumn = "no"
   vim.wo[win].foldcolumn = "0"
   vim.wo[win].winfixheight = true
-  M.refresh_previews(document, win)
+  -- Markdown would hide the brackets of a marker.
+  vim.wo[win].conceallevel = 0
+  M.refresh_previews(document)
 end
 
 function M.detach_window(win)
-  if win == nil then
-    for _, view in pairs(stores) do
-      for attached in pairs(view.attached_windows) do
-        close_window_previews(view, attached)
+  for document, view in pairs(stores) do
+    if win == nil or view.attached_windows[win] ~= nil then
+      if win == nil then
+        view.attached_windows = {}
+      else
+        view.attached_windows[win] = nil
       end
-      view.attached_windows = {}
-    end
-    return
-  end
-  for _, view in pairs(stores) do
-    if view.attached_windows[win] ~= nil then
-      close_window_previews(view, win)
-      view.attached_windows[win] = nil
-      return
+      M.refresh_previews(document)
     end
   end
 end
@@ -354,20 +325,48 @@ function M.document_for_buffer(target)
 end
 
 function M.marker(item)
-  return "⟦phenix:" .. item.id .. "⟧"
+  return string.format(item.kind == "image" and "[image %d]" or "[%d]", item.number or 0)
 end
 
 local function label(item)
-  if item.kind == "selection" and item.source then
-    return string.format(" %s:%d-%d", item.kind, item.source.start_line + 1, item.source.end_line + 1)
-  end
   if item.kind == "image" then
-    return " image · " .. tostring(item.name or item.mime_type or "attachment")
+    return string.format("%s · %s", item.name or item.mime_type, image.size_label(#(item.bytes or "")))
   end
-  return " " .. item.kind
+  local target = reference.from_item(item)
+  return target ~= nil and reference.label(target) or item.kind
 end
 
-function M.insert(document, item, win)
+-- References count on through the whole session, so that `[2]` means one thing
+-- in it. Pictures count per prompt, because the model gets them that way.
+local function next_number(document, item)
+  local last = item.kind ~= "image" and document.last_reference or 0
+  for _, other in pairs(document.items) do
+    if other ~= item and (other.kind == "image") == (item.kind == "image") then
+      last = math.max(last, other.number or 0)
+    end
+  end
+  if item.kind ~= "image" then
+    document.last_reference = last + 1
+  end
+  return last + 1
+end
+
+local function mark(document, item, row, column)
+  local view = store(document)
+  local marker = M.marker(item)
+  view.markers[item.id] = vim.api.nvim_buf_set_extmark(view.buffer, namespace, row, column, {
+    end_row = row,
+    end_col = column + #marker,
+    hl_group = "PhenixReferenceMark",
+    virt_text = { { " " .. marker .. " " .. label(item), "Comment" } },
+    right_gravity = false,
+  })
+end
+
+---Put an attachment's marker at the cursor. With `spaced` it goes behind the
+---character under the cursor, like `p`, and stands apart from other words.
+---@param options? { spaced?: boolean }
+function M.insert(document, item, win, options)
   local view = store(document)
   local target = M.ensure(document)
   if not valid_window(win) or vim.api.nvim_win_get_buf(win) ~= target then
@@ -384,46 +383,25 @@ function M.insert(document, item, win)
   local cursor = vim.api.nvim_win_get_cursor(win)
   local row = cursor[1] - 1
   local column = cursor[2]
+  item.number = item.number or next_number(document, item)
   local marker = M.marker(item)
-  vim.api.nvim_buf_set_text(target, row, column, row, column, { marker })
-  view.markers[item.id] = vim.api.nvim_buf_set_extmark(target, namespace, row, column, {
-    end_row = row,
-    end_col = column + #marker,
-    hl_group = "Special",
-    virt_text = { { label(item), "Comment" } },
-    right_gravity = false,
-  })
+  local before, after = "", ""
+  if options ~= nil and options.spaced then
+    local line = vim.api.nvim_buf_get_lines(target, row, row + 1, false)[1] or ""
+    if column < #line and vim.fn.mode():sub(1, 1) ~= "i" then
+      column = column + 1 + vim.str_utf_end(line, column + 1)
+    end
+    before = line:sub(1, column):find("%S$") and " " or ""
+    after = line:sub(column + 1, column + 1) ~= " " and " " or ""
+  end
+  vim.api.nvim_buf_set_text(target, row, column, row, column, { before .. marker .. after })
+  column = column + #before
+  mark(document, item, row, column)
   model.touch(document)
-  vim.api.nvim_win_set_cursor(win, { row + 1, column + #marker })
-  M.refresh_previews(document, win)
+  vim.api.nvim_win_set_cursor(win, { row + 1, column + #marker + #after })
+  M.refresh_previews(document)
+  report_references(document)
   return true
-end
-
-function M.serialize_text(text, document)
-  local result = {}
-  local active = {}
-  local cursor = 1
-  while true do
-    local first, last, id = text:find("⟦phenix:([%w_%-]+)⟧", cursor)
-    if first == nil then
-      break
-    end
-    if first > cursor then
-      table.insert(result, { kind = "text", text = text:sub(cursor, first - 1) })
-    end
-    local item = model.get(document, id)
-    if item == nil then
-      return nil, "compose marker references missing item " .. id
-    end
-    active[id] = true
-    table.insert(result, vim.deepcopy(item))
-    cursor = last + 1
-  end
-  if cursor <= #text then
-    table.insert(result, { kind = "text", text = text:sub(cursor) })
-  end
-  model.reconcile(document, active)
-  return result
 end
 
 local function append_text(result, lines)
@@ -492,25 +470,46 @@ end
 function M.clear(document)
   local view = store(document)
   local target = M.ensure(document)
-  close_previews(view)
+  pictures.clear(target)
   view.markers = {}
   vim.api.nvim_buf_clear_namespace(target, namespace, 0, -1)
   vim.api.nvim_buf_set_lines(target, 0, -1, false, { "" })
   model.clear(document)
+  report_references(document)
   vim.bo[target].modified = false
 end
 
-vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized", "VimResized" }, {
-  group = preview_group,
-  callback = function()
-    vim.schedule(function()
-      M.refresh_previews()
-    end)
-  end,
-})
+---Empty the prompt and return what it held, for `M.put`.
+function M.take(document)
+  local view = store(document)
+  local target = M.ensure(document)
+  local saved = { lines = vim.api.nvim_buf_get_lines(target, 0, -1, false), items = {} }
+  for id in pairs(view.markers) do
+    local item = model.get(document, id)
+    local row, column
+    if item ~= nil then row, column = marker_position(view, item) end
+    if row ~= nil then
+      table.insert(saved.items, { item = item, row = row, column = column })
+    end
+  end
+  M.clear(document)
+  return saved
+end
+
+function M.put(document, saved)
+  local target = M.ensure(document)
+  vim.api.nvim_buf_set_lines(target, 0, -1, false, saved.lines)
+  for _, entry in ipairs(saved.items) do
+    document.items[entry.item.id] = entry.item
+    mark(document, entry.item, entry.row, entry.column)
+  end
+  model.touch(document)
+  M.refresh_previews(document)
+  report_references(document)
+end
 
 vim.api.nvim_create_autocmd("WinClosed", {
-  group = preview_group,
+  group = group,
   callback = function(args)
     local win = tonumber(args.match)
     if win ~= nil then

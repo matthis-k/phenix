@@ -5,17 +5,23 @@ local tree = require("phenix_nvim.ui.tree")
 
 local M = {}
 
--- Presentation only. An unknown connection shows its identifiers.
-local names = {
-  ["openai/chatgpt"] = "ChatGPT",
-  ["openai/api"] = "OpenAI API",
-  ["openrouter/api"] = "OpenRouter",
-  ["claude-code/local"] = "Claude Code",
-  ["ovhcloud-anonymous/api"] = "OVHcloud",
-}
+-- What each connection draws from, as its provider names it. Presentation
+-- only. An unnamed connection shows its identifiers.
+local names = {}
 
 -- Catalogs stay valid for a runtime process, so a second picker opens at once.
 local catalogs = setmetatable({}, { __mode = "k" })
+
+---Learn the names from a provider list.
+function M.learn(page)
+  for _, provider in ipairs(page and page.providers or {}) do
+    for _, connection in ipairs(provider.connections or {}) do
+      if type(connection.label) == "string" and connection.label ~= "" then
+        names[provider.id .. "/" .. connection.id] = connection.label
+      end
+    end
+  end
+end
 
 function M.forget(client)
   catalogs[client] = nil
@@ -30,7 +36,7 @@ local function connection_label(item)
     or item.provider_id .. " / " .. item.connection_id
 end
 
----The name to show for a selection, such as "ChatGPT / GPT 6.1 Sol".
+---The name to show for a selection, such as "ChatGPT plan / GPT 6.1 Sol".
 function M.describe(selection, label)
   return connection_label(selection) .. " / " .. (label or selection.model_id)
 end
@@ -41,17 +47,19 @@ local function same_model(a, b)
     and a.model_id == b.model_id
 end
 
-local function explain(label, err)
+-- `retry` is what the user does to try again.
+local function explain(label, err, retry)
+  retry = retry or "press r"
   if err.kind == "cancelled" then return "Sign-in cancelled." end
   if err.provider_code == "AuthenticationRequired" then return "You are not signed in." end
   if err.reason == "CredentialStore" then
-    return "The saved sign-in cannot be read. Unlock your keyring, then press r."
+    return "The saved sign-in cannot be read. Unlock your keyring, then " .. retry .. "."
   elseif err.reason == "TokenRefresh" then
     return "The saved sign-in could not be renewed. Press r to retry, or sign in again."
   elseif err.reason == "Network" then
-    return label .. " could not be reached. Check the connection, then press r."
+    return label .. " could not be reached. Check the connection, then " .. retry .. "."
   elseif err.reason == "Response" then
-    return label .. " sent a model list that Phenix cannot read."
+    return label .. " sent an answer that Phenix cannot read."
   elseif err.reason == "HttpStatus" then
     local detail = " (HTTP " .. tostring(err.status) .. ")."
     if err.status == 401 or err.status == 403 then
@@ -60,9 +68,18 @@ local function explain(label, err)
     elseif err.status == 429 then
       return label .. " reports a usage limit" .. detail .. " Try again later."
     end
-    return label .. " is not available" .. detail .. " Press r to retry."
+    return label .. " is not available" .. detail .. " Wait a moment, then " .. retry .. "."
   end
   return err.message or vim.inspect(err)
+end
+
+---Why a new API key was not saved.
+function M.explain_key(account, err)
+  local label = connection_label(account)
+  if err.provider_code == "AuthenticationRequired" then
+    return label .. " did not accept this key."
+  end
+  return explain(label, err, "try again")
 end
 
 -- Read every page before offering a catalog. A revision change means that the
@@ -114,19 +131,22 @@ end
 ---@field current? table its present selection, if known
 ---@field authenticate fun(method: table, callback: fun(value: any, problem: any))
 
----@param callback fun(selection: table?, problem: table?, label: string?)
+---`images` tells whether the model reads images; nil if its provider does not say.
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
 function M.choose(client, choice, callback)
   local cached = catalogs[client] or {}
   catalogs[client] = cached
-  local folders, accounts, by_folder = {}, {}, {}
+  local folders, accounts, by_folder, keyless = {}, {}, {}, {}
   local view
 
   for _, offer in ipairs(choice.anonymous or {}) do
     local id = offer.provider_id .. "/" .. offer.connection_id
     local folder = by_folder[id]
     if not folder then
-      folder = { id = id, label = connection_label(offer), entries = {} }
+      folder = { id = id, entries = {} }
       by_folder[id] = folder
+      keyless[#keyless + 1] = { folder = folder, entries = folder.entries,
+        provider_id = offer.provider_id, connection_id = offer.connection_id }
       folders[#folders + 1] = folder
     end
     folder.entries[#folder.entries + 1] = {
@@ -138,6 +158,28 @@ function M.choose(client, choice, callback)
 
   local function refresh() if view then view.refresh() end end
 
+  -- A keyless connection can sign in elsewhere, as Claude Code does. Only its
+  -- provider knows. A failed check is unknown, so the models stay offered.
+  local function check(connection)
+    client:get_provider_auth_status(connection.provider_id, connection.connection_id,
+      function(status)
+        local readiness = type(status) == "table" and status.readiness
+        if type(readiness) ~= "table" then return end
+        local folder = connection.folder
+        local missing = readiness.ready == false
+        folder.section = missing and 2 or 1
+        folder.entries = missing and {} or connection.entries
+        folder.detail = missing and "not ready" or count(folder.entries)
+        folder.message = missing and type(readiness.message) == "string"
+          and readiness.message or nil
+        if type(readiness.draws_from) == "string" then
+          names[folder.id] = readiness.draws_from
+        end
+        folder.label = connection_label(connection)
+        refresh()
+      end)
+  end
+
   local load
   local function sign_in_entries(account)
     local entries = {}
@@ -148,7 +190,8 @@ function M.choose(client, choice, callback)
           choice.authenticate(method, function(_, failure)
             if not view or not view.valid() then return end
             if failure then
-              account.folder.message = explain(account.folder.label, failure)
+              account.folder.message = method.kind == "ApiKey"
+                and M.explain_key(account, failure) or explain(account.folder.label, failure)
               refresh()
             else
               load(account)
@@ -170,9 +213,11 @@ function M.choose(client, choice, callback)
         model_id = model.id, revision = catalog.revision,
       }
       local label = model.label or model.id
+      local images
+      if type(model.images) == "boolean" then images = model.images end
       folder.entries[#folder.entries + 1] = {
         label = label, detail = label ~= model.id and model.id or nil,
-        value = { selection = selection, label = label },
+        value = { selection = selection, label = label, images = images },
         current = same_model(selection, choice.current),
       }
     end
@@ -206,6 +251,10 @@ function M.choose(client, choice, callback)
     if failure then callback(nil, failure); return end
     client:list_providers(function(page, list_failure)
       if list_failure then callback(nil, list_failure); return end
+      M.learn(page)
+      for _, connection in ipairs(keyless) do
+        connection.folder.label = connection_label(connection)
+      end
       local methods = {}
       for _, provider in ipairs(page.providers or {}) do
         for _, connection in ipairs(provider.connections or {}) do
@@ -225,7 +274,7 @@ function M.choose(client, choice, callback)
             provider_id = grant.provider_id, connection_id = grant.connection_id,
             method_id = method.id, kind = method.kind, label = method.label or method.id,
             -- The prompt reads "OpenAI API key".
-            provider_name = account.folder.label:gsub(" API$", ""),
+            provider_name = (account.folder.label:gsub(" API$", "")),
             profile_id = method.kind == "ApiKey" and grant.profile_id or nil,
             can_import = grant.import == true,
             can_bind_environment = grant.bind_environment == true,
@@ -267,15 +316,19 @@ function M.choose(client, choice, callback)
         title = choice.continues and "Change model" or "Choose a model",
         note = note, folders = folders, open = open,
         on_choose = function(value)
-          callback(value.selection, nil, M.describe(value.selection, value.label))
+          callback(value.selection, nil, M.describe(value.selection, value.label), value.images)
         end,
         on_cancel = function() callback(nil, problem("cancelled", "Model selection cancelled")) end,
         on_reload = function(folder)
+          for _, connection in ipairs(keyless) do
+            if not folder or connection.folder == folder then check(connection) end
+          end
           for _, account in ipairs(accounts) do
             if not folder or account.folder == folder then load(account) end
           end
         end,
       })
+      for _, connection in ipairs(keyless) do check(connection) end
       for _, account in ipairs(pending) do load(account) end
     end)
   end)

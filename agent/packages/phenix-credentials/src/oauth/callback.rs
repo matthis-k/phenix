@@ -23,18 +23,26 @@ pub enum CallbackError {
     Consumed,
 }
 
+/// The host name in the redirect URI. Both reach the same loopback socket.
+/// RFC 8252 prefers the address, but some providers accept only `localhost`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackHost {
+    Address,
+    Localhost,
+}
+
 /// Provider-owned state: bind before generating/opening the browser URL.
 /// The listener accepts exactly one callback, and cannot be rearmed.
 pub struct OAuthLoopbackListener {
     listener: TcpListener,
-    port: u16,
+    authority: String,
     created: Instant,
     ttl: Duration,
     consumed: bool,
 }
 
 impl OAuthLoopbackListener {
-    pub fn bind(ttl: Duration) -> Result<Self, CallbackError> {
+    pub fn bind(host: LoopbackHost, ttl: Duration) -> Result<Self, CallbackError> {
         if ttl.is_zero() || ttl > MAX_LIFETIME {
             return Err(CallbackError::Bind);
         }
@@ -50,9 +58,13 @@ impl OAuthLoopbackListener {
         if port == 0 {
             return Err(CallbackError::Bind);
         }
+        let host = match host {
+            LoopbackHost::Address => "127.0.0.1",
+            LoopbackHost::Localhost => "localhost",
+        };
         Ok(Self {
             listener,
-            port,
+            authority: format!("{host}:{port}"),
             created: Instant::now(),
             ttl,
             consumed: false,
@@ -60,10 +72,10 @@ impl OAuthLoopbackListener {
     }
 
     pub fn redirect_uri(&self) -> String {
-        format!("http://127.0.0.1:{}/auth/callback", self.port)
+        format!("http://{}/auth/callback", self.authority)
     }
 
-    /// Nonblocking accept for ProviderAuth::poll. A malformed or timed-out
+    /// Nonblocking accept. A malformed or timed-out
     /// local request consumes the attempt; never fall back to a second client.
     pub fn poll(&mut self) -> Result<Option<CallbackRequest>, CallbackError> {
         if self.consumed {
@@ -91,7 +103,7 @@ impl OAuthLoopbackListener {
         stream
             .set_write_timeout(Some(Duration::from_millis(750)))
             .map_err(|_| CallbackError::Io)?;
-        let uri = match parse_request(&mut stream, self.port) {
+        let uri = match parse_request(&mut stream, &self.authority) {
             Ok(uri) => uri,
             Err(problem) => {
                 let _ = stream.write_all(
@@ -122,13 +134,9 @@ impl CallbackRequest {
         self.respond_internal(false)
     }
 
-    /// Only a cryptographically verified OIDC subject can confirm browser
-    /// completion. The provider must additionally enforce granted scopes and
-    /// persist the exact authorized account before calling this method.
-    pub fn confirm_verified(
-        self,
-        _identity: &crate::chatgpt::oauth_oidc::VerifiedSubject,
-    ) -> Result<(), CallbackError> {
+    /// Tell the browser that the sign-in is complete. Call this only after the
+    /// provider verified the account and its credential was saved.
+    pub fn confirm(self) -> Result<(), CallbackError> {
         self.respond_internal(true)
     }
 
@@ -153,7 +161,7 @@ impl Drop for CallbackRequest {
     }
 }
 
-fn parse_request(stream: &mut TcpStream, port: u16) -> Result<String, CallbackError> {
+fn parse_request(stream: &mut TcpStream, expected_host: &str) -> Result<String, CallbackError> {
     // The request line contains a short-lived OAuth authorization code.
     // Scrub both the assembled HTTP request and every read chunk on success
     // and on early parser rejection, not only the returned callback URI.
@@ -199,7 +207,6 @@ fn parse_request(stream: &mut TcpStream, port: u16) -> Result<String, CallbackEr
         return Err(CallbackError::InvalidRequest);
     }
 
-    let expected_host = format!("127.0.0.1:{port}");
     let mut valid_host = false;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(CallbackError::InvalidRequest)?;
@@ -244,76 +251,39 @@ mod tests {
 
     #[test]
     fn binds_actual_loopback_before_browser_and_consumes_once() {
-        let mut listener = OAuthLoopbackListener::bind(Duration::from_secs(30)).unwrap();
-        let uri = listener.redirect_uri();
-        assert!(uri.starts_with("http://127.0.0.1:"));
-        assert!(listener.poll().unwrap().is_none());
-        let url = format!("{uri}?state=fixture-state&code=secret-fixture-code");
-        let host = uri
-            .strip_prefix("http://")
-            .unwrap()
-            .split('/')
-            .next()
-            .unwrap();
-        let mut browser = browser_request(&url, host, "GET");
-        let callback = listener.poll().unwrap().unwrap();
-        assert_eq!(callback.uri(), url);
-        callback.reject().unwrap();
-        let mut result = String::new();
-        browser.read_to_string(&mut result).unwrap();
-        assert!(result.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(!result.contains("secret-fixture-code"));
-        assert!(matches!(listener.poll(), Err(CallbackError::Consumed)));
-    }
-
-    #[test]
-    fn real_loopback_callback_remains_unverified_until_provider_oidc() {
-        use crate::chatgpt::oauth_pkce::GeneratedPkce;
-        use crate::chatgpt::siwc::{AuthorizationAttempt, Registration};
-
-        let generated = GeneratedPkce::new();
-        let mut listener = OAuthLoopbackListener::bind(Duration::from_secs(30)).unwrap();
-        let redirect_uri = listener.redirect_uri();
-        let attempt = AuthorizationAttempt {
-            registration: Registration::First { app_name: "Phenix" },
-            host_id: "urn:uuid:123e4567-e89b-12d3-a456-426614174000",
-            redirect_uri: &redirect_uri,
-            state: generated.state(),
-            nonce: generated.nonce(),
-            pkce_challenge: generated.challenge(),
-        };
-        assert!(attempt.authorization_url().unwrap().starts_with("https://"));
-        let callback_uri = format!(
-            "{redirect_uri}?state={}&code=short-lived-code&client_id=oaiapp_issued",
-            generated.state()
-        );
-        let host = redirect_uri
-            .strip_prefix("http://")
-            .unwrap()
-            .split('/')
-            .next()
-            .unwrap();
-        let mut browser = browser_request(&callback_uri, host, "GET");
-        let candidate = listener.poll().unwrap().unwrap();
-        let correlated = attempt.accept_callback(candidate.uri()).unwrap();
-        assert_eq!(correlated.issued_client_id(), "oaiapp_issued");
-        let form = correlated.exchange_form(generated.verifier()).unwrap();
-        assert!(form.contains("grant_type=authorization_code"));
-        assert!(!form.contains("client_secret"));
-
-        // State correlation and a code are not OIDC proof: the browser must
-        // not see a successful sign-in before the verified provider finishes.
-        candidate.reject().unwrap();
-        let mut result = String::new();
-        browser.read_to_string(&mut result).unwrap();
-        assert!(result.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(!result.contains("short-lived-code"));
+        for (name, prefix) in [
+            (LoopbackHost::Address, "http://127.0.0.1:"),
+            (LoopbackHost::Localhost, "http://localhost:"),
+        ] {
+            let mut listener = OAuthLoopbackListener::bind(name, Duration::from_secs(30)).unwrap();
+            let uri = listener.redirect_uri();
+            assert!(uri.starts_with(prefix));
+            assert!(listener.poll().unwrap().is_none());
+            let url = format!("{uri}?state=fixture-state&code=secret-fixture-code");
+            let host = uri
+                .strip_prefix("http://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap();
+            let mut browser = browser_request(&url, host, "GET");
+            let callback = listener.poll().unwrap().unwrap();
+            assert_eq!(callback.uri(), url);
+            callback.reject().unwrap();
+            let mut result = String::new();
+            browser.read_to_string(&mut result).unwrap();
+            assert!(result.starts_with("HTTP/1.1 400 Bad Request"));
+            assert!(!result.contains("secret-fixture-code"));
+            assert!(matches!(listener.poll(), Err(CallbackError::Consumed)));
+        }
     }
 
     #[test]
     fn rejects_wrong_method_duplicate_host_and_unbound_redirects() {
         for method in ["POST", "PUT"] {
-            let mut listener = OAuthLoopbackListener::bind(Duration::from_secs(30)).unwrap();
+            let mut listener =
+                OAuthLoopbackListener::bind(LoopbackHost::Address, Duration::from_secs(30))
+                    .unwrap();
             let uri = listener.redirect_uri();
             let host = uri
                 .strip_prefix("http://")
@@ -329,11 +299,11 @@ mod tests {
             assert!(matches!(listener.poll(), Err(CallbackError::Consumed)));
         }
         assert!(matches!(
-            OAuthLoopbackListener::bind(Duration::ZERO),
+            OAuthLoopbackListener::bind(LoopbackHost::Address, Duration::ZERO),
             Err(CallbackError::Bind)
         ));
         assert!(matches!(
-            OAuthLoopbackListener::bind(Duration::from_secs(601)),
+            OAuthLoopbackListener::bind(LoopbackHost::Address, Duration::from_secs(601)),
             Err(CallbackError::Bind)
         ));
     }

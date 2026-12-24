@@ -4,12 +4,14 @@ use phenix_agent::model::status::QuotaWindow;
 use phenix_graph::Failure;
 use phenix_provider::{
     ApiKey, ConnectionDefinition, CredentialVerification, CredentialVerifier, Endpoint,
-    ObservationContext, ProtocolDefinition, ProviderDefinition, UsageReporter, units_left,
-    unix_time,
+    ObservationContext, ProtocolDefinition, ProviderDefinition, UsageReporter, sign_in::SignIn,
+    units_left, unix_time,
 };
 use phenix_provider_sse::{Error, Request, get_json};
 use serde_json::{Value, json};
 use std::convert::Infallible;
+
+mod sign_in;
 
 pub fn definition() -> Result<ProviderDefinition, Failure> {
     let connection = ConnectionDefinition::new(
@@ -21,6 +23,12 @@ pub fn definition() -> Result<ProviderDefinition, Failure> {
             json!({ "route": "chat/completions", "catalog": "models" }),
         )?],
     )?
+    .with_label("OpenRouter")
+    .with_sign_in(SignIn::for_key(
+        "openrouter-sign-in",
+        "Sign in with OpenRouter",
+        sign_in::Browser,
+    ))
     .with_verifier(Key)
     .with_usage(Key);
     ProviderDefinition::new("openrouter", vec![connection])
