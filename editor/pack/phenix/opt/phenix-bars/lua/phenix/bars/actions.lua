@@ -13,24 +13,13 @@ function M.toggle_mouse_fold(_minwid, _clicks, _button, _mods)
     return
   end
 
-  local statuscolumn = require("phenix.bars.statuscolumn")
-  local info = statuscolumn.fold_info(mouse.line, mouse.winid)
-  if not info or info.level <= 0 then
+  local fold = require("phenix.bars.statuscolumn").fold_info(mouse.line, mouse.winid)
+  if not fold or fold.level == 0 or fold.start ~= mouse.line then
     return
   end
-
   vim.api.nvim_win_call(mouse.winid, function()
-    -- Neovim already toggles native header glyphs before running the callback.
-    local glyph = vim.fn.screenstring(mouse.screenrow, mouse.screencol)
-    local fillchars = vim.opt.fillchars:get()
-    local continuation = fillchars.foldsep or (vim.o.ambiwidth == "double" and "|" or vim.fn.nr2char(0x2502))
-    if glyph == continuation and glyph ~= (fillchars.foldopen or "-") and glyph ~= (fillchars.foldclose or "+")
-      and vim.fn.foldclosed(mouse.line) == -1
-    then
-      vim.cmd(mouse.line .. "foldclose")
-    end
+    vim.cmd(mouse.line .. (fold.lines > 0 and "foldopen" or "foldclose"))
   end)
-  statuscolumn.invalidate(mouse.winid)
 end
 
 function M.focus_buffer(minwid, _clicks, _button, _mods)
