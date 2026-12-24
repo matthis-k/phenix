@@ -8,7 +8,7 @@ use phenix_agent::model::context::Skill;
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
 use phenix_sessions::{
-    Context, Files, Finished, Info, Limits, Message, NewSession, Outcome, Parts, Service,
+    Context, Files, Finished, Info, Last, Limits, Message, NewSession, Outcome, Parts, Service,
     SessionPlugin,
 };
 use serde::{Deserialize, Serialize};
@@ -185,6 +185,7 @@ fn list(service: &Service, parent: &str) -> Result<Value, String> {
     let describe = |info: &Info| {
         json!({
             "name": info.name, "model": info.model, "state": info.state.as_str(),
+            "last_turn": info.last.map(Last::as_str),
             "problem": info.problem, "waiting_messages": info.queued, "tokens": info.tokens,
         })
     };

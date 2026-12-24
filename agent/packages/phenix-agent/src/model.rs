@@ -75,6 +75,17 @@ pub enum ModelOutput {
     Complete,
 }
 
+/// What the user has to change before the model can answer again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// The provider does not accept the account, or there is none.
+    SignIn,
+    /// The account used up a limit. Not for a short pause between requests.
+    Allowance,
+    /// The account cannot use the model, or the model is gone.
+    Model,
+}
+
 /// A model failure that the user can fix, worded for them. Frontends may show
 /// it; all other failure text stays private. The text is static, except for
 /// short identifiers such as an error code, so it cannot carry provider prose
@@ -82,14 +93,14 @@ pub enum ModelOutput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelProblem {
     message: Cow<'static, str>,
-    usage_limit: bool,
+    needs: Option<Need>,
 }
 
 impl ModelProblem {
     pub const fn new(message: &'static str) -> Self {
         Self {
             message: Cow::Borrowed(message),
-            usage_limit: false,
+            needs: None,
         }
     }
 
@@ -97,7 +108,23 @@ impl ModelProblem {
     pub const fn usage_limit(message: &'static str) -> Self {
         Self {
             message: Cow::Borrowed(message),
-            usage_limit: true,
+            needs: Some(Need::Allowance),
+        }
+    }
+
+    /// The account cannot use the model, or the model is gone.
+    pub const fn no_model(message: &'static str) -> Self {
+        Self {
+            message: Cow::Borrowed(message),
+            needs: Some(Need::Model),
+        }
+    }
+
+    /// The provider does not accept the account, or there is none.
+    pub const fn sign_in(message: &'static str) -> Self {
+        Self {
+            message: Cow::Borrowed(message),
+            needs: Some(Need::SignIn),
         }
     }
 
@@ -118,7 +145,7 @@ impl ModelProblem {
         }
         Self {
             message: format!("{message} ({}).", details.join(", ")).into(),
-            usage_limit: false,
+            needs: None,
         }
     }
 
@@ -126,8 +153,13 @@ impl ModelProblem {
         &self.message
     }
 
-    pub fn is_usage_limit(&self) -> bool {
-        self.usage_limit
+    pub fn needs(&self) -> Option<Need> {
+        self.needs
+    }
+
+    pub fn needing(mut self, need: Need) -> Self {
+        self.needs = Some(need);
+        self
     }
 
     /// Recover the problem across driver and graph failure boundaries only.

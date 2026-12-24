@@ -1,6 +1,6 @@
 //! Provider authoring: the selected protocol creates an ordinary Model plugin.
 //! No second runtime, credential registry or agent loop.
-use phenix_agent::model::{Model, ModelProblem, status::ProviderStatus};
+use phenix_agent::model::{Model, ModelProblem, Need, status::ProviderStatus};
 use phenix_credentials::SecretSource;
 use phenix_graph::Failure;
 use phenix_plugin::{Contribution, ContributionHandle, PluginInstance, PluginSet, Registrar};
@@ -183,6 +183,7 @@ impl RequestAuthentication for ApiKey {
                     "The credential cannot be used",
                     [error.to_string().as_str()],
                 )
+                .needing(Need::SignIn)
             })?;
         if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(fail("invalid provider credential"));
@@ -942,11 +943,17 @@ pub struct ProviderInstance {
     authority: RequestAuthority,
 }
 
+/// The account of an instance was revoked. A new sign-in is another
+/// authorization, so the session needs a new selection.
+pub const REVOKED: ModelProblem = ModelProblem::sign_in(
+    "The account of this session was signed out or changed. Choose a model to continue.",
+);
+
 fn require_active(active: &AtomicBool) -> Result<(), Failure> {
     if active.load(Ordering::Acquire) {
         Ok(())
     } else {
-        Err(fail("provider instance authorization revoked"))
+        Err(REVOKED.into())
     }
 }
 

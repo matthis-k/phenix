@@ -1,7 +1,7 @@
 //! ACP front end over the official SDK: a client of the session service.
 use base64::prelude::{BASE64_STANDARD, Engine};
 use phenix_agent::{
-    PromptImage, ToolCall, ToolOutcome, UserPrompt, conversation::ConversationHistory,
+    PromptImage, ToolCall, ToolOutcome, UserPrompt, conversation::ConversationHistory, model::Need,
 };
 use phenix_sessions::{
     Event, Frontend, Message, Origin, Outcome, Problem, ProblemKind, Refusal, RefusalKind, Stats,
@@ -103,12 +103,12 @@ fn respond(result: TurnResult) -> acp::Result<PromptResponse> {
 fn failure(problem: &Problem) -> acp::Error {
     match problem.kind {
         ProblemKind::Recovery => invalid(&problem.message),
-        ProblemKind::Model { usage_limit } => {
+        ProblemKind::Model(need) => {
             let mut data = json!({
                 "format": "phenix.basic.error.v1", "code": "ModelFailed",
                 "message": problem.message,
             });
-            if usage_limit {
+            if need == Some(Need::Allowance) {
                 data["usage_limit"] = true.into();
             }
             acp::Error::internal_error().data(data)

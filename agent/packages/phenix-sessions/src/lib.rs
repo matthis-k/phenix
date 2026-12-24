@@ -23,8 +23,8 @@ pub use host::{
 };
 pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};
 pub use service::{
-    Factory, Files, Info, Limits, Listener, Message, ModelInfo, NewSession, Origin, Project,
-    Reservation, Service, Setup, State,
+    Block, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo, NewSession, Origin,
+    Project, Reservation, Service, Setup, State,
 };
 pub use tools::{Directory, FileAccess, FileTools, Grants, ToolGrant, ToolOptions};
 pub use turn::{Agent, Event, Feed, Outcome, Problem, ProblemKind, Stats, TurnResult};

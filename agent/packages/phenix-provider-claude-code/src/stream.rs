@@ -13,14 +13,14 @@ pub(crate) type Item = Result<ModelOutput, Failure>;
 pub(crate) const NOT_INSTALLED: ModelProblem = ModelProblem::new(
     "Claude Code is not installed, or `claude` is not on the PATH that started Phenix.",
 );
-pub(crate) const SIGNED_OUT: ModelProblem = ModelProblem::new(
+pub(crate) const SIGNED_OUT: ModelProblem = ModelProblem::sign_in(
     "Claude Code is not signed in. Run `claude auth login` in a terminal, then try again.",
 );
-pub(crate) const LIMITED: ModelProblem = ModelProblem::new(
+pub(crate) const LIMITED: ModelProblem = ModelProblem::usage_limit(
     "Claude Code reached a usage or rate limit. Run `claude` and enter /usage to see when it resets.",
 );
 pub(crate) const NO_MODEL: ModelProblem =
-    ModelProblem::new("Your Claude account cannot use this model. Choose another model.");
+    ModelProblem::no_model("Your Claude account cannot use this model. Choose another model.");
 pub(crate) const FAILED: ModelProblem =
     ModelProblem::new("Claude Code could not answer. Run `claude` in a terminal to see why.");
 pub(crate) const NO_TOOLS: ModelProblem = ModelProblem::new(
