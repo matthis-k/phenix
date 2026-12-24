@@ -25,15 +25,24 @@
   },
   "provider.openai": {
     "package": "phenix-provider-openai",
-    "entry": "phenix_provider_openai::definition"
+    "entry": "phenix_provider_openai::definition",
+    "requires": [
+      "protocols.basic"
+    ]
   },
   "provider.openrouter": {
     "package": "phenix-provider-openrouter",
-    "entry": "phenix_provider_openrouter::definition"
+    "entry": "phenix_provider_openrouter::definition",
+    "requires": [
+      "protocols.basic"
+    ]
   },
   "provider.opencode-zen": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "opencode-zen",
       "endpoint": "https://opencode.ai/inference",
@@ -49,6 +58,9 @@
   "provider.opencode-go": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "opencode-go",
       "endpoint": "https://opencode.ai/inference/go",
@@ -64,6 +76,9 @@
   "provider.deepseek": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "deepseek",
       "endpoint": "https://api.deepseek.com",
@@ -79,6 +94,9 @@
   "provider.groq": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "groq",
       "endpoint": "https://api.groq.com/openai/v1",
@@ -94,6 +112,9 @@
   "provider.gemini": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "gemini",
       "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -109,6 +130,9 @@
   "provider.mistral": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "mistral",
       "endpoint": "https://api.mistral.ai/openai/v1",
@@ -123,6 +147,9 @@
   "provider.together": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "together",
       "endpoint": "https://api.together.ai/v1",
@@ -137,6 +164,9 @@
   "provider.cerebras": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "cerebras",
       "endpoint": "https://api.cerebras.ai/v1",
@@ -151,6 +181,9 @@
   "provider.zai": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "zai",
       "endpoint": "https://api.z.ai/api/paas/v4",
@@ -165,6 +198,9 @@
   "provider.ovhcloud-anonymous": {
     "package": "phenix-provider",
     "entry": "phenix_provider::declared",
+    "requires": [
+      "protocols.basic"
+    ],
     "options": {
       "id": "ovhcloud-anonymous",
       "endpoint": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",

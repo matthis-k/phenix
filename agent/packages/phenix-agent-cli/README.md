@@ -139,7 +139,7 @@ Add the package to this crate's dependencies. The function returns a
 }
 ```
 
-With `options`, the function receives them as JSON text. A provider that speaks
+`requires` lists plugins that must be selected too, or the build fails. With `options`, the function receives them as JSON text. A provider that speaks
 an existing protocol needs no Rust, only options for `phenix_provider::declared`:
 
 ```json
@@ -203,27 +203,34 @@ added this way by the `command.*` plugins.
 
 ### Select plugins with Nix
 
-The `phenix-agent` package takes a `plugins` function from the committed
-manifest to the one to build. Use ordinary attribute set operations:
+`mkPhenixAgent` builds a launcher from a list of plugins. Only those are compiled,
+and an empty list gives the launcher alone. Both names are under the flake's
+`legacyPackages.${system}`:
 
 ```nix
-phenix-agent.override {
-  plugins =
-    defaults:
-    lib.getAttrs [ "command.run" "protocols.basic" "provider.openai" ] defaults
-    // {
-      "provider.example" = {
+mkPhenixAgent {
+  plugins = with agentPlugins; [
+    command.run
+    protocols.basic
+    provider.openai
+    {
+      id = "provider.example";
+      requires = [ "protocols.basic" ];
+      parts.agent = {
         src = inputs.example-provider;
         package = "example-provider";
         entry = "example_provider::definition";
       };
-    };
+    }
+  ];
 }
 ```
 
-Use `defaults: removeAttrs defaults [ "provider.zai" ]` to drop one plugin, or
-`_: { }` for none. Entries have the same fields as in `plugins.json`. A package
-from this repository needs no `src`.
+`agentPlugins` holds the plugins of `plugins.json`. `parts.agent` takes the same
+fields as an entry there, without `requires`. The build fails and names the
+plugin if one it requires is not listed, or if a plugin is listed twice. A
+package from this repository needs no `src`. The `phenix-agent` package is
+`mkPhenixAgent` with every plugin of `plugins.json`.
 
 `src` is the crate's root, for a package outside this repository. The build:
 

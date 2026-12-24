@@ -42,3 +42,12 @@ fn malformed_plugins_are_rejected() {
         assert!(error.contains(reason), "{plugin}: {error}");
     }
 }
+
+#[test]
+fn a_missing_requirement_is_named() {
+    let provider = r#""p": {"package": "a", "entry": "a::b", "requires": ["q"]}"#;
+    let error = generate(&format!("{{{provider}}}")).unwrap_err();
+    assert_eq!(error, r#"plugin "p" requires "q", which is not listed"#);
+    let both = format!(r#"{{{provider}, "q": {{"package": "a", "entry": "a::c"}}}}"#);
+    assert!(generate(&both).is_ok());
+}
