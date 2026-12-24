@@ -47,7 +47,7 @@ impl PluginInstance for Frontend {
             .import("model", Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT))
             .prepare(|context| {
                 let prompt = context.bind_import("prompt")?;
-                let input = prompt.input::<String>("input")?;
+                let input = prompt.input::<phenix_agent::UserPrompt>("input")?;
                 let model = context.bind_import("model")?;
                 let events = model.output::<AgentEvent>("events")?;
                 let capacity = NonZeroUsize::new(1).unwrap();
@@ -56,7 +56,7 @@ impl PluginInstance for Frontend {
                         Edit::Add {
                             path: DECODE.into(),
                             definition: Arc::new(ComponentDef::map(|request: MockPrompt| {
-                                request.0
+                                phenix_agent::UserPrompt::from(request.0)
                             })),
                         },
                         Edit::Add {

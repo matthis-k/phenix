@@ -1,7 +1,8 @@
 //! Ordinary ACP frontend contribution and official SDK transport.
+use base64::prelude::{BASE64_STANDARD, Engine};
 use phenix_agent::{
-    AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
-    UserPrompt,
+    AgentEvent, CONTRACTS_PLUGIN, LOOP_PLUGIN, PROMPT_CONTRACT, PromptImage, ToolCall, ToolOutcome,
+    ToolResult, UserPrompt,
     conversation::{Conversation, ConversationPoll},
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     harness::Extension,
@@ -17,9 +18,9 @@ use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::num::NonZeroUsize;
 
 use acp::schema::v1::{
-    ContentBlock, ContentChunk, PromptRequest, PromptResponse, SessionNotification, SessionUpdate,
-    StopReason, TextContent, ToolCall as WireToolCall, ToolCallContent, ToolCallStatus,
-    ToolCallUpdate, ToolCallUpdateFields,
+    ContentBlock, ContentChunk, ImageContent, PromptRequest, PromptResponse, SessionNotification,
+    SessionUpdate, StopReason, TextContent, ToolCall as WireToolCall, ToolCallContent,
+    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol as acp;
 
@@ -36,21 +37,20 @@ pub use transport::{SessionAction, serve, serve_with_management};
 
 const OWNER: &str = "phenix.frontend.acp";
 const RECOVERY: &str = "io.github.matthis-k.phenix-ai/recovery";
+const MAX_IMAGES: usize = 8;
 const INPUT: &str = "acp-sdk-prompt";
 const IMPORT: ImportSpec = ImportSpec::new("prompt", CONTRACTS_PLUGIN, PROMPT_CONTRACT);
 
 /// Only validated protocol content can construct this ingress payload.
 #[derive(Clone)]
-struct PromptText(String);
+struct PromptText(UserPrompt);
 
 struct AcpFrontend;
 
 fn patch(prompt: &str) -> Result<NetworkPatch, NetworkError> {
     let mut patch = PatchBuilder::new(NonZeroUsize::new(1).unwrap());
     let prompt = PatchComponent::at(prompt, prompt_contract().required().clone());
-    let decode = patch.map("acp-sdk-decode", |input: PromptText| {
-        UserPrompt::from(input.0)
-    });
+    let decode = patch.map("acp-sdk-decode", |input: PromptText| input.0);
     patch.connect(&decode.output, &prompt.input(InputKey::new("input"))?)?;
     patch.expose_input(INPUT, &decode.input);
     Ok(patch.finish())
@@ -97,20 +97,32 @@ fn internal(message: &str) -> acp::Error {
 
 fn decode(request: PromptRequest) -> acp::Result<PromptText> {
     let mut texts = Vec::with_capacity(request.prompt.len());
+    let mut images = Vec::new();
     for block in request.prompt {
         match block {
             ContentBlock::Text(text) => texts.push(text.text),
             ContentBlock::ResourceLink(link) => {
                 texts.push(format!("Resource link: {} ({})", link.name, link.uri));
             }
+            ContentBlock::Image(image) => {
+                let data = BASE64_STANDARD
+                    .decode(image.data)
+                    .map_err(|_| invalid("invalid image data"))?;
+                let image = PromptImage::new(&image.mime_type, data)
+                    .map_err(|_| invalid("images must be PNG, JPEG, GIF or WebP up to 5 MB"))?;
+                images.push(image);
+            }
             _ => return Err(invalid("unsupported ACP content block")),
         }
     }
     let text = texts.join("\n");
-    if text.is_empty() || text.len() > 128 * 1024 {
+    if (text.is_empty() && images.is_empty()) || text.len() > 128 * 1024 {
         return Err(invalid("empty or oversized prompt"));
     }
-    Ok(PromptText(text))
+    if images.len() > MAX_IMAGES {
+        return Err(invalid("too many images in one prompt"));
+    }
+    Ok(PromptText(UserPrompt { text, images }))
 }
 
 /// Per-session host-owned composition and conversation. The protocol cannot
@@ -168,7 +180,13 @@ impl Session {
             .map_err(|_| internal("history load failed"))?;
         for (index, record) in records.turns.into_iter().enumerate() {
             let mut projection = Projection::new(session.to_owned(), index as u64 + 1);
-            notify(projection.user_message(record.prompt))?;
+            let prompt = UserPrompt {
+                text: record.prompt,
+                images: record.images,
+            };
+            for update in projection.user_message(prompt) {
+                notify(update)?;
+            }
             let mut cursor = 0;
             for exchange in record.tools {
                 let position = exchange.position as usize;
@@ -249,7 +267,7 @@ impl Session {
             .compiled()
             .bind_ingress(INPUT, InputKey::<PromptText>::new(INPUT))
             .map_err(|_| internal("ACP contribution unavailable"))?;
-        let text = input.0.clone();
+        let prompt = input.0.clone();
         let mut user_update = self.echo_live_user.then(|| input.0.clone());
         // Register before admission/polling; Graph latches wakes that race
         // with Waiting. The frontend owns only waiting and cancellation.
@@ -258,15 +276,17 @@ impl Session {
             .map_err(|_| internal("could not subscribe to agent progress"))?;
         let mut turn = self
             .history
-            .begin_with(&generation, &ingress, input, text.into(), self.limits)
+            .begin_with(&generation, &ingress, input, prompt, self.limits)
             .map_err(|_| internal("could not admit prompt"))?;
         loop {
             if cancelled() {
                 turn.cancel().map_err(|_| internal("cancel failed"))?;
                 return Ok(PromptResponse::new(StopReason::Cancelled));
             }
-            if let Some(text) = user_update.take() {
-                notify(projection.user_message(text))?;
+            if let Some(prompt) = user_update.take() {
+                for update in projection.user_message(prompt) {
+                    notify(update)?;
+                }
             }
             match turn.poll().map_err(|error| {
                 if let Some(problem) = ModelProblem::from_error(error.as_ref()) {
@@ -398,10 +418,18 @@ impl Projection {
         SessionNotification::new(self.session.clone(), update)
     }
 
-    fn user_message(&self, text: String) -> SessionNotification {
-        self.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(
-            ContentBlock::Text(TextContent::new(text)),
-        )))
+    /// The text, even if it is empty, and then each image of the same message.
+    fn user_message(&self, prompt: UserPrompt) -> Vec<SessionNotification> {
+        let images = prompt.images.iter().map(|image| {
+            let data = BASE64_STANDARD.encode(image.data());
+            ContentBlock::Image(ImageContent::new(data, image.mime_type()))
+        });
+        std::iter::once(ContentBlock::Text(TextContent::new(prompt.text)))
+            .chain(images)
+            .map(|block| {
+                self.notification(SessionUpdate::UserMessageChunk(ContentChunk::new(block)))
+            })
+            .collect()
     }
 
     fn event(&mut self, event: AgentEvent) -> acp::Result<Option<SessionNotification>> {

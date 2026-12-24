@@ -864,7 +864,7 @@ fn run_terminal(
             continue;
         }
         let mut write_result = Ok(());
-        conversation.run_turn(&generation, prompt, limits, |event| {
+        conversation.run_turn(&generation, prompt.into(), limits, |event| {
             if let AgentEvent::Delta(text) = event
                 && write_result.is_ok()
             {

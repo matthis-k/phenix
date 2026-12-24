@@ -807,9 +807,11 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                         patch: Some(NetworkPatch::new([
                             Edit::Add {
                                 path: DIRECT_PROMPT.into(),
-                                definition: Arc::new(ComponentDef::map(|text: String| {
-                                    ModelInput::prompt(text)
-                                })),
+                                definition: Arc::new(ComponentDef::map(
+                                    |prompt: phenix_agent::UserPrompt| {
+                                        ModelInput::prompt(prompt.text)
+                                    },
+                                )),
                             },
                             Edit::Connect(ConnectionDef {
                                 from: PortPath {

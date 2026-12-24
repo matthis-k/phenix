@@ -187,10 +187,18 @@ fn persistent_session_load_replays_after_process_restart() {
     initialize(&mut first);
     let (new, _) = first.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
     let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    let image = json!({"type": "image", "mimeType": "image/png", "data": "AQID"});
+    let unsupported = json!({"type": "image", "mimeType": "image/svg+xml", "data": "AQID"});
+    let (refused, _) = first.request(
+        4,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [unsupported]}),
+    );
+    assert!(refused["error"].is_object(), "{refused}");
     let (answer, _) = first.request(
         3,
         "session/prompt",
-        json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}]}),
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}, image]}),
     );
     assert_eq!(answer["result"]["stopReason"], "end_turn");
     let other = root.join("other");
@@ -234,11 +242,12 @@ fn persistent_session_load_replays_after_process_restart() {
         .map(|notice| notice["update"]["content"]["text"].as_str().unwrap())
         .collect::<String>();
     assert_eq!(text, "fake: abab");
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
-    );
+    let user: Vec<_> = notices
+        .iter()
+        .filter(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
+        .map(|notice| &notice["update"]["content"])
+        .collect();
+    assert_eq!(user, [&json!({"type": "text", "text": "ab"}), &image]);
     assert!(
         notices
             .iter()
