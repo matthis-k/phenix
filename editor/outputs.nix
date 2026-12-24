@@ -8,5 +8,6 @@ flake-parts.lib.mkFlake { inherit inputs; } {
     ./modules/outputs.nix
     ./modules/package.nix
     ./modules/checks.nix
+    ./modules/mcp.nix
   ];
 }

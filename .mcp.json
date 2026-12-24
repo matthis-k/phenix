@@ -3,6 +3,10 @@
     "phenix-canvas": {
       "command": "nix",
       "args": ["run", ".#canvas-mcp", "--", "--scenarios", "canvas/scenarios"]
+    },
+    "phenix-nvim": {
+      "command": "nix",
+      "args": ["run", ".#nvim-mcp"]
     }
   }
 }
