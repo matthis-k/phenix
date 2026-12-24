@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 mod approval;
 mod client;
+mod inspection;
 mod management;
 #[cfg(test)]
 mod tests;

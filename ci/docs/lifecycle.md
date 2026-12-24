@@ -7,7 +7,7 @@ This is the shared policy for every Phenix repository. A repository's own
 
 | # | Rule | Enforced by |
 | --- | --- | --- |
-| 1 | `dev` changes only through a PR that is up to date and passes `gate`. | Ruleset on `dev`: PR required, strict required checks, no force push or deletion. |
+| 1 | `dev` changes only through a PR that passes `gate`. It need not be rerun when `dev` moves. | Ruleset on `dev`: PR required, required checks, no force push or deletion. |
 | 2 | `main` only fast-forwards to a `dev` commit whose own full CI run passed, with the owner's approval, providers before consumers. | [Promotion workflow](#release); `main` rulesets allow no other update. |
 | 3 | Phenix pins match the branch. `main` pins only commits on a provider's `main`. `dev` may pin commits on its `dev` or `main`. | Pin check `branch`, on every PR and again at promotion. |
 | 4 | Shared external inputs come from `phenix-pins`, including any exceptions. | Pin check `shared`. |
@@ -28,19 +28,14 @@ a PR short and pay for thoroughness once, after the merge.
 | Stage | Runs | Blocks |
 | --- | --- | --- |
 | Draft PR | nothing | |
-| PR into `dev` | source checks, pin check, the [quick tier](ci.md#tiers) | the merge |
-| Push to `dev` | every check, plus benchmarks and other slow workflows | promotion |
-| Promotion to `main` | nothing is rebuilt: the full run on that exact `dev` commit must have passed, and pins must follow the `main` rules | the update of `main` |
+| PR into `dev` | source checks and the affected flake checks | the merge |
+| Push to `dev` | the same, plus benchmarks and other slow workflows | promotion |
+| Promotion to `main` | nothing is rebuilt: the run on that exact `dev` commit must have passed, and pins must follow the `main` rules | the update of `main` |
 
-A repository whose checks are fast keeps one tier; its PRs run everything.
+A check is affected when anything it is built from changed since it last passed.
+[`checks.py`](../checks.py) compares derivation paths to find out. A check that
+passed in an earlier run of the same PR is not repeated either.
 
-- **`dev` can break.** A PR may pass the quick tier and fail the full run. Fix
-  or revert that before merging anything else. `main` is not affected: a red
-  commit cannot be promoted.
-- **Check more before merging when the change is risky:** run the CI workflow
-  manually on the branch. Manual runs are always full.
-- **Merges in quick succession** may skip the full run of a commit in between.
-  Promote the newest commit, or re-run the cancelled run.
 - **Benchmarks and other slow workflows** start on pushes to `dev`, never on
   PRs. The account's concurrent jobs are shared by every repository, so each
   extra PR job delays the others.

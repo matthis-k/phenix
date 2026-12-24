@@ -8,13 +8,14 @@ use phenix_agent::{
     conversation::{Conversation, PromptPart, PromptSender},
     frontend::worker::JobWorker,
 };
-use phenix_kernel::CallbackError;
+use phenix_graph::network::CompiledNetwork;
+use phenix_kernel::{CallbackError, host::Generation};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -320,6 +321,8 @@ struct Entry {
     turns: usize,
     history: Conversation,
     agent: Arc<Mutex<Agent>>,
+    /// Beside the agent, which a running turn keeps locked.
+    generation: Weak<Generation>,
     feed: Arc<Feed>,
 }
 
@@ -426,6 +429,7 @@ impl Reservation {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
             entry.history = agent.history().clone();
+            entry.generation = agent.generation();
             *lock(&entry.agent) = agent;
             if model.is_some() {
                 entry.info.model = model;
@@ -561,6 +565,13 @@ impl Service {
         lock(&self.0.table).sessions.get(id).map(Entry::info)
     }
 
+    /// Look at the network that the turns of a session run on. A running turn
+    /// does not delay it.
+    pub fn inspect<T>(&self, id: &str, look: impl FnOnce(&CompiledNetwork) -> T) -> Option<T> {
+        let generation = lock(&self.0.table).sessions.get(id)?.generation.upgrade()?;
+        Some(look(generation.compiled()))
+    }
+
     /// The sessions that `parent` started, oldest first.
     pub fn children(&self, parent: &str) -> Vec<Info> {
         let table = lock(&self.0.table);
@@ -666,6 +677,7 @@ impl Service {
                 stops: 0,
                 turns: 0,
                 history: agent.history().clone(),
+                generation: agent.generation(),
                 agent: Arc::new(Mutex::new(agent)),
                 feed,
             };

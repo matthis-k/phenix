@@ -39,7 +39,7 @@ The default editor still runs the agent from before the graph rewrite, the
 ```sh
 nix develop .#canvas                                 # or agent, desktop, qt, plugin-lib
 nix build .#checks.x86_64-linux.agent-clippy         # one check, named <folder>-<check>
-nix run .#phenix-maintenance -- check                # formatting, linting, workflow
+nix run .#phenix-maintenance -- check                # formatting, linting, workflows
 nix run .#phenix-maintenance -- fix
 ```
 

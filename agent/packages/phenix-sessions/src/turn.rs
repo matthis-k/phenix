@@ -6,10 +6,13 @@ use phenix_agent::{
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
     model::{ModelProblem, status::ProviderReport},
 };
-use phenix_kernel::{CallbackError, host::KernelHost};
+use phenix_kernel::{
+    CallbackError,
+    host::{Generation, KernelHost},
+};
 use std::{
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -185,6 +188,15 @@ impl Agent {
     pub fn with_read_only_approval(mut self, approval: ToolApproval) -> Self {
         self.approval = Some(approval);
         self
+    }
+
+    /// The composition, which stays the same as long as the agent lives.
+    pub(crate) fn generation(&self) -> Weak<Generation> {
+        self.host
+            .active()
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
     }
 
     /// Let the host recognize transient upstream failures.
