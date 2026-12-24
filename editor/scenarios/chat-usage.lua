@@ -48,6 +48,7 @@ return scenario("see how much usage is left", {
   chat.ask("Rewrite the whole repository"),
   wait_for("month limit reached · resets"),
   wait_for("× blocked"),
-  expect("▱▱▱▱▱▱▱▱▱▱ month 0% left"),
+  -- Popups cover this corner for a moment.
+  wait_for("▱▱▱▱▱▱▱▱▱▱ month 0% left"),
   look(),
 }, chat.open)

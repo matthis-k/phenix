@@ -45,7 +45,7 @@ local report, notify = nil, vim.notify
 vim.notify = function(message) report = message end
 vim.cmd("Phenix usage")
 assert(vim.wait(2000, function() return report end))
-assert(report:find("1 failed", 1, true) and report:find("? input / ? output", 1, true))
+assert(report:find("1 failed", 1, true) and report:find("? input, ? output", 1, true))
 vim.notify = notify
 local recalled = send("recall")
 assert(recalled.turn.failed_tools == 0 and prompted == 3)
