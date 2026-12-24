@@ -12,7 +12,7 @@ use phenix_graph::process::{ActivationJob, CompletedStep};
 use phenix_graph::{
     CaptureHandle, ComponentDef, ContractValue, Failure, IngressHandle, InputKey, Interface,
     OutputKey, PortDef, Process, ProcessContext, ProcessEmission, Step, Value,
-    compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     connection::Packet,
 };
 use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
@@ -182,21 +182,6 @@ pub fn recent_turns(keep: usize) -> Extension {
             .imports
             .selections
             .insert(import, model.offer.clone());
-        let grants = &mut options
-            .composition
-            .entry(Key::new(RECENT_OWNER, "main"))
-            .or_default()
-            .grants;
-        grants.extend(recent_patch(&model.path, keep).footprints());
-        for (from, to) in [
-            ((HISTORY, "output"), (RECENT, "input")),
-            ((RECENT, "output"), (model.path.as_str(), "input")),
-        ] {
-            grants.insert(Footprint::Connection(ConnectionKey::new(
-                from.into(),
-                to.into(),
-            )));
-        }
         Ok(())
     })
 }
@@ -292,8 +277,7 @@ impl Conversation {
     /// Tools in local and additional environments pass through them. A failed intent
     /// write emits no invocation. Capture observes only durably recorded outcomes.
     pub fn extension(&self) -> Extension {
-        let history = self.clone();
-        Extension::new(OWNER, JournalPlugin(self.clone()), move |options, model| {
+        Extension::new(OWNER, JournalPlugin(self.clone()), |options, model| {
             for (id, offer) in [
                 ("feedback", Key::new(LOOP_PLUGIN, "feedback")),
                 ("prompt", Key::new(LOOP_PLUGIN, "prompt")),
@@ -304,34 +288,6 @@ impl Conversation {
                     allow.insert((import.clone(), offer.clone()));
                 }
                 options.imports.selections.insert(import, offer);
-            }
-            let grants = &mut options
-                .composition
-                .entry(Key::new(OWNER, "main"))
-                .or_default()
-                .grants;
-            grants.extend(
-                journal_patch(
-                    crate::PROMPT_ADAPTER,
-                    crate::TOOL_FEEDBACK,
-                    &model.path,
-                    history,
-                )
-                .footprints(),
-            );
-            // Splicing needs authority for the concrete replacement edges too.
-            for (from, to) in [
-                ((crate::PROMPT_ADAPTER, "output"), (HISTORY, "input")),
-                ((HISTORY, "output"), (model.path.as_str(), "input")),
-                ((model.path.as_str(), "tool"), (INTENT, "input")),
-                ((INTENT, "output"), (crate::TOOL_INVOCATION, "input")),
-                ((crate::TOOL_FEEDBACK, "output"), (OUTCOME, "input")),
-                ((OUTCOME, "output"), (model.path.as_str(), "input")),
-            ] {
-                grants.insert(Footprint::Connection(ConnectionKey::new(
-                    from.into(),
-                    to.into(),
-                )));
             }
             Ok(())
         })

@@ -74,12 +74,6 @@ pub fn extension() -> Extension {
             allow.insert((import.clone(), offer.clone()));
         }
         options.imports.selections.insert(import, offer);
-        options
-            .composition
-            .entry(Key::new(OWNER, "main"))
-            .or_default()
-            .grants
-            .extend(patch("agent-prompt")?.footprints());
         Ok(())
     })
 }

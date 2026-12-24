@@ -37,7 +37,6 @@ impl PluginInstance for Bundle {
 fn build(
     dependency: bool,
     selected: &[&str],
-    grant: bool,
     callbacks: Arc<AtomicUsize>,
 ) -> Result<Kernel, phenix_kernel::ResolutionError> {
     let snapshot = support::snapshot(
@@ -47,7 +46,7 @@ fn build(
             callbacks,
         },
     );
-    let mut options = BuildOptions {
+    let options = BuildOptions {
         enabled_contributions: Some(
             selected
                 .iter()
@@ -56,32 +55,19 @@ fn build(
         ),
         ..Default::default()
     };
-    if grant {
-        options
-            .composition
-            .entry(Key::new("bundle", "chosen"))
-            .or_default()
-            .grants
-            .insert(Footprint::Component("chosen".into()));
-    }
     Kernel::build_with_options("selection", [snapshot], options)
 }
 
 #[test]
-fn activation_is_explicit_and_never_grants_writes_or_dependencies() {
+fn activation_is_explicit_and_never_adds_dependencies() {
     let callbacks = Arc::new(AtomicUsize::new(0));
-    assert!(build(false, &["chosen"], true, callbacks.clone()).is_ok());
-    assert!(build(false, &["chosen"], false, callbacks.clone()).is_err());
-    let missing = build(true, &["chosen"], true, callbacks.clone())
-        .err()
-        .unwrap();
+    assert!(build(false, &["chosen"], callbacks.clone()).is_ok());
+    let missing = build(true, &["chosen"], callbacks.clone()).err().unwrap();
     assert!(
         matches!(missing, phenix_kernel::ResolutionError::Invalid(ref cause) if matches!(cause.as_ref(), ConfigurationError::MissingDependency { .. }))
     );
-    assert!(build(true, &["chosen", "helper"], true, callbacks.clone()).is_ok());
-    let unknown = build(false, &["absent"], true, callbacks.clone())
-        .err()
-        .unwrap();
+    assert!(build(true, &["chosen", "helper"], callbacks.clone()).is_ok());
+    let unknown = build(false, &["absent"], callbacks.clone()).err().unwrap();
     assert!(
         matches!(unknown, phenix_kernel::ResolutionError::Invalid(ref cause) if matches!(cause.as_ref(), ConfigurationError::UnknownContribution { .. }))
     );
@@ -127,15 +113,7 @@ fn competing(priority: i64, explicit: bool) -> Result<Kernel, ResolutionError> {
         enabled_contributions: explicit.then(|| keys.clone().into()),
         ..Default::default()
     };
-    for key in &keys {
-        options
-            .composition
-            .entry(key.clone())
-            .or_default()
-            .grants
-            .insert(Footprint::Component("shared".into()));
-    }
-    options.composition.get_mut(&keys[1]).unwrap().priority = priority;
+    options.priorities.insert(keys[1].clone(), priority);
     let snapshots = ["a", "b"].map(|owner| support::snapshot(owner, Shared));
     Kernel::build_with_options("competing", snapshots, options)
 }

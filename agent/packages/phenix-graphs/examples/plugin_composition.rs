@@ -1,6 +1,6 @@
 //! Owned plugin composition driving the canonical NetworkSession, not the old engine.
 use phenix_graph::compose::{
-    ComposeError, Composer, ConnectionKey, Edit, Footprint, NetworkPatch, Registration,
+    ComposeError, Composer, ConnectionKey, Edit, NetworkPatch, Registration,
 };
 use phenix_graph::contract::Contract;
 use phenix_graph::network::{ConnectionDef, NetworkBuilder, PortPath};
@@ -63,24 +63,18 @@ fn key(from: &str, to: &str) -> ConnectionKey {
     ConnectionKey::new(port(from, "out"), port(to, "in"))
 }
 
-// The host approves these known demo patches. Production hosts must inspect the
-// payload and choose grants themselves, never accept grants from plugin data.
-fn approve(
+fn registration(
     id: &str,
     dependencies: &[&str],
     origin: GraphOrigin,
     edits: Vec<Edit>,
-    extra: Vec<Footprint>,
 ) -> Registration {
     let patch = NetworkPatch::new(edits);
-    let mut grants = patch.footprints();
-    grants.extend(extra);
     Registration::new(
         id,
         dependencies.iter().map(|s| (*s).into()),
         0,
         origin,
-        grants,
         patch,
     )
 }
@@ -105,7 +99,7 @@ fn run(composer: &Composer, expected: i64) -> Result<(), Box<dyn std::error::Err
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let host = GraphOrigin::default();
     let contract = Contract::new("demo/transform", interface())?;
-    let a = approve(
+    let a = registration(
         "A",
         &[],
         host.child(),
@@ -120,9 +114,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 capacity: capacity(),
             },
         ],
-        vec![],
     );
-    let b = approve(
+    let b = registration(
         "B",
         &["A"],
         host.child(),
@@ -141,7 +134,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 from: port("b", "out"),
             },
         ],
-        vec![],
     );
     let mut composer = Composer::new(NetworkBuilder::new().with_origin(host.clone()).build()?)?;
     composer.register([b, a])?;
@@ -153,7 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     child.expose_output("out", leaf.wire_output::<i64>("out")?)?;
     child.claim(&contract)?;
     let replacement_origin = host.child();
-    let c = approve(
+    let c = registration(
         "C",
         &["B"],
         replacement_origin.clone(),
@@ -161,9 +153,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path: "a".into(),
             definition: Arc::new(ComponentDef::composite(child.build()?)),
         }],
-        vec![],
     );
-    let x = approve(
+    let x = registration(
         "X",
         &["C"],
         host.child(),
@@ -178,9 +169,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 output: port("x", "out"),
             },
         ],
-        vec![Footprint::Connection(key("a", "x"))],
     );
-    let y = approve(
+    let y = registration(
         "Y",
         &["X"],
         host.child(),
@@ -195,10 +185,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 output: port("y", "out"),
             },
         ],
-        vec![
-            Footprint::Connection(key("x", "b")),
-            Footprint::Connection(key("x", "y")),
-        ],
     );
     composer.register([y, c, x])?;
     composer.current().compiled().bind("a", &contract)?;
@@ -211,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Cross-kind replacement plus ordered splices: a/leaf -> x -> y -> b");
     run(&composer, 82)?;
 
-    let conflict = approve(
+    let conflict = registration(
         "conflict",
         &["B"],
         host.child(),
@@ -219,7 +205,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             path: "a".into(),
             definition: Arc::new(transform(1, 99).claim(&contract)?),
         }],
-        vec![],
     );
     assert!(matches!(
         composer.register([conflict]),

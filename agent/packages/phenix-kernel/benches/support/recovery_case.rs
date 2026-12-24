@@ -1,7 +1,7 @@
 //! Actual Kernel prefixes and exact revision ownership, using baseline public APIs.
 use phenix_graph::{
     ComponentDef, Contract, GraphOrigin, Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     network::{CompiledNetwork, PortPath},
     process::LocalProcessDispatcher,
 };
@@ -372,14 +372,7 @@ pub fn fixture(groups: usize, previews: bool) -> (Vec<PluginSnapshot>, BuildOpti
             snapshots.push(snapshot);
             let key = Key::new(&name, "main");
             options.inspect_network.insert(key.clone());
-            let name_path = path(group, step);
-            let policy = options.composition.entry(key).or_default();
-            policy.priority = [0, 0, 5, 10, 3, 0][step];
-            policy.grants = BTreeSet::from([
-                Footprint::Component(name_path.clone()),
-                Footprint::InputExport(format!("in_{name_path}")),
-                Footprint::OutputExport(format!("out_{name_path}")),
-            ]);
+            options.priorities.insert(key, [0, 0, 5, 10, 3, 0][step]);
             if step == 5 && previews {
                 options
                     .imports

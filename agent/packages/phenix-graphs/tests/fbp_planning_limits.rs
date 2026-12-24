@@ -26,7 +26,6 @@ fn item(id: &str, dependencies: &[&str], priority: i64, patch: NetworkPatch) -> 
         dependencies.iter().map(|id| id.to_string()),
         priority,
         GraphOrigin::default(),
-        patch.footprints(),
         patch,
     )
 }
@@ -398,28 +397,6 @@ fn retired_payload_panic_cannot_turn_a_committed_revoke_into_failure() {
     composer
         .register([item("after", &[], 0, NetworkPatch::new([]))])
         .unwrap();
-}
-
-#[test]
-fn rejected_candidate_cleanup_cannot_replace_a_conclusive_authority_error() {
-    let mut composer = Composer::new(base().0).unwrap();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let item = bomb_item("unauthorized", drops.clone());
-    let unauthorized = Registration::new(
-        "unauthorized",
-        [],
-        0,
-        GraphOrigin::default(),
-        [],
-        item.patch().clone(),
-    );
-    drop(item);
-    assert!(matches!(
-        composer.register([unauthorized]),
-        Err(ComposeError::Unauthorized { .. })
-    ));
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(composer.current().active().is_empty());
 }
 
 #[test]

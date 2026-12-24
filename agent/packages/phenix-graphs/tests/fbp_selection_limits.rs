@@ -28,14 +28,7 @@ fn registration(
             port: "output".into(),
         },
     }));
-    Registration::new(
-        id,
-        dependencies,
-        priority,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    )
+    Registration::new(id, dependencies, priority, GraphOrigin::default(), patch)
 }
 
 fn minimum_work(base: &NetworkDef, registrations: &[Registration]) -> usize {

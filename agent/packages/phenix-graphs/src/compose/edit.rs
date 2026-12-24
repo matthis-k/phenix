@@ -26,7 +26,7 @@ pub enum Footprint {
     Connection(ConnectionKey),
     InputExport(String),
     OutputExport(String),
-    /// Exact nested export authority is distinct from a root export whose
+    /// A nested export is distinct from a root export whose
     /// literal port name happens to contain the same slash-delimited text.
     NestedInputExport {
         parent: String,
@@ -83,7 +83,7 @@ pub enum Edit {
 }
 impl Edit {
     /// Constructors lower directly to the existing symbolic edit variants.
-    /// They neither validate a candidate nor imply any write authority.
+    /// They do not validate a candidate.
     pub fn add(path: impl Into<String>, definition: impl Into<Arc<ComponentDef>>) -> Self {
         Self::Add {
             path: path.into(),
@@ -147,7 +147,7 @@ impl Edit {
     }
 
     /// Import checked declaration boundaries as symbolic authoring data, not
-    /// physical projections or authority over the resulting compilation.
+    /// physical projections of the resulting compilation.
     pub fn connect_bound<T>(
         network: &crate::CompiledNetwork,
         from: &crate::BoundOutput<T>,
@@ -197,7 +197,7 @@ impl Edit {
     }
 
     /// Lower authenticated immediate-child boundaries without flattening their
-    /// physical targets. Author opt-ins and exact grants are still checked at replay.
+    /// physical targets. Author opt-ins are still checked at replay.
     pub fn expose_nested_bound_input<T>(
         network: &crate::CompiledNetwork,
         parent: impl Into<String>,
@@ -359,7 +359,7 @@ impl Edit {
     }
 }
 
-/// Immutable owned payload. It contains no host authority or replay callbacks.
+/// Immutable owned payload. It contains no replay callbacks.
 #[derive(Clone, Debug)]
 pub struct NetworkPatch {
     edits: Arc<[Edit]>,

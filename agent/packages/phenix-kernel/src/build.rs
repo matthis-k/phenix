@@ -420,7 +420,7 @@ impl Kernel {
             .collect();
         let empty_imports = BTreeMap::new();
         for (key, contribution) in keys.iter().zip(&leases) {
-            let authority = options.composition.get(key).cloned().unwrap_or_default();
+            let priority = options.priorities.get(key).copied().unwrap_or_default();
             let static_patch = || match &contribution.body {
                 StaticBody::Patch(patch) => patch.clone(),
                 StaticBody::Component { offer, definition } => {
@@ -429,7 +429,7 @@ impl Kernel {
                 }
             };
             // A self-import may bind the immutable static payload, never a made-up
-            // interface. The same host grants and origin checks govern this preview.
+            // interface. The same origin checks govern this preview.
             let preview = if imports
                 .get(key)
                 .is_some_and(|entries| entries.values().any(|import| import.producer == *key))
@@ -448,9 +448,8 @@ impl Kernel {
                         [Registration::new(
                             "self",
                             [],
-                            authority.priority,
+                            priority,
                             origins[key].clone(),
-                            authority.grants.clone(),
                             static_patch(),
                         )],
                         &mut planning_used,
@@ -501,9 +500,8 @@ impl Kernel {
                         dependencies[key]
                             .iter()
                             .map(|dependency| registration_ids[dependency].clone()),
-                        authority.priority,
+                        priority,
                         origins[key].clone(),
-                        authority.grants,
                         patch,
                     )],
                     &mut planning_used,

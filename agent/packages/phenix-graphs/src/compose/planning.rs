@@ -232,17 +232,6 @@ pub(super) fn plan(
                 tails.insert(anchor.clone(), output.clone());
             }
         }
-        for footprint in &writes {
-            budget.footprint(footprint)?;
-            budget.footprint(footprint)?;
-            budget.text(id)?;
-            if !registration.grants.contains(footprint) {
-                return Err(ComposeError::Unauthorized {
-                    registration: id.clone(),
-                    footprint: footprint.clone(),
-                });
-            }
-        }
         budget.text(id)?;
         budget.text(id)?;
         budget.charge(1)?;
@@ -644,7 +633,7 @@ fn conflict_candidates(
         .collect()
 }
 
-/// Exact grants remain separate. Selection conflict is broader: replacing an
+/// Selection conflict is broader than equal footprints: replacing an
 /// ancestor composite changes the definition containing every nested child.
 /// Independently selected ancestor and descendant replacements would otherwise
 /// silently erase each other depending on lexical replay order.
@@ -824,7 +813,6 @@ mod dependency_order_tests {
             dependencies,
             0,
             GraphOrigin::default(),
-            Vec::<Footprint>::new(),
             NetworkPatch::new(Vec::<Edit>::new()),
         )
     }
@@ -1015,7 +1003,7 @@ mod conflict_index_tests {
 
     fn registration(id: &str, edits: Vec<Edit>) -> Registration {
         let patch = NetworkPatch::new(edits);
-        Registration::new(id, [], 0, GraphOrigin::default(), patch.footprints(), patch)
+        Registration::new(id, [], 0, GraphOrigin::default(), patch)
     }
 
     /// Brute-force oracle matching the previous planner's three conflict

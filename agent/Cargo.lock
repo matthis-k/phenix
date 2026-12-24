@@ -1959,8 +1959,6 @@ dependencies = [
  "phenix-graph",
  "phenix-plugin",
  "phenix-storage",
- "phenix-storage-graph",
- "phenix-storage-plugin",
  "tempfile",
 ]
 
@@ -2060,26 +2058,6 @@ version = "0.1.0"
 dependencies = [
  "phenix-schema",
  "rusqlite",
-]
-
-[[package]]
-name = "phenix-storage-graph"
-version = "0.1.0"
-dependencies = [
- "phenix-graph",
- "phenix-kernel",
- "phenix-plugin",
- "phenix-storage",
- "phenix-storage-plugin",
-]
-
-[[package]]
-name = "phenix-storage-plugin"
-version = "0.1.0"
-dependencies = [
- "libc",
- "phenix-plugin",
- "phenix-storage",
 ]
 
 [[package]]

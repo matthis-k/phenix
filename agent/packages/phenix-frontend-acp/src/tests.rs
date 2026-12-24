@@ -458,7 +458,7 @@ fn streaming(
         let logger = Diagnostics::new("log", |_| {});
         let policy = logger.clone();
         extensions.push(Extension::new("log", logger, move |options, model| {
-            policy.configure(options, "log", model.offer.clone(), &model.path);
+            policy.configure(options, "log", model.offer.clone());
             Ok(())
         }));
     }

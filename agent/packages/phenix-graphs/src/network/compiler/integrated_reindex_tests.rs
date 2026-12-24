@@ -39,7 +39,6 @@ fn registration(id: &str, dependencies: &[&str], patch: NetworkPatch) -> Registr
         dependencies.iter().map(|id| (*id).into()),
         0,
         GraphOrigin::default().child(),
-        patch.footprints(),
         patch,
     )
 }

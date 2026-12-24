@@ -61,7 +61,7 @@ An owned declaration of changes to a network.
 _Avoid_: Registration, plugin
 
 **Registration**:
-A host-approved patch and its identity, dependencies, priority, provenance, and grants.
+A host-approved patch and its identity, dependencies, priority and provenance.
 _Avoid_: Contribution
 
 **Composition**:
@@ -77,7 +77,7 @@ A component's declaration that it fulfills a contract.
 _Avoid_: Shape match, grant
 
 **Grant**:
-Host-issued authority for an exact operation or resource.
+Host-issued access to an exact resource, such as a file, command, credential or dataset.
 _Avoid_: Claim, request, provenance
 
 **Contribution**:

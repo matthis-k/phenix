@@ -1,10 +1,10 @@
 //! Owned declarative composition, independent of plugin and execution lifecycles.
 //!
-//! Grants authorize exact writes, not reads or semantic claims. The host must
-//! construct registrations itself; accepting a registration from a plugin is not
-//! a security boundary. Root exports and source edits remain public-only.
+//! Registering a patch approves its writes. The host decides what to register;
+//! there is no separate write permission. Root exports and source edits remain
+//! public-only.
 //! A composite may separately opt into internal nested Add/Connect extensions
-//! or expose specific child replacement seams; both require exact host grants.
+//! or expose specific child replacement seams.
 //! Every ancestor on a nested extension path must explicitly opt in.
 //!
 //! # Selection and replay
@@ -17,19 +17,18 @@
 //! Priority is an explicit integer, not an insertion index or fractional splice
 //! position. Independent splices of the same anchor are always ambiguous.
 //!
-//! # Exact authority
-//! Component grants cover a single root declaration, connection grants cover
-//! both symbolic endpoints (capacity is the value, not part of the key), export
-//! grants cover one name and direction, and source grants cover one start name.
-//! There are no implicit namespace, incident-edge, descendant, or claim grants.
-//! Splices require the original anchor plus every removed/generated edge key;
+//! # Writes and origins
+//! A component write covers a single root declaration, a connection write covers
+//! both symbolic endpoints (capacity is the value, not part of the key), an
+//! export write covers one name and direction, and a source write one start name.
+//! Splices write the original anchor plus every removed/generated edge key;
 //! `Composition::footprints` exposes the fully resolved selected writes.
 //! `NetworkPatch::footprints` is context-free and cannot include a dependent
-//! splice's predecessor edges. The host must approve these explicitly.
+//! splice's predecessor edges.
 //! Payload origins must be absent or exactly the registration origin, including
 //! inside composite definitions. Add/Replace stamp that exact origin only on the
 //! declaration being written. Claims are never inferred, copied from the old
-//! declaration, or treated as edit authority; canonical compilation validates
+//! declaration; canonical compilation validates
 //! the complete candidate's contracts. Every applied Add/Replace checkpoints its
 //! claims and private requests as final-state obligations, even when a later
 //! edit in the same patch replaces that declaration again. Recomposition starts
@@ -152,7 +151,6 @@ pub struct Registration {
     dependencies: BTreeSet<String>,
     priority: i64,
     origin: GraphOrigin,
-    grants: BTreeSet<Footprint>,
     patch: NetworkPatch,
 }
 impl Registration {
@@ -161,7 +159,6 @@ impl Registration {
         dependencies: impl IntoIterator<Item = String>,
         priority: i64,
         origin: GraphOrigin,
-        grants: impl IntoIterator<Item = Footprint>,
         patch: NetworkPatch,
     ) -> Self {
         Self {
@@ -169,7 +166,6 @@ impl Registration {
             dependencies: dependencies.into_iter().collect(),
             priority,
             origin,
-            grants: grants.into_iter().collect(),
             patch,
         }
     }
@@ -187,9 +183,6 @@ impl Registration {
     }
     pub fn origin(&self) -> &GraphOrigin {
         &self.origin
-    }
-    pub fn grants(&self) -> &BTreeSet<Footprint> {
-        &self.grants
     }
 }
 
@@ -268,10 +261,6 @@ pub enum ComposeError {
         first: String,
         second: String,
         footprint: Box<Footprint>,
-    },
-    Unauthorized {
-        registration: String,
-        footprint: Footprint,
     },
     PrivateEditScope(String),
     ForgedOrigin(String),
@@ -584,7 +573,7 @@ fn compose(
     // can be added/removed without changing the network or its code leases.
     //
     // Run the complete planner first: even a losing or empty registration may
-    // be unauthorized, cyclic, or make global selection ambiguous. Publish the
+    // be cyclic, or make global selection ambiguous. Publish the
     // *new* active manifest and exact footprints with a fresh generation
     // identity, so old bound handles become stale even when the topology is
     // unchanged. Other selected write-set changes are replayed and compiled,
@@ -725,7 +714,6 @@ mod dependent_closure_tests {
             dependencies,
             0,
             GraphOrigin::default(),
-            Vec::<Footprint>::new(),
             NetworkPatch::new(Vec::<Edit>::new()),
         )
     }
@@ -829,14 +817,7 @@ mod unchanged_selection_tests {
     }
 
     fn registration(id: &str, priority: i64, patch: NetworkPatch) -> Registration {
-        Registration::new(
-            id,
-            [],
-            priority,
-            GraphOrigin::default(),
-            patch.footprints(),
-            patch,
-        )
+        Registration::new(id, [], priority, GraphOrigin::default(), patch)
     }
 
     fn bound(composer: &Composer) -> crate::network::BoundOutput<i64> {
@@ -894,46 +875,6 @@ mod unchanged_selection_tests {
             Err(NetworkError::ForeignScope)
         );
         assert!(composer.current().active().is_empty());
-    }
-
-    #[test]
-    fn unchanged_topology_does_not_bypass_authority_or_registry_rollback() {
-        let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
-        composer
-            .register([registration("winner", 10, add("worker"))])
-            .unwrap();
-        let handle = composer
-            .current()
-            .compiled()
-            .bind("worker", &identity_contract())
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap();
-        let unauthorized =
-            Registration::new("bad", [], 0, GraphOrigin::default(), [], add("worker"));
-        assert_eq!(
-            composer.register([unauthorized]).unwrap_err(),
-            ComposeError::Unauthorized {
-                registration: "bad".into(),
-                footprint: Footprint::Component("worker".into()),
-            }
-        );
-        assert_eq!(
-            handle.resolve(composer.current().compiled()),
-            Ok((0, "output"))
-        );
-        assert!(composer.revoke("bad").unwrap().is_empty());
-        assert_eq!(
-            handle.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        // Duplicate registrations must still be rejected before planning.
-        assert_eq!(
-            composer
-                .register([registration("winner", 10, add("worker"))])
-                .unwrap_err(),
-            ComposeError::DuplicateRegistration("winner".into())
-        );
     }
 
     #[test]

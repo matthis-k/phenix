@@ -5,8 +5,6 @@ members = [
   "packages/phenix-graphs",
   "packages/phenix-graphs/port-args-derive",
   "packages/phenix-storage",
-  "packages/phenix-storage-graph",
-  "packages/phenix-storage-plugin",
   "packages/phenix-kernel",
   "packages/phenix-agent",
   "packages/phenix-agent-cli",

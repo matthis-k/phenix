@@ -2,7 +2,7 @@ mod support;
 use phenix_graph::{
     Interface, PortDef, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::{LocalProcessDispatcher, Process, ProcessContext, Step},
 };
 use phenix_kernel::host::{Candidate, Generation, KernelHost, LifecycleError};
@@ -182,7 +182,7 @@ impl PluginInstance for Plugin {
 fn prepare(host: &KernelHost, stages: Vec<StagedPlugin>) -> Result<Candidate, LifecycleError> {
     host.prepare(
         stages,
-        options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
+        BuildOptions::default().with_dispatcher(Arc::new(LocalProcessDispatcher)),
         "generation",
         |_| Ok(()),
     )
@@ -192,21 +192,6 @@ fn fire(generation: &Generation, name: &str) {
     generation.run_steps(100).unwrap();
     generation.inject(name, Value::local(5_i64)).unwrap();
     generation.run_steps(100).unwrap();
-}
-
-fn options() -> BuildOptions {
-    let mut options = BuildOptions::default();
-    for name in ["alpha", "beta"] {
-        support::grant(
-            &mut options,
-            Key::new(name, "main"),
-            [
-                Footprint::Component(name.into()),
-                Footprint::InputExport(name.into()),
-            ],
-        );
-    }
-    options
 }
 
 #[test]
@@ -331,7 +316,7 @@ fn resolution_compile_composition_binding_and_nth_start_failure_leave_active_unc
         let result = if mode == 2 {
             host.prepare(
                 stages,
-                options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
+                BuildOptions::default().with_dispatcher(Arc::new(LocalProcessDispatcher)),
                 "binding",
                 |_| Err("store refused".into()),
             )

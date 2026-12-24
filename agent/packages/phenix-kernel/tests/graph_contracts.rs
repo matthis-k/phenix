@@ -2,7 +2,7 @@ mod support;
 use phenix_graph::{
     ContractValue, Interface, PortDef, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     contract::Contract,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
 };
@@ -180,32 +180,6 @@ mod consumer {
         }
     }
 }
-fn options(path: &str, consumer: bool, late: bool) -> BuildOptions {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("provider", "main"),
-        [Footprint::Component(path.into())],
-    );
-    if late {
-        support::grant(
-            &mut options,
-            Key::new("patch", "main"),
-            [Footprint::Component("service".into())],
-        );
-    }
-    if consumer {
-        support::grant(
-            &mut options,
-            Key::new("consumer", "main"),
-            [
-                Footprint::InputExport("request".into()),
-                Footprint::OutputExport("reply".into()),
-            ],
-        );
-    }
-    options
-}
 fn build(
     snapshots: impl IntoIterator<Item = PluginSnapshot>,
     options: BuildOptions,
@@ -270,7 +244,7 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
     let activations = Arc::new(AtomicUsize::new(0));
     let observed = Arc::new(Mutex::new(vec![]));
     let mut plugins = catalog.instance();
-    let initial_options = options("service", true, false);
+    let initial_options = BuildOptions::default();
     plugins.load(&a, ()).unwrap();
     let original = plugins
         .load(&b, provider(10, true, &drops, &activations))
@@ -282,7 +256,7 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
     assert_eq!(activations.load(Ordering::SeqCst), 0);
     old.start().unwrap();
     execute(&old, 2);
-    let rejected_options = options("service", true, false);
+    let rejected_options = BuildOptions::default();
     let staged = plugins
         .prepare_reload(&b, provider(100, false, &drops, &activations))
         .unwrap();
@@ -306,7 +280,7 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
     execute(&old, 3);
     let mut renamed = provider(20, true, &drops, &activations);
     renamed.path = "renamed-service".into();
-    let renamed_options = options("renamed-service", true, false);
+    let renamed_options = BuildOptions::default();
     let staged = plugins.prepare_reload(&b, renamed).unwrap();
     let mut new = build(
         plugins
@@ -337,8 +311,8 @@ fn missing_paths_and_definitions_fail_closed() {
     let activations = Arc::new(AtomicUsize::new(0));
     let mut p = provider(1, true, &drops, &activations);
     p.path = "does-not-exist".into();
-    let missing_definition_options = options("service", false, false);
-    let missing_path_options = options("service", false, false);
+    let missing_definition_options = BuildOptions::default();
+    let missing_path_options = BuildOptions::default();
     let snapshot = support::snapshot("provider", p);
     assert!(
         build([snapshot.clone()], missing_definition_options)
@@ -390,11 +364,8 @@ impl PluginInstance for RequirementPlugin {
 fn selection_and_definition_mismatches_are_not_structural_fallbacks() {
     let drops = Arc::new(AtomicUsize::new(0));
     let activations = Arc::new(AtomicUsize::new(0));
-    let mut build_options = options("service", false, false);
-    let mismatch_options = [
-        options("service", false, false),
-        options("service", false, false),
-    ];
+    let mut build_options = BuildOptions::default();
+    let mismatch_options = [BuildOptions::default(), BuildOptions::default()];
     let base = vec![
         support::snapshot("definition", definition::Plugin),
         support::snapshot("provider", provider(1, true, &drops, &activations)),
@@ -471,7 +442,7 @@ fn plugin_request_checks_final_selected_unit_after_late_composition() {
     }
     let drops = Arc::new(AtomicUsize::new(0));
     let activations = Arc::new(AtomicUsize::new(0));
-    let options = options("service", false, true);
+    let options = BuildOptions::default();
     let error = build(
         [
             support::snapshot("definition", definition::Plugin),

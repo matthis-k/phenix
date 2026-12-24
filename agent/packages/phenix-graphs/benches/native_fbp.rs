@@ -314,7 +314,6 @@ fn compose_replace() {
                 [],
                 0,
                 GraphOrigin::default(),
-                [Footprint::Component(path.clone())],
                 NetworkPatch::new([Edit::Replace {
                     path,
                     definition: replacement.clone(),
@@ -332,7 +331,7 @@ fn compose_replace() {
 }
 
 /// Composer end-to-end planning and revocation on a reverse-lexical chain.
-/// The ADD variant also replays N real component writes and their exact grants.
+/// The ADD variant also replays N real component writes.
 /// Both include validation, selection, replay and compilation; these are not
 /// planner-only measurements.
 fn compose_reverse_dependency_chain<const N: usize, const ADD: bool>() {
@@ -350,18 +349,15 @@ fn compose_reverse_dependency_chain<const N: usize, const ADD: bool>() {
         } else {
             Vec::new()
         };
-        let (grants, patch) = if ADD {
-            (
-                vec![Footprint::Component(id.clone())],
-                NetworkPatch::new([Edit::Add {
-                    path: id.clone(),
-                    definition: definition.clone(),
-                }]),
-            )
+        let patch = if ADD {
+            NetworkPatch::new([Edit::Add {
+                path: id.clone(),
+                definition: definition.clone(),
+            }])
         } else {
-            (Vec::new(), NetworkPatch::new(Vec::<Edit>::new()))
+            NetworkPatch::new(Vec::<Edit>::new())
         };
-        Registration::new(id, dependencies, 0, GraphOrigin::default(), grants, patch)
+        Registration::new(id, dependencies, 0, GraphOrigin::default(), patch)
     });
     composer.register(registrations).unwrap();
     assert_eq!(composer.current().active().len(), N);
@@ -398,7 +394,6 @@ fn compose_dependency_fan_in<const N: usize, const SKEWED: bool>() {
             dependencies,
             0,
             GraphOrigin::default(),
-            [Footprint::Component(path.clone())],
             NetworkPatch::new([Edit::Add {
                 path,
                 definition: definition.clone(),
@@ -449,7 +444,6 @@ fn compose_dense_equal_priority_conflict<const N: usize>() {
             [],
             0,
             GraphOrigin::default(),
-            [],
             NetworkPatch::new([]),
         )])
         .unwrap();
@@ -460,7 +454,6 @@ fn compose_dense_equal_priority_conflict<const N: usize>() {
             [],
             0,
             GraphOrigin::default(),
-            [Footprint::Component("anchor".into())],
             NetworkPatch::new([Edit::Replace {
                 path: "anchor".into(),
                 definition: definition.clone(),
@@ -524,7 +517,6 @@ fn q2_recomposition(leaves: usize) {
             [],
             0,
             GraphOrigin::default(),
-            [Footprint::Component("worker".into())],
             NetworkPatch::new([Edit::Replace {
                 path: "worker".into(),
                 definition: Arc::new(ComponentDef::map(|n: i64| n + 1)),

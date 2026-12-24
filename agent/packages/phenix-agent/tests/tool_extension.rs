@@ -3,13 +3,12 @@
 
 use phenix_agent::{
     AgentContracts, AgentEvent, AgentLoop, CONTRACTS_PLUGIN, EVENTS, LOOP_PLUGIN, PROMPT, ToolCall,
-    environment::{EnvironmentRoutes, environment_grants, environment_tool_import},
-    loop_grants,
+    environment::{EnvironmentRoutes, environment_tool_import},
     mock::{self, MockModel, MockTool},
     tools::{SelectedTool, Tool, select_tools, tool_port},
 };
-use phenix_graph::{InputKey, OutputKey, compose::Footprint, runtime::RequestStatus};
-use phenix_kernel::{CompositionPolicy, Key, host::KernelHost};
+use phenix_graph::{InputKey, OutputKey, runtime::RequestStatus};
+use phenix_kernel::{Key, host::KernelHost};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 
 const EXTRA: &str = "uppercase";
@@ -101,36 +100,12 @@ fn compose(advanced: bool) -> KernelHost {
             .description,
         "Repeat text up to eight times"
     );
-    // Explicitly approve the component writes of the selected fixture tools.
     // The base provider is registered through the exact same Tool API.
-    options
-        .composition
-        .remove(&Key::new(mock::TOOL_PLUGIN, "main"));
     options.imports.allow.as_mut().unwrap().remove(&(
         Key::new(LOOP_PLUGIN, "tool-lookup"),
         Key::new(mock::TOOL_PLUGIN, "tool"),
     ));
     select_tools(&mut options, LOOP_PLUGIN, &providers, tool_port);
-    let placements = providers
-        .iter()
-        .map(|(name, tool)| (name.clone(), tool.path.clone()))
-        .collect();
-    options
-        .composition
-        .entry(Key::new(LOOP_PLUGIN, "main"))
-        .or_default()
-        .grants = loop_grants(mock::MODEL_PATH, &placements)
-        .into_iter()
-        .collect();
-    for tool in providers.values() {
-        let (producer, footprint) = tool.required_component();
-        options
-            .composition
-            .entry(producer)
-            .or_default()
-            .grants
-            .insert(footprint);
-    }
     let tool_catalog = SelectedTool::catalog(&providers).unwrap();
     stages.push(
         host.plugins()
@@ -197,28 +172,6 @@ fn compose(advanced: bool) -> KernelHost {
             Key::new(ENVIRONMENT, environment_tool_import("remote", "lookup")),
             Key::new(REMOTE, "tool"),
         ));
-        options.composition.insert(
-            Key::new(REMOTE, "main"),
-            CompositionPolicy {
-                grants: [Footprint::Component("remote-tool".into())].into(),
-                ..Default::default()
-            },
-        );
-        options.composition.insert(
-            Key::new(ENVIRONMENT, "main"),
-            CompositionPolicy {
-                grants: environment_grants(
-                    &[(
-                        "remote".into(),
-                        [("lookup".into(), "remote-tool".into())].into(),
-                    )]
-                    .into(),
-                )
-                .into_iter()
-                .collect(),
-                ..Default::default()
-            },
-        );
     }
     let candidate = host
         .prepare(stages, options, "tool-extension", |_| Ok(()))

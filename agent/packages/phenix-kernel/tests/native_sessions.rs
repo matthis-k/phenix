@@ -2,14 +2,14 @@ mod support;
 use phenix_graph::{
     Interface, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::{
         ActivationJob, DispatchResult, LocalProcessDispatcher, Process, ProcessContext,
         ProcessDispatcher, ProcessExecutionGuard, Step,
     },
 };
 use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, Contribution, InputEvent, Kernel, Key, Producer, WakeHandle,
+    BuildOptions, CandidateArtifacts, Contribution, InputEvent, Kernel, Producer, WakeHandle,
 };
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{
@@ -89,30 +89,11 @@ type BuiltFixture = (
     Arc<Mutex<Vec<i64>>>,
     Arc<AtomicUsize>,
 );
-fn fixture_options(capture: bool) -> BuildOptions {
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("fixture", "main"),
-        [
-            Footprint::Component("worker".into()),
-            Footprint::InputExport("input".into()),
-        ],
-    );
-    if capture {
-        support::grant(
-            &mut options,
-            Key::new("fixture", "main"),
-            [Footprint::OutputExport("output".into())],
-        );
-    }
-    options
-}
 fn fixture(capture: bool) -> BuiltFixture {
     let polls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(Mutex::new(vec![]));
     let drops = Arc::new(AtomicUsize::new(0));
-    let options = fixture_options(capture);
+    let options = BuildOptions::default();
     let snapshot = support::snapshot(
         "fixture",
         Fixture {
@@ -187,7 +168,7 @@ fn producer_admission_readiness_callbacks_run_outside_producer_lock_and_reentry_
     let drops = Arc::new(AtomicUsize::new(0));
     let kernel_ref = Arc::new(Mutex::new(None));
     let failures = Arc::new(Mutex::new(Vec::new()));
-    let mut options = fixture_options(false);
+    let mut options = BuildOptions::default();
     options.execution.readiness.insert(
         "worker".into(),
         phenix_graph::runtime::Readiness::new(Arc::new(ReentrantReadiness {
@@ -323,29 +304,6 @@ fn concurrent_session_calls_fail_fast_and_can_retry_after_lease_release() {
 }
 
 #[test]
-fn host_grants_are_required_and_cannot_be_supplied_by_the_patch() {
-    let snapshot = support::snapshot(
-        "fixture",
-        Fixture {
-            polls: Arc::default(),
-            calls: Arc::default(),
-            drops: Arc::default(),
-            capture: false,
-            definition: None,
-        },
-    );
-    let error = Kernel::build("no-grants", [snapshot], Arc::new(LocalProcessDispatcher))
-        .err()
-        .unwrap();
-    let phenix_kernel::ResolutionError::Composition { cause, .. } = error else {
-        panic!("unexpected error")
-    };
-    assert!(matches!(
-        cause.downcast_ref::<phenix_graph::compose::ComposeError>(),
-        Some(phenix_graph::compose::ComposeError::Unauthorized { .. })
-    ));
-}
-#[test]
 fn portless_sources_require_explicit_start_edits() {
     struct Source(Arc<AtomicUsize>);
     impl Process for Source {
@@ -373,19 +331,7 @@ fn portless_sources_require_explicit_start_edits() {
     }
     for explicit in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut options = BuildOptions::default();
-        support::grant(
-            &mut options,
-            Key::new("fixture", "main"),
-            [Footprint::Component("source".into())],
-        );
-        if explicit {
-            support::grant(
-                &mut options,
-                Key::new("fixture", "main"),
-                [Footprint::Source("source".into())],
-            );
-        }
+        let options = BuildOptions::default();
         let snapshot = support::snapshot("fixture", Plugin(calls.clone(), explicit));
         let mut kernel = Kernel::build_with_options(
             "source",
@@ -417,7 +363,7 @@ fn dispatcher_jobs_enter_guards_on_the_executing_worker() {
     }
     let jobs = Arc::new(Mutex::new(vec![]));
     let entered = Arc::new(Mutex::new(vec![]));
-    let mut options = fixture_options(false);
+    let mut options = BuildOptions::default();
     options
         .execution
         .execution_guards
@@ -512,15 +458,7 @@ fn process_callback_reentry_fails_fast_without_holding_the_session_mutex() {
 
     let access = Arc::new(Mutex::new(None));
     let failures = Arc::new(Mutex::new(Vec::new()));
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("reentrant", "source"),
-        [
-            Footprint::Component("source".into()),
-            Footprint::Source("source".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     let snapshot = support::snapshot("reentrant", Plugin(access.clone(), failures.clone()));
     let mut kernel = Kernel::build_with_options(
         "reentrant-process",
@@ -584,15 +522,7 @@ fn process_callback_does_not_hold_kernel_session_mutex() {
 
     let kernel_ref = Arc::new(Mutex::new(None));
     let result = Arc::new(Mutex::new(None));
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("session-lock-probe", "probe"),
-        [
-            Footprint::Component("probe".into()),
-            Footprint::Source("probe".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     let snapshot = support::snapshot(
         "session-lock-probe",
         Plugin(kernel_ref.clone(), result.clone()),
@@ -617,7 +547,7 @@ fn process_callback_does_not_hold_kernel_session_mutex() {
 #[test]
 fn request_scopes_are_bounded_authenticated_and_reusable_after_release() {
     use phenix_graph::runtime::{RequestError, RequestStatus};
-    let mut options = fixture_options(true);
+    let mut options = BuildOptions::default();
     options.execution.max_requests = support::capacity();
     let snapshot = support::snapshot(
         "fixture",
@@ -709,15 +639,7 @@ fn blocking_driver_observes_native_process_wakes_and_external_shutdown() {
     }
     let calls = Arc::new(AtomicUsize::new(0));
     let (done, completed) = std::sync::mpsc::channel();
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("fixture", "main"),
-        [
-            Footprint::Component("source".into()),
-            Footprint::Source("source".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     let snapshot = support::snapshot("fixture", Plugin(calls.clone(), done));
     let mut kernel = Kernel::build_with_options(
         "wakes",
@@ -797,14 +719,6 @@ fn blocking_driver_wakes_for_deferred_job_deadline_without_worker_notification()
 
     let held = Arc::new(Mutex::new(None));
     let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("timeout", "main"),
-        [
-            Footprint::Component("worker".into()),
-            Footprint::InputExport("input".into()),
-        ],
-    );
     options.execution.deferred_timeout = Some(std::time::Duration::from_millis(20));
     let snapshot = support::snapshot("timeout", Plugin);
     let mut kernel = Kernel::build_with_options(
@@ -856,7 +770,7 @@ fn prepared_binding_uses_declaration_keys_without_admission() {
         }
     });
     let declaration = definition.definition_key();
-    let options = fixture_options(true);
+    let options = BuildOptions::default();
     let stage = host
         .plugins()
         .prepare_load(

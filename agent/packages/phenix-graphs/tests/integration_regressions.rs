@@ -364,7 +364,6 @@ fn generated_dags_and_contributor_orders_match_an_independent_reference() {
                 incoming.iter().map(|parent| format!("p{parent}")),
                 0,
                 GraphOrigin::default(),
-                patch.footprints(),
                 patch,
             ));
             options.readiness.insert(path, Readiness::ALL);

@@ -19,14 +19,7 @@ fn one() -> NonZeroUsize {
     NonZeroUsize::new(1).unwrap()
 }
 fn reg(id: String, dependencies: Vec<String>, priority: i64, patch: NetworkPatch) -> Registration {
-    Registration::new(
-        id,
-        dependencies,
-        priority,
-        GraphOrigin::default(),
-        patch.footprints(),
-        patch,
-    )
+    Registration::new(id, dependencies, priority, GraphOrigin::default(), patch)
 }
 fn output(composer: &Composer, expected: i64) {
     for compiled in [
@@ -185,16 +178,6 @@ pub fn splices(n: usize, configure: fn(&mut Composer)) {
             input: port(&node(i), "input"),
             output: port(&node(i), "output"),
         }]);
-        let from = if i == 0 || !ordered {
-            "a".into()
-        } else {
-            node(i - 1)
-        };
-        let mut grants = patch.footprints();
-        grants.extend([
-            Footprint::Connection(edge(&from, "z")),
-            Footprint::Connection(edge(&from, &node(i))),
-        ]);
         Registration::new(
             id(i),
             if i == 0 || !ordered {
@@ -204,7 +187,6 @@ pub fn splices(n: usize, configure: fn(&mut Composer)) {
             },
             i as i64,
             GraphOrigin::default(),
-            grants,
             patch,
         )
     };

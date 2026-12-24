@@ -98,15 +98,10 @@ fn main_selection_limits_preserve_typed_errors_and_release_prepared_artifacts() 
         let prepared = plugin.prepared.clone();
         let activated = plugin.activated.clone();
         let dropped = plugin.dropped.clone();
-        let mut options = BuildOptions {
+        let options = BuildOptions {
             selection_limits: SelectionLimits { max_work },
             ..Default::default()
         };
-        support::grant(
-            &mut options,
-            Key::new("plugin", "main"),
-            support::patch("unit", false, true, 1, "test/service@1").footprints(),
-        );
         let error = Kernel::build_with_options(
             "main-limit",
             [support::snapshot("plugin", plugin)],
@@ -132,15 +127,10 @@ fn zero_budget_self_import_preview_fails_before_preparation() {
     let prepared = plugin.prepared.clone();
     let activated = plugin.activated.clone();
     let dropped = plugin.dropped.clone();
-    let mut options = BuildOptions {
+    let options = BuildOptions {
         selection_limits: SelectionLimits { max_work: 0 },
         ..Default::default()
     };
-    support::grant(
-        &mut options,
-        Key::new("plugin", "main"),
-        support::patch("unit", false, true, 1, "test/service@1").footprints(),
-    );
     let error = Kernel::build_with_options(
         "preview-limit",
         [support::snapshot("plugin", plugin)],
@@ -165,12 +155,7 @@ fn default_limits_preserve_normal_and_self_import_builds() {
         let prepared = plugin.prepared.clone();
         let activated = plugin.activated.clone();
         let dropped = plugin.dropped.clone();
-        let mut options = BuildOptions::default();
-        support::grant(
-            &mut options,
-            Key::new("plugin", "main"),
-            support::patch("unit", false, true, 1, "test/service@1").footprints(),
-        );
+        let options = BuildOptions::default();
         let mut kernel = Kernel::build_with_options(
             "default-limit",
             [support::snapshot("plugin", plugin)],

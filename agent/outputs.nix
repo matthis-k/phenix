@@ -173,8 +173,6 @@ let
   integrationPackages = lib.filter (
     name:
     lib.hasInfix "integration" name
-    || name == "phenix-storage-graph"
-    || name == "phenix-storage-plugin"
     || name == "phenix-agent"
     || name == "phenix-agent-cli"
     || lib.hasPrefix "phenix-frontend-" name
@@ -287,7 +285,6 @@ in
         cargo test --locked --offline -p phenix-agent --example mock --test frontend --test tool_extension --test real_harness --test model_provider --test diagnostics --test context --test turn_driver --test conversation -- --nocapture
       '';
     };
-    derived = test "derived" [ "phenix-storage-graph" ] "--test derived --test derived_plugins";
     no-default = mkRust {
       name = "no-default";
       packages = allPackages;

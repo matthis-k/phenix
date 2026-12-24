@@ -158,10 +158,9 @@ fn environment_host(
 ) -> phenix_kernel::host::KernelHost {
     use phenix_agent::{
         AgentContracts, AgentLoop, CONTRACTS_PLUGIN, LOOP_PLUGIN,
-        environment::{EnvironmentRoutes, environment_grants, environment_tool_import},
+        environment::{EnvironmentRoutes, environment_tool_import},
     };
-    use phenix_graph::compose::Footprint;
-    use phenix_kernel::{CompositionPolicy, Key, host::KernelHost};
+    use phenix_kernel::{Key, host::KernelHost};
     use phenix_plugin::PluginCatalog;
 
     const REMOTE: &str = "remote-provider";
@@ -197,28 +196,6 @@ fn environment_host(
         Key::new(ENVIRONMENT, environment_tool_import("remote", "lookup")),
         Key::new(REMOTE, "tool"),
     ));
-    options.composition.insert(
-        Key::new(REMOTE, "main"),
-        CompositionPolicy {
-            grants: [Footprint::Component(TEST_REMOTE_PATH.into())].into(),
-            ..Default::default()
-        },
-    );
-    options.composition.insert(
-        Key::new(ENVIRONMENT, "main"),
-        CompositionPolicy {
-            grants: environment_grants(
-                &[(
-                    "remote".into(),
-                    [("lookup".into(), TEST_REMOTE_PATH.into())].into(),
-                )]
-                .into(),
-            )
-            .into_iter()
-            .collect(),
-            ..Default::default()
-        },
-    );
     let candidate = host
         .prepare(stages, options, "advanced", |_| Ok(()))
         .unwrap();
@@ -766,25 +743,14 @@ fn frontend_cannot_submit_internal_tool_feedback() {
 }
 
 #[test]
-fn missing_host_graph_grant_prevents_publication() {
-    let mut options = mock::options();
-    options
-        .composition
-        .remove(&phenix_kernel::Key::new("agent-loop", "main"));
-    assert!(mock::host_with_options(MockModel::default(), MockTool::default(), options).is_err());
-}
-
-#[test]
 fn independent_observer_attaches_without_basic_preset_or_tool() {
     use phenix_agent::{AgentContracts, CONTRACTS_PLUGIN, MODEL_CONTRACT};
     use phenix_graph::{
         ComponentDef,
-        compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+        compose::{Edit, NetworkPatch},
         network::{ConnectionDef, PortPath},
     };
-    use phenix_kernel::{
-        BuildOptions, CandidateArtifacts, CompositionPolicy, Contribution, Key, host::KernelHost,
-    };
+    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Key, host::KernelHost};
     use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
     use std::{
         num::NonZeroUsize,
@@ -906,55 +872,6 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
     let mut options = BuildOptions::default();
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
     options.execution.capture_capacity = NonZeroUsize::new(1).unwrap();
-    options.composition.insert(
-        Key::new(mock::MODEL_PLUGIN, "main"),
-        CompositionPolicy {
-            grants: [Footprint::Component(mock::MODEL_PATH.into())].into(),
-            ..Default::default()
-        },
-    );
-    options.composition.insert(
-        Key::new(ALTERNATE, "main"),
-        CompositionPolicy {
-            grants: [
-                Footprint::Component(DIRECT_PROMPT.into()),
-                Footprint::Connection(ConnectionKey::new(
-                    PortPath {
-                        process: DIRECT_PROMPT.into(),
-                        port: "output".into(),
-                    },
-                    PortPath {
-                        process: mock::MODEL_PATH.into(),
-                        port: "input".into(),
-                    },
-                )),
-                Footprint::InputExport(PROMPT.into()),
-                Footprint::OutputExport(EVENTS.into()),
-            ]
-            .into(),
-            ..Default::default()
-        },
-    );
-    options.composition.insert(
-        Key::new(OBSERVER, "main"),
-        CompositionPolicy {
-            grants: [
-                Footprint::Component(OBSERVER.into()),
-                Footprint::Connection(ConnectionKey::new(
-                    PortPath {
-                        process: mock::MODEL_PATH.into(),
-                        port: "events".into(),
-                    },
-                    PortPath {
-                        process: OBSERVER.into(),
-                        port: "input".into(),
-                    },
-                )),
-            ]
-            .into(),
-            ..Default::default()
-        },
-    );
     options.imports.allow = Some(
         [
             (

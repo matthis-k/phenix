@@ -82,13 +82,6 @@ impl PluginInstance for Fixture {
 }
 fn build(case: Case) -> Result<Kernel, ResolutionError> {
     let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("provider", "compose"),
-        [phenix_graph::compose::Footprint::Component(
-            "service".into(),
-        )],
-    );
     let snapshot = support::snapshot("provider", Fixture(case));
     if !matches!(case, Case::UnofferedNetworkConflict) {
         options.imports.selections.insert(
@@ -175,16 +168,7 @@ fn foreign_plugin_cannot_launder_a_claim_onto_the_selected_provider_unit() {
             .register(into)
         }
     }
-    let mut options = BuildOptions::default();
-    for id in ["main", "foreign"] {
-        support::grant(
-            &mut options,
-            Key::new("provider", id),
-            [phenix_graph::compose::Footprint::Component(
-                "service".into(),
-            )],
-        );
-    }
+    let options = BuildOptions::default();
     let snapshot = support::snapshot("provider", Honest);
     assert!(
         Kernel::build_with_options(
