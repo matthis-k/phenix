@@ -223,7 +223,7 @@
             quickshell_args=()
 
             if [ "''${PHENIX_DEV:-0}" = 1 ]; then
-              config_dir="''${PHENIX_DE_ROOT:-$HOME/phenix/repos/phenix-de}/configs/phenix-shell"
+              config_dir="''${PHENIX_DE_ROOT:-$HOME/phenix/repos/phenix/desktop}/configs/phenix-shell"
               quickshell_args+=(--verbose)
             fi
 
