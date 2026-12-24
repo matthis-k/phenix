@@ -362,7 +362,6 @@ fn generated_dags_and_contributor_orders_match_an_independent_reference() {
             registrations.push(Registration::new(
                 path.clone(),
                 incoming.iter().map(|parent| format!("p{parent}")),
-                0,
                 GraphOrigin::default(),
                 patch,
             ));

@@ -1478,7 +1478,7 @@ mod isolated_root_addition_tests {
             definition: Arc::new(crate::ComponentDef::map(|n: i64| n)),
         }]);
         let registration =
-            |id: &str| Registration::new(id, [], 1, GraphOrigin::default(), patch.clone());
+            |id: &str| Registration::new(id, [], GraphOrigin::default(), patch.clone());
         let initial = composer
             .current()
             .compiled()
@@ -1871,7 +1871,7 @@ mod batch_isolated_root_removal_tests {
             definition: Arc::new(crate::ComponentDef::map(|n: i64| n)),
         }));
         let contribution =
-            |id: &str| Registration::new(id, [], 3, GraphOrigin::default(), patch.clone());
+            |id: &str| Registration::new(id, [], GraphOrigin::default(), patch.clone());
         let prior = composer
             .current()
             .compiled()
@@ -2145,7 +2145,7 @@ mod isolated_root_removal_tests {
             definition: Arc::new(crate::ComponentDef::map(|n: i64| n)),
         }]);
         let contribution =
-            |id: &str| Registration::new(id, [], 3, GraphOrigin::default(), patch.clone());
+            |id: &str| Registration::new(id, [], GraphOrigin::default(), patch.clone());
         composer.register([contribution("orphan")]).unwrap();
         assert_eq!(
             composer
@@ -2209,7 +2209,6 @@ mod isolated_root_removal_tests {
 #[cfg(test)]
 mod capacity_reuse_tests {
     use super::*;
-    use crate::compose::{Composer, Edit, NetworkPatch, Registration};
     use crate::network::{ConnectionDef, NetworkBuilder, PortPath};
 
     fn edge(capacity: usize) -> ConnectionDef {
@@ -2340,76 +2339,6 @@ mod capacity_reuse_tests {
         assert!(
             old.reuse_after_root_connection_capacity_changes(&before, &after)
                 .is_none()
-        );
-    }
-
-    #[test]
-    fn selected_connect_preemption_and_revoke_updates_capacity_without_transferring_authority() {
-        let (network, contract) = base();
-        let mut composer = Composer::new(network).unwrap();
-        let registration = |id: &str, priority: i64, capacity| {
-            let connection = edge(capacity);
-            Registration::new(
-                id,
-                [],
-                priority,
-                GraphOrigin::default(),
-                NetworkPatch::new([Edit::Connect(connection)]),
-            )
-        };
-        composer.register([registration("low", 1, 1)]).unwrap();
-        let low = composer
-            .current()
-            .compiled()
-            .bind("worker", &contract)
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap();
-        composer.register([registration("high", 5, 4)]).unwrap();
-        assert_eq!(
-            composer.current().compiled().connections()[0].capacity(),
-            NonZeroUsize::new(4).unwrap()
-        );
-        assert_eq!(
-            low.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(
-            composer.current().compiled().connections(),
-            composer
-                .current()
-                .network()
-                .compile()
-                .unwrap()
-                .connections()
-        );
-        let high = composer
-            .current()
-            .compiled()
-            .bind("worker", &contract)
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap();
-        assert_eq!(
-            composer.revoke("high").unwrap(),
-            BTreeSet::from(["high".into()])
-        );
-        assert_eq!(
-            composer.current().compiled().connections()[0].capacity(),
-            NonZeroUsize::new(1).unwrap()
-        );
-        assert_eq!(
-            high.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(
-            composer.current().compiled().connections(),
-            composer
-                .current()
-                .network()
-                .compile()
-                .unwrap()
-                .connections()
         );
     }
 }
@@ -2599,7 +2528,7 @@ mod connected_root_revocation_tests {
             Edit::Connect(from.clone()),
             Edit::Connect(to.clone()),
         ]);
-        let registration = Registration::new("chain", [], 1, GraphOrigin::default(), patch);
+        let registration = Registration::new("chain", [], GraphOrigin::default(), patch);
         let mut composer = Composer::new(base).unwrap();
         composer.register([registration]).unwrap();
         let old = composer
@@ -2657,7 +2586,6 @@ mod connected_root_revocation_tests {
             let registration = Registration::new(
                 id.clone(),
                 [],
-                1,
                 GraphOrigin::default(),
                 NetworkPatch::new([
                     Edit::Add {
@@ -2977,7 +2905,7 @@ mod connected_root_admission_tests {
             Edit::Connect(to.clone()),
         ]);
         let registration =
-            |id: &str| Registration::new(id, [], 3, GraphOrigin::default(), patch.clone());
+            |id: &str| Registration::new(id, [], GraphOrigin::default(), patch.clone());
         let old = composer
             .current()
             .compiled()
@@ -3224,7 +3152,6 @@ mod edge_addition_tests {
             Registration::new(
                 id,
                 [],
-                3,
                 GraphOrigin::default(),
                 NetworkPatch::new([Edit::Connect(connection.clone())]),
             )
@@ -3405,7 +3332,6 @@ mod edge_pruning_tests {
             .register([Registration::new(
                 "edge",
                 [],
-                3,
                 GraphOrigin::default(),
                 NetworkPatch::new([Edit::Connect(connection.clone())]),
             )])
@@ -3444,7 +3370,6 @@ mod edge_pruning_tests {
             .register([Registration::new(
                 "edge-again",
                 [],
-                3,
                 GraphOrigin::default(),
                 NetworkPatch::new([Edit::Connect(connection)]),
             )])
@@ -3457,7 +3382,6 @@ mod edge_pruning_tests {
 mod primitive_replacement_tests {
     use super::*;
     use crate::Value;
-    use crate::compose::{Composer, Edit, NetworkPatch, Registration};
     use crate::network::NetworkBuilder;
 
     fn contract() -> Contract {
@@ -3614,91 +3538,6 @@ mod primitive_replacement_tests {
                 .is_none()
         );
     }
-
-    #[test]
-    fn composer_priority_preemption_and_revoke_change_actual_code_not_just_metadata() {
-        let contract = contract();
-        let mut composer = Composer::new(base(&contract)).unwrap();
-        let old_key = composer
-            .current()
-            .compiled()
-            .inspect("worker")
-            .unwrap()
-            .definition_key;
-        composer
-            .register([Registration::new(
-                "low",
-                [],
-                1,
-                GraphOrigin::default(),
-                NetworkPatch::new([Edit::Replace {
-                    path: "worker".into(),
-                    definition: worker(2, &contract),
-                }]),
-            )])
-            .unwrap();
-        assert_eq!(result(composer.current().compiled(), 6), 12);
-        let previous = composer
-            .current()
-            .compiled()
-            .bind("worker", &contract)
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap();
-
-        composer
-            .register([Registration::new(
-                "high",
-                [],
-                9,
-                GraphOrigin::default(),
-                NetworkPatch::new([Edit::Replace {
-                    path: "worker".into(),
-                    definition: worker(3, &contract),
-                }]),
-            )])
-            .unwrap();
-        assert_eq!(
-            composer.current().active(),
-            &BTreeSet::from(["high".into()])
-        );
-        assert_eq!(result(composer.current().compiled(), 6), 18);
-        assert_eq!(
-            previous.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        let selected_key = composer
-            .current()
-            .compiled()
-            .inspect("worker")
-            .unwrap()
-            .definition_key;
-        assert_ne!(selected_key, old_key);
-        assert_eq!(
-            selected_key,
-            composer
-                .current()
-                .network()
-                .compile()
-                .unwrap()
-                .inspect("worker")
-                .unwrap()
-                .definition_key
-        );
-
-        composer.revoke("high").unwrap();
-        assert_eq!(composer.current().active(), &BTreeSet::from(["low".into()]));
-        assert_eq!(result(composer.current().compiled(), 6), 12);
-        assert_eq!(
-            composer.current().compiled().source_starts(),
-            composer
-                .current()
-                .network()
-                .compile()
-                .unwrap()
-                .source_starts()
-        );
-    }
 }
 
 #[cfg(test)]
@@ -3823,7 +3662,6 @@ mod source_pruning_tests {
             .register([Registration::new(
                 "start",
                 [],
-                0,
                 GraphOrigin::default(),
                 source_edit,
             )])
@@ -3865,7 +3703,6 @@ mod source_pruning_tests {
             .register([Registration::new(
                 "restart",
                 [],
-                0,
                 GraphOrigin::default(),
                 NetworkPatch::new([Edit::AddSource("source".into())]),
             )])

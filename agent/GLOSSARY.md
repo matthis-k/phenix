@@ -61,7 +61,7 @@ An owned declaration of changes to a network.
 _Avoid_: Registration, plugin
 
 **Registration**:
-A host-approved patch and its identity, dependencies, priority and provenance.
+A host-approved patch and its identity, dependencies and provenance.
 _Avoid_: Contribution
 
 **Composition**:

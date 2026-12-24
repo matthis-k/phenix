@@ -65,7 +65,6 @@ fn replayed_add_then_replace_retains_one_identical_obligation() {
         .register([Registration::new(
             "plugin",
             [],
-            0,
             origin,
             NetworkPatch::new([
                 Edit::Add {

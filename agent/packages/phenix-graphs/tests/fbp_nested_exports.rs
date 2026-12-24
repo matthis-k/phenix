@@ -86,7 +86,6 @@ fn registration(id: &str, deps: &[&str], patch: NetworkPatch) -> Registration {
     Registration::new(
         id,
         deps.iter().map(|id| (*id).to_owned()),
-        0,
         GraphOrigin::default().child(),
         patch,
     )

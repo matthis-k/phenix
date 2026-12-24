@@ -1,6 +1,6 @@
-//! Replay a selected attempt without publishing registry or topology state.
+//! Replay every registration without publishing registry or topology state.
 
-use super::planning::SelectedPlan;
+use super::planning::Plan;
 use super::{ComposeError, ConnectionKey, Edit, InvalidEditReason, Registration};
 use crate::Interface;
 use crate::component::{Body, ComponentDef};
@@ -13,24 +13,23 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-pub(super) fn replay_selected(
+pub(super) fn replay(
     base: &NetworkDef,
     registrations: &BTreeMap<String, Registration>,
-    plan: &SelectedPlan,
+    plan: &Plan,
 ) -> Result<NetworkDef, ComposeError> {
-    let SelectedPlan { order, active, .. } = plan;
     let mut network = base.clone();
     let mut splices = BTreeMap::new();
-    for id in order.iter().filter(|id| active.contains(*id)) {
+    for id in &plan.order {
         let registration = &registrations[id];
         for edit in registration.patch.edits() {
-            replay(&mut network, edit, registration, &mut splices)?;
+            replay_edit(&mut network, edit, registration, &mut splices)?;
         }
     }
     Ok(network)
 }
 
-fn replay(
+fn replay_edit(
     network: &mut NetworkDef,
     edit: &Edit,
     registration: &Registration,
@@ -546,7 +545,6 @@ mod tests {
                     .register([Registration::new(
                         "nested",
                         [],
-                        0,
                         GraphOrigin::default(),
                         patch
                     )])

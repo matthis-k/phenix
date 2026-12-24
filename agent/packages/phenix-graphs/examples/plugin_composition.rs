@@ -70,13 +70,7 @@ fn registration(
     edits: Vec<Edit>,
 ) -> Registration {
     let patch = NetworkPatch::new(edits);
-    Registration::new(
-        id,
-        dependencies.iter().map(|s| (*s).into()),
-        0,
-        origin,
-        patch,
-    )
+    Registration::new(id, dependencies.iter().map(|s| (*s).into()), origin, patch)
 }
 fn run(composer: &Composer, expected: i64) -> Result<(), Box<dyn std::error::Error>> {
     let mut session: NetworkSession = composer.current().compiled().start();
@@ -210,7 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         composer.register([conflict]),
         Err(ComposeError::Conflict { .. })
     ));
-    println!("Equal-priority conflict rejected; published plan unchanged");
+    println!("Conflict rejected; published plan unchanged");
     run(&composer, 82)?;
 
     let removed = composer.revoke("C")?;

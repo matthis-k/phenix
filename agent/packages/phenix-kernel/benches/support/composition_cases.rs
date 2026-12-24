@@ -48,7 +48,6 @@ impl Producer for Idle {
 pub struct Plugin {
     pub n: usize,
     pub previews: bool,
-    pub dense: bool,
     pub revision: i64,
     pub counts: Arc<Counts>,
 }
@@ -65,22 +64,10 @@ fn port(process: &str, port: &str) -> PortPath {
         port: port.into(),
     }
 }
-fn patch(i: usize, dense: bool, increment: i64) -> NetworkPatch {
-    let path = if dense {
-        "worker".into()
-    } else {
-        format!("unit{i:04}")
-    };
-    let input = if dense {
-        "in".into()
-    } else {
-        format!("in{i:04}")
-    };
-    let output = if dense {
-        "out".into()
-    } else {
-        format!("out{i:04}")
-    };
+fn patch(i: usize, increment: i64) -> NetworkPatch {
+    let path = format!("unit{i:04}");
+    let input = format!("in{i:04}");
+    let output = format!("out{i:04}");
     NetworkPatch::new([
         Edit::Add {
             path: path.clone(),
@@ -109,14 +96,9 @@ impl PluginInstance for Plugin {
         })?;
         for i in 0..self.n {
             let id = format!("c{i:04}");
-            let mut contribution = Contribution::new(&id, patch(i, self.dense, self.revision));
+            let mut contribution = Contribution::new(&id, patch(i, self.revision));
             if i != 0 {
                 contribution = contribution.after([Key::new("q3", format!("c{:04}", i - 1))]);
-            }
-            // Dense conflicts must remain independent to exercise priority, not
-            // become dependency-ordered duplicate writes.
-            if self.dense {
-                contribution = Contribution::new(&id, patch(i, true, self.revision));
             }
             if self.previews {
                 contribution = contribution
@@ -129,17 +111,12 @@ impl PluginInstance for Plugin {
                 // Select this exact self offer through the host policy.
             }
             let previews = self.previews;
-            let dense = self.dense;
             let revision = self.revision;
             let counts = self.counts.clone();
             contribution
                 .prepare(move |context| {
                     counts.prepared.fetch_add(1, Ordering::SeqCst);
-                    let expected = if dense {
-                        usize::from(i != 0)
-                    } else {
-                        i + usize::from(previews)
-                    };
+                    let expected = i + usize::from(previews);
                     assert_eq!(context.inspect_network()?.processes().len(), expected);
                     if previews {
                         assert_eq!(
@@ -157,7 +134,7 @@ impl PluginInstance for Plugin {
                         Ok(Box::new(Idle))
                     })?;
                     // The final payload is intentionally not the preview payload.
-                    artifacts.patch = Some(patch(i, dense, revision + 1));
+                    artifacts.patch = Some(patch(i, revision + 1));
                     Ok(artifacts)
                 })
                 .register(registrar)?;
@@ -170,8 +147,7 @@ pub fn options(n: usize, previews: bool) -> BuildOptions {
     let mut options = BuildOptions::default();
     for i in 0..n {
         let key = Key::new("q3", format!("c{i:04}"));
-        options.inspect_network.insert(key.clone());
-        options.priorities.insert(key, i as i64);
+        options.inspect_network.insert(key);
         if previews {
             options.imports.selections.insert(
                 Key::new("q3", format!("self{i:04}")),
@@ -188,12 +164,11 @@ pub fn snapshot(plugin: Plugin) -> PluginSnapshot {
     catalog.instance().load(&key, plugin).unwrap()
 }
 
-pub fn build(n: usize, previews: bool, dense: bool, configure: fn(&mut BuildOptions)) {
+pub fn build(n: usize, previews: bool, configure: fn(&mut BuildOptions)) {
     let counts = Arc::new(Counts::default());
     let snapshots = [snapshot(Plugin {
         n,
         previews,
-        dense,
         revision: 1,
         counts: counts.clone(),
     })];
@@ -207,25 +182,11 @@ pub fn build(n: usize, previews: bool, dense: bool, configure: fn(&mut BuildOpti
     .unwrap();
     assert_eq!(counts.activated.load(Ordering::SeqCst), 0);
     kernel.start().unwrap();
-    assert_eq!(
-        counts.activated.load(Ordering::SeqCst),
-        if dense { 1 } else { n }
-    );
+    assert_eq!(counts.activated.load(Ordering::SeqCst), n);
     assert_eq!(counts.prepared.load(Ordering::SeqCst), n);
-    assert_eq!(
-        kernel.compiled().processes().len(),
-        if dense { 1 } else { n }
-    );
-    let input = if dense {
-        "in".into()
-    } else {
-        format!("in{:04}", n - 1)
-    };
-    let output = if dense {
-        "out".into()
-    } else {
-        format!("out{:04}", n - 1)
-    };
+    assert_eq!(kernel.compiled().processes().len(), n);
+    let input = format!("in{:04}", n - 1);
+    let output = format!("out{:04}", n - 1);
     kernel.inject(&input, Value::local(1_i64)).unwrap();
     kernel.run_steps(10_000).unwrap();
     kernel
@@ -255,7 +216,6 @@ pub fn rebuild(n: usize, previews: bool, configure: fn(&mut BuildOptions)) {
         let plugin = Plugin {
             n,
             previews,
-            dense: false,
             revision,
             counts: counts.clone(),
         };

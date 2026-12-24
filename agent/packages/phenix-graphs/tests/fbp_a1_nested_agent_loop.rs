@@ -288,7 +288,6 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
         let tools = Registration::new(
             "tools",
             [],
-            0,
             tool_origin.clone(),
             NetworkPatch::new([Edit::Add {
                 path: TOOL.into(),
@@ -345,7 +344,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
         composer
             .register([
                 tools,
-                Registration::new("cycle", ["tools".into()], 0, provider.child(), cycle),
+                Registration::new("cycle", ["tools".into()], provider.child(), cycle),
             ])
             .unwrap();
         let compiled = composer.current().compiled().clone();
@@ -442,7 +441,6 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
             .register([Registration::new(
                 "broken",
                 ["cycle".into()],
-                0,
                 provider.child(),
                 broken,
             )])
@@ -457,7 +455,7 @@ fn authorized_private_agent_cycle_matches_manual_graph_and_revokes_atomically() 
             .unwrap()
             .validate(composer.current().compiled())
             .unwrap();
-        assert_eq!(composer.current().active(), &active);
+        assert_eq!(&composer.current().active(), &active);
         assert_eq!(
             composer.current().compiled().connections(),
             compiled.connections()
