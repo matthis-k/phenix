@@ -1,0 +1,6 @@
+module Phenix
+Button 6.0 Button.qml
+Slider 6.0 Slider.qml
+Switch 6.0 Switch.qml
+import QtQuick.Controls.Basic auto
+internal ControlDesign ControlDesign.qml
