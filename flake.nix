@@ -56,7 +56,9 @@
       };
     };
     firefox-addons = {
-      url = "gitlab:rycee/nur-expressions?dir=pkgs/firefox-addons";
+      # Over Git: GitLab answers shared CI machines with a rate limit on its
+      # archive API, and Nix then waits an hour.
+      url = "git+https://gitlab.com/rycee/nur-expressions?dir=pkgs/firefox-addons&shallow=1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
