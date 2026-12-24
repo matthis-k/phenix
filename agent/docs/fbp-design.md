@@ -35,13 +35,13 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 
 ## Composition
 
-- The host selects plugin revisions and assigns origins and priorities. Selecting a plugin approves its changes to the network; there is no separate permission for a graph edit. Grants cover resources such as files, commands, credentials and storage. Contributions declare patches, dependencies, offers, and imports. Shape equality does not establish a contract claim.
-- The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no resources. Reject the build if an explicitly enabled contribution would be left out of the composition.
+- The host selects plugin revisions and assigns origins. Selecting a plugin approves its changes to the network; there is no separate permission for a graph edit. Grants cover resources such as files, commands, credentials and storage. Contributions declare patches, dependencies, offers, and imports. Shape equality does not establish a contract claim.
+- The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no resources. Every enabled contribution applies, or the build fails.
 - The host may place a single offered component definition at a chosen path. Imports, resources and origin checks use that path. Prepared patches and contributions offering multiple units keep their declared paths.
-- Compose from a frozen base. Require one consistent selection. Reject missing dependencies, ambiguous conflicts and invalid origins. Replay without executing process factories. Preserve the published composition on failure.
+- Compose from a frozen base. Dependencies are the only order between writes; there is no numeric priority. Reject missing dependencies, unordered conflicts and invalid origins. Replay without executing process factories. Preserve the published composition on failure.
 - Treat private replacement and additive extension as separate author choices. Require author opt-in at each applicable boundary for nested additions, connections, and exports. Preserve existing claims and inherited obligations.
 - Replace a component only through its exact public interface. A different provider may use an explicit composite with the old interface. The composite handles conversions, supplies additional inputs, and consumes additional outputs. Implicit width subtyping is out of scope.
-- Bound selection work per attempt and logical planning work across the entire Kernel build, including self-import previews. The limits cover neither total build work nor wall-clock time or allocated bytes. Incremental compilation must match full compilation, retain projections, and produce fresh compiled authority. Fall back to full compilation for unsupported edits.
+- Bound logical planning work across the entire Kernel build, including self-import previews. The limit covers neither total build work nor wall-clock time or allocated bytes. Incremental compilation must match full compilation, retain projections, and produce fresh compiled authority. Fall back to full compilation for unsupported edits.
 - Prepare and validate candidates before publishing. Preview bindings cannot authorize final execution. Hold code and resource leases through the destruction of every independently retained executable value, job, and failure. Release inventory and ownership locks before invoking plugin code. Candidate rejection does not undo external effects.
 
 ## Execution and lifecycle
@@ -104,7 +104,7 @@ These requirements retain the scope of the original acceptance findings. Track i
 | H6 | Establish representative latency, throughput, allocation, live-memory, and concurrency budgets. Local measurements alone do not establish a portable service-level objective. |
 | H7 | Define supported independent progress, state and effect continuity, capture backpressure, and resource bounds before choosing shared state, independent sessions, or request-local process instances. |
 | Q2 | Measure dependency-aware recompilation and recomposition. Preserve canonical fallback and fresh authority. |
-| Q3 | Verify planning limits and Kernel prefixes and previews. Measure dense priorities, defeat and recovery, skew, diamonds, hierarchical edits, and ordered splices. |
+| Q3 | Verify planning limits and Kernel prefixes and previews. Measure dense conflicts, skew, diamonds, hierarchical edits, and ordered splices. |
 | Q4 | Define a structural subset and sound reject, unknown, and progress outcomes under explicit environment assumptions. Arbitrary native callbacks and cycles have no universal static liveness guarantee. |
 
 ## Acceptance

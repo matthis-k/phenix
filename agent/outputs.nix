@@ -276,8 +276,9 @@ in
       pkgs.runCommand "phenix-agent-core" { nativeBuildInputs = [ agent ]; } ''
         phenix-agent --help | tee help
         grep "No plugin provides a command." help
-        ! phenix-agent run
-        ! grep -r phenix-graph ${agent}/bin
+        # `! command` would not stop the build.
+        if phenix-agent run; then exit 1; fi
+        if grep -r phenix-graph ${agent}/bin; then exit 1; fi
         touch $out
       '';
     # Scenario files, and one MCP session, against the shipped executable.
@@ -352,7 +353,7 @@ in
         echo '["example-data","example-rust","groq"]' | diff - actual
         test "$(${agent}/bin/phenix-agent example --name plugin)" = "Hello plugin"
         # The selection has no `run` command.
-        ! ${agent}/bin/phenix-agent run
+        if ${agent}/bin/phenix-agent run; then exit 1; fi
         touch $out
       '';
     format =

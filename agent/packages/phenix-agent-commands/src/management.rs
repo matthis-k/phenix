@@ -19,8 +19,8 @@ use phenix_frontend_acp::{
 use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
+    SignInAccount, SignInAttempt, SignInProgress,
 };
-use phenix_provider_openai::chatgpt;
 use phenix_sessions::{
     Agent, Factory, Info, ModelInfo, NewSession, Parts, Project, Service, State,
 };
@@ -45,23 +45,22 @@ struct Grant {
     identity: AccountIdentity,
     factory: ProviderFactory,
     slot: Arc<dyn SecretStore>,
-    browser: Option<chatgpt::Account>,
+    /// Set when the connection offers sign-in instead of a pasted key.
+    sign_in: Option<Arc<dyn SignInAccount>>,
 }
 
 impl Grant {
-    fn method(&self) -> &'static str {
-        if self.browser.is_some() {
-            chatgpt::METHOD
-        } else {
-            "api-key"
-        }
+    fn method(&self) -> &str {
+        self.factory
+            .sign_in()
+            .map_or("api-key", |sign_in| sign_in.method())
     }
 }
 
 struct Attempt {
     id: String,
     selector: AccountSelector,
-    pending: chatgpt::Pending,
+    pending: Box<dyn SignInAttempt>,
 }
 
 struct Catalog {
@@ -434,18 +433,24 @@ impl Host {
             let slot = store
                 .ok_or_else(|| io::Error::other("managed accounts require a credential store"))?
                 .slot(&format!("fbp.account.{provider}.{connection}.{profile_id}"))?;
-            let browser = if *provider == "openai" && *connection == chatgpt::CONNECTION {
-                // ACP begin selects a connection. Never guess which account
-                // to overwrite if multiple browser grants would match.
-                if grants.iter().any(|grant: &Grant| grant.browser.is_some()) {
-                    return Err(io::Error::other("ambiguous ChatGPT account grants").into());
-                }
-                Some(chatgpt::Account::new(slot.clone(), id.as_uuid()))
-            } else {
-                None
-            };
+            // ACP begin selects a connection. Never guess which account to
+            // overwrite if several grants for one connection would match.
+            if factory.sign_in().is_some()
+                && grants.iter().any(|grant: &Grant| {
+                    grant.selector.provider_id == selector.provider_id
+                        && grant.selector.connection_id == selector.connection_id
+                })
+            {
+                return Err(io::Error::other(format!(
+                    "{provider}/{connection} signs in to one account, but several are granted"
+                ))
+                .into());
+            }
+            let sign_in = factory
+                .sign_in()
+                .map(|sign_in| sign_in.account(slot.clone(), id.as_uuid()));
             grants.push(Grant {
-                browser,
+                sign_in,
                 selector,
                 identity: AccountIdentity {
                     id,
@@ -529,14 +534,14 @@ impl Host {
     }
 
     fn pinned_source(grant: &Grant) -> ManagementResult<Arc<PinnedSecret>> {
-        if let Some(browser) = &grant.browser {
-            let (enrollment, source) = browser
-                .pin()
+        if let Some(account) = &grant.sign_in {
+            let signed_in = account
+                .signed_in()
                 .map_err(credential_problem)?
                 .ok_or_else(sign_in_required)?;
             return Ok(Arc::new(PinnedSecret {
-                enrollment,
-                source,
+                enrollment: signed_in.enrollment,
+                source: signed_in.credential,
                 expected: None,
             }));
         }
@@ -1026,10 +1031,12 @@ impl Management for Host {
                         && grant.selector.connection_id == connection_id
                 });
                 let auth = match granted {
-                    Some(grant) if grant.browser.is_some() => json!([{"id":grant.method(),
-                        "label":"Sign in with ChatGPT","kind":"OAuthAuthorizationCode"}]),
                     Some(grant) => {
-                        json!([{"id": grant.method(), "label": "API key", "kind": "ApiKey"}])
+                        let (label, kind) = match grant.factory.sign_in() {
+                            Some(sign_in) => (sign_in.label(), "OAuthAuthorizationCode"),
+                            None => ("API key", "ApiKey"),
+                        };
+                        json!([{"id": grant.method(), "label": label, "kind": kind}])
                     }
                     None => json!([]),
                 };
@@ -1059,7 +1066,7 @@ impl Management for Host {
                     "provider_id": grant.selector.provider_id,
                     "connection_id": grant.selector.connection_id,
                     "profile_id": grant.selector.profile_id,
-                    "import": grant.browser.is_none(),
+                    "import": grant.sign_in.is_none(),
                     "revoke": true,
                     "bind_environment": false,
                 })
@@ -1115,7 +1122,7 @@ impl Management for Host {
             })
             .ok_or_else(denied)?;
         let (pending, url) = grant
-            .browser
+            .sign_in
             .as_ref()
             .ok_or_else(denied)?
             .begin()
@@ -1142,12 +1149,12 @@ impl Management for Host {
     fn auth_poll(&mut self, provider: &str, connection: &str, id: &str) -> ManagementResult<Value> {
         let mut attempt = self.take_attempt(provider, connection, id)?;
         match attempt.pending.poll() {
-            Ok(chatgpt::Progress::Waiting) => {
+            Ok(SignInProgress::Waiting) => {
                 self.attempt = Some(attempt);
                 Ok(json!("Pending"))
             }
-            Ok(chatgpt::Progress::Expired) => Ok(json!("Expired")),
-            Ok(chatgpt::Progress::Complete) => {
+            Ok(SignInProgress::Expired) => Ok(json!("Expired")),
+            Ok(SignInProgress::Complete) => {
                 self.invalidate(&attempt.selector.profile_id);
                 let grant = self.grant(&attempt.selector)?;
                 Ok(json!({"Completed":{"profile":{
@@ -1156,7 +1163,7 @@ impl Management for Host {
                 }}}))
             }
             Err(_) => Ok(json!({"Failed":{"reason":{"code":"AuthenticationRequired",
-                "message":"ChatGPT sign-in failed. Check plan access and credential storage, then sign in again."}}})),
+                "message":"Sign-in failed. Check plan access and credential storage, then sign in again."}}})),
         }
     }
 
@@ -1231,7 +1238,7 @@ impl Management for Host {
         secret: Zeroizing<String>,
     ) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
-        if grant.browser.is_some() {
+        if grant.sign_in.is_some() {
             return Err(denied());
         }
         match credentials::enroll(
@@ -1369,9 +1376,9 @@ impl Management for Host {
 
     fn revoke(&mut self, account: AccountSelector) -> ManagementResult<Value> {
         let grant = self.grant(&account)?;
-        if let Some(browser) = grant.browser.clone() {
+        if let Some(sign_in) = grant.sign_in.clone() {
             self.invalidate(&account.profile_id);
-            return sign_out_result(browser.sign_out().map_err(|_| unavailable())?);
+            return sign_out_result(sign_in.sign_out().map_err(|_| unavailable())?);
         }
         grant.slot.clear().map_err(|_| unavailable())?;
         self.invalidate(&account.profile_id);
@@ -1469,7 +1476,7 @@ fn both_presets_keep_granted_authentication_and_reject_key_import_for_browser_lo
         host.import(account, Zeroizing::new("not-a-token".into()))
             .is_err()
     );
-    assert!(host.auth_begin("openai", "api", chatgpt::METHOD).is_err());
+    assert!(host.auth_begin("openai", "api", "chatgpt-sign-in").is_err());
     assert!(host.auth_begin("openai", "chatgpt", "api-key").is_err());
     assert!(host.auth_poll("openai", "chatgpt", "stale").is_err());
     let openai = before["providers"]

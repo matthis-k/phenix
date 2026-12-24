@@ -676,7 +676,6 @@ fn frozen_base_obligations_survive_composer_replacement_and_rollback() {
     let registration = Registration::new(
         "replace",
         [],
-        0,
         GraphOrigin::default(),
         NetworkPatch::new([Edit::Replace {
             path: "module".into(),

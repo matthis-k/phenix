@@ -21,7 +21,7 @@ fn composer() -> Composer {
 #[test]
 fn nested_private_edits_fail_explicitly() {
     let patch = add("module/private", definition());
-    let registration = Registration::new("plugin", [], 0, GraphOrigin::default(), patch);
+    let registration = Registration::new("plugin", [], GraphOrigin::default(), patch);
     assert!(
         matches!(composer().register([registration]), Err(ComposeError::PrivateEditScope(path)) if path == "module/private")
     );
@@ -33,7 +33,7 @@ fn forged_parent_or_sibling_origins_cannot_be_laundered_through_payloads() {
     for claimed in [parent.clone(), parent.child()] {
         let definition = Arc::new((*definition()).clone().with_origin(claimed));
         let patch = add("plugin", definition);
-        let registration = Registration::new("plugin", [], 0, parent.child(), patch);
+        let registration = Registration::new("plugin", [], parent.child(), patch);
         assert!(matches!(
             composer().register([registration]),
             Err(ComposeError::ForgedOrigin(_))
@@ -54,7 +54,7 @@ fn nested_payload_cannot_hide_a_forged_origin() {
         "module",
         Arc::new(ComponentDef::composite(builder.build().unwrap())),
     );
-    let registration = Registration::new("plugin", [], 0, GraphOrigin::default(), patch);
+    let registration = Registration::new("plugin", [], GraphOrigin::default(), patch);
     assert!(
         matches!(composer().register([registration]), Err(ComposeError::ForgedOrigin(path)) if path == "module/hidden")
     );
@@ -65,7 +65,7 @@ fn final_origin_is_exact_registration_scope_not_parent_scope() {
     let parent = GraphOrigin::default();
     let origin = parent.child();
     let patch = add("module", definition());
-    let registration = Registration::new("plugin", [], 0, origin.clone(), patch);
+    let registration = Registration::new("plugin", [], origin.clone(), patch);
     let mut composer = composer();
     composer.register([registration]).unwrap();
     let actual = composer.current().network().instances()["module"]
@@ -76,12 +76,12 @@ fn final_origin_is_exact_registration_scope_not_parent_scope() {
 }
 
 #[test]
-fn defeated_payloads_still_cannot_launder_origins() {
+fn conflicting_payloads_cannot_launder_origins() {
     let patch = add("host", definition());
-    let good = Registration::new("good", [], 9, GraphOrigin::default(), patch);
+    let good = Registration::new("good", [], GraphOrigin::default(), patch);
     let forged = Arc::new((*definition()).clone().with_origin(GraphOrigin::default()));
     let patch = add("host", forged);
-    let bad = Registration::new("bad", [], -9, GraphOrigin::default(), patch);
+    let bad = Registration::new("bad", [], GraphOrigin::default(), patch);
     assert!(matches!(
         composer().register([good, bad]),
         Err(ComposeError::ForgedOrigin(_))
@@ -105,7 +105,7 @@ fn native_inspection_preserves_exact_root_declared_and_inherited_provenance() {
     .unwrap();
     let patch = add("module", definition());
     composer
-        .register([Registration::new("add", [], 0, added.clone(), patch)])
+        .register([Registration::new("add", [], added.clone(), patch)])
         .unwrap();
     assert_eq!(
         composer
@@ -124,7 +124,6 @@ fn native_inspection_preserves_exact_root_declared_and_inherited_provenance() {
         .register([Registration::new(
             "replace",
             ["add".into()],
-            0,
             replaced.clone(),
             patch,
         )])
@@ -179,7 +178,7 @@ fn replacing_a_claimed_component_stamps_the_writer_origin() {
         definition: claimed,
     }]);
     composer
-        .register([Registration::new("approved", [], 0, origin.clone(), patch)])
+        .register([Registration::new("approved", [], origin.clone(), patch)])
         .unwrap();
     composer
         .current()

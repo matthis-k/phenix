@@ -113,7 +113,7 @@ fn tap_patch(seen: Arc<AtomicUsize>) -> NetworkPatch {
 }
 
 fn register(id: &str, patch: NetworkPatch) -> Registration {
-    Registration::new(id, [], 0, GraphOrigin::default().child(), patch)
+    Registration::new(id, [], GraphOrigin::default().child(), patch)
 }
 
 fn run(session: &mut phenix_graph::runtime::NetworkSession) -> String {
@@ -140,7 +140,7 @@ fn nested_add_and_connect_execute_with_provenance_and_safe_revoke() {
     let patch = tap_patch(seen.clone());
     let origin = GraphOrigin::default().child();
     composer
-        .register([Registration::new("extension", [], 0, origin.clone(), patch)])
+        .register([Registration::new("extension", [], origin.clone(), patch)])
         .unwrap();
 
     assert_eq!(run(&mut old), "sibling[base[Q]]");

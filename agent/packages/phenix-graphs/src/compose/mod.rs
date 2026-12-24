@@ -7,22 +7,18 @@
 //! or expose specific child replacement seams.
 //! Every ancestor on a nested extension path must explicitly opt in.
 //!
-//! # Selection and replay
-//! Dependencies must exist and form a DAG. Transitive dependencies order writes;
-//! independent overlapping writes with equal priorities are errors. Otherwise,
-//! a registration is selected exactly when its direct dependencies are selected
-//! and no independent, overlapping, higher-priority registration is selected.
-//! Selection must have exactly one consistent solution; no solution, ambiguity,
-//! or exhaustion of the finite selection budget rejects the entire update.
-//! Priority is an explicit integer, not an insertion index or fractional splice
-//! position. Independent splices of the same anchor are always ambiguous.
+//! # Order and replay
+//! Every registration is applied, or the whole update is rejected. Dependencies
+//! must exist and form a DAG. They are the only order between writes: two
+//! registrations that overlap without one depending on the other are a conflict.
+//! There is no numeric priority.
 //!
 //! # Writes and origins
 //! A component write covers a single root declaration, a connection write covers
 //! both symbolic endpoints (capacity is the value, not part of the key), an
 //! export write covers one name and direction, and a source write one start name.
 //! Splices write the original anchor plus every removed/generated edge key;
-//! `Composition::footprints` exposes the fully resolved selected writes.
+//! `Composition::footprints` exposes the fully resolved writes.
 //! `NetworkPatch::footprints` is context-free and cannot include a dependent
 //! splice's predecessor edges.
 //! Payload origins must be absent or exactly the registration origin, including
@@ -32,33 +28,21 @@
 //! the complete candidate's contracts. Every applied Add/Replace checkpoints its
 //! claims and private requests as final-state obligations, even when a later
 //! edit in the same patch replaces that declaration again. Recomposition starts
-//! these checkpoints afresh from the frozen base and selected edits.
+//! these checkpoints afresh from the frozen base and all edits.
 //!
-//! # Planning and selection limits
+//! # Planning limits
 //!
-//! A registration can become eligible when its only blocker is itself ineligible.
-//! Provisional defeat is not permanent exclusion.
-//!
-//! Use `composer.set_selection_limits(SelectionLimits { max_work: ... })` from
-//! `phenix_graph::compose` to change the finite allowance for future updates. The
-//! default is 1,000,000 charged selector operations; exhausted construction/search or
-//! uniqueness proof returns `SelectionBudgetExceeded`, even if one model was found.
-//! Changing limits alone leaves current bindings/topology intact. This allowance
-//! does not bound dependency/footprint planning, replay, compilation or total build
-//! time. Kernel hosts configure both composer paths through `BuildOptions::selection_limits`.
-//!
-//! Composition planning has a separate `PlanningLimits { max_units: 1_000_000 }`
-//! default. Set the allowance with `composer.set_planning_limits(...)` before an
-//! update. Large valid registries can require a larger finite allowance.
+//! Composition planning has a `PlanningLimits { max_units: 1_000_000 }` default.
+//! Set the allowance with `composer.set_planning_limits(...)` before an update. Large valid registries can require a larger finite allowance.
 //!
 //! Units reserve logical planning operations/storage and symbolic query/copy/scan
-//! bytes before work. Blockers reserve two index cells, ancestor rows their full
+//! bytes before work. Ancestor rows reserve their full
 //! logical Boolean length, and generated paths their bytes before allocation.
 //! Explicit predicate operands and possible diagnostic copies are preflighted;
 //! internal BTree comparison multiplicity is excluded. Reservations are conservative
 //! and never refunded. First denied reservation returns `PlanningBudgetExceeded`
 //! before any later semantic error; with sufficient allowance semantic order remains
-//! unchanged. Selection is still independently budgeted per attempt. Incoming owned
+//! unchanged. Incoming owned
 //! input construction, opaque payloads, replay/network copying/compiler work,
 //! arbitrary callbacks/destructors and allocation failure are outside this logical
 //! allowance. It is not a wall-clock/allocator-byte/total-work guarantee.
@@ -89,20 +73,19 @@ mod budget;
 mod edit;
 mod planning;
 mod replay;
-mod selection;
 
 pub use author::{PatchBuilder, PatchComponent, PatchInput, PatchMap, PatchOutput};
 use budget::PlanningBudget;
 pub use edit::{ConnectionKey, Edit, Footprint, NetworkPatch};
 
-/// Finite logical composition planning allowance, independent of selection.
+/// Finite logical composition planning allowance.
 ///
 /// The default 1,000,000 units is a new host resource policy: previously valid
 /// unbounded inputs may now require a larger finite allowance. Each explicit
 /// planning visit/lookup and constructed scalar slot costs one unit; symbolic
 /// query/copy/scan bytes cost one unit each plus one operation unit. Predicate
 /// operands and possible diagnostic copies are reserved before the decision.
-/// Blockers reserve two index cells; ancestor masks reserve their logical length
+/// Ancestor masks reserve their logical length
 /// as Boolean cells. Reservations are cumulative and never refunded.
 /// BTree-internal comparisons, allocation rounding/failure, opaque payloads,
 /// incoming input construction/iterator code, replay, network cloning, compiler
@@ -120,36 +103,11 @@ impl Default for PlanningLimits {
     }
 }
 
-/// Finite work allowance for exact registration selection on each update.
-///
-/// The default is 1,000,000 work units. Units cover selector index and adjacency
-/// construction, propagation, and the complete search proving uniqueness. Each
-/// initialized equation slot or ID-index entry, dependency lookup, constructed
-/// edge, seed inspection, queue push/pop (including discarded entries), assignment,
-/// traversed forward/reverse edge, undone trail entry, inspected search slot,
-/// search-frame creation/visit, and captured model entry costs one unit.
-/// Registry cloning, dependency/ancestor planning, footprint and pairwise conflict
-/// validation/blocker collection, selected-ID materialization, replay, compilation,
-/// and allocation failure are outside this allowance. It is not a bound on total
-/// composition work. An empty selection costs zero units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SelectionLimits {
-    pub max_work: usize,
-}
-impl Default for SelectionLimits {
-    fn default() -> Self {
-        Self {
-            max_work: 1_000_000,
-        }
-    }
-}
-
 /// Trusted host envelope, deliberately separate from the patch payload.
 #[derive(Clone, Debug)]
 pub struct Registration {
     id: String,
     dependencies: BTreeSet<String>,
-    priority: i64,
     origin: GraphOrigin,
     patch: NetworkPatch,
 }
@@ -157,14 +115,12 @@ impl Registration {
     pub fn new(
         id: impl Into<String>,
         dependencies: impl IntoIterator<Item = String>,
-        priority: i64,
         origin: GraphOrigin,
         patch: NetworkPatch,
     ) -> Self {
         Self {
             id: id.into(),
             dependencies: dependencies.into_iter().collect(),
-            priority,
             origin,
             patch,
         }
@@ -177,9 +133,6 @@ impl Registration {
     }
     pub fn dependencies(&self) -> &BTreeSet<String> {
         &self.dependencies
-    }
-    pub fn priority(&self) -> i64 {
-        self.priority
     }
     pub fn origin(&self) -> &GraphOrigin {
         &self.origin
@@ -249,11 +202,6 @@ pub enum ComposeError {
         dependency: String,
     },
     DependencyCycle,
-    NoConsistentSelection,
-    AmbiguousSelection,
-    SelectionBudgetExceeded {
-        limit: usize,
-    },
     PlanningBudgetExceeded {
         limit: usize,
     },
@@ -295,7 +243,6 @@ impl std::error::Error for ComposeError {
 pub struct Composition {
     network: NetworkDef,
     compiled: CompiledNetwork,
-    active: BTreeSet<String>,
     footprints: BTreeMap<String, BTreeSet<Footprint>>,
 }
 impl Composition {
@@ -307,10 +254,11 @@ impl Composition {
     pub fn compiled(&self) -> &CompiledNetwork {
         &self.compiled
     }
-    pub fn active(&self) -> &BTreeSet<String> {
-        &self.active
+    /// IDs of every applied registration.
+    pub fn active(&self) -> BTreeSet<String> {
+        self.footprints.keys().cloned().collect()
     }
-    /// Fully resolved exact writes of the selected plan, including splice edges.
+    /// Fully resolved exact writes by registration, including splice edges.
     pub fn footprints(&self) -> &BTreeMap<String, BTreeSet<Footprint>> {
         &self.footprints
     }
@@ -328,38 +276,29 @@ pub struct Composer {
     base: NetworkDef,
     registrations: BTreeMap<String, Registration>,
     current: Composition,
-    selection_limits: SelectionLimits,
     planning_limits: PlanningLimits,
 }
 impl Composer {
     pub fn new(base: NetworkDef) -> Result<Self, ComposeError> {
-        let selection_limits = SelectionLimits::default();
         let planning_limits = PlanningLimits::default();
         let mut used = 0;
         let mut budget = PlanningBudget::new(planning_limits, &mut used)?;
-        let current =
-            match guarded(|| compose(&base, &BTreeMap::new(), selection_limits, None, &mut budget))
-            {
-                Ok(current) => current,
-                Err(error) => {
-                    dispose(base);
-                    return Err(error);
-                }
-            };
+        let current = match guarded(|| compose(&base, &BTreeMap::new(), None, &mut budget)) {
+            Ok(current) => current,
+            Err(error) => {
+                dispose(base);
+                return Err(error);
+            }
+        };
         Ok(Self {
             base,
             registrations: BTreeMap::new(),
             current,
-            selection_limits,
             planning_limits,
         })
     }
     pub fn current(&self) -> &Composition {
         &self.current
-    }
-    /// Apply limits to future updates only, without recomposing or publishing.
-    pub fn set_selection_limits(&mut self, limits: SelectionLimits) {
-        self.selection_limits = limits;
     }
     /// Apply the logical planning policy to future updates without publication.
     pub fn set_planning_limits(&mut self, limits: PlanningLimits) {
@@ -415,13 +354,7 @@ impl Composer {
                 let registration = pending.take().expect("pending registration");
                 candidate.insert(registration.id.clone(), registration);
             }
-            compose(
-                &self.base,
-                &candidate,
-                self.selection_limits,
-                Some(&self.current),
-                &mut budget,
-            )
+            compose(&self.base, &candidate, Some(&self.current), &mut budget)
         });
         let clean = dispose(iterator) & dispose(input) & dispose(pending);
         if !clean && result.is_ok() {
@@ -440,7 +373,7 @@ impl Composer {
         }
     }
     /// Remove the prerequisite and its transitive dependents, then rebuild.
-    /// Returns all explicitly deactivated registration IDs, including losers.
+    /// Returns all explicitly deactivated registration IDs, dependents included.
     pub fn revoke(&mut self, id: &str) -> Result<BTreeSet<String>, ComposeError> {
         let mut candidate = BTreeMap::new();
         let result = guarded(|| {
@@ -456,13 +389,7 @@ impl Composer {
                     candidate.insert(id.clone(), registration.clone());
                 }
             }
-            let current = compose(
-                &self.base,
-                &candidate,
-                self.selection_limits,
-                Some(&self.current),
-                &mut budget,
-            )?;
+            let current = compose(&self.base, &candidate, Some(&self.current), &mut budget)?;
             Ok((current, removed))
         });
         match result {
@@ -555,28 +482,21 @@ fn dispose(value: impl Sized) -> bool {
 fn compose(
     base: &NetworkDef,
     registrations: &BTreeMap<String, Registration>,
-    selection_limits: SelectionLimits,
     previous: Option<&Composition>,
     budget: &mut PlanningBudget<'_>,
 ) -> Result<Composition, ComposeError> {
-    let mut plan = planning::plan(registrations, selection_limits, budget)?;
-    // Reserve/filter the final manifest before replay or any reuse return.
-    for id in plan.footprints.keys() {
-        budget.text(id)?;
-    }
-    plan.footprints.retain(|id, _| plan.active.contains(id));
+    let plan = planning::plan(registrations, budget)?;
     // Composer edits are monotonic per operation: a registration can only be
     // added under a fresh ID or removed together with its dependents; an
     // existing registration and the frozen base cannot be replaced in place.
-    // If all *writing* registrations remain selected, their edits and relative
-    // dependency replay order are unchanged. Selected zero-edit registrations
+    // If all *writing* registrations remain, their edits and relative
+    // dependency replay order are unchanged. Zero-edit registrations
     // can be added/removed without changing the network or its code leases.
     //
-    // Run the complete planner first: even a losing or empty registration may
-    // be cyclic, or make global selection ambiguous. Publish the
-    // *new* active manifest and exact footprints with a fresh generation
+    // Run the complete planner first: even an empty registration may be cyclic.
+    // Publish the *new* manifest and exact footprints with a fresh generation
     // identity, so old bound handles become stale even when the topology is
-    // unchanged. Other selected write-set changes are replayed and compiled,
+    // unchanged. Other write-set changes are replayed and compiled,
     // except the strictly checked source-pruning case below.
     if let Some(previous) = previous {
         for id in previous.footprints.keys() {
@@ -584,15 +504,12 @@ fn compose(
             budget.text(id)?;
             budget.charge(1)?;
         }
-        for id in &plan.active {
-            budget.text(id)?;
+        for id in plan.footprints.keys() {
             budget.text(id)?;
             budget.text(id)?;
             budget.charge(1)?;
         }
-        // Both manifests are already filtered to selected registrations and
-        // ordered by ID. Compare their writing IDs directly; no temporary sets
-        // or per-ID lookup in the active set is needed.
+        // Both manifests are ordered by ID, so compare their writing IDs directly.
         let before = previous
             .footprints
             .iter()
@@ -607,12 +524,11 @@ fn compose(
             return Ok(Composition {
                 network: previous.network.clone(),
                 compiled: previous.compiled.with_fresh_generation(),
-                active: plan.active,
                 footprints: plan.footprints,
             });
         }
     }
-    let mut network = replay::replay_selected(base, registrations, &plan)?;
+    let mut network = replay::replay(base, registrations, &plan)?;
     network
         .connections
         .sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
@@ -675,14 +591,10 @@ fn compose(
         Some(compiled) => compiled,
         None => network.compile()?,
     };
-    let planning::SelectedPlan {
-        active, footprints, ..
-    } = plan;
     Ok(Composition {
         network,
         compiled,
-        active,
-        footprints,
+        footprints: plan.footprints,
     })
 }
 
@@ -712,7 +624,6 @@ mod dependent_closure_tests {
         Registration::new(
             id,
             dependencies,
-            0,
             GraphOrigin::default(),
             NetworkPatch::new(Vec::<Edit>::new()),
         )
@@ -816,72 +727,15 @@ mod unchanged_selection_tests {
         }])
     }
 
-    fn registration(id: &str, priority: i64, patch: NetworkPatch) -> Registration {
-        Registration::new(id, [], priority, GraphOrigin::default(), patch)
-    }
-
-    fn bound(composer: &Composer) -> crate::network::BoundOutput<i64> {
-        composer
-            .current()
-            .compiled()
-            .bind("worker", &identity_contract())
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap()
-    }
-
-    #[test]
-    fn shadowed_admission_and_revocation_refresh_handle_identity() {
-        let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
-        composer
-            .register([registration("winner", 10, add("worker"))])
-            .unwrap();
-        let previous = bound(&composer);
-
-        composer
-            .register([registration("loser", 0, add("worker"))])
-            .unwrap();
-        assert_eq!(
-            previous.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(
-            composer.current().active(),
-            &BTreeSet::from(["winner".into()])
-        );
-        assert_eq!(
-            composer.current().footprints()["winner"],
-            BTreeSet::from([Footprint::Component("worker".into())])
-        );
-        let previous = bound(&composer);
-        assert_eq!(
-            composer.revoke("loser").unwrap(),
-            BTreeSet::from(["loser".into()])
-        );
-        assert_eq!(
-            previous.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        let previous = bound(&composer);
-        assert!(composer.revoke("missing").unwrap().is_empty());
-        assert_eq!(
-            previous.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        let previous = bound(&composer);
-        composer.revoke("winner").unwrap();
-        assert_eq!(
-            previous.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert!(composer.current().active().is_empty());
+    fn registration(id: &str, patch: NetworkPatch) -> Registration {
+        Registration::new(id, [], GraphOrigin::default(), patch)
     }
 
     #[test]
     fn selected_empty_patch_updates_manifest_without_recompiling() {
         let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
         composer
-            .register([registration("winner", 10, add("worker"))])
+            .register([registration("winner", add("worker"))])
             .unwrap();
         let handle = composer
             .current()
@@ -891,14 +745,14 @@ mod unchanged_selection_tests {
             .output::<i64>("output")
             .unwrap();
         composer
-            .register([registration("selected_no_op", 0, NetworkPatch::new([]))])
+            .register([registration("selected_no_op", NetworkPatch::new([]))])
             .unwrap();
         assert_eq!(
             handle.resolve(composer.current().compiled()),
             Err(NetworkError::ForeignScope)
         );
         assert_eq!(
-            composer.current().active(),
+            &composer.current().active(),
             &BTreeSet::from(["winner".into(), "selected_no_op".into()])
         );
         assert!(composer.current().footprints()["selected_no_op"].is_empty());
@@ -911,46 +765,8 @@ mod unchanged_selection_tests {
             Err(NetworkError::ForeignScope)
         );
         assert_eq!(
-            composer.current().active(),
+            &composer.current().active(),
             &BTreeSet::from(["winner".into()])
-        );
-    }
-
-    #[test]
-    fn zero_edit_fast_path_still_obeys_selection_budget_and_atomicity() {
-        let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
-        composer
-            .register([registration("writer", 0, add("worker"))])
-            .unwrap();
-        let old = bound(&composer);
-        composer.set_selection_limits(SelectionLimits { max_work: 0 });
-        assert_eq!(
-            composer
-                .register([registration("empty", 0, NetworkPatch::new([]))])
-                .unwrap_err(),
-            ComposeError::SelectionBudgetExceeded { limit: 0 }
-        );
-        assert_eq!(
-            old.resolve(composer.current().compiled()),
-            Ok((0, "output"))
-        );
-        assert_eq!(
-            composer.current().active(),
-            &BTreeSet::from(["writer".into()])
-        );
-        assert!(composer.revoke("empty").is_err());
-
-        composer.set_selection_limits(SelectionLimits::default());
-        composer
-            .register([registration("empty", 0, NetworkPatch::new([]))])
-            .unwrap();
-        assert_eq!(
-            old.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(
-            composer.current().active(),
-            &BTreeSet::from(["writer".into(), "empty".into()])
         );
     }
 
@@ -958,7 +774,7 @@ mod unchanged_selection_tests {
     fn changed_selected_write_set_creates_fresh_generation() {
         let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
         composer
-            .register([registration("winner", 10, add("worker"))])
+            .register([registration("winner", add("worker"))])
             .unwrap();
         let handle = composer
             .current()
@@ -968,7 +784,7 @@ mod unchanged_selection_tests {
             .output::<i64>("output")
             .unwrap();
         composer
-            .register([registration("new_writer", 0, add("second"))])
+            .register([registration("new_writer", add("second"))])
             .unwrap();
         assert_eq!(
             handle.resolve(composer.current().compiled()),
