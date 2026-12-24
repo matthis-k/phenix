@@ -35,9 +35,11 @@ impl Drop for DriverScope<'_> {
 
 pub(crate) struct DirectDrainScope<'a>(&'a AtomicUsize);
 impl<'a> DirectDrainScope<'a> {
+    // Loom's atomics have no `try_update` yet, and its models compile this file.
+    #[allow(deprecated)]
     pub(crate) fn enter(owner: &'a AtomicUsize) -> Option<Self> {
         owner
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < DRIVER_OWNER - 1).then(|| count + 1)
             })
             .ok()
