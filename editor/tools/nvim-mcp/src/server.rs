@@ -1,5 +1,6 @@
 use crate::chain::{run, see, Shot, Step, View, TEXT};
 use crate::editor::{running, Activity, Editor, Open, HANDLED};
+use crate::saved::Saved;
 use crate::scenario::play;
 use base64::Engine;
 use rmcp::handler::server::wrapper::Parameters;
@@ -17,6 +18,7 @@ pub struct Nvim {
     editor: PathBuf,
     fonts: Arc<Vec<PathBuf>>,
     session: Arc<Mutex<Option<Editor>>>,
+    saved: Arc<Mutex<Saved>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -67,14 +69,6 @@ pub struct Play {
     file: PathBuf,
 }
 
-fn blocks(shot: Shot) -> Vec<ContentBlock> {
-    let picture = shot.png.map(|png| {
-        let data = base64::engine::general_purpose::STANDARD.encode(png);
-        ContentBlock::image(data, "image/png")
-    });
-    [ContentBlock::text(shot.text)].into_iter().chain(picture).collect()
-}
-
 fn failed(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
@@ -86,13 +80,29 @@ impl Nvim {
             editor,
             fonts: Arc::new(fonts),
             session: Arc::default(),
+            saved: Arc::default(),
         }
+    }
+
+    /// What the agent gets of a shot.
+    async fn blocks(&self, shot: Shot) -> Result<Vec<ContentBlock>, String> {
+        if let (true, Some(png)) = (shot.save, &shot.png) {
+            return Ok(vec![ContentBlock::text(self.saved.lock().await.add(png)?)]);
+        }
+        let picture = shot.png.map(|png| {
+            let data = base64::engine::general_purpose::STANDARD.encode(png);
+            ContentBlock::image(data, "image/png")
+        });
+        Ok([ContentBlock::text(shot.text)].into_iter().chain(picture).collect())
     }
 
     /// The screen, and what Neovim is doing. Text first, so that it reads like a terminal.
     async fn view(&self, editor: &Editor, view: &View) -> Result<Vec<ContentBlock>, String> {
         let activity = editor.settle(HANDLED).await;
-        let mut content = blocks(see(editor, view, &self.fonts).await?);
+        let mut content = self.blocks(see(editor, view, &self.fonts).await?).await?;
+        if view.save {
+            return Ok(content);
+        }
         let screen = editor.screen();
         let state = json!({
             "mode": screen.mode,
@@ -161,7 +171,10 @@ impl Nvim {
         let mut looks = vec![];
         for (index, shot) in outcome.looks {
             looks.push(ContentBlock::text(format!("Step {}:", index + 1)));
-            looks.extend(blocks(shot));
+            match self.blocks(shot).await {
+                Ok(content) => looks.extend(content),
+                Err(e) => looks.push(ContentBlock::text(e)),
+            }
         }
         if editor.has_exited() {
             if let Some(editor) = slot.take() {
@@ -194,7 +207,7 @@ impl Nvim {
     }
 
     #[tool(
-        description = "A picture of the screen, or of one window, with colors, borders and icons, and its text. Colors are the only sign of what is selected in most lists."
+        description = "A picture of the screen, or of one window, with colors, borders and icons, and its text. Colors are the only sign of what is selected in most lists. If the person wants to see it and you do not need to, set `save`: it saves the picture and returns only its path and size, so that you can attach or publish the file without reading it. The file is deleted when this server ends."
     )]
     pub async fn look(&self, Parameters(view): Parameters<View>) -> CallToolResult {
         let slot = self.session.lock().await;
@@ -246,12 +259,17 @@ impl Nvim {
         let mut content = vec![ContentBlock::text(report.summary())];
         for (line, shot) in report.looks {
             content.push(ContentBlock::text(format!("Line {line}:")));
-            content.extend(blocks(shot));
+            match self.blocks(shot).await {
+                Ok(blocks) => content.extend(blocks),
+                Err(e) => content.push(ContentBlock::text(e)),
+            }
         }
         let Some(failure) = report.failure else {
             return CallToolResult::success(content);
         };
-        content.extend(failure.screen.map(blocks).into_iter().flatten());
+        if let Some(screen) = failure.screen {
+            content.extend(self.blocks(screen).await.unwrap_or_default());
+        }
         CallToolResult::error(content)
     }
 
