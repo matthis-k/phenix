@@ -1,7 +1,7 @@
 //! Real SQLite restoration and provider-visible history. No fake storage.
 
 use phenix_agent::{
-    AgentEvent,
+    AgentEvent, ImagesCodec, PromptImage, UserPrompt,
     conversation::{Conversation, ConversationCodec, TurnRecord},
     harness::{self, Composition, Environment},
     model::{context::ModelContext, fake::provider},
@@ -39,6 +39,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
     ));
     let first = TurnRecord {
         prompt: "previous question".into(),
+        images: Vec::new(),
         assistant: "previous answer".into(),
         tools: Vec::new(),
     };
@@ -128,6 +129,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
     let turns: Vec<_> = (0..3)
         .map(|index| TurnRecord {
             prompt: index.to_string(),
+            images: Vec::new(),
             assistant: String::new(),
             tools: Vec::new(),
         })
@@ -189,6 +191,7 @@ fn read_only_grant_does_not_allow_appending_history() {
     assert!(history.load().unwrap().is_empty());
     let record = TurnRecord {
         prompt: "question".into(),
+        images: Vec::new(),
         assistant: "answer".into(),
         tools: Vec::new(),
     };
@@ -467,4 +470,69 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
             "abab"
         );
     }
+}
+
+#[test]
+fn images_stay_beside_a_journal_that_was_written_before_them() {
+    let path = std::env::temp_dir().join(format!("phenix-images-{}.sqlite", std::process::id()));
+    let old = TurnRecord {
+        prompt: "old".into(),
+        images: Vec::new(),
+        assistant: "answer".into(),
+        tools: Vec::new(),
+    };
+    let image = PromptImage::new("image/png", vec![1, 2, 3]).unwrap();
+    let with_image = TurnRecord {
+        prompt: "look".into(),
+        images: vec![image.clone()],
+        ..old.clone()
+    };
+    let plain = provision(&path);
+    plain.append(0, &old).unwrap();
+    assert!(plain.append(1, &with_image).is_err(), "no place for images");
+    drop(plain);
+
+    let open = || {
+        let registry = Registry::new();
+        registry.mount_sqlite("conversation", &path).unwrap();
+        let turns = Address::parse("store://conversation/turns").unwrap();
+        let images = Address::parse("store://conversation/images").unwrap();
+        registry
+            .register(&turns, ConversationCodec.schema())
+            .unwrap();
+        registry.register(&images, ImagesCodec.schema()).unwrap();
+        let session = registry.session([&turns, &images].map(|address| {
+            Grant::new(
+                Scope::Dataset(address.clone()),
+                [Operation::Read, Operation::Write],
+            )
+        }));
+        Conversation::new(session, turns, None, None).with_images(images)
+    };
+    let history = open();
+    let host = harness::compose(
+        |_| provider(),
+        Environment::new(),
+        BTreeMap::new(),
+        Composition {
+            extensions: vec![history.extension()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prompt = UserPrompt {
+        text: "look".into(),
+        images: vec![image],
+    };
+    history
+        .run_turn(&host.active().unwrap(), prompt, Default::default(), |_| {})
+        .unwrap();
+    drop((host, history));
+    let turns = open().load().unwrap();
+    assert_eq!(turns[0], old);
+    assert_eq!(
+        (turns[1].prompt.as_str(), &turns[1].images),
+        ("look", &with_image.images)
+    );
+    std::fs::remove_file(path).unwrap();
 }

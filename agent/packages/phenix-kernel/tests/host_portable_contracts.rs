@@ -3,7 +3,7 @@ mod support;
 use phenix_graph::{
     ContractValue, Interface, PortDef, Schema, Value,
     component::ComponentDef,
-    compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     contract::Contract,
     network::NetworkBuilder,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
@@ -210,21 +210,7 @@ fn options(providers: &BTreeMap<&str, provider::Plugin>, owner: &str) -> BuildOp
         Key::new("consumer", "transform"),
         Key::new(owner, "service"),
     );
-    let grants = [
-        Footprint::Component("consumer-sink".into()),
-        Footprint::InputExport("left".into()),
-        Footprint::InputExport("right".into()),
-        Footprint::Connection(ConnectionKey::new(
-            support::path(providers[owner].path, "value"),
-            support::path("consumer-sink", "value"),
-        )),
-    ];
-    for (owner, config) in providers {
-        support::grant(
-            &mut options,
-            Key::new(*owner, "main"),
-            [Footprint::Component(config.path.into())],
-        );
+    for config in providers.values() {
         let physical = if config.nested {
             format!("{}/inside/worker", config.path)
         } else {
@@ -232,7 +218,6 @@ fn options(providers: &BTreeMap<&str, provider::Plugin>, owner: &str) -> BuildOp
         };
         options.execution.readiness.insert(physical, Readiness::ALL);
     }
-    support::grant(&mut options, Key::new("consumer", "main"), grants);
     options
 }
 fn prepare(

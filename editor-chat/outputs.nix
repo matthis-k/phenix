@@ -107,15 +107,24 @@ in
             umask 077
             root="''${XDG_STATE_HOME:-$HOME/.local/state}/phenix/fbp-managed"
             mkdir -p -- "$root"
+            # Agents may use a project only if the user names it. They do not
+            # ask for each file, and a check runs code that they wrote.
+            agents=()
+            if [ -n "''${PHENIX_AGENT_PROJECT:-}" ]; then
+              agents+=(--agent-project "$PHENIX_AGENT_PROJECT")
+              while IFS= read -r check; do
+                [ -z "$check" ] || agents+=(--agent-check "$check")
+              done <<< "''${PHENIX_AGENT_CHECKS:-}"
+            fi
             exec ${phenix-ai-fbp.packages.${system}.phenix-agent}/bin/phenix-agent run \
-              --frontend acp --profile ${profile} ${grants} --credential-store auto \
+              --frontend acp --profile ${profile} ${grants} --credential-store auto "''${agents[@]}" \
               --grant-provider openrouter/api --grant-provider openai/api \
               --grant-provider openai/chatgpt --session-root "$root" \
               --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B \
               --grant-anonymous-model claude-code/local/claude-code/sonnet \
               --grant-anonymous-model claude-code/local/claude-code/opus \
               --grant-anonymous-model claude-code/local/claude-code/haiku \
-              --provider-timeout-seconds 120
+              --provider-timeout-seconds 600
           '';
         };
       fbpManagedLauncher = mkFbpLauncher "managed" "";
@@ -217,7 +226,7 @@ in
         export HOME="$TMPDIR/home"
         export XDG_STATE_HOME="$TMPDIR/state"
         mkdir -p "$HOME" "$XDG_STATE_HOME"
-        for test in p1_transcript p1_transcript_tail p1_transcript_updates p1_model_picker provider_auth_model_ux p1_native_auth_ui p1_auth_cancel p1_auth_env_source p1_oauth_ux_journey n5_submission_lifecycle n5_editor_context_isolation n5_client_tool_admission queue_lifecycle p1_runtime_generation p1_provider_catalog p1_provider_read_queries fbp_managed_selection managed_model_command p1_credential_revoke p1_scoped_credential_ui session_titles transcript_prompt_focus; do
+        for test in p1_transcript p1_transcript_tail p1_transcript_updates p1_model_picker provider_auth_model_ux p1_native_auth_ui p1_auth_cancel p1_auth_env_source p1_oauth_ux_journey n5_submission_lifecycle n5_editor_context_isolation n5_client_tool_admission queue_lifecycle p1_runtime_generation p1_provider_catalog p1_provider_read_queries fbp_managed_selection managed_model_command usage_limits p1_credential_revoke p1_scoped_credential_ui session_titles transcript_prompt_focus; do
           nvim --headless -u NONE \
             --cmd ${pkgs.lib.escapeShellArg "set rtp^=${source}"} \
             -l "${source}/tests/$test.lua"

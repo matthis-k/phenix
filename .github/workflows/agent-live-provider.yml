@@ -5,6 +5,8 @@ on:
     paths:
       - "agent/packages/phenix-provider*/**"
       - "agent/packages/phenix-agent-cli/**"
+      - "agent/packages/phenix-agent-commands/**"
+      - "agent/packages/phenix-launcher/**"
       - "agent/Cargo.lock"
       - "agent/outputs.nix"
       - ".github/workflows/agent-live-provider.yml"

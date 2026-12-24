@@ -6,6 +6,7 @@
 //! keep the callback open until the exact verified account is saved.
 //! <https://developers.openai.com/siwc/token-sharing-open-source/sign-in>
 use phenix_credentials::{SecretError, SecretSource, SecretStore};
+use phenix_provider::{SignIn, SignInAccount, SignInAttempt, SignInProgress, SignedIn};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,8 +30,21 @@ use siwc_verified::{
     TokenEnvelope, refresh_form, verify_chatgpt_identity, verify_chatgpt_persisted_identity,
 };
 
-pub const METHOD: &str = "chatgpt-sign-in";
-pub const CONNECTION: &str = "chatgpt";
+pub struct ChatGpt;
+
+impl SignIn for ChatGpt {
+    fn method(&self) -> &str {
+        "chatgpt-sign-in"
+    }
+
+    fn label(&self) -> &str {
+        "Sign in with ChatGPT"
+    }
+
+    fn account(&self, slot: Arc<dyn SecretStore>, id: Uuid) -> Arc<dyn SignInAccount> {
+        Arc::new(Account::new(slot, id))
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,20 +70,17 @@ fn now() -> Result<u64, SecretError> {
         .as_secs())
 }
 
-/// One verified enrollment and read access to its current token.
-pub type Pin = (Uuid, Arc<dyn SecretSource>);
-
 /// Share this coordinator between every model and catalog in one account.
 /// The launcher holds its private account registry lock for the whole process.
 #[derive(Clone)]
-pub struct Account {
+struct Account {
     slot: Arc<dyn SecretStore>,
     operation: Arc<Mutex<()>>,
     host: Uuid,
 }
 
 impl Account {
-    pub fn new(slot: Arc<dyn SecretStore>, host: Uuid) -> Self {
+    fn new(slot: Arc<dyn SecretStore>, host: Uuid) -> Self {
         Self {
             slot,
             operation: Arc::default(),
@@ -96,9 +107,11 @@ impl Account {
             serde_json::to_string(record).map_err(|_| InvalidEncoding)?,
         ))
     }
+}
 
+impl SignInAccount for Account {
     /// Keep identity hints and bearer tokens out of the ACP browser URL.
-    pub fn begin(&self) -> Result<(Pending, String), SecretError> {
+    fn begin(&self) -> Result<(Box<dyn SignInAttempt>, String), SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let saved = self.read()?;
         let listener =
@@ -116,12 +129,10 @@ impl Account {
             .attempt()
             .authorization_url()
             .map_err(|_| InvalidOAuthCallback)?;
-        Ok((pending, url))
+        Ok((Box::new(pending), url))
     }
 
-    /// `None` means that nobody is signed in, as opposed to a store that
-    /// cannot be read.
-    pub fn pin(&self) -> Result<Option<Pin>, SecretError> {
+    fn signed_in(&self) -> Result<Option<SignedIn>, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let Some(record) = self.read()? else {
             return Ok(None);
@@ -130,20 +141,20 @@ impl Account {
             return Ok(None);
         };
         let enrollment = login.enrollment;
-        Ok(Some((
+        Ok(Some(SignedIn {
             enrollment,
-            Arc::new(Access {
+            credential: Arc::new(Access {
                 account: self.clone(),
                 enrollment,
                 client: record.client,
                 subject: record.subject.ok_or(Unavailable)?,
             }),
-        )))
+        }))
     }
 
     /// Always clear local tokens, retaining just the registration for reauthorization.
     /// The result distinguishes confirmed remote revocation from local sign-out.
-    pub fn sign_out(&self) -> Result<bool, SecretError> {
+    fn sign_out(&self) -> Result<bool, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
         let mut record = self.read()?.ok_or(Unavailable)?;
         let Some(login) = record.login.take() else {
@@ -157,7 +168,7 @@ impl Account {
     }
 }
 
-pub struct Pending {
+struct Pending {
     account: Account,
     host_id: String,
     redirect: String,
@@ -165,12 +176,6 @@ pub struct Pending {
     pkce: GeneratedPkce,
     client: Option<String>,
     enrollment: Option<Uuid>,
-}
-
-pub enum Progress {
-    Waiting,
-    Expired,
-    Complete,
 }
 
 impl Pending {
@@ -191,18 +196,20 @@ impl Pending {
             pkce_challenge: self.pkce.challenge(),
         }
     }
+}
 
-    pub fn poll(&mut self) -> Result<Progress, SecretError> {
+impl SignInAttempt for Pending {
+    fn poll(&mut self) -> Result<SignInProgress, SecretError> {
         let callback = match self.listener.poll() {
             Ok(Some(request)) => request,
-            Ok(None) => return Ok(Progress::Waiting),
-            Err(CallbackError::Expired) => return Ok(Progress::Expired),
+            Ok(None) => return Ok(SignInProgress::Waiting),
+            Err(CallbackError::Expired) => return Ok(SignInProgress::Expired),
             Err(_) => return Err(InvalidOAuthCallback),
         };
         match self.complete(callback.uri()) {
             Ok(identity) => {
                 let _ = callback.confirm_verified(identity.verified_subject());
-                Ok(Progress::Complete)
+                Ok(SignInProgress::Complete)
             }
             Err(error) => {
                 let _ = callback.reject();
@@ -210,7 +217,9 @@ impl Pending {
             }
         }
     }
+}
 
+impl Pending {
     fn complete(&self, uri: &str) -> Result<siwc_verified::VerifiedChatGptIdentity, SecretError> {
         let callback = self
             .attempt()
@@ -358,7 +367,7 @@ mod tests {
             login: None,
         };
         account.write(&registration()).unwrap();
-        assert!(account.pin().unwrap().is_none());
+        assert!(account.signed_in().unwrap().is_none());
         assert!(
             account
                 .enroll(
@@ -376,11 +385,12 @@ mod tests {
                 .enroll(registration(), NONCE, no_scope, KEYS)
                 .is_err()
         );
-        assert!(account.pin().unwrap().is_none());
+        assert!(account.signed_in().unwrap().is_none());
         account
             .enroll(registration(), NONCE, envelope(), KEYS)
             .unwrap();
-        let (id, source) = account.pin().unwrap().unwrap();
+        let signed_in = account.signed_in().unwrap().unwrap();
+        let (id, source) = (signed_in.enrollment, signed_in.credential);
         assert_eq!(source.load().unwrap().as_str(), "access-fixture");
         let (pending, url) = account.begin().unwrap();
         assert!(url.contains("client_id=issued-id") && !url.contains("agent_name_hint"));
@@ -389,14 +399,18 @@ mod tests {
         let mut wrong = registration();
         wrong.subject = Some("different-subject".into());
         assert!(account.enroll(wrong, NONCE, envelope(), KEYS).is_err());
-        assert_eq!(account.pin().unwrap().unwrap().0, id);
+        assert_eq!(account.signed_in().unwrap().unwrap().enrollment, id);
         account
             .enroll(registration(), NONCE, envelope(), KEYS)
             .unwrap();
-        assert_ne!(account.pin().unwrap().unwrap().0, id);
+        assert_ne!(account.signed_in().unwrap().unwrap().enrollment, id);
         assert!(source.load().is_err());
-        assert!(Account::new(slot.clone(), Uuid::new_v4()).pin().is_err());
+        assert!(
+            Account::new(slot.clone(), Uuid::new_v4())
+                .signed_in()
+                .is_err()
+        );
         slot.clear().unwrap();
-        assert!(account.pin().is_err());
+        assert!(account.signed_in().is_err());
     }
 }

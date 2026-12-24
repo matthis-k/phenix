@@ -187,10 +187,18 @@ fn persistent_session_load_replays_after_process_restart() {
     initialize(&mut first);
     let (new, _) = first.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
     let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    let image = json!({"type": "image", "mimeType": "image/png", "data": "AQID"});
+    let unsupported = json!({"type": "image", "mimeType": "image/svg+xml", "data": "AQID"});
+    let (refused, _) = first.request(
+        4,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [unsupported]}),
+    );
+    assert!(refused["error"].is_object(), "{refused}");
     let (answer, _) = first.request(
         3,
         "session/prompt",
-        json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}]}),
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "ab"}, image]}),
     );
     assert_eq!(answer["result"]["stopReason"], "end_turn");
     let other = root.join("other");
@@ -234,11 +242,12 @@ fn persistent_session_load_replays_after_process_restart() {
         .map(|notice| notice["update"]["content"]["text"].as_str().unwrap())
         .collect::<String>();
     assert_eq!(text, "fake: abab");
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
-    );
+    let user: Vec<_> = notices
+        .iter()
+        .filter(|notice| notice["update"]["sessionUpdate"] == "user_message_chunk")
+        .map(|notice| &notice["update"]["content"])
+        .collect();
+    assert_eq!(user, [&json!({"type": "text", "text": "ab"}), &image]);
     assert!(
         notices
             .iter()
@@ -286,6 +295,7 @@ fn acp_adoption_is_explicit_and_never_rebinds_existing_history() {
                 0,
                 &TurnRecord {
                     prompt: "old prompt".into(),
+                    images: Vec::new(),
                     assistant: "old answer".into(),
                     tools: vec![],
                 },
@@ -581,6 +591,7 @@ fn a_managed_session_continues_with_another_granted_model() {
         );
         let meta = init["result"]["agentCapabilities"]["_meta"].clone();
         assert_eq!(meta[format!("{META}/modelSwitch")], true);
+        assert_eq!(meta[format!("{META}/usageReports")], true);
         (client, meta[format!("{META}/anonymousModels")].clone())
     };
     let titles = |client: &mut Client| {
@@ -610,6 +621,13 @@ fn a_managed_session_continues_with_another_granted_model() {
     let (switched, _) = client.request(4, "session/load", with(load.clone(), &offers[1]));
     assert!(switched.get("result").is_some(), "{switched}");
     assert!(titles(&mut client)[0].contains("/ two"));
+
+    // This provider did not opt in, so its usage is unknown rather than zero.
+    let (usage, _) = client.request(5, "_phenix/session/usage", json!({"session_id": id}));
+    let unknown = json!({"reported": false, "observed_at": null, "windows": []});
+    assert_eq!(usage["result"], unknown, "{usage}");
+    let (denied, _) = client.request(6, "_phenix/session/usage", json!({"session_id": "s-0"}));
+    assert!(denied.get("error").is_some(), "{denied}");
     drop(client);
 
     // The new binding is durable, and the old one no longer opens the session.

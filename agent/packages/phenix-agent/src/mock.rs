@@ -3,18 +3,16 @@
 
 use crate::{
     AgentContracts, AgentLoop, CONTRACTS_PLUGIN, LOOP_PLUGIN, ModelInput, TOOL_CONTRACT, ToolCall,
-    ToolInvocation, ToolOutcome, TurnPrompt, loop_grants,
+    ToolInvocation, ToolOutcome, TurnPrompt,
     model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
     tool_contract,
 };
 use phenix_graph::{
     ComponentDef, Failure as GraphFailure,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     runtime::RequestFailurePolicy,
 };
-use phenix_kernel::{
-    BuildOptions, CallbackError, CompositionPolicy, Contribution, Key, host::KernelHost,
-};
+use phenix_kernel::{BuildOptions, CallbackError, Contribution, Key, host::KernelHost};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -216,24 +214,6 @@ pub fn options() -> BuildOptions {
         ]
         .into(),
     );
-    for (owner, path) in [(MODEL_PLUGIN, MODEL_PATH), (TOOL_PLUGIN, TOOL_PATH)] {
-        options.composition.insert(
-            Key::new(owner, "main"),
-            CompositionPolicy {
-                grants: [Footprint::Component(path.into())].into(),
-                ..Default::default()
-            },
-        );
-    }
-    options.composition.insert(
-        Key::new(LOOP_PLUGIN, "main"),
-        CompositionPolicy {
-            grants: loop_grants(MODEL_PATH, &[("lookup".into(), TOOL_PATH.into())].into())
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        },
-    );
     options
 }
 
@@ -242,7 +222,7 @@ pub fn host(model: MockModel, tool: MockTool) -> Result<KernelHost, CallbackErro
 }
 
 /// Compose independently authored providers under the same host-selected roles.
-/// Providers must offer the canonical contracts and stay within host grants.
+/// Providers must offer the canonical contracts.
 pub fn host_with_options(
     model: impl PluginInstance + 'static,
     tool: impl PluginInstance + 'static,
@@ -252,8 +232,7 @@ pub fn host_with_options(
 }
 
 /// Compose a mock loop with additional independently selected tool environments.
-/// The local provider, model and base loop are unchanged. The fixture supplies
-/// exact grants for these configured mock placements, not for arbitrary plugins.
+/// The local provider, model and base loop are unchanged.
 pub fn host_with_environments(
     model: MockModel,
     environments: BTreeMap<String, MockTool>,
@@ -267,7 +246,7 @@ fn compose_mock(
     mut options: BuildOptions,
     environments: BTreeMap<String, MockTool>,
 ) -> Result<KernelHost, CallbackError> {
-    use crate::environment::{EnvironmentRoutes, environment_grants, environment_tool_import};
+    use crate::environment::{EnvironmentRoutes, environment_tool_import};
 
     const ROUTES_PLUGIN: &str = "mock-environment-routes";
     let mut catalog = PluginCatalog::new();
@@ -295,13 +274,6 @@ fn compose_mock(
                 ),
                 Key::new(&owner, "tool"),
             ));
-        options.composition.insert(
-            Key::new(&owner, "main"),
-            CompositionPolicy {
-                grants: [Footprint::Component(provider.path.clone())].into(),
-                ..Default::default()
-            },
-        );
         placements.insert(
             environment,
             BTreeMap::from([("lookup".into(), provider.path.clone())]),
@@ -325,13 +297,6 @@ fn compose_mock(
         stages.push(host.plugins().prepare_load(&key, provider)?);
     }
     if let Some(key) = routes_key {
-        options.composition.insert(
-            Key::new(ROUTES_PLUGIN, "main"),
-            CompositionPolicy {
-                grants: environment_grants(&placements).into_iter().collect(),
-                ..Default::default()
-            },
-        );
         stages.push(
             host.plugins().prepare_load(
                 &key,

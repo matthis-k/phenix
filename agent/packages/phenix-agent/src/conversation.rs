@@ -3,7 +3,7 @@
 //! Interrupted effects remain explicit and require review, never automatic retry.
 use crate::{
     AgentEvent, CONTRACTS_PLUGIN, FEEDBACK_CONTRACT, LOOP_PLUGIN, MODEL_CONTRACT, ModelInput,
-    PROMPT_CONTRACT, ToolCall, ToolOutcome, ToolResult,
+    PROMPT_CONTRACT, PromptImage, ToolCall, ToolOutcome, ToolResult, UserPrompt,
     frontend::{Turn, TurnLimits, TurnPoll, attach_cleanup},
     harness::Extension,
     model::context::ModelContext,
@@ -12,7 +12,7 @@ use phenix_graph::process::{ActivationJob, CompletedStep};
 use phenix_graph::{
     CaptureHandle, ComponentDef, ContractValue, Failure, IngressHandle, InputKey, Interface,
     OutputKey, PortDef, Process, ProcessContext, ProcessEmission, Step, Value,
-    compose::{ConnectionKey, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     connection::Packet,
 };
 use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
@@ -20,7 +20,10 @@ use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Session};
 use std::sync::{Arc, Mutex, Weak};
 mod journal;
-pub use journal::{ConversationCodec, ConversationHistory, Recovery, ToolAttempt, TurnAttempt};
+pub use journal::{
+    ConversationCodec, ConversationHistory, PartsCodec, PromptPart, PromptParts, PromptSender,
+    Recovery, ToolAttempt, TurnAttempt,
+};
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
 /// The native outcome preserves success, failure and optional partial output.
@@ -33,10 +36,10 @@ pub struct ToolExchange {
     pub outcome: ToolOutcome,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
-#[contract(schema = "agent.conversation.turn")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnRecord {
     pub prompt: String,
+    pub images: Vec<PromptImage>,
     pub assistant: String,
     pub tools: Vec<ToolExchange>,
 }
@@ -182,21 +185,6 @@ pub fn recent_turns(keep: usize) -> Extension {
             .imports
             .selections
             .insert(import, model.offer.clone());
-        let grants = &mut options
-            .composition
-            .entry(Key::new(RECENT_OWNER, "main"))
-            .or_default()
-            .grants;
-        grants.extend(recent_patch(&model.path, keep).footprints());
-        for (from, to) in [
-            ((HISTORY, "output"), (RECENT, "input")),
-            ((RECENT, "output"), (model.path.as_str(), "input")),
-        ] {
-            grants.insert(Footprint::Connection(ConnectionKey::new(
-                from.into(),
-                to.into(),
-            )));
-        }
         Ok(())
     })
 }
@@ -267,6 +255,8 @@ fn journal_patch(prompt: &str, feedback: &str, model: &str, history: Conversatio
 pub struct Conversation {
     session: Session,
     address: Address,
+    images: Option<Address>,
+    parts: Option<Address>,
     max_turns: Option<usize>,
     max_turn_bytes: Option<usize>,
     active: Arc<Mutex<Weak<journal::Active>>>,
@@ -281,10 +271,27 @@ impl Conversation {
         Self {
             session,
             address,
+            images: None,
+            parts: None,
             max_turns,
             max_turn_bytes,
             active: Default::default(),
         }
+    }
+
+    /// Accept prompts with images and keep them in this dataset, which the host
+    /// registers with [`crate::ImagesCodec`]. They do not count toward
+    /// `max_turn_bytes`.
+    pub fn with_images(mut self, address: Address) -> Self {
+        self.images = Some(address);
+        self
+    }
+
+    /// Remember who wrote the prompts in this dataset, which the host registers
+    /// with [`PartsCodec`]. See [`ConversationTurn::record_parts`].
+    pub fn with_parts(mut self, address: Address) -> Self {
+        self.parts = Some(address);
+        self
     }
 
     /// Ordinary steps on the loop's prompt, tool and checked-feedback edges. The
@@ -292,8 +299,7 @@ impl Conversation {
     /// Tools in local and additional environments pass through them. A failed intent
     /// write emits no invocation. Capture observes only durably recorded outcomes.
     pub fn extension(&self) -> Extension {
-        let history = self.clone();
-        Extension::new(OWNER, JournalPlugin(self.clone()), move |options, model| {
+        Extension::new(OWNER, JournalPlugin(self.clone()), |options, model| {
             for (id, offer) in [
                 ("feedback", Key::new(LOOP_PLUGIN, "feedback")),
                 ("prompt", Key::new(LOOP_PLUGIN, "prompt")),
@@ -304,34 +310,6 @@ impl Conversation {
                     allow.insert((import.clone(), offer.clone()));
                 }
                 options.imports.selections.insert(import, offer);
-            }
-            let grants = &mut options
-                .composition
-                .entry(Key::new(OWNER, "main"))
-                .or_default()
-                .grants;
-            grants.extend(
-                journal_patch(
-                    crate::PROMPT_ADAPTER,
-                    crate::TOOL_FEEDBACK,
-                    &model.path,
-                    history,
-                )
-                .footprints(),
-            );
-            // Splicing needs authority for the concrete replacement edges too.
-            for (from, to) in [
-                ((crate::PROMPT_ADAPTER, "output"), (HISTORY, "input")),
-                ((HISTORY, "output"), (model.path.as_str(), "input")),
-                ((model.path.as_str(), "tool"), (INTENT, "input")),
-                ((INTENT, "output"), (crate::TOOL_INVOCATION, "input")),
-                ((crate::TOOL_FEEDBACK, "output"), (OUTCOME, "input")),
-                ((OUTCOME, "output"), (model.path.as_str(), "input")),
-            ] {
-                grants.insert(Footprint::Connection(ConnectionKey::new(
-                    from.into(),
-                    to.into(),
-                )));
             }
             Ok(())
         })
@@ -356,12 +334,12 @@ impl Conversation {
     pub fn begin<'a>(
         &'a self,
         generation: &'a Generation,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
         let ingress = generation
             .compiled()
-            .bind_ingress(crate::PROMPT, InputKey::<String>::new(crate::PROMPT))?;
+            .bind_ingress(crate::PROMPT, InputKey::<UserPrompt>::new(crate::PROMPT))?;
         self.begin_with(generation, &ingress, prompt.clone(), prompt, limits)
     }
 
@@ -372,7 +350,7 @@ impl Conversation {
         generation: &'a Generation,
         ingress: &IngressHandle<T>,
         input: T,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
         let capture = generation
@@ -399,7 +377,7 @@ impl Conversation {
     pub fn run_turn(
         &self,
         generation: &Generation,
-        prompt: String,
+        prompt: UserPrompt,
         limits: TurnLimits,
         mut emit: impl FnMut(&AgentEvent),
     ) -> Result<(), CallbackError> {
@@ -449,6 +427,10 @@ pub struct ConversationTurn<'a> {
     closed: bool,
 }
 impl ConversationTurn<'_> {
+    /// Keep who wrote which part of the prompt. Models never see this.
+    pub fn record_parts(&self, parts: Vec<PromptPart>) -> Result<(), CallbackError> {
+        Ok(self.active.record_parts(parts)?)
+    }
     pub fn observe(&mut self, capture: CaptureHandle) {
         self.turn.observe(capture);
     }

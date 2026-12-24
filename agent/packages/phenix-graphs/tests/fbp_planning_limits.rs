@@ -1,8 +1,6 @@
 use phenix_graph::{
     ComponentDef, Contract, GraphOrigin, NetworkBuilder,
-    compose::{
-        ComposeError, Composer, Edit, NetworkPatch, PlanningLimits, Registration, SelectionLimits,
-    },
+    compose::{ComposeError, Composer, Edit, NetworkPatch, PlanningLimits, Registration},
     network::{NetworkDef, PortPath},
 };
 use std::sync::{
@@ -20,13 +18,11 @@ fn base() -> (NetworkDef, Contract) {
     (builder.build().unwrap(), contract)
 }
 
-fn item(id: &str, dependencies: &[&str], priority: i64, patch: NetworkPatch) -> Registration {
+fn item(id: &str, dependencies: &[&str], patch: NetworkPatch) -> Registration {
     Registration::new(
         id,
         dependencies.iter().map(|id| id.to_string()),
-        priority,
         GraphOrigin::default(),
-        patch.footprints(),
         patch,
     )
 }
@@ -67,19 +63,12 @@ fn exact_boundaries_cover_every_reservation_before_conclusion() {
             .unwrap();
     }
     let fixtures = [
-        vec![item("a", &[], 0, NetworkPatch::new([]))],
-        vec![
-            item("a", &[], 0, replace()),
-            item("b", &["a"], 0, replace()),
-        ],
-        vec![
-            item("a", &[], 0, export("x")),
-            item("b", &[], 1, export("x")),
-        ],
+        vec![item("a", &[], NetworkPatch::new([]))],
+        vec![item("a", &[], replace()), item("b", &["a"], replace())],
+        vec![item("a", &[], export("x")), item("b", &[], export("x"))],
         vec![item(
             "module",
             &[],
-            0,
             NetworkPatch::new([Edit::Add {
                 path: "module".into(),
                 definition: Arc::new(ComponentDef::composite(inner.build().unwrap())),
@@ -87,14 +76,17 @@ fn exact_boundaries_cover_every_reservation_before_conclusion() {
         )],
     ];
     for fixture in fixtures {
-        let (result, cost) = admit(fixture.clone(), usize::MAX);
-        result.unwrap();
+        let (conclusion, cost) = admit(fixture.clone(), usize::MAX);
+        assert!(!matches!(
+            conclusion,
+            Err(ComposeError::PlanningBudgetExceeded { .. })
+        ));
         for limit in 0..cost {
             let (result, used) = admit(fixture.clone(), limit);
             assert_eq!(result, Err(ComposeError::PlanningBudgetExceeded { limit }));
             assert!(used <= limit);
         }
-        assert_eq!(admit(fixture, cost), (Ok(()), cost));
+        assert_eq!(admit(fixture, cost), (conclusion, cost));
     }
 }
 
@@ -102,7 +94,7 @@ fn exact_boundaries_cover_every_reservation_before_conclusion() {
 fn text_query_and_diagnostic_preflight_precedes_semantic_decision() {
     let long = "x".repeat(512);
     let missing = format!("{}y", "x".repeat(511));
-    let invalid = item(&long, &[&missing], 0, NetworkPatch::new([]));
+    let invalid = item(&long, &[&missing], NetworkPatch::new([]));
     let (conclusion, cost) = admit(vec![invalid.clone()], usize::MAX);
     assert_eq!(
         conclusion,
@@ -121,7 +113,6 @@ fn text_query_and_diagnostic_preflight_precedes_semantic_decision() {
     let bad = item(
         "invalid",
         &[],
-        0,
         NetworkPatch::new([Edit::Add {
             path: bad_path,
             definition: Arc::new(ComponentDef::map(|n: i64| n)),
@@ -149,7 +140,7 @@ fn zero_empty_cumulative_usage_and_larger_limit_retry_preserve_bindings() {
         .unwrap()
         .output::<i64>("output")
         .unwrap();
-    let a = item("a", &[], 0, export("x"));
+    let a = item("a", &[], export("x"));
     assert_eq!(
         composer.register([a.clone()]).unwrap_err(),
         ComposeError::PlanningBudgetExceeded { limit: 0 }
@@ -170,7 +161,7 @@ fn zero_empty_cumulative_usage_and_larger_limit_retry_preserve_bindings() {
         .unwrap()
         .output::<i64>("output")
         .unwrap();
-    let b = item("b", &[], 0, NetworkPatch::new([]));
+    let b = item("b", &[], NetworkPatch::new([]));
     assert_eq!(
         composer
             .register_with_planning_usage([b.clone()], &mut used)
@@ -195,38 +186,12 @@ fn zero_empty_cumulative_usage_and_larger_limit_retry_preserve_bindings() {
 }
 
 #[test]
-fn selector_zero_is_not_a_validation_shortcut_or_a_planner_storage_bound() {
-    let dense: Vec<_> = (0..64)
-        .map(|i| item(&format!("r{i:03}"), &[], i, export("x")))
-        .collect();
-    let mut composer = Composer::new(base().0).unwrap();
-    composer.set_selection_limits(SelectionLimits { max_work: 0 });
-    composer.set_planning_limits(PlanningLimits { max_units: 20_000 });
-    assert_eq!(
-        composer.register(dense.clone()).unwrap_err(),
-        ComposeError::PlanningBudgetExceeded { limit: 20_000 }
-    );
-    composer.set_planning_limits(PlanningLimits {
-        max_units: 2_000_000,
-    });
-    assert_eq!(
-        composer.register(dense).unwrap_err(),
-        ComposeError::SelectionBudgetExceeded { limit: 0 }
-    );
-    assert!(matches!(
-        composer.register([item("missing", &["absent"], 0, NetworkPatch::new([]))]),
-        Err(ComposeError::MissingDependency { .. })
-    ));
-    assert!(composer.current().active().is_empty());
-}
-
-#[test]
 fn default_is_new_policy_not_compatibility_for_unbounded_identifiers() {
     let registrations: Vec<_> = (0..2048)
         .map(|i| {
             let id = format!("{i:04}{}", "x".repeat(508));
             assert_eq!(id.len(), 512);
-            item(&id, &[], 0, NetworkPatch::new([]))
+            item(&id, &[], NetworkPatch::new([]))
         })
         .collect();
     let (result, _) = admit(registrations.clone(), PlanningLimits::default().max_units);
@@ -268,7 +233,6 @@ fn bomb_item(id: &str, drops: Arc<AtomicUsize>) -> Registration {
     item(
         id,
         &[],
-        0,
         NetworkPatch::new([Edit::Replace {
             path: "node".into(),
             definition: Arc::new(
@@ -333,7 +297,7 @@ fn iterator_conversion_next_and_drop_are_precommit_transactions() {
     for (panic_next, panic_drop) in [(true, false), (false, true), (true, true)] {
         let drops = Arc::new(AtomicUsize::new(0));
         let iterator = Iter {
-            item: Some(item("rejected", &[], 0, export("out"))),
+            item: Some(item("rejected", &[], export("out"))),
             panic_next,
             panic_drop,
             drops: drops.clone(),
@@ -347,7 +311,7 @@ fn iterator_conversion_next_and_drop_are_precommit_transactions() {
         bound.resolve(composer.current().compiled()).unwrap();
     }
     composer
-        .register([item("rejected", &[], 0, export("out"))])
+        .register([item("rejected", &[], export("out"))])
         .unwrap();
 }
 
@@ -355,7 +319,7 @@ fn iterator_conversion_next_and_drop_are_precommit_transactions() {
 fn established_errors_survive_rejected_iterator_and_payload_cleanup_panics() {
     let mut composer = Composer::new(base().0).unwrap();
     composer
-        .register([item("duplicate", &[], 0, NetworkPatch::new([]))])
+        .register([item("duplicate", &[], NetworkPatch::new([]))])
         .unwrap();
     let drops = Arc::new(AtomicUsize::new(0));
     let iterator = Iter {
@@ -378,7 +342,7 @@ fn established_errors_survive_rejected_iterator_and_payload_cleanup_panics() {
         ComposeError::PlanningBudgetExceeded { limit: 0 }
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(composer.current().active(), &["duplicate".into()].into());
+    assert_eq!(&composer.current().active(), &["duplicate".into()].into());
 }
 
 #[test]
@@ -396,30 +360,8 @@ fn retired_payload_panic_cannot_turn_a_committed_revoke_into_failure() {
     assert!(composer.current().active().is_empty());
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     composer
-        .register([item("after", &[], 0, NetworkPatch::new([]))])
+        .register([item("after", &[], NetworkPatch::new([]))])
         .unwrap();
-}
-
-#[test]
-fn rejected_candidate_cleanup_cannot_replace_a_conclusive_authority_error() {
-    let mut composer = Composer::new(base().0).unwrap();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let item = bomb_item("unauthorized", drops.clone());
-    let unauthorized = Registration::new(
-        "unauthorized",
-        [],
-        0,
-        GraphOrigin::default(),
-        [],
-        item.patch().clone(),
-    );
-    drop(item);
-    assert!(matches!(
-        composer.register([unauthorized]),
-        Err(ComposeError::Unauthorized { .. })
-    ));
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(composer.current().active().is_empty());
 }
 
 #[test]
@@ -429,9 +371,9 @@ fn revoke_has_one_exact_allowance_for_closure_copy_and_remaining_plan() {
         let mut composer = Composer::new(base).unwrap();
         composer
             .register([
-                item("root", &[], 0, NetworkPatch::new([])),
-                item("child", &["root"], 0, export("child")),
-                item("keep", &[], 0, export("keep")),
+                item("root", &[], NetworkPatch::new([])),
+                item("child", &["root"], export("child")),
+                item("keep", &[], export("keep")),
             ])
             .unwrap();
         let old = composer
@@ -445,7 +387,7 @@ fn revoke_has_one_exact_allowance_for_closure_copy_and_remaining_plan() {
         match composer.revoke("root") {
             Ok(removed) => {
                 assert_eq!(removed, ["root".into(), "child".into()].into());
-                assert_eq!(composer.current().active(), &["keep".into()].into());
+                assert_eq!(&composer.current().active(), &["keep".into()].into());
                 assert!(old.resolve(composer.current().compiled()).is_err());
                 true
             }
@@ -470,40 +412,4 @@ fn revoke_has_one_exact_allowance_for_closure_copy_and_remaining_plan() {
     assert!(!attempt(low - 1));
     assert!(attempt(low));
     println!("revoke closure+remaining writer exact_planning_units={low}");
-}
-
-#[test]
-fn successful_dense_shuffled_priorities_publish_exact_winners_then_recover() {
-    for seed in 0..8 {
-        let mut ranked: Vec<_> = (0..64)
-            .map(|i| (format!("r{i:04}"), ((i * 17 + seed) % 64) as i64))
-            .collect();
-        let mut composer = Composer::new(base().0).unwrap();
-        composer
-            .register(
-                ranked
-                    .iter()
-                    .rev()
-                    .map(|(id, priority)| item(id, &[], *priority, export("capture"))),
-            )
-            .unwrap();
-        ranked.sort_by_key(|(_, priority)| *priority);
-        let (winner, _) = ranked.pop().unwrap();
-        assert_eq!(composer.current().active(), &[winner.clone()].into());
-        assert_eq!(composer.revoke(&winner).unwrap(), [winner].into());
-        assert_eq!(
-            composer.current().active(),
-            &[ranked.last().unwrap().0.clone()].into()
-        );
-        assert_eq!(
-            composer
-                .current()
-                .network()
-                .compile()
-                .unwrap()
-                .processes()
-                .len(),
-            1
-        );
-    }
 }

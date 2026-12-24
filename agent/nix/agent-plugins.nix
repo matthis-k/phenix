@@ -1,4 +1,4 @@
-# Turns a plugin selection into build inputs for the phenix-agent launcher.
+# Turns a list of plugins into build inputs for the phenix-agent launcher.
 #
 # A plugin is trusted Rust linked into the launcher, so selecting one changes
 # the launcher's manifest, sources and lock, never a running process.
@@ -10,23 +10,18 @@
   # Parsed workspace Cargo.lock.
   lock,
   launcher,
-  # The launcher's committed plugins.json: plugin name -> contribution kind ->
-  # contribution. Contributions written in Rust name their Cargo `package`.
+  # The launcher's committed plugins.json: plugin name -> plugin.
   catalog,
-  # Catalog packages the launcher also uses directly. Deselecting their
-  # plugin unregisters it but cannot unlink the package.
-  linked,
 }:
 let
   members = lib.mapAttrs' (path: manifest: lib.nameValuePair manifest.package.name path) manifests;
-  launcherManifest = manifests.${launcher};
+  # Its tests cover the committed selection, not another one.
+  launcherManifest = removeAttrs manifests.${launcher} [ "dev-dependencies" ];
   # Outside plugins must share these exact crates with the launcher: the same
   # type from two sources would not be the same type.
   shared = name: members ? ${name} || name == "phenix-plugin";
 
-  contributions = plugins: lib.concatMap builtins.attrValues (builtins.attrValues plugins);
-  packagesOf =
-    plugins: lib.catAttrs "package" (lib.filter (item: item ? package) (contributions plugins));
+  packagesOf = plugins: lib.catAttrs "package" (builtins.attrValues plugins);
 
   # The launcher keeps its own version of any crate a plugin locks compatibly.
   release =
@@ -98,16 +93,16 @@ let
     };
   toml = pkgs.formats.toml { };
 in
-# `choose` maps the committed selection to the wanted one.
-choose:
+# A list of `{ id; requires; parts.agent; }`.
+list:
 let
-  plugins = choose catalog;
+  plugins = import ./plugin-list.nix { inherit lib; } "agent" list;
   sources = lib.mapAttrsToList (_: lib.head) (
     lib.groupBy (source: source.package) (
-      map outside (lib.filter (item: item ? src) (contributions plugins))
+      map outside (lib.filter (item: item ? src) (builtins.attrValues plugins))
     )
   );
-  dropped = lib.subtractLists (packagesOf plugins ++ linked) (packagesOf catalog);
+  dropped = lib.subtractLists (packagesOf plugins) (packagesOf catalog);
   selected = launcherManifest // {
     dependencies =
       removeAttrs launcherManifest.dependencies dropped
@@ -140,7 +135,7 @@ in
     # What the launcher reads at compile time.
     cp ${
       pkgs.writeText "plugins.json" (
-        builtins.toJSON (lib.mapAttrs (_: lib.mapAttrs (_: item: removeAttrs item [ "src" ])) plugins)
+        builtins.toJSON (lib.mapAttrs (_: plugin: removeAttrs plugin [ "src" ]) plugins)
       )
     } "$sourceRoot/${launcher}/plugins.json"
   ''

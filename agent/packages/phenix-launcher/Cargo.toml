@@ -1,0 +1,8 @@
+[package]
+name = "phenix-launcher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }

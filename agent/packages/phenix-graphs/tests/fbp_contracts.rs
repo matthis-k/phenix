@@ -668,7 +668,7 @@ fn wire_bindings_use_complete_schema_and_never_local_type_identity() {
 
 #[test]
 fn frozen_base_obligations_survive_composer_replacement_and_rollback() {
-    use phenix_graph::compose::{Composer, Edit, Footprint, NetworkPatch, Registration};
+    use phenix_graph::compose::{Composer, Edit, NetworkPatch, Registration};
     let mut builder = NetworkBuilder::new();
     builder.module("module", module()).unwrap();
     let base = builder.build().unwrap();
@@ -676,9 +676,7 @@ fn frozen_base_obligations_survive_composer_replacement_and_rollback() {
     let registration = Registration::new(
         "replace",
         [],
-        0,
         GraphOrigin::default(),
-        [Footprint::Component("module".into())],
         NetworkPatch::new([Edit::Replace {
             path: "module".into(),
             definition: leaf(true),

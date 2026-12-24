@@ -2,12 +2,12 @@
 use phenix_graph::{
     Interface, PortDef, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     contract::Contract,
     network::{NetworkBuilder, PortPath},
     process::{Process, ProcessContext, ProcessEmission, Step},
 };
-use phenix_kernel::{BuildOptions, Contribution, Key};
+use phenix_kernel::Contribution;
 use phenix_plugin::{PluginCatalog, PluginInstance, PluginSnapshot};
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -158,14 +158,6 @@ pub fn snapshot<P: PluginInstance + 'static>(owner: &str, plugin: P) -> PluginSn
     let mut catalog = PluginCatalog::new();
     let key = catalog.register(owner, |plugin: P| Ok(plugin)).unwrap();
     catalog.instance().load(&key, plugin).unwrap()
-}
-pub fn grant(options: &mut BuildOptions, key: Key, grants: impl IntoIterator<Item = Footprint>) {
-    options
-        .composition
-        .entry(key)
-        .or_default()
-        .grants
-        .extend(grants);
 }
 pub fn run(kernel: &phenix_kernel::Kernel, input: &str, value: i64) {
     kernel.inject(input, Value::local(value)).unwrap();

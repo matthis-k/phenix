@@ -15,6 +15,7 @@ use std::{
 
 pub const EDIT: &str = "workspace-edit";
 pub const CREATE: &str = "workspace-create";
+pub const REMOVE: &str = "workspace-remove";
 pub const WRITABLE: &str = "writable-workspace";
 
 #[derive(ContractValue)]
@@ -32,16 +33,76 @@ pub struct Create {
     pub text: String,
 }
 
-pub struct EditableWorkspace(Workspace);
+type Permission = Box<dyn Fn() -> bool + Send + Sync>;
+
+pub struct EditableWorkspace(Workspace, Option<Permission>);
 
 impl EditableWorkspace {
     pub fn new(root: File) -> Result<Self, String> {
-        Ok(Self(Workspace::new(root)?))
+        Ok(Self(Workspace::new(root)?, None))
+    }
+
+    /// Ask the host before every change, so that write access can move between
+    /// sessions that share this directory.
+    pub fn while_permitted(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.1 = Some(Box::new(check));
+        self
+    }
+
+    /// Git runs programs that its metadata names, so nobody edits it.
+    fn permitted(&self, path: &str) -> Result<(), String> {
+        if path
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case(".git"))
+        {
+            return Err("Git metadata cannot be changed".into());
+        }
+        if self.1.as_ref().is_none_or(|check| check()) {
+            Ok(())
+        } else {
+            Err("this session is not the writer now; it may only read".into())
+        }
+    }
+
+    fn create_directories(&self, path: &str) -> Result<(), String> {
+        let mut dir = self.0.open(".", true)?;
+        for part in path.split('/').filter(|part| *part != ".") {
+            match fs::mkdirat(&dir, part, Mode::RWXU) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            dir = fs::openat(&dir, part, flags, Mode::empty())
+                .map_err(|error| error.to_string())?
+                .into();
+        }
+        Ok(())
+    }
+
+    /// Delete a regular file. Only for a workspace whose host keeps its history.
+    pub fn remove(&self, path: &str) -> Result<String, String> {
+        self.permitted(path)?;
+        if self.1.is_none() {
+            return Err("this workspace does not allow deleting files".into());
+        }
+        let file = self.0.open_flags(path, OFlags::RDONLY)?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("only regular files can be deleted".into());
+        }
+        let path = Path::new(path);
+        let parent = path.parent().and_then(Path::to_str).unwrap_or("");
+        let dir = self
+            .0
+            .open(if parent.is_empty() { "." } else { parent }, true)?;
+        let name = path.file_name().ok_or("invalid file name")?;
+        fs::unlinkat(&dir, name, AtFlags::empty()).map_err(|error| error.to_string())?;
+        Ok("Deleted".into())
     }
 
     /// Publish a complete new file, without replacing an existing entry.
     /// The directory is host-granted by handle, not a mutable absolute path.
     pub fn create(&self, args: Create) -> Result<String, String> {
+        self.permitted(&args.path)?;
         if args.text.len() > MAX_BYTES
             || args.path.is_empty()
             || args.path.len() > 4096
@@ -60,6 +121,9 @@ impl EditableWorkspace {
             .ok_or("invalid file name")?;
         let parent = path.parent().and_then(Path::to_str).unwrap_or("");
         let parent = if parent.is_empty() { "." } else { parent };
+        if self.1.is_some() {
+            self.create_directories(parent)?;
+        }
         let dir = self.0.open(parent, true)?;
         let mut nonce = [0_u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| "temporary name unavailable")?;
@@ -89,6 +153,7 @@ impl EditableWorkspace {
     }
 
     pub fn edit(&self, args: Edit) -> Result<String, String> {
+        self.permitted(&args.path)?;
         if args.old.is_empty() || args.old.len() > MAX_BYTES || args.new.len() > MAX_BYTES {
             return Err("invalid or oversized replacement".into());
         }
@@ -141,6 +206,15 @@ pub fn edit_tool() -> Tool {
     .description("Replace one unique exact text match in an existing granted workspace file")
 }
 
+pub fn remove_tool() -> Tool {
+    Tool::with_resource(
+        REMOVE,
+        WRITABLE,
+        |workspace: &EditableWorkspace, path: String| workspace.remove(&path),
+    )
+    .description("Delete a workspace file")
+}
+
 pub fn create_tool() -> Tool {
     Tool::with_resource(
         CREATE,
@@ -178,6 +252,35 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("nested/file")).unwrap(), "α\n");
         assert_eq!(fs::read_dir(root.join("nested")).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        assert!(create(".GIT/config", "bad").is_err());
+        assert!(workspace.remove("nested/file").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_permitted_session_creates_directories_and_deletes_files() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static WRITER: AtomicBool = AtomicBool::new(true);
+        let root = std::env::temp_dir().join(format!("phenix-writer-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let workspace = EditableWorkspace::new(File::open(&root).unwrap())
+            .unwrap()
+            .while_permitted(|| WRITER.load(Ordering::Relaxed));
+        let create = |path: &str| {
+            workspace.create(Create {
+                path: path.into(),
+                text: "text".into(),
+            })
+        };
+        create("a/b/file").unwrap();
+        create("a/b/other").unwrap();
+        workspace.remove("a/b/file").unwrap();
+        assert!(!root.join("a/b/file").exists());
+        assert!(workspace.remove("a").is_err());
+        WRITER.store(false, Ordering::Relaxed);
+        assert!(create("late").is_err());
+        assert!(workspace.remove("a/b/other").is_err());
+        assert!(root.join("a/b/other").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

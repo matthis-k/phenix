@@ -2,7 +2,7 @@ mod support;
 
 use phenix_graph::{
     BoundOutput, ComponentDef, NetworkError, Value,
-    compose::{ComposeError, ConnectionKey, Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     interface::{InterfacePhase, InterfaceReason},
     network::{ConnectionDef, NetworkBuilder},
     process::LocalProcessDispatcher,
@@ -201,44 +201,6 @@ fn options(queue: RequestQueuePolicy, enabled: bool) -> BuildOptions {
         options.imports.selections.extend(selections.clone());
         options.imports.allow = Some(selections.into());
     }
-    support::grant(
-        &mut options,
-        Key::new("provider", "provide"),
-        [
-            Footprint::Component("service".into()),
-            Footprint::InputExport("request".into()),
-            Footprint::OutputExport("reply".into()),
-        ],
-    );
-    support::grant(
-        &mut options,
-        Key::new("extension", "extend"),
-        [
-            Footprint::Component(SIDE.into()),
-            Footprint::Component(MONITOR.into()),
-            Footprint::Connection(ConnectionKey::new(
-                support::path(LEAF, "value"),
-                support::path(SIDE, "run"),
-            )),
-            Footprint::NestedInputExport {
-                parent: INNER.into(),
-                name: "alternate".into(),
-            },
-            Footprint::NestedOutputExport {
-                parent: INNER.into(),
-                name: "telemetry".into(),
-            },
-            Footprint::NestedInputExport {
-                parent: "service".into(),
-                name: "alternate".into(),
-            },
-            Footprint::InputExport("alternate".into()),
-            Footprint::Connection(ConnectionKey::new(
-                support::path(INNER, "telemetry"),
-                support::path(MONITOR, "run"),
-            )),
-        ],
-    );
     options
 }
 
@@ -312,24 +274,14 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
         let old_leaf = old.compiled().inspect(LEAF).unwrap();
         let old_revision = host.plugins().snapshot(&extender).unwrap().revision();
 
-        // Failed checked preparation, replay authority and final binding all
+        // Failed checked preparation and final binding both
         // preserve the active generation and the staged plugin revision.
-        for case in ["projection", "grant", "binding"] {
+        for case in ["projection", "binding"] {
             let stage = host
                 .plugins()
                 .prepare_reload(&extender, extension(true, case == "projection"))
                 .unwrap();
-            let mut opts = options(queue, true);
-            if case == "grant" {
-                opts.composition
-                    .get_mut(&Key::new("extension", "extend"))
-                    .unwrap()
-                    .grants
-                    .remove(&Footprint::NestedOutputExport {
-                        parent: INNER.into(),
-                        name: "telemetry".into(),
-                    });
-            }
+            let opts = options(queue, true);
             let result = host.prepare(
                 vec![stage],
                 opts.with_dispatcher(Arc::new(LocalProcessDispatcher)),
@@ -352,21 +304,6 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
                     assert_eq!(
                         cause.source().unwrap().downcast_ref::<NetworkError>(),
                         Some(&NetworkError::InvalidProjection("service/inner2".into()))
-                    );
-                }
-                ("grant", Err(LifecycleError::Build(error))) => {
-                    let ResolutionError::Composition {
-                        contribution,
-                        cause,
-                    } = error.as_ref()
-                    else {
-                        panic!("{error}");
-                    };
-                    assert_eq!(*contribution, Key::new("extension", "extend"));
-                    assert!(
-                        matches!(cause.downcast_ref::<ComposeError>(), Some(ComposeError::Unauthorized {
-                        footprint: Footprint::NestedOutputExport { parent, name }, ..
-                    }) if parent == INNER && name == "telemetry")
                     );
                 }
                 ("binding", Err(LifecycleError::Binding(_))) => {}

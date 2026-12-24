@@ -2,7 +2,7 @@
 use phenix_graph::{
     CompiledNetwork, ComponentDef, ContractValue, Failure, GraphOrigin, Interface, PortDef, Schema,
     Value,
-    compose::{ComposeError, Composer, Edit, Footprint, NetworkPatch, Registration},
+    compose::{ComposeError, Composer, Edit, NetworkPatch, Registration},
     contract::Contract,
     interface::{InterfaceError, InterfacePhase, InterfaceReason},
     network::{NetworkBuilder, NetworkDef, NetworkError},
@@ -399,9 +399,7 @@ fn replacement(path: &str, definition: Arc<ComponentDef>) -> Registration {
     Registration::new(
         "upgrade",
         [],
-        0,
         GraphOrigin::default().child(),
-        [Footprint::Component(path.into())],
         NetworkPatch::new([Edit::Replace {
             path: path.into(),
             definition,
@@ -577,9 +575,7 @@ fn versioned_facade_replaces_real_feedback_provider_and_restores_without_mutatin
             .register([Registration::new(
                 "broken",
                 ["upgrade".into()],
-                0,
                 GraphOrigin::default().child(),
-                [Footprint::Component(PROVIDER.into())],
                 NetworkPatch::new([Edit::Replace {
                     path: PROVIDER.into(),
                     definition: provider(true, &effects),
@@ -591,7 +587,7 @@ fn versioned_facade_replaces_real_feedback_provider_and_restores_without_mutatin
             ComposeError::Network(NetworkError::Interface(_))
         ));
         bound.validate(composer.current().compiled()).unwrap();
-        assert_eq!(composer.current().active(), &active);
+        assert_eq!(&composer.current().active(), &active);
         turn(&mut current, "after-failure", "v2");
         assert_eq!(
             composer.revoke("upgrade").unwrap(),
@@ -705,9 +701,7 @@ fn handed_old_generation_tool_job_finishes_original_request_after_rejection_and_
             .register([Registration::new(
                 "broken",
                 ["upgrade".into()],
-                0,
                 GraphOrigin::default().child(),
-                [Footprint::Component(PROVIDER.into())],
                 NetworkPatch::new([Edit::Replace {
                     path: PROVIDER.into(),
                     definition: provider(true, &effects),
@@ -719,7 +713,7 @@ fn handed_old_generation_tool_job_finishes_original_request_after_rejection_and_
             ComposeError::Network(NetworkError::Interface(_))
         ));
         original.validate(composer.current().compiled()).unwrap();
-        assert_eq!(composer.current().active(), &["upgrade".to_owned()].into());
+        assert_eq!(&composer.current().active(), &["upgrade".to_owned()].into());
         composer.revoke("upgrade").unwrap();
         assert!(composer.current().active().is_empty());
         assert!(original.validate(composer.current().compiled()).is_err());

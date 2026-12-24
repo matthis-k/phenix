@@ -9,8 +9,6 @@ phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev =
 
 [dev-dependencies]
 phenix-storage = { path = "../phenix-storage" }
-phenix-storage-plugin = { path = "../phenix-storage-plugin" }
-phenix-storage-graph = { path = "../phenix-storage-graph" }
 tempfile = "3"
 
 [[bench]]

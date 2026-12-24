@@ -2,11 +2,10 @@
 use phenix_graph::{
     Interface, PortDef, Value,
     component::ComponentDef,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     network::PortPath,
     process::{Process, ProcessContext, ProcessEmission, Step},
 };
-use phenix_kernel::{BuildOptions, CompositionPolicy, Key};
 use std::{num::NonZeroUsize, sync::Arc};
 
 pub fn capacity() -> NonZeroUsize {
@@ -97,17 +96,4 @@ pub fn local_sink<T: Clone + Send + Sync + 'static>(
         Arc::new(Interface::new([PortDef::local::<T>("input")], []).unwrap()),
         Arc::new(move || Sink(f.clone())),
     ))
-}
-pub fn allow(options: &mut BuildOptions, owner: &str, id: &str, path: &str, input: &str) {
-    options.composition.insert(
-        Key::new(owner, id),
-        CompositionPolicy {
-            priority: 0,
-            grants: [
-                Footprint::Component(path.into()),
-                Footprint::InputExport(input.into()),
-            ]
-            .into(),
-        },
-    );
 }

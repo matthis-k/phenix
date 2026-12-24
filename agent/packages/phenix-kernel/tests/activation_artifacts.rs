@@ -1,7 +1,7 @@
 mod support;
 use phenix_graph::{
     Value,
-    compose::{Edit, Footprint, NetworkPatch},
+    compose::{Edit, NetworkPatch},
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::{
@@ -133,24 +133,6 @@ fn snapshots(plugin: Plugin) -> Vec<PluginSnapshot> {
     plugins.snapshots().collect()
 }
 
-fn options(failure: &str) -> BuildOptions {
-    let mut options = BuildOptions::default();
-    for name in ["a", "b"] {
-        support::grant(
-            &mut options,
-            Key::new("plugin", name),
-            [Footprint::Component(name.into())],
-        );
-    }
-    if failure == "compile" {
-        support::grant(
-            &mut options,
-            Key::new("plugin", "a"),
-            [Footprint::Source("missing".into())],
-        );
-    }
-    options
-}
 fn build(
     name: &str,
     snapshots: Vec<PluginSnapshot>,
@@ -167,7 +149,7 @@ fn build(
 fn artifacts_and_engine_drop_before_plugin_leases_on_success_and_build_failure() {
     for failure in ["", "unstarted", "compose", "compile", "route"] {
         let log = Log::default();
-        let options = options(failure);
+        let options = BuildOptions::default();
         let result = build(
             "drop-order",
             snapshots(Plugin {
@@ -218,8 +200,8 @@ fn nth_activation_failure_retries_the_exact_composed_state_without_recomposition
     let log = Log::default();
     let composed = Arc::new(AtomicUsize::new(0));
     let activations = Arc::new(Mutex::new(Vec::new()));
-    let first_options = options("activation");
-    let second_options = options("activation");
+    let first_options = BuildOptions::default();
+    let second_options = BuildOptions::default();
     let snapshots = snapshots(Plugin {
         log: log.clone(),
         composed: composed.clone(),

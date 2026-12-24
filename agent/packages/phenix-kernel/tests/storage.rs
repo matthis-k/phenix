@@ -145,15 +145,7 @@ fn subscription_lifecycle(sqlite: bool, retry: bool) {
         .register("storage", |plugin: SubscriptionPlugin| Ok(plugin))
         .unwrap();
     let mut plugins = catalog.instance();
-    let mut options = BuildOptions::default();
-    support::grant(
-        &mut options,
-        Key::new("storage", "subscription"),
-        [
-            phenix_graph::compose::Footprint::Component("observe".into()),
-            phenix_graph::compose::Footprint::InputExport("observed".into()),
-        ],
-    );
+    let options = BuildOptions::default();
     plugins
         .load(
             &key,

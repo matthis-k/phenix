@@ -125,16 +125,29 @@ provider abstraction.
 ### Plugin manifest
 
 `plugins.json` selects the plugins compiled into the launcher. It is an object
-keyed by plugin name. Each value is either `plugin`, a Rust entry point that can
-contribute anything, or `provider`, data for one provider. No entry is required,
-and an empty object is valid. The order of entries does not matter.
+keyed by plugin name. The launcher itself only loads plugins and runs the
+subcommands they contribute. An empty object is valid and leaves just `--help`.
+The order of entries does not matter.
 
-An endpoint that speaks an existing protocol is data:
+Each plugin names a Rust function (`entry`) and the Cargo package that owns it.
+Add the package to this crate's dependencies. The function returns a
+`Result<impl PluginInstance, _>`:
+
+```json
+{
+  "provider.example": { "package": "example-provider", "entry": "example_provider::definition" }
+}
+```
+
+`requires` lists plugins that must be selected too, or the build fails. With `options`, the function receives them as JSON text. A provider that speaks
+an existing protocol needs no Rust, only options for `phenix_provider::declared`:
 
 ```json
 {
   "provider.example": {
-    "provider": {
+    "package": "phenix-provider",
+    "entry": "phenix_provider::declared",
+    "options": {
       "id": "example",
       "endpoint": "https://api.example.com/v1",
       "auth": "bearer",
@@ -158,51 +171,76 @@ An endpoint that speaks an existing protocol is data:
 - `responses` takes no options. It is the ChatGPT account variant, not a general
   Responses adapter.
 
-A `plugin` entry names a `fn() -> Result<impl PluginInstance, Failure>` and the
-Cargo package that owns it. Add the package to this crate's dependencies:
-
-```json
-{
-  "provider.example": {
-    "plugin": { "package": "example-provider", "entry": "example_provider::definition" }
-  }
-}
-```
+A connection takes a pasted key unless its provider adds its own sign-in with
+`ConnectionDefinition::with_sign_in`, as the ChatGPT connection does.
 
 A plugin offers a provider by contributing a `ProviderDefinition`, and a protocol
 by contributing a `ProtocolFactory`. A provider that is only useful with its own
 protocol can embed it with `ProtocolDefinition::new`.
 
 Unknown keys fail the build. Invalid endpoints, unknown protocol options, missing
-or ambiguous protocols and duplicate provider IDs fail when the plugins load; run `phenix-agent provider list` to check them.
+or ambiguous protocols, duplicate provider IDs and duplicate commands fail when
+the plugins load. The Nix build loads them once; with Cargo, run `phenix-agent --help`.
 Durable sessions are bound to the provider ID, so changing it prevents their
 restore.
 
-### Select plugins with Nix
+### Add a subcommand
 
-The `phenix-agent` package takes a `plugins` function from the committed
-manifest to the one to build. Use ordinary attribute set operations:
+A plugin adds a subcommand by contributing a `phenix_launcher::Command`, which
+wraps an ordinary Clap command. It can use the builder API, or derived `Args` and
+`Subcommand` types through `with_args` and `with_subcommands`:
 
-```nix
-phenix-agent.override {
-  plugins =
-    defaults:
-    lib.getAttrs [ "protocols.basic" "provider.openai" "provider.openrouter" ] defaults
-    // {
-      "provider.example" = {
-        plugin = {
-          src = inputs.example-provider;
-          package = "example-provider";
-          entry = "example_provider::definition";
-        };
-      };
-    };
+```rust
+pub fn command() -> Result<Command, Infallible> {
+    let clap = clap::Command::new("example").about("Greet someone");
+    Ok(Command::with_args(clap, |args: ExampleArgs, _plugins| {
+        println!("Hello {}", args.name);
+        Ok(ExitCode::SUCCESS)
+    }))
 }
 ```
 
-Use `defaults: removeAttrs defaults [ "provider.zai" ]` to drop one plugin, or
-`_: { }` for none. A data entry has the same fields as in `plugins.json` and
-needs no `src`.
+Run it with `phenix-agent example --name you`. Two plugins cannot provide the
+same command or alias. `run`, `provider`, `credential` and `recovery` are
+added this way by the `command.*` plugins.
+
+### Add tools to sessions
+
+A plugin changes ACP sessions of the managed and Advanced profiles by contributing a
+`phenix_sessions::SessionExtension`, which wraps a `SessionPlugin`. Its `extend` adds
+tools and instructions when a session is composed, `finished` runs after each
+turn, and `start` gets the `Service`, to follow all sessions as a `Listener`.
+
+### Select plugins with Nix
+
+`mkPhenixAgent` builds a launcher from a list of plugins. Only those are compiled,
+and an empty list gives the launcher alone. Both names are under the flake's
+`legacyPackages.${system}`:
+
+```nix
+mkPhenixAgent {
+  plugins = with agentPlugins; [
+    command.run
+    protocols.basic
+    provider.openai
+    {
+      id = "provider.example";
+      requires = [ "protocols.basic" ];
+      parts.agent = {
+        src = inputs.example-provider;
+        package = "example-provider";
+        entry = "example_provider::definition";
+      };
+    }
+  ];
+}
+```
+
+`agentPlugins` holds the plugins of `plugins.json`. `parts.agent` takes the same
+fields as an entry there, without `requires`. The build fails and names the
+plugin if one it requires is not listed, or if a plugin is listed twice. A
+package from this repository needs no `src`. The `phenix-agent` package is
+`mkPhenixAgent` with every plugin of `plugins.json`.
 
 `src` is the crate's root, for a package outside this repository. The build:
 
@@ -214,9 +252,8 @@ needs no `src`.
   fields from a Cargo workspace, and Phenix crates in target-specific tables
   are not replaced.
 
-Outside plugins are trusted native code. Dropping `provider.openai` removes the
-provider but still compiles its package, which holds the Chat Completions
-adapter and ChatGPT sign-in.
+Outside plugins are trusted native code. Only the packages of selected plugins
+and their dependencies are compiled.
 
 ### Default providers
 
@@ -599,6 +636,74 @@ explicit review before the next prompt. Review never repeats the operation.
 Both presets can share an account store. Run one launcher per session root
 at a time. Listing and reopening require the original preset.
 
+### Agents and reviews
+
+In a managed or Advanced ACP chat, the model can start other sessions and direct
+them. Ask for it in words, for example "let two agents compare these parsers".
+You talk to the chat you opened, and it reports what the agents found.
+
+| Plugin | Adds |
+| --- | --- |
+| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them |
+| `session.review` | Tools to let two models work on one change until both approve it |
+| `session.log` | A log of turns and reviews, and `phenix-agent churn` |
+
+Remove an entry from `plugins.json` to remove the feature. `options` of
+`session.agents` limits what one chat can start: `sessions` in total, `running` at
+the same time, `turns` that you did not start for each agent, and `tokens` of all
+agents together, without cached input. `rounds` of `session.review` is the default
+round limit. Your own messages are never limited, and `--max-tool-calls` and similar
+options do not apply to agents.
+
+An agent is an ordinary session. `session/list` names its parent, and `session/load`
+opens it, also while it works. You can write to it; the chat that started it gets
+a note. A message to a busy session waits. Cancelling the first chat also stops its
+agents. After a restart, agents are listed as stopped and continue with the next
+message. A review does not continue by itself after a restart, but its branch stays.
+
+Agents have no files by default. Two options give them a Git project:
+
+```sh
+phenix-agent run --frontend acp --profile managed --session-root /private/session-root \
+  --grant-anonymous-model claude-code/local/claude-code/opus \
+  --grant-anonymous-model claude-code/local/claude-code/sonnet \
+  --agent-project /absolute/project --agent-check 'test=["cargo","test"]'
+```
+
+- `--agent-project` lets agents read the project **without asking you for each
+  file**, and send its content to their provider. This includes untracked files.
+- Agents write only in private worktrees below the session root (Linux). They start
+  from the last commit, so uncommitted changes are missing. The host commits their
+  work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout
+  or your branches and merges nothing. Worktrees that were unused for two weeks
+  are removed; branches stay.
+- `--agent-check` adds a command that the host runs in a worktree after each change.
+  Agents can also run it, but cannot change it. It **runs code that a model wrote,
+  with your permissions**, gets only a few harmless environment variables, and ends
+  after 30 minutes. What it changes in tracked files is undone.
+
+A review goes like this:
+
+1. Both models read the project and assess the task without seeing each other.
+2. Each criticizes the other's assessment once.
+3. The first one writes. The host commits and runs the checks.
+4. The other one reviews the commit and records findings.
+5. They swap. The run ends when both approve the same commit and its checks pass.
+6. At the round limit the chat shows you both positions. Your decision continues the
+   review.
+
+`phenix-agent churn --session-root PATH [NAME] [--json]` shows where work was done
+twice: lines that one model wrote and the other replaced, findings that came back,
+and rounds that changed code without closing a finding. The log is in `log/` in the
+session root, stays on your computer and contains no messages, only the text of
+findings and why a turn failed.
+
+A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
+capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
+`parent`, `name`, `kind`, `model`, `state` (`idle`, `running`, `failed`, `stopped`),
+`queued`, `problem` and `tokens`. A `user_message_chunk` that another session wrote
+has an `origin` in its `_meta`. Updates that `session/load` replays have `replay`.
+
 ### Change the model of a conversation
 
 Send `session/load` with a new model selection in the same `_meta` field that
@@ -607,6 +712,33 @@ announces this. The host checks the selection as for a new chat, binds the
 journal to the new model and replays the history. The new provider receives the
 earlier conversation, including approved project reads, with the next prompt. A
 running turn is never interrupted: the request fails with "this session is busy".
+
+### Read usage limits
+
+`_phenix/session/usage` with a `session_id` reports how much the account of that
+session has left. It asks no model. The capability
+`io.github.matthis-k.phenix-ai/usageReports` announces it.
+
+```json
+{"reported": true, "observed_at": 1798106400, "windows": [
+  {"id": "seven_day", "label": "week", "scope": "subscription", "model": null,
+   "unit": "percent", "limit": 100, "remaining": 60, "resets_at": 1798261200}]}
+```
+
+Each window is one limit. `remaining: 0` means that it is reached. A limit with a
+`model` applies only to models whose name contains that text. Times are Unix
+seconds. Unknown values are null. `reported: false` means that the provider did
+not opt in, so its usage is unknown.
+
+| Provider | Source |
+| --- | --- |
+| Claude Code | Plan limits, as in its `/usage` |
+| OpenRouter | Budgets of the API key, not the credit balance |
+
+ChatGPT documents no way to read usage. When it refuses a prompt because of a
+limit, the error data has `"usage_limit": true`.
+
+A provider opts in with `ConnectionDefinition::with_usage`.
 
 ### Reopen managed and Advanced conversations
 

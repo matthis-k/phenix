@@ -1879,6 +1879,23 @@ dependencies = [
 name = "phenix-agent-cli"
 version = "0.1.0"
 dependencies = [
+ "phenix-agent",
+ "phenix-agent-commands",
+ "phenix-launcher",
+ "phenix-orchestrator",
+ "phenix-provider",
+ "phenix-provider-claude-code",
+ "phenix-provider-openai",
+ "phenix-provider-openrouter",
+ "phenix-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "phenix-agent-commands"
+version = "0.1.0"
+dependencies = [
  "clap",
  "phenix-agent",
  "phenix-credentials",
@@ -1886,13 +1903,14 @@ dependencies = [
  "phenix-frontend-acp",
  "phenix-graph",
  "phenix-kernel",
+ "phenix-launcher",
  "phenix-plugin",
  "phenix-provider",
- "phenix-provider-claude-code",
  "phenix-provider-json",
  "phenix-provider-openai",
  "phenix-provider-openrouter",
  "phenix-provider-sse",
+ "phenix-sessions",
  "phenix-storage",
  "rustix",
  "serde",
@@ -1932,12 +1950,13 @@ name = "phenix-frontend-acp"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "base64 0.22.1",
  "blocking",
  "futures",
  "phenix-agent",
  "phenix-graph",
  "phenix-kernel",
- "phenix-plugin",
+ "phenix-sessions",
  "phenix-storage",
  "serde",
  "serde_json",
@@ -1959,9 +1978,33 @@ dependencies = [
  "phenix-graph",
  "phenix-plugin",
  "phenix-storage",
- "phenix-storage-graph",
- "phenix-storage-plugin",
  "tempfile",
+]
+
+[[package]]
+name = "phenix-launcher"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "phenix-plugin",
+]
+
+[[package]]
+name = "phenix-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "phenix-agent",
+ "phenix-graph",
+ "phenix-kernel",
+ "phenix-launcher",
+ "phenix-plugin",
+ "phenix-provider-json",
+ "phenix-sessions",
+ "phenix-storage",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1973,11 +2016,13 @@ source = "git+https://github.com/matthis-k/phenix-plugins.git?rev=86e6b6f9df41b9
 name = "phenix-provider"
 version = "0.1.0"
 dependencies = [
+ "jiff 1.1.1",
  "phenix-agent",
  "phenix-credentials",
  "phenix-graph",
  "phenix-plugin",
  "phenix-provider-json",
+ "serde",
  "serde_json",
  "url",
  "uuid",
@@ -1988,6 +2033,7 @@ dependencies = [
 name = "phenix-provider-claude-code"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.4.3",
  "hyper",
  "hyper-util",
@@ -2016,6 +2062,7 @@ dependencies = [
 name = "phenix-provider-openai"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "curl",
  "openidconnect",
  "phenix-agent",
@@ -2037,6 +2084,7 @@ dependencies = [
 name = "phenix-provider-openrouter"
 version = "0.1.0"
 dependencies = [
+ "phenix-agent",
  "phenix-graph",
  "phenix-provider",
  "phenix-provider-sse",
@@ -2055,31 +2103,23 @@ name = "phenix-schema"
 version = "0.1.0"
 
 [[package]]
+name = "phenix-sessions"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-graph",
+ "phenix-kernel",
+ "phenix-plugin",
+ "phenix-storage",
+ "serde_json",
+]
+
+[[package]]
 name = "phenix-storage"
 version = "0.1.0"
 dependencies = [
  "phenix-schema",
  "rusqlite",
-]
-
-[[package]]
-name = "phenix-storage-graph"
-version = "0.1.0"
-dependencies = [
- "phenix-graph",
- "phenix-kernel",
- "phenix-plugin",
- "phenix-storage",
- "phenix-storage-plugin",
-]
-
-[[package]]
-name = "phenix-storage-plugin"
-version = "0.1.0"
-dependencies = [
- "libc",
- "phenix-plugin",
- "phenix-storage",
 ]
 
 [[package]]
