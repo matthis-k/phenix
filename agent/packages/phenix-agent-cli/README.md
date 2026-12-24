@@ -773,11 +773,14 @@ capabilities receives `_phenix/session/changed` for every session, with `session
 | `blocked` | Cannot go on without the user. |
 | `switching` | Gets another model. |
 
-`blocked` says why: `sign-in`, `usage-limit`, or `review` when a tool was interrupted and
-its result is unknown. The waiting messages stay. Any message from the user tries again,
-oldest message first, and so does another model for the first two reasons. An agent that
-writes to a blocked agent gets the reason as an error instead. A `user_message_chunk` that another session wrote
-has an `origin` in its `_meta`. Updates that `session/load` replays have `replay`.
+`blocked` says why: `sign-in`, `usage-limit`, `model` when the account cannot use the
+model, or `review` when a tool was interrupted and its result is unknown. The waiting
+messages stay. Any message from the user tries again, oldest message first, and so does
+another model for the first three reasons. An agent that writes to a blocked agent gets
+the reason as an error instead.
+
+A `user_message_chunk` that another session wrote has an `origin` in its `_meta`.
+Updates that `session/load` replays have `replay`.
 
 ### Change the model of a conversation
 

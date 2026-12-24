@@ -82,6 +82,8 @@ pub enum Need {
     SignIn,
     /// The account used up a limit. Not for a short pause between requests.
     Allowance,
+    /// The account cannot use the model, or the model is gone.
+    Model,
 }
 
 /// A model failure that the user can fix, worded for them. Frontends may show
@@ -107,6 +109,14 @@ impl ModelProblem {
         Self {
             message: Cow::Borrowed(message),
             needs: Some(Need::Allowance),
+        }
+    }
+
+    /// The account cannot use the model, or the model is gone.
+    pub const fn no_model(message: &'static str) -> Self {
+        Self {
+            message: Cow::Borrowed(message),
+            needs: Some(Need::Model),
         }
     }
 

@@ -745,6 +745,11 @@ cat "$(dirname "$0")/answer"
     let problem = events.last().unwrap()["problem"].as_str().unwrap();
     assert!(problem.contains("usage or rate limit"), "{problem}");
 
+    fails_with("model_not_found");
+    let (_, events) = client.request(8, "session/prompt", prompt.clone());
+    let blocked = json!(["blocked", "model", "failed"]);
+    assert_eq!(states(&events).last(), Some(&blocked), "{events:?}");
+
     let load = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
     let (_, events) = client.request(5, "session/load", load.clone());
     assert_eq!(states(&events).last(), Some(&blocked), "{events:?}");

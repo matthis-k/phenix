@@ -15,7 +15,7 @@ pub(crate) const NOT_ELIGIBLE: ModelProblem = ModelProblem::new(
     "This account's plan or workspace does not allow use in Phenix. Choose another account.",
 );
 pub(crate) const NO_MODEL: ModelProblem =
-    ModelProblem::new("This account cannot use this model. Choose another model.");
+    ModelProblem::no_model("This account cannot use this model. Choose another model.");
 // An app-specific limit has the same code, so do not claim that the plan is
 // empty or say when it resets.
 pub(crate) const PLAN_LIMIT: ModelProblem = ModelProblem::usage_limit(

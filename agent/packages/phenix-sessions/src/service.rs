@@ -162,6 +162,8 @@ pub enum Block {
     /// The account is signed out or not accepted.
     SignIn,
     UsageLimit,
+    /// The account cannot use the model.
+    Model,
     /// A tool was interrupted and its result is unknown.
     Review,
 }
@@ -171,6 +173,7 @@ impl Block {
         match self {
             Self::SignIn => "sign-in",
             Self::UsageLimit => "usage-limit",
+            Self::Model => "model",
             Self::Review => "review",
         }
     }
@@ -181,6 +184,7 @@ impl Block {
             ProblemKind::Model(need) => need.map(|need| match need {
                 Need::SignIn => Self::SignIn,
                 Need::Allowance => Self::UsageLimit,
+                Need::Model => Self::Model,
             }),
             // A later message may work without any change by the user.
             ProblemKind::Limit | ProblemKind::Unavailable | ProblemKind::Internal => None,
@@ -533,8 +537,8 @@ pub struct Reservation {
 
 impl Reservation {
     /// Continue the session with another composition of the same journal. Its
-    /// account was checked again, so this ends a block by the account, and a
-    /// `switched` model ends one by a usage limit.
+    /// account was checked again, so this ends a block by the account. A
+    /// `switched` model also ends one by a usage limit or the model.
     pub fn replace(&self, agent: Agent, model: Option<String>, switched: bool) {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
@@ -546,7 +550,7 @@ impl Reservation {
             }
             let solved = match entry.block {
                 Some(Block::SignIn) => true,
-                Some(Block::UsageLimit) => switched,
+                Some(Block::UsageLimit | Block::Model) => switched,
                 Some(Block::Review) | None => false,
             };
             if solved {
