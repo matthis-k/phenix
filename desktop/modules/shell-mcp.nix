@@ -31,11 +31,21 @@ _: {
         });
       };
       fonts = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
-      gstreamer = lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" [
-        pkgs.gst_all_1.gstreamer
-        pkgs.gst_all_1.gst-plugins-base
-        pkgs.pipewire
-      ];
+      # Only what `src/shared/video.rs` uses: GStreamer reads every plugin it
+      # finds at its first start.
+      gstreamer =
+        let
+          plugin = package: name: {
+            name = "libgst${name}.so";
+            path = "${lib.getLib package}/lib/gstreamer-1.0/libgst${name}.so";
+          };
+        in
+        pkgs.linkFarm "shell-mcp-gstreamer" [
+          (plugin pkgs.gst_all_1.gstreamer "coreelements")
+          (plugin pkgs.gst_all_1.gst-plugins-base "videoconvertscale")
+          (plugin pkgs.gst_all_1.gst-plugins-good "png")
+          (plugin pkgs.pipewire "pipewire")
+        ];
       accessibility = "${pkgs.at-spi2-core}/share/dbus-1/services";
     in
     {

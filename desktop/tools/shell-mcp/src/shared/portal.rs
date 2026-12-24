@@ -12,8 +12,9 @@ use zbus::{proxy::SignalStream, Connection, Proxy};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
-/// People may be away for a moment, but the agent should not hang for hours.
-const CHOICE: Duration = Duration::from_secs(180);
+/// People may be away for a moment, but the agent should not hang for hours. The
+/// Phenix desktop closes the dialog a little earlier.
+const CHOICE: Duration = Duration::from_secs(310);
 
 type Options<'a> = HashMap<&'a str, Value<'a>>;
 type Results = HashMap<String, OwnedValue>;
@@ -54,12 +55,12 @@ where
         Ok(message) => message.ok_or_else(|| failed("it is gone"))?,
         Err(_) => {
             let _ = answer.call_method("Close", &()).await;
-            return Err("nobody answered the share dialog; ask the person before you try again".into());
+            return Err("nobody answered the share dialog; ask the person to close it if it is still open, and before you try again".into());
         }
     };
     match message.body().deserialize::<(u32, Results)>().map_err(failed)? {
         (0, results) => Ok(results),
-        (1, _) => Err("the person chose to share nothing; do not ask again unless they want you to".into()),
+        (1, _) => Err("the person chose nothing to share; do not ask again unless they want you to".into()),
         _ => Err("the share dialog ended without an answer".into()),
     }
 }

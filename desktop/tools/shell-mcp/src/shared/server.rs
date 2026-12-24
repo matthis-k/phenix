@@ -61,6 +61,8 @@ pub struct Act {
 struct Sharing {
     share: Share,
     video: Video,
+    /// The size of the last picture, where places are.
+    shown: (u32, u32),
     hyprland: Hyprland,
     /// Made with the first step, so that looking plugs nothing in.
     input: Option<Input>,
@@ -79,10 +81,11 @@ impl Sharing {
         // Fail before the dialog if it would be for nothing.
         hyprland.scene()?;
         let share = Share::ask().await?;
-        let video = Self::watch(&share, &hyprland.scene()?)?;
+        let video = Video::open(&share.remote, share.node)?;
         Ok(Self {
             share,
             video,
+            shown: (0, 0),
             hyprland,
             input: None,
         })
@@ -97,25 +100,17 @@ impl Sharing {
         Ok((length(width)?, length(height)?))
     }
 
-    fn watch(share: &Share, scene: &Scene) -> Result<Video, String> {
-        Video::open(&share.remote, share.node, Self::size(share, scene)?)
-    }
-
     async fn picture(&mut self) -> Result<Vec<u8>, String> {
-        let scene = self.hyprland.scene()?;
-        // One pixel stays one unit of the compositor after a window was resized.
-        if Self::size(&self.share, &scene)? != self.video.size() {
-            let video = Self::watch(&self.share, &scene)?;
-            std::mem::replace(&mut self.video, video).close().await;
-        }
-        self.video.picture().await
+        let size = Self::size(&self.share, &self.hyprland.scene()?)?;
+        let picture = self.video.picture(size).await?;
+        self.shown = size;
+        Ok(picture)
     }
 
     /// From a place in the last picture to one on the desktop.
     fn locate(&self, scene: &Scene, (x, y): (i32, i32)) -> Result<(i32, i32), String> {
         let area = self.share.pick.area(scene)?;
-        let size = self.video.size();
-        if (area.width as u32, area.height as u32) != size {
+        if (area.width as u32, area.height as u32) != self.shown {
             return Err("the shared window changed its size; look again".into());
         }
         let at = (area.x.saturating_add(x), area.y.saturating_add(y));

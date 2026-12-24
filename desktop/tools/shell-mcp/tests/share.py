@@ -102,7 +102,10 @@ def visual():
     client = Client(server, "--visual")
     assert tools(client) == {"look", "stop"}, tools(client)
     pick("")
-    refused(client.try_call("look"), "share nothing")
+    refused(client.try_call("look"), "chose nothing")
+    # A dialog that nobody answers closes by itself.
+    pick("wait")
+    refused(client.try_call("look"), "chose nothing")
     pick("window:mine")
     assert shown("window", client.try_call("look")) == tuple(window("mine")["size"])
     # Nothing changed since, and the picture is still there.

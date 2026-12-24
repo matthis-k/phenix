@@ -68,7 +68,8 @@ lists where its windows are. Programs only know positions within a window.
 With `--visual` or `--input`, the tools are `look`, `stop` and, for `--input`,
 `act`. The first `look` opens the share dialog of the desktop portal. Pick a
 window, an area or a screen; the agent gets pictures of that and of nothing else.
-Without a pick it gets nothing. It has no list of elements, since accessibility
+Without a pick it gets nothing, and a dialog that nobody answers closes after five
+minutes. It has no list of elements, since accessibility
 would tell it about every window. Sharing ends with `stop`, or when the agent does.
 
 Hyprland's portal has no part for input, so the server itself checks every click
@@ -89,7 +90,8 @@ click you may still move something in the way. A launcher on another screen can
 take the keys meant for a shared area or screen.
 
 The portal does not tell which window or area you picked. The Phenix desktop wraps
-the share dialog so that it notes this in `$XDG_RUNTIME_DIR/phenix-share-pick`
+the share dialog of every program so that it notes this in
+`$XDG_RUNTIME_DIR/phenix-share-pick` and closes when nobody answers
 (`modules/nixos/hyprland/share-picker.nix`). Without that, input works only for
 whole screens.
 

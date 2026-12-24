@@ -4,6 +4,7 @@
 let
   picker = pkgs.writeShellScript "picker" ''
     choice="$(cat /tmp/choice)"
+    [[ "$choice" != wait ]] || exec sleep 1000
     if [[ "$choice" == window:* ]]; then
       # The window with this title.
       before="''${XDPH_WINDOW_SHARING_LIST%%"[HT>]''${choice#window:}[HE>]"*}"
@@ -34,6 +35,7 @@ pkgs.testers.runNixOSTest {
           inherit pkgs;
           portal = pkgs.xdg-desktop-portal-hyprland;
           inherit picker;
+          seconds = 10;
         };
       };
       services.pipewire = {

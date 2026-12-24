@@ -7,10 +7,13 @@
   pkgs,
   portal,
   picker ? "${portal}/bin/hyprland-share-picker",
+  seconds ? 300,
 }:
 let
   noting = pkgs.writeShellScript "phenix-share-picker" ''
-    picked="$(${picker} "$@")"
+    # The portal answers no other program while its dialog is open, so one that
+    # nobody looks at must not stay. The shell's MCP server waits a bit longer.
+    picked="$(${pkgs.coreutils}/bin/timeout ${toString seconds} ${picker} "$@")"
     status=$?
     printf '%s\n' "$picked"
 
@@ -21,10 +24,13 @@ let
       if [[ "$selection" == */window:* ]]; then
         # Each window is ID[HC>]CLASS[HT>]TITLE[HE>]ADDRESS[HA>]. The portal keeps
         # `>]` out of classes and titles.
-        entry="[HA>]''${XDPH_WINDOW_SHARING_LIST:-}"
-        entry="''${entry#*"[HA>]''${selection##*/window:}[HC>]"}"
-        entry="''${entry%%"[HA>]"*}"
-        address="''${entry##*"[HE>]"}"
+        windows="[HA>]''${XDPH_WINDOW_SHARING_LIST:-}"
+        start="[HA>]''${selection##*/window:}[HC>]"
+        if [[ "$windows" == *"$start"* ]]; then
+          entry="''${windows#*"$start"}"
+          entry="''${entry%%"[HA>]"*}"
+          address="''${entry##*"[HE>]"}"
+        fi
       fi
       note="$XDG_RUNTIME_DIR/phenix-share-pick"
       (umask 077 && printf '[SELECTION]%s\n%s\n' "$selection" "$address" >"$note.new") 2>/dev/null &&
