@@ -175,7 +175,9 @@ function M.connect(callback)
     emit("status", M.status())
   end)
   client:on("permission.cancelled", function(event)
-    if state.client == client then dismiss_permission(event.request_id) end
+    if state.client ~= client then return end
+    dismiss_permission(event.request_id)
+    emit("status", M.status())
   end)
   client:on("permission.requested", function(event)
     if state.client ~= client then return end
@@ -186,11 +188,13 @@ function M.connect(callback)
       event = vim.tbl_extend("force", event, { session_title = session_title.title(event.session_id) })
     end
     state.permissions[event.request_id] = entry
+    emit("status", M.status())
     vim.schedule(function()
       if state.client ~= client or state.permissions[event.request_id] ~= entry then return end
       local function respond(option_id)
         if state.client ~= client or state.permissions[event.request_id] ~= entry then return end
         state.permissions[event.request_id] = nil
+        emit("status", M.status())
         client:respond_permission(event.request_id, option_id, function(_, err)
           if err and err.kind ~= "not_found" then
             vim.notify(err.message or tostring(err), vim.log.levels.ERROR)
@@ -547,9 +551,12 @@ end
 ---@class phenix.Agent
 ---@field parent? string the session that started this one
 ---@field name? string
----@field state? "running"|"idle"|"failed"|"stopped"
+---@field state? "stored"|"idle"|"waiting"|"running"|"stopping"|"blocked"|"switching"|"failed"|"stopped" older hosts say the last two
+---@field blocked? "sign-in"|"usage-limit"|"review"
+---@field last? "complete"|"stopped"|"failed" how its last turn ended
+---@field asking boolean whether it waits for the user to allow a tool
 ---@field model? string
----@field problem? string why its last turn failed
+---@field problem? string why it is blocked or its last turn failed
 ---@field queued integer
 
 ---@return phenix.Agent?
@@ -657,13 +664,13 @@ function M.prompt(session_id, segments, callback)
         state.usage[session_id] = state.usage[session_id] or { windows = {} }
         state.usage[session_id].refused = refused
       end
+      dismiss_session(session_id)
       emit("status", M.status())
       if send_error then
         refresh_usage(client, session_id, 0)
       else
         refresh_usage_soon(client, session_id)
       end
-      dismiss_session(session_id)
       if state.replay_revision[session_id] == revision and result and result.stop_reason == "end_turn" then
         state.turns[session_id] = vim.deepcopy(result.turn)
       end
@@ -1358,14 +1365,25 @@ function M.status(session_id)
   local model = id and state.models[id]
   local agent = id and state.agents[id]
   local running = id and state.running[id] ~= nil or agent and agent.state == "running"
+  local usage = id and vim.deepcopy(state.usage[id]) or nil
+  if agent and agent.blocked == "usage-limit" then
+    usage = usage or { windows = {} }
+    usage.refused = true
+  end
+  local asks = agent ~= nil and agent.asking
+  for _, entry in pairs(state.permissions) do
+    asks = asks or id ~= nil and entry.session == id
+  end
   return {
     connection = state.connection,
     error = state.error,
     session_id = id,
     model_name = model and model.label or nil,
-    usage = id and vim.deepcopy(state.usage[id]) or nil,
+    usage = usage,
     execution_state = running and "running"
       or agent and (agent.state == "failed" or agent.state == "stopped") and agent.state or nil,
+    agent = agent,
+    asks = asks,
     queued = id and #M.queued(id) or 0,
   }
 end

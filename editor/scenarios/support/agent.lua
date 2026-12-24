@@ -1,5 +1,7 @@
 -- An agent with managed sessions that answers from a script. The scenarios of
--- the chat run it with `nvim -l`, because a scenario has no sign-in.
+-- the chat run it with `nvim -l`, because a scenario has no sign-in. With the
+-- argument `plan` its sessions belong to an account that has limits.
+local plan = vim.list_contains(arg, "plan")
 local META = "io.github.matthis-k.phenix-ai/"
 local ANSWER = table.concat({
   "There are three ways:", "",
@@ -44,6 +46,22 @@ local function update(session, kind, content, origin)
   end
 end
 
+-- How much of the month is left in the first session, the second one, and so on.
+local LEFT = { 89, 12 }
+local refused = false
+
+local function usage(session)
+  local position
+  for index, item in ipairs(order) do
+    if item.id == session then position = index end
+  end
+  return { reported = true, observed_at = os.time(), windows = {
+    { label = "month", unit = "percent", limit = 100, remaining = refused and 0 or LEFT[position],
+      resets_at = os.time() + 18 * 86400 },
+    { label = "5h", unit = "percent", limit = 100, remaining = 95, resets_at = os.time() + 3600 },
+  } }
+end
+
 local function turn(session, prompt, answer, origin)
   changed(session, "running")
   local words = ""
@@ -74,10 +92,23 @@ end
 
 local methods = {
   initialize = function()
+    local meta = { [META .. "managedSessions"] = true }
+    if plan then
+      meta[META .. "modelSelection"], meta[META .. "modelSwitch"] = true, true
+      meta[META .. "usageReports"] = true
+      meta[META .. "anonymousModels"] = { { anonymous = true, provider_id = "opencode-go",
+        connection_id = "go", protocol_id = "openai", model_id = "glm-5.3-flash" } }
+    end
     return { protocolVersion = 1, agentCapabilities = { loadSession = true,
       sessionCapabilities = { list = vim.empty_dict() }, promptCapabilities = { image = true },
-      _meta = { [META .. "managedSessions"] = true } } }
+      _meta = meta } }
   end,
+  ["_phenix/credentials/capabilities"] = function() return { profiles = {} } end,
+  ["_phenix/providers/list"] = function()
+    return { revision = 1, providers = { { id = "opencode-go",
+      connections = { { id = "go", label = "OpenCode Go" } } } } }
+  end,
+  ["_phenix/session/usage"] = function(params) return usage(params.session_id) end,
   ["session/new"] = function(params)
     local session = create(params.cwd)
     session.open = true
@@ -99,6 +130,11 @@ local methods = {
     return vim.empty_dict()
   end,
   ["session/prompt"] = function(params)
+    if plan and vim.json.encode(params.prompt):find("the whole repository", 1, true) then
+      refused = true
+      return nil, { code = -32603, message = "Internal error", data = { usage_limit = true,
+        format = "phenix.basic.error.v1", code = "ModelFailed", message = "The monthly limit is reached." } }
+    end
     turn(sessions[params.sessionId], params.prompt)
     return { stopReason = "end_turn" }
   end,
@@ -108,7 +144,8 @@ for line in io.lines() do
   local message = vim.json.decode(line)
   local method = methods[message.method]
   if message.id ~= nil and method ~= nil then
-    send({ id = message.id, result = method(message.params) })
+    local result, failure = method(message.params)
+    send({ id = message.id, result = result, error = failure })
   elseif message.id ~= nil and message.method ~= nil then
     send({ id = message.id, error = { code = -32601, message = "Not in the script" } })
   end

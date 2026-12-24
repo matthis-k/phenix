@@ -244,6 +244,9 @@ end
 local function float_config(surface, role)
   local size = geometry(surface)
   local is_compose = role == "compose"
+  -- The prompt's bar has two rows if there is enough to say. Neovim gives a
+  -- window bar one, so the first is the title of a border without sides.
+  local title = is_compose and size.compose_height > 3 and winbar.prompt_title(surface, size.width) or nil
   return {
     relative = "win",
     win = surface.host_win,
@@ -251,9 +254,10 @@ local function float_config(surface, role)
     row = is_compose and size.transcript_height or 0,
     col = 0,
     width = size.width,
-    height = is_compose and size.compose_height or size.transcript_height,
+    height = is_compose and size.compose_height - (title and 1 or 0) or size.transcript_height,
     style = "minimal",
-    border = "none",
+    border = title and { "", { " ", "WinBar" }, "", "", "", "", "", "" } or "none",
+    title = title,
     focusable = true,
     zindex = is_compose and 61 or 60,
   }
@@ -310,8 +314,11 @@ local function sync_surface(surface)
   local transcript_key = surface.transcript_key
   compose.on_references(surface.compose, function(references)
     transcript.set_draft_references(transcript_key, references)
+    winbar.refresh_prompt(compose_win)
   end)
-  winbar.attach(transcript_win, compose_win, surface)
+  winbar.attach(transcript_win, compose_win, surface, function()
+    vim.api.nvim_win_set_config(compose_win, float_config(surface, "compose"))
+  end)
   local transcript_buffer = vim.api.nvim_win_get_buf(transcript_win)
   local function prompt_insert()
     if M.focus_compose(M.current_surface() or surface) ~= nil then

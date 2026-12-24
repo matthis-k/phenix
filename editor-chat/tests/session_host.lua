@@ -103,7 +103,8 @@ function M.shows(text)
 end
 function M.bar(role)
   local win = M.surface()[role .. "_win"]
-  return vim.api.nvim_eval_statusline(vim.wo[win].winbar,
+  local rows = vim.tbl_map(function(part) return part[1] end, vim.api.nvim_win_get_config(win).title or {})
+  return table.concat(rows) .. "\n" .. vim.api.nvim_eval_statusline(vim.wo[win].winbar,
     { winid = win, use_winbar = true, maxwidth = 200 }).str
 end
 function M.write(text)

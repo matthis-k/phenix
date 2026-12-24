@@ -69,31 +69,29 @@ local function tightest(usage, model, now)
   return found
 end
 
+---@class phenix.UsageSummary
+---@field level "ok"|"low"|"reached"
+---@field label? string which limit; absent if the provider only refused a prompt
+---@field left? string
+---@field share? number between 0 and 1; absent if the size of the limit is unknown
+---@field reset? string
+
+---The limit that this model reaches first, or nil if nothing is known.
 ---@param usage? phenix.Usage
----@return string? group highlight group, or nil if nothing is known
----@return string[] texts the same fact from long to short
----@return boolean? urgent whether it must be shown even without room
+---@return phenix.UsageSummary?
 function M.summary(usage, model, now)
-  if not usage then return nil, {} end
+  if not usage then return nil end
   local window = tightest(usage, model, now)
-  local reached = window and share(window) == 0
-  if usage.refused and not reached then
-    return "DiagnosticError", { "usage limit reached", "limit reached" }, true
-  end
-  if not window then return nil, {} end
-  local reset = window.resets_at and reset_text(window.resets_at, now)
-  if reached then
-    local texts = { window.label .. " limit reached", "limit reached" }
-    if reset then
-      texts = { texts[1] .. " · resets " .. reset, "limit until " .. reset }
-    end
-    return "DiagnosticError", texts, true
-  end
-  local short = window.label .. " " .. left(window)
-  local texts = { short, left(window) }
-  if reset then table.insert(texts, 1, short .. " · resets " .. reset) end
-  local low = share(window) <= LOW
-  return low and "DiagnosticWarn" or "Comment", texts, low
+  local part = window and share(window)
+  if usage.refused and part ~= 0 then return { level = "reached" } end
+  if not window then return nil end
+  return {
+    level = part == 0 and "reached" or part <= LOW and "low" or "ok",
+    label = window.label,
+    left = part == 0 and "0% left" or left(window),
+    share = part ~= math.huge and math.min(part, 1) or nil,
+    reset = window.resets_at and reset_text(window.resets_at, now),
+  }
 end
 
 ---@return string[] lines every limit of the account

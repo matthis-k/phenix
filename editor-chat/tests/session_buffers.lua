@@ -35,7 +35,7 @@ host.eventually(function() return host.bar("transcript"):find("1 first task ●"
   host.bar("transcript"))
 host.press("H")
 host.shows("answer one and more")
-assert(not host.bar("transcript"):find("●", 1, true), "reading a chat clears its mark")
+assert(not host.bar("transcript"):find("first task ●", 1, true), "reading a chat clears its mark")
 assert(host.lines(windows[2])[1] == "")
 host.press("]b")
 assert(host.lines(windows[2])[1] == "draft for later", "a hidden chat keeps its draft")
@@ -47,10 +47,10 @@ host.start(2, "working")
 host.write("and then this")
 vim.cmd("Phenix send")
 host.eventually(function() return #host.prompts == 3 end)
-assert(host.bar("compose"):find("1 waiting", 1, true), host.bar("compose"))
+assert(host.bar("compose"):find("1 queued", 1, true), host.bar("compose"))
 host.finish(2)
 host.start(3)
-host.eventually(function() return not host.bar("compose"):find("waiting", 1, true) end)
+host.eventually(function() return not host.bar("compose"):find("queued", 1, true) end)
 -- A failed prompt comes back to be sent again, unless another one is begun.
 host.changed("s-2", "failed")
 host.fail(host.prompts[3].id, "the provider refused")
@@ -62,8 +62,9 @@ host.write("")
 local function worker(state) return { parent = "s-1", name = "review the parser", state = state } end
 host.changed("w-1", "running", worker("running"))
 host.press("[b")
-host.eventually(function() return host.bar("compose"):find("1 sub-session · 1 running", 1, true) end,
-  host.bar("compose"))
+host.eventually(function() return host.bar("transcript"):find("1 agent running", 1, true) end,
+  host.bar("transcript"))
+assert(not host.bar("compose"):find("agent", 1, true), host.bar("compose"))
 host.listed = { { id = "w-1", agent = worker("running") }, { id = "s-2" }, { id = "s-1" } }
 vim.cmd("Phenix session select")
 host.eventually(function() return offered ~= nil end)
@@ -101,7 +102,9 @@ host.send({ id = "ask", method = "session/request_permission", params = { sessio
   toolCall = { toolCallId = "1", title = "Write a file" },
   options = { { optionId = "once", name = "Allow once", kind = "allow_once" } } } })
 host.eventually(function() return title == "Phenix permission · review the parser" end, title)
+assert(host.bar("transcript"):find("3 review th.-◆"), host.bar("transcript"))
 choose(nil)
+host.eventually(function() return not host.bar("transcript"):find("◆", 1, true) end)
 
 -- Closing takes a chat out of the window; opening it again loads nothing.
 sidebar.cycle_chat(0, nil, 3)
@@ -124,5 +127,20 @@ assert(#host.loads == 1)
 host.go_to("From first task")
 host.press("<CR>")
 host.eventually(function() return host.surface().session_id == "s-1" end)
+
+-- What the host says about a session, in the bar above its transcript.
+for _, case in ipairs({
+  { { state = "blocked", blocked = "sign-in" }, "× blocked: sign-in needed" },
+  { { state = "blocked", blocked = "usage-limit", problem = "Too much" }, "× blocked " },
+  { { state = "running", asking = true }, "◆ waiting for you" },
+  { { state = "idle", last = "failed", problem = "No network" }, "× last turn failed: No network" },
+  { { state = "idle", last = "complete" }, "● ready" },
+}) do
+  host.changed("s-1", case[1].state, case[1])
+  host.eventually(function() return host.bar("transcript"):find(case[2], 1, true) end,
+    case[2] .. " is not in " .. host.bar("transcript"))
+  assert((host.bar("compose"):find("Usage limit reached", 1, true) ~= nil)
+    == (case[1].blocked == "usage-limit"), host.bar("compose"))
+end
 print("Session buffers swap, queue, and open sub-sessions")
 vim.cmd("qa!")

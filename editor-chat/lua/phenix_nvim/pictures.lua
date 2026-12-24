@@ -56,8 +56,11 @@ local function placement(win, buffer, picture)
     return nil
   end
   local info = vim.fn.getwininfo(win)[1]
-  local top = info.winrow + info.winbar
-  local bottom = info.winrow + info.height + info.winbar - 1
+  -- `winrow` leaves out the row above the prompt's bar, which is a border.
+  local border = vim.api.nvim_win_get_config(win).border
+  local above = type(border) == "table" and border[2] ~= "" and 1 or 0
+  local top = info.winrow + above + info.winbar
+  local bottom = top + info.height - 1
   local line = position[1] + 1
   local first, height
   if line >= info.topline then
@@ -68,8 +71,8 @@ local function placement(win, buffer, picture)
     end
     first, height = screen.row + 1, picture.rows
   elseif line == info.topline - 1 then
-    local above = vim.api.nvim_win_call(win, vim.fn.winsaveview).topfill or 0
-    first, height = top, math.min(above, picture.rows)
+    local filled = vim.api.nvim_win_call(win, vim.fn.winsaveview).topfill or 0
+    first, height = top, math.min(filled, picture.rows)
   else
     return nil
   end

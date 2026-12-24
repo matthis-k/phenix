@@ -6,7 +6,7 @@ return scenario("swap chats and write to a sub-session", {
   chat.start,
   chat.ask("Please split this"),
   wait_for("I started two sessions."),
-  wait_for("2 sub-sessions"),
+  wait_for("2 agents"),
 
   -- A second chat in the same window. Its draft stays while another one shows.
   keys("<Space>pn"),
