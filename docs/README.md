@@ -1,6 +1,7 @@
 # Phenix documentation
 
 - [Contribution and release composition](../CONTRIBUTING.md)
+- [Work on a change](workflow/changes.md)
 - [Branch and pin lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md)
 - [Code quality for Rust and Qt QML](code-quality.md)
 - [Repository goals](repo-goals.md)

@@ -1,23 +1,27 @@
 # Agent guidance
 
-## Issues and pull requests
+Start here for any Phenix work. This repository holds the ecosystem's combined state and no product code.
+
+| You need to | Read |
+| --- | --- |
+| Find where something belongs | [Find the owner](CONTRIBUTING.md#find-the-owner) |
+| Change code in any repository | [Work on a change](docs/workflow/changes.md), then that repository's `AGENTS.md` |
+| Know the rules for branches, pins, CI and promotion | [Lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) |
+| Report a bug or request | [From report to acceptance](CONTRIBUTING.md#from-report-to-acceptance) |
+| Show the owner what is ready | [Review list](docs/workflow/changes.md#review-list-and-queue) |
+| Release | [Compose a release](CONTRIBUTING.md#compose-a-release) |
+
+## Always
 
 - Answer questions directly. Before filing, search open and closed issues and PRs in the owning and affected repositories. Reuse the matching thread.
-- Report bugs and feature requests as the [shared guide](CONTRIBUTING.md#from-report-to-acceptance) describes. Keep issues open until acceptance on `main`.
-- Follow the [branch and pin lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) for branches, PRs, pins and promotion. Merge only with delegated authority.
-
-## Code review
-
-For cross-product changes, use the [code quality guide](docs/code-quality.md).
-Identify the owner of the changed rule and check one likely follow-up edit.
-
-## Working in the root
-
-- Keep this repository aggregation-only. Find the [owner](CONTRIBUTING.md#find-the-owner) and follow its local constraints and checks.
-- Use the root workspace apps (`nix run .#init-workspace`, `nix run .#nixdev`, `nix run .#workspace-overrides`) for discovery and local evaluation. Update providers before consumers and regenerate consumer locks after provider merges.
-- Run `nix run .#phenix-maintenance -- all` for the full root gate. Keep checks in the owning repository.
-- Run the narrow check while iterating and the owning repository's full gate before merge. Use the root lock graph to find consumers affected by a shared contract.
-- Stage and commit per repository; never stage a whole workspace. A local commit stays local; pushes, lock updates and destructive Git operations need the permission granted for the task.
+- Merge only what the owner approved, through the queue. Keep issues open until acceptance on `main`.
+- Edit in `changes/`, never in `repos/`. Stage and commit per repository. Pushes, lock updates and destructive Git operations need the permission granted for the task.
+- Run the narrow check while iterating and the owning repository's full gate before asking for review.
 - Keep logs, result links, caches, temporary workflows and generated diagnostics out of commits.
-- Consult the [shared vocabulary](CONTRIBUTING.md#shared-vocabulary) when terms cross repositories and the [engineering references](CONTRIBUTING.md#shared-engineering-practices) as needed.
-- Before a [release](CONTRIBUTING.md#compose-a-release), check the selected revisions with `nix run .#phenix-maintenance -- check pin-policy`. Report the commands, results and remaining gaps.
+
+## In this repository
+
+- Keep it aggregation-only, and keep checks in the owning repository. Run `nix run .#phenix-maintenance -- all` for the full root gate.
+- Update the root lock as its own change, after a batch of merges.
+- For cross-product changes, use the [code quality guide](docs/code-quality.md). Check one likely follow-up edit.
+- Consult the [shared vocabulary](CONTRIBUTING.md#shared-vocabulary) when terms cross repositories.

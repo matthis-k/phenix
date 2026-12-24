@@ -195,8 +195,8 @@ and the work queue out of agent instructions. See
 
 Follow the [lifecycle](https://github.com/matthis-k/phenix-flake-ci/blob/dev/docs/lifecycle.md) for branches, PRs, pins and promotion. In addition:
 
-- Use a separate worktree for each concurrent change and give each one writer.
-  Use the same topic slug across related repositories.
+- [Work on a change](docs/workflow/changes.md) from this repository. It gives
+  each change its own worktrees, one branch name and one writer.
 - Keep standalone builds working. Do not make a product depend on the root.
 - Land providers first, then pin the landed commit in each consumer.
 - Close a superseded PR only after linking its replacement and accounting for
@@ -229,7 +229,8 @@ manifest.
 2. **Reconcile documentation** (below) against the selected revisions and
    record it in the root PR that selects them.
 3. **Agree natively.** Every selected repository's own locks, Cargo sources
-   and CMake fetches must already pin the revisions the root selects. Root
+   and CMake fetches must already pin the product the root selects. Revisions
+   that differ only in tooling agree, so a CI change needs no relock. Root
    `follows` are a safety net, not the fix. The root's pin check
    (`consistency`) verifies this. List intended differences in
    [`pin-exceptions.json`](pin-exceptions.json) with a reason and issue.
