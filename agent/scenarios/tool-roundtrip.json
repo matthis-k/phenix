@@ -5,7 +5,7 @@
   "start": {},
   "steps": [
     {"do": "prompt", "text": "ab"},
-    {"do": "expect", "note": "the tool result reaches the model", "state": {"stop": "end_turn", "answer": "fake: abab", "tools": [{"title": "repeat", "status": "completed", "output": "abab"}]}},
+    {"do": "expect", "note": "the tool result reaches the model", "state": {"stop": "end_turn", "answer": "fake: abab", "tools": [{"title": "repeat (local)", "status": "completed", "output": "abab"}]}},
     {"do": "expect", "note": "this tool needs no permission", "state": {"permissions": []}},
     {"do": "expect", "note": "every tool call passes the journal", "state": {"graph.processes": {"contains": "conversation-intent"}}},
     {"do": "prompt", "text": "cd"},

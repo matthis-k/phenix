@@ -1,14 +1,12 @@
 //! Session plugins that decide how much of a long chat the model sees.
 //!
 //! - [`recent`] shows it only the newest turns. The stored chat stays complete.
+//!   Turns that only other sessions caused do not count.
 //! - [`search`] lets it look up older messages of the same chat.
 //!
 //! Each works without the other. Both apply to chats that the user opened, not
 //! to sessions that another session started.
-use phenix_agent::{
-    conversation::{Conversation, recent_turns},
-    tools::Tool,
-};
+use phenix_agent::{conversation::Conversation, tools::Tool};
 use phenix_kernel::CallbackError;
 use phenix_launcher::Error;
 use phenix_plugin::PluginInstance;
@@ -51,14 +49,15 @@ impl SessionPlugin for Search {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recent {
-    /// Completed turns that the model sees.
+    /// Completed turns with a message from the user that the model sees.
     turns: NonZeroUsize,
 }
 
 impl SessionPlugin for Recent {
     fn extend(&self, context: &Context, mut parts: Parts) -> Result<Parts, CallbackError> {
         if context.session.parent.is_none() {
-            parts.extensions.push(recent_turns(self.turns.get()));
+            let recent = context.history.recent_turns(self.turns);
+            parts.extensions.push(recent);
         }
         Ok(parts)
     }

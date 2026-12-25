@@ -713,7 +713,7 @@ the project, and the reverse.
 
 | Plugin | Effect |
 | --- | --- |
-| `session.recent-turns` | The model receives only the latest turns, 12 by default (`turns`), and reviewed interruptions. You still see the full chat |
+| `session.recent-turns` | The model receives only the chat since your 12th latest message (`turns`), and reviewed interruptions. Turns that only agents caused do not count. You still see the full chat |
 | `session.history-search` | The model can search the completed messages of the same chat, up to six excerpts |
 
 They apply to chats that you open without `--provider`, not to agents. Leave them

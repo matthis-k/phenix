@@ -2,13 +2,17 @@
 
 use phenix_agent::{
     AgentEvent, ImagesCodec, PromptImage, UserPrompt,
-    conversation::{Conversation, ConversationCodec, TurnRecord},
+    conversation::{
+        Conversation, ConversationCodec, PartsCodec, PromptPart, PromptParts, PromptSender,
+        TurnRecord,
+    },
     harness::{self, Composition, Environment},
     model::{context::ModelContext, fake::provider},
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
+    num::NonZeroUsize,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -126,8 +130,21 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
 #[test]
 fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
     let path = std::env::temp_dir().join(format!("phenix-recent-{}.sqlite", std::process::id()));
-    let history = provision(&path);
-    let turns: Vec<_> = (0..3)
+    let registry = Registry::new();
+    registry.mount_sqlite("conversation", &path).unwrap();
+    let address = Address::parse("store://conversation/turns").unwrap();
+    let parts = Address::parse("store://conversation/parts").unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
+    registry.register(&parts, PartsCodec.schema()).unwrap();
+    let grant = |address: &Address| {
+        let operations = [Operation::Read, Operation::Write];
+        Grant::new(Scope::Dataset(address.clone()), operations)
+    };
+    let session = registry.session([grant(&address), grant(&parts)]);
+    let history = Conversation::new(session.clone(), address, None, None).with_parts(parts.clone());
+    let turns: Vec<_> = (0..5)
         .map(|index| TurnRecord {
             prompt: index.to_string(),
             images: Vec::new(),
@@ -137,6 +154,20 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
         .collect();
     for (index, turn) in turns.iter().enumerate() {
         history.append(index, turn).unwrap();
+    }
+    // An agent caused turns 2 and 4, so turns 1 and 3 are the user's newest.
+    for index in ["2", "4"] {
+        let sender = PromptSender {
+            id: "s-2".into(),
+            name: "agent".into(),
+        };
+        let part = PromptPart {
+            sender: Some(sender),
+            text_bytes: 1,
+            images: 0,
+        };
+        let written = PromptParts { parts: vec![part] };
+        session.put(&parts, index, &written, &PartsCodec).unwrap();
     }
     let compose = |extensions| {
         harness::compose(
@@ -149,7 +180,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
             },
         )
     };
-    let recent = phenix_agent::conversation::recent_turns;
+    let recent = |keep| history.recent_turns(NonZeroUsize::new(keep).unwrap());
     // The trimming step needs the conversation step it follows.
     assert!(compose(vec![recent(2)]).is_err());
     let expected = ModelContext {
@@ -172,7 +203,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
         )
         .unwrap();
     assert_eq!(response, format!("{expected:#?}"));
-    assert_eq!(history.load().unwrap()[..3], turns);
+    assert_eq!(history.load().unwrap()[..5], turns);
     std::fs::remove_file(path).unwrap();
 }
 
