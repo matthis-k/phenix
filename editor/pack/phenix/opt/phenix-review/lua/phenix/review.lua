@@ -50,6 +50,7 @@ local HELP = {
 }
 
 local namespace = vim.api.nvim_create_namespace("phenix-review")
+local cut_namespace = vim.api.nvim_create_namespace("phenix-review-cut")
 local group = vim.api.nvim_create_augroup("phenix-review-view", { clear = true })
 ---@type table<integer, phenix.review.Review> by tab
 local reviews = {}
@@ -133,6 +134,41 @@ local function decorate(review)
   end
 end
 
+-- Mark changed lines that go on beyond the edge of the window, whether or not the
+-- part out of sight is what changed.
+local function mark_cut(review)
+  local file = review.path and review.files[review.path]
+  if file == nil then return end
+  for side, buffer in pairs(file) do
+    vim.api.nvim_buf_clear_namespace(buffer, cut_namespace, 0, -1)
+    local info = vim.fn.getwininfo(review.windows[side])[1]
+    local view = vim.api.nvim_win_call(review.windows[side], vim.fn.winsaveview)
+    local edge = info.width - info.textoff + view.leftcol
+    local function check(line)
+      local text = vim.api.nvim_buf_get_lines(buffer, line - 1, line, false)[1]
+      if text == nil then return end
+      local width = vim.api.nvim_win_call(review.windows[side], function() return vim.fn.strdisplaywidth(text) end)
+      if width > edge then
+        -- The mark itself covers some columns, too.
+        local hidden = width - edge + #tostring(width - edge) + 4
+        vim.api.nvim_buf_set_extmark(buffer, cut_namespace, line - 1, 0, {
+          virt_text = { { (" +%d ›"):format(hidden), "PhenixReviewCut" } },
+          virt_text_pos = "right_align", priority = 5000,
+        })
+      end
+    end
+    for _, hunk in ipairs(review.wrap and {} or review.hunks) do
+      if hunk.path == review.path then
+        for _, line in ipairs(hunk.lines[side]) do check(line) end
+        -- Git names no lines if an attribute calls the file binary.
+        if #hunk.lines.old + #hunk.lines.new == 0 then
+          for line = 1, vim.api.nvim_buf_line_count(buffer) do check(line) end
+        end
+      end
+    end
+  end
+end
+
 local function changed(review)
   save(review)
   decorate(review)
@@ -178,7 +214,7 @@ local function put(review, side, buffer)
   local options = { number = true, relativenumber = false, wrap = review.wrap, signcolumn = "yes:1", list = true,
     -- Text may not hide beyond the edge.
     listchars = "tab:  ,extends:›,precedes:‹,nbsp:␣", foldcolumn = "0", spell = false,
-    conceallevel = 0,
+    conceallevel = 0, statuscolumn = "",
     winbar = ("%%#Title# %s%%#WinBar# · %s"):format(name, (review.path:gsub("%%", "%%%%"))) }
   for option, value in pairs(options) do vim.wo[win][0][option] = value end
 end
@@ -191,6 +227,7 @@ local function show_file(review, path)
   put(review, "old", review.files[path].old)
   put(review, "new", review.files[path].new)
   decorate(review)
+  mark_cut(review)
 end
 
 ---Show this line of the new side, and the old side beside it.
@@ -429,6 +466,7 @@ end
 local function toggle_wrap(review)
   review.wrap = not review.wrap
   for _, side in ipairs({ "old", "new" }) do vim.wo[review.windows[side]][0].wrap = review.wrap end
+  mark_cut(review)
 end
 
 -- The same text as a real file, so that language servers work on it.
@@ -455,6 +493,7 @@ local function open_real(review)
   end
   vim.api.nvim_win_call(review.windows.new, function() vim.fn.winrestview(view) end)
   decorate(review)
+  mark_cut(review)
 end
 
 local function help()
@@ -669,6 +708,10 @@ vim.api.nvim_create_autocmd("TabClosed", { group = group, callback = function()
   for tab, review in pairs(reviews) do
     if not vim.api.nvim_tabpage_is_valid(tab) then forget(review) end
   end
+end })
+vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized" }, { group = group, callback = function()
+  local review = reviews[vim.api.nvim_get_current_tabpage()]
+  if review ~= nil then mark_cut(review) end
 end })
 -- `diffopt` is global, and other diffs are the user's.
 vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = function()

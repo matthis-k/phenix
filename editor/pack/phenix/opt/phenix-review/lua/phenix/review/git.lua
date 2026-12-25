@@ -10,6 +10,7 @@ local M = {}
 ---@field at integer[] the first changed line, before and after
 ---@field added integer
 ---@field removed integer
+---@field lines { old: integer[], new: integer[] } the changed lines
 ---@field about? string a change that the lines do not show
 
 ---@return string? output, string? problem
@@ -55,7 +56,7 @@ end
 
 local function finish(hunk)
   local old, new = hunk.old[1], hunk.new[1]
-  hunk.added, hunk.removed, hunk.at = 0, 0, nil
+  hunk.added, hunk.removed, hunk.at, hunk.lines = 0, 0, nil, { old = {}, new = {} }
   local inside, headers, ends, before = false, {}, {}, nil
   for line in hunk.text:gmatch("([^\n]*)\n") do
     local first = line:sub(1, 1)
@@ -65,8 +66,10 @@ local function finish(hunk)
     elseif first == "+" or first == "-" then
       hunk.at = hunk.at or { old, new }
       if first == "+" then
+        table.insert(hunk.lines.new, new)
         new, hunk.added = new + 1, hunk.added + 1
       else
+        table.insert(hunk.lines.old, old)
         old, hunk.removed = old + 1, hunk.removed + 1
       end
     elseif first == " " then

@@ -21,6 +21,7 @@ for name, link in pairs({
   PhenixReviewDim = "LineNr",
   PhenixReviewSeen = "DiagnosticOk",
   PhenixReviewRest = "DiagnosticWarn",
+  PhenixReviewCut = "DiagnosticVirtualTextWarn",
   PhenixReviewNote = "DiagnosticInfo",
   PhenixReviewFinding = "DiagnosticWarn",
   PhenixReviewCurrent = "Visual",

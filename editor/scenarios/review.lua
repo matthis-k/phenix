@@ -25,6 +25,17 @@ return scenario("review what an agent changed", {
   keys("<Tab><Tab>"),
   wait_for("2/3 seen"),
   expect("color = false"),
+  -- What changed in the second line is out of sight, and marked.
+  expect_no("words before"),
+  lua([[local marks = vim.api.nvim_buf_get_extmarks(vim.fn.winbufnr(3),
+    vim.api.nvim_get_namespaces()["phenix-review-cut"], 0, -1, {})
+    assert(#marks == 1 and marks[1][2] == 1, vim.inspect(marks))]]),
+  keys("<CR>gw"),
+  wait_for("after"),
+  look(),
+  lua([[assert(#vim.api.nvim_buf_get_extmarks(vim.fn.winbufnr(3),
+    vim.api.nvim_get_namespaces()["phenix-review-cut"], 0, -1, {}) == 0)]]),
+  keys("gw"),
   lua([[assert(vim.fn.diff_filler(1) == 0, "another file is still in the comparison")]]),
   keys("<CR>c"),
   wait_for("keeps it"),
