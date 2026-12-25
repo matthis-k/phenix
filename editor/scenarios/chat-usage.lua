@@ -1,5 +1,5 @@
--- Above the prompt: the model, who bills it, how much is left and what goes
--- along. Above the transcript: what the session does.
+-- Above the prompt: the model, who bills it and how much is left. Above the
+-- transcript: what the session does.
 local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
 
 local function choose_model()
@@ -20,11 +20,11 @@ return scenario("see how much usage is left", {
   expect("● ready"),
   look(),
 
-  -- What goes along with the next message stands next to it.
+  -- The bar stays above what the next message refers to.
   chat.ask("How should sessions run?"),
   wait_for("I would take the second one."),
   keys("<C-w>kgg/They share<CR><CR>", { interval_ms = 50 }),
-  wait_for("1 reference"),
+  wait_for("[1] “"),
   look(),
 
   -- The popup with every limit shows whole lines in a narrow editor too.

@@ -91,24 +91,57 @@ local function only()
   return select(2, next(shown))
 end
 
--- In the prompt: a thumbnail below the marker, gone with it and back with undo.
+-- In the prompt: above its text, gone with the marker and back with undo.
 vim.cmd("Phenix")
 host.write("Look at")
-local path = vim.fn.tempname() .. ".png"
-local handle = assert(io.open(path, "wb"))
-handle:write(png(400, 300))
-handle:close()
-vim.cmd("Phenix image " .. path)
-os.remove(path)
-assert(host.lines(0)[1]:find("[image 1]", 1, true))
+vim.cmd.normal({ bang = true, args = { "$" } })
+local function attach(name)
+  local path = vim.fs.joinpath(vim.fn.tempname() .. "-dir", name)
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  local handle = assert(io.open(path, "wb"))
+  handle:write(png(400, 300))
+  handle:close()
+  vim.cmd("Phenix image " .. path)
+  vim.fn.delete(vim.fs.dirname(path), "rf")
+end
+local function heights()
+  return vim.api.nvim_win_get_height(host.surface().transcript_win),
+    vim.api.nvim_win_get_height(host.surface().compose_win)
+end
+local function text_rows()
+  local info = vim.fn.getwininfo(host.surface().compose_win)[1]
+  return info.height
+end
+local transcript_rows, room = heights(), text_rows()
+attach("a.png")
+assert(host.lines(0)[1]:find("[1]", 1, true))
+local above = assert(host.surface().attachments_win)
+assert(host.lines(above)[1]:find("^ %[1%] a%.png"), host.lines(above)[1])
 assert(only().height == 4)
-local marker = vim.fn.screenpos(0, 1, 1)
-assert(only().row == marker.row + 1 and only().col > marker.col)
+local function top_of(win) return vim.api.nvim_win_get_position(win)[1] end
+assert(only().row > top_of(above) and only().row + 3 <= top_of(host.surface().compose_win))
+assert(heights() == transcript_rows - 6, "the transcript gives the rows for a picture")
+assert(text_rows() >= room - 1, "a picture must not take the room for the text")
+
+-- A second one goes to the right of the first, and both titles stay readable.
+attach("a-picture-with-quite-a-long-name.png")
+pictures.refresh()
+assert(vim.tbl_count(shown) == 2, vim.inspect(shown))
+local places = vim.tbl_values(shown)
+table.sort(places, function(left, right) return left.col < right.col end)
+assert(places[1].row == places[2].row and places[2].col >= places[1].col + 11, vim.inspect(places))
+assert(places[2].col == vim.api.nvim_win_get_position(above)[2]
+  + host.lines(above)[1]:find("[2]", 1, true), vim.inspect(places))
+assert(heights() == transcript_rows - 6)
+host.press("u")
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+only()
 -- Typed changes are separate undo steps by themselves.
 vim.cmd("let &undolevels = &undolevels")
 vim.cmd.normal({ bang = true, args = { "dd" } })
 vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
 assert(next(shown) == nil, "a picture must go with its marker")
+assert(host.surface().attachments_win == nil and heights() == transcript_rows)
 vim.cmd.normal({ bang = true, args = { "u" } })
 vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
 assert(only().height == 4)
@@ -117,13 +150,14 @@ assert(only().height == 4)
 vim.cmd("Phenix send")
 host.eventually(function() return #host.prompts == 1 end)
 local prompt = host.prompts[1].prompt
-assert(prompt[1].text:find("[image 1]", 1, true) and #prompt == 2)
+assert(prompt[1].text == "Look at [1]\n\nReferences:\n[1] Attached image 1: a.png" and #prompt == 2,
+  prompt[1].text)
 assert(prompt[2].type == "image" and prompt[2].mimeType == "image/png")
 assert(vim.base64.decode(prompt[2].data) == png(400, 300))
 assert(#compose.references(host.surface().compose) == 0)
 host.start(1, "A picture.")
 host.finish(1)
-host.shows("[image 1] PNG · 1 KB\n\nAssistant\n\nA picture.")
+host.shows("You\n\n[1] a.png\n\nLook at [1]\n\nAssistant\n\nA picture.")
 host.eventually(function() pictures.refresh(); return next(shown) ~= nil end)
 assert(only().height == 15, vim.inspect(shown))
 local before = sent
@@ -142,7 +176,8 @@ local win = host.surface().transcript_win
 host.update("s-1", "agent_message_chunk", ("line\n"):rep(60))
 host.eventually(function() return #host.lines(win) > 60 end)
 host.eventually(function() pictures.refresh(); return next(shown) == nil end)
-vim.api.nvim_win_call(win, function() vim.fn.winrestview({ topline = 5, topfill = 6, lnum = 5 }) end)
+vim.api.nvim_win_call(win, function() vim.fn.winrestview({ topline = 4, topfill = 6, lnum = 4 }) end)
+vim.api.nvim_exec_autocmds("WinScrolled", { pattern = tostring(win) })
 assert(only().height == 6 and only().row < top, vim.inspect(shown))
 
 -- Another chat in the same window has its own pictures.
@@ -155,6 +190,25 @@ assert(only().height == 6)
 vim.cmd("Phenix toggle")
 pictures.refresh()
 assert(next(shown) == nil, "closing the window must remove its pictures")
+
+-- The prompt grows with its text, up to a third of the window, and shrinks after sending.
+vim.cmd("Phenix toggle")
+local low, small = heights()
+host.write(("line\n"):rep(9) .. "end")
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+local transcript_now, now = heights()
+assert(text_rows() >= 10 and transcript_now + now == low + small, vim.inspect({ transcript_now, now, low, small }))
+assert(vim.fn.getwininfo(host.surface().compose_win)[1].topline == 1)
+host.write(("line\n"):rep(99) .. "end")
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+local most = math.floor(vim.api.nvim_win_get_height(host.surface().host_win) / 3)
+assert(text_rows() >= most and text_rows() <= most + 2, text_rows())
+attach("a.png")
+assert(text_rows() >= most and vim.api.nvim_win_get_height(host.surface().transcript_win) >= 3)
+host.write("")
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+transcript_now, now = heights()
+assert(transcript_now == low and now == small)
 
 vim.ui.img = original
 print("Pictures follow their lines")

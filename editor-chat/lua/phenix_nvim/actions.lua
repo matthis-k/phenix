@@ -88,7 +88,7 @@ local function follow(target)
   if surface == nil then
     return
   end
-  if target.kind == "quote" then
+  if target.kind == "quote" or target.kind == "image" then
     vim.api.nvim_set_current_win(surface.transcript_win)
     if not transcript.reveal(surface.transcript_win, target) then
       util.notify("This passage is not visible in the transcript", vim.log.levels.INFO)
@@ -120,8 +120,24 @@ local function follow(target)
   end
 end
 
+function M.follow_item(item)
+  -- A picture is shown right there.
+  if item ~= nil and item.kind ~= "image" then
+    follow(reference.from_item(item))
+  end
+end
+
 function M.follow_marker(document)
-  local target = compose.reference_at_cursor(document)
+  local item = compose.item_at_cursor(document)
+  if item == nil then
+    vim.cmd.normal({ bang = true, args = { "gd" } })
+    return
+  end
+  M.follow_item(item)
+end
+
+function M.follow_transcript()
+  local target = transcript.link(vim.api.nvim_get_current_win())
   if target == nil then
     vim.cmd.normal({ bang = true, args = { "gd" } })
     return
@@ -247,6 +263,16 @@ function M.attach_image(source, options)
   return attach_image_file(source, false, options)
 end
 
+---Attach a file: a picture as such, any other one with its content at the time
+---the prompt is sent.
+---@param path string
+function M.attach_file(path, options)
+  if image.mime_type(path) ~= nil then
+    return attach_image_file(path, false, options)
+  end
+  return insert(context.typed_reference(path), options)
+end
+
 -- Attachment changes update document.revision; normal typing changes only
 -- Neovim's buffer changedtick. A submitted prompt owns exactly this snapshot.
 local function compose_snapshot(document)
@@ -269,7 +295,7 @@ local function submit(pending)
     submissions[pending.document] = nil
     saved = compose.take(pending.document)
   end
-  runtime.prompt(pending.session_id, reference.compile(pending.content), function(_, error)
+  runtime.prompt(pending.session_id, reference.compile(context.read_files(pending.content)), function(_, error)
     if saved ~= nil then
       if error == nil then
         return

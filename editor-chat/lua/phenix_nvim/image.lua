@@ -30,6 +30,12 @@ function M.from_bytes(name, mime_type, bytes)
   }
 end
 
+---@return string? nothing if the name is not one of a picture
+function M.mime_type(path)
+  local extension = path:match("%.([^.]+)$")
+  return extension and mime_types[extension:lower()] or nil
+end
+
 function M.from_file(path)
   local handle, error = io.open(path, "rb")
   if handle == nil then
@@ -37,8 +43,7 @@ function M.from_file(path)
   end
   local bytes = handle:read("*a")
   handle:close()
-  local extension = path:match("%.([^.]+)$")
-  local mime_type = extension and mime_types[extension:lower()] or nil
+  local mime_type = M.mime_type(path)
   if mime_type == nil then
     return nil, "unsupported image type: " .. path
   end

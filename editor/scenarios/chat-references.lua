@@ -13,13 +13,18 @@ return scenario("refer to a part of an answer", {
   expect("[1] “2. One service for all of them. They share the connections.”"),
   input("why?"),
   look(),
+  -- On the marker, `gd` goes to the passage.
+  keys("<Esc>0gd", { interval_ms = 50 }),
+  lua([[assert(vim.api.nvim_get_current_line() == "2. One service for all of them. They share")]]),
+  look(),
+  keys("<C-w>j<C-w>j$"),
 
   -- A selection is taken as it is.
-  keys("<Esc><C-w>k/I would<CR>wve<CR>", { interval_ms = 50 }),
+  keys("<C-w>k<C-w>k/I would<CR>wve<CR>", { interval_ms = 50 }),
   wait_for("I would [2] take the second one."),
   input("really?"),
   keys("<Esc><CR>", { interval_ms = 50 }),
-  wait_for("[1] why? [2] really?"),
+  wait_for("[1](“2. One service for all…”) why? [2](“would”) really?"),
   wait_for("[2] “would”"),
   look(),
 

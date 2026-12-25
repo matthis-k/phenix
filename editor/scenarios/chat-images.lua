@@ -1,22 +1,30 @@
--- An attached picture is named in the prompt and in the transcript. The picture
--- itself needs a terminal that draws it, see docs/mcp.md.
+-- Attached pictures stand above the text that refers to them, in the prompt and
+-- in the transcript. The pictures themselves need a terminal that draws them,
+-- see docs/mcp.md.
 local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
 
-return scenario("send a picture", {
+return scenario("send two pictures", {
   chat.start,
   lua([[
     local file = assert(io.open("dot.png", "wb"))
     file:write(vim.base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
     file:close()
+    assert(vim.uv.fs_copyfile("dot.png", "second.png"))
   ]]),
   keys("<Esc>:Phenix image dot.png<CR>"),
-  wait_for("[image 1] dot.png · 1 KB"),
-  keys("a"),
-  input("What is this?"),
+  wait_for("[1] dot.png"),
+  keys(":Phenix image second.png<CR>"),
+  wait_for("[1] dot.png  [2] second.png"),
+  keys("A"),
+  input("What do they show?"),
+  -- The prompt stays as typed, also outside of insert mode.
+  keys("<Esc>"),
+  expect("[1](dot.png) [2](second.png) What do they show?"),
   look(),
-  keys("<Esc><CR>", { interval_ms = 50 }),
-  wait_for("I see 1 picture."),
-  expect("[image 1] What is this?"),
-  expect("[image 1] PNG · 1 KB"),
+  keys("<CR>"),
+  wait_for("I see 2 pictures."),
+  expect("[1](dot.png) [2](second.png) What do they show?"),
+  expect("[1] dot.png"),
+  expect("[2] second.png"),
   look(),
 }, chat.open)

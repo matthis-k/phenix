@@ -7,6 +7,8 @@ require("phenix_distribution.config.options")
 
 -- Configure shared Neovim plugins before loading feature modules.
 require("phenix_distribution.config.snacks")
+-- Text that is written to be sent, like a prompt, stays as typed.
+require("markview").setup({ preview = { ignore_buftypes = { "nofile", "acwrite" } } })
 
 for _, package in ipairs({
   "phenix-theme",

@@ -58,6 +58,15 @@ require("blink.cmp").setup({
     sources = {
         default = { "lazydev", "lsp", "path", "snippets", "buffer" },
         providers = {
+            path = {
+                opts = {
+                    -- A chat prompt or a scratch buffer has no folder of its own.
+                    get_cwd = function (context)
+                        local folder = vim.fs.dirname(vim.api.nvim_buf_get_name(context.bufnr))
+                        return vim.fn.isdirectory(folder) == 1 and folder or vim.fn.getcwd()
+                    end,
+                },
+            },
             lazydev = {
                 name = "LazyDev",
                 module = "lazydev.integrations.blink",

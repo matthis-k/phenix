@@ -46,6 +46,34 @@ for _, node in ipairs(nodes) do
 end
 assert(has_tool)
 assert(assistant and assistant.text == "mock:HELLO")
+
+-- Text before, between and after tool calls stays where it was written. A saved
+-- session replays the same updates, so this holds for both.
+local function said(id, words)
+  update(id, "agent_message_chunk", { messageId = "run-1", content = { type = "text", text = words } })
+end
+local function called(id, call)
+  update(id, "tool_call", { toolCallId = call, title = call, status = "pending" })
+  update(id, "tool_call_update", { toolCallId = call, status = "completed", content = {} })
+end
+update("order", "user_message_chunk", { messageId = "run-1:user", content = { type = "text", text = "fix it" } })
+said("order", "First I ")
+said("order", "look.\n\n")
+called("order", "read")
+called("order", "edit")
+said("order", "\n\n")
+said("order", "Now the\n")
+said("order", "tests.")
+called("order", "test")
+said("order", "All pass.")
+local buffer = require("phenix_nvim.transcript.buffer")
+buffer.render_projection(assert(model.rebuild(adapter:session("order"))), "order")
+local shown = {}
+for _, line in ipairs(vim.api.nvim_buf_get_lines(buffer.ensure("order"), 0, -1, false)) do
+  if line ~= "" then shown[#shown + 1] = line:match("Tool  (%S+)") or line end
+end
+assert(vim.deep_equal(shown, { "You", "fix it", "Assistant", "First I look.", "read", "edit",
+  "Now the", "tests.", "test", "All pass." }), vim.inspect(shown))
 update("s2", "user_message_chunk", {
   messageId = "run-1:user",
   content = { type = "text", text = "separate" },
