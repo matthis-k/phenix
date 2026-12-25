@@ -36,6 +36,42 @@ assert(vim.deep_equal(vim.tbl_map(function(line) return vim.trim(line) end, host
   { "[3] dot.png", "[1] src/deep/parser.lua", "[2] src/my notes.md", "[4] film.mp4",
     "[5] big.txt" }), vim.inspect(host.lines(host.surface().attachments_win)))
 
+-- What is attached has a window of its own, where items can be deleted.
+local surface = host.surface()
+local function text() return host.lines(surface.compose_win)[1] end
+local whole = text()
+host.press("<C-w>k")
+assert(vim.api.nvim_get_current_win() == surface.attachments_win)
+host.press("jdd")
+assert(text() == "Fix like [2] and [3] , not @me or [4] [5] ", text())
+host.press("Vjd")
+assert(text() == "Fix like and [3] , not @me or [5] ", text())
+host.press("uu")
+assert(text() == whole, text())
+host.press("<C-w>k")
+assert(vim.api.nvim_get_current_win() == surface.transcript_win)
+host.press("<C-w>j")
+
+-- It moves with the prompt, and it goes with the last item.
+local function below()
+  local upper = vim.api.nvim_win_get_position(surface.attachments_win)
+  local lower = vim.api.nvim_win_get_position(surface.compose_win)
+  return upper[2] == lower[2] and lower[1] - upper[1] - vim.api.nvim_win_get_height(surface.attachments_win)
+end
+local gap = below()
+assert(gap == 0 or gap == 1, tostring(gap))
+for _, key in ipairs({ "H", "J", "T" }) do
+  host.press("<C-w>" .. key)
+  surface = host.surface()
+  host.eventually(function() return surface.attachments_win ~= nil and below() == gap end)
+end
+vim.api.nvim_set_current_win(surface.attachments_win)
+host.press("ggVGd")
+assert(surface.attachments_win == nil and vim.api.nvim_get_current_win() == surface.compose_win)
+host.press("u")
+vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
+assert(text() == whole and surface.attachments_win ~= nil, text())
+
 -- The content is the one at the time of sending. Large and binary files are only named.
 write("src/my notes.md", "new\n")
 host.press("<CR>")

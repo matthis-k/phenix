@@ -120,18 +120,20 @@ local function follow(target)
   end
 end
 
+function M.follow_item(item)
+  -- A picture is shown right there.
+  if item ~= nil and item.kind ~= "image" then
+    follow(reference.from_item(item))
+  end
+end
+
 function M.follow_marker(document)
   local item = compose.item_at_cursor(document)
-  if item ~= nil and item.kind == "image" then
-    -- It is right above the text, and its title is highlighted already.
-    return
-  end
-  local target = item ~= nil and reference.from_item(item) or nil
-  if target == nil then
+  if item == nil then
     vim.cmd.normal({ bang = true, args = { "gd" } })
     return
   end
-  follow(target)
+  M.follow_item(item)
 end
 
 function M.follow_transcript()

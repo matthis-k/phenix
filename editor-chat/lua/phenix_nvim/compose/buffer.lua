@@ -149,13 +149,70 @@ function M.on_point(document, callback)
   store(document).on_point = callback
 end
 
-local function report_point(document)
-  local view = store(document)
-  local item = vim.api.nvim_get_current_buf() == view.buffer and M.item_at_cursor(document) or nil
-  attachments.point_at(document, item ~= nil and item.id or nil)
-  if view.on_point ~= nil then
-    view.on_point(item ~= nil and reference.from_item(item) or nil)
+---Show which attachment is meant, here and in the transcript.
+---@param id? string
+function M.point(document, id)
+  local item = id ~= nil and model.get(document, id) or nil
+  attachments.point_at(document, item ~= nil and id or nil)
+  local callback = store(document).on_point
+  if callback ~= nil then
+    callback(item ~= nil and reference.from_item(item) or nil)
   end
+end
+
+local function report_point(document)
+  if vim.api.nvim_get_current_buf() == store(document).buffer then
+    local item = M.item_at_cursor(document)
+    M.point(document, item ~= nil and item.id or nil)
+  elseif vim.api.nvim_get_current_buf() ~= M.attachments(document) then
+    M.point(document, nil)
+  end
+end
+
+-- After any change of the text.
+local function changed(document)
+  model.touch(document)
+  M.reconcile_markers(document)
+  report_references(document)
+  vim.bo[store(document).buffer].modified = false
+end
+
+---Delete the markers of these attachments, and with them the attachments.
+---@param ids string[]
+function M.remove(document, ids)
+  local view = store(document)
+  -- One step to undo, also when it is done from another window.
+  vim.api.nvim_buf_call(view.buffer, function() vim.cmd("let &undolevels = &undolevels") end)
+  for _, id in ipairs(ids) do
+    local item = model.get(document, id)
+    local row, column
+    if item ~= nil then row, column = marker_position(view, item) end
+    if row ~= nil then
+      local line = vim.api.nvim_buf_get_lines(view.buffer, row, row + 1, false)[1]
+      local last = column + #M.marker(item)
+      -- The space that was put behind it goes along.
+      if line:sub(last + 1, last + 1) == " " then last = last + 1 end
+      vim.api.nvim_buf_set_text(view.buffer, row, column, row, last, {})
+    end
+  end
+  changed(document)
+end
+
+---The buffer with what is attached. It works on the text of the prompt.
+function M.attachments(document)
+  local function history(command)
+    return function()
+      vim.api.nvim_buf_call(M.ensure(document), function() vim.cmd("silent! " .. command) end)
+      changed(document)
+    end
+  end
+  return attachments.buffer(document, {
+    remove = function(ids) M.remove(document, ids) end,
+    undo = history("undo"),
+    redo = history("redo"),
+    open = function(id) require("phenix_nvim.actions").follow_item(model.get(document, id)) end,
+    point = function(id) M.point(document, id) end,
+  })
 end
 
 local function native_paste(key)
@@ -245,12 +302,7 @@ function M.ensure(document)
       if view.buffer ~= target then
         return
       end
-      model.touch(document)
-      M.reconcile_markers(document)
-      report_references(document)
-      if vim.api.nvim_buf_is_valid(target) then
-        vim.bo[target].modified = false
-      end
+      changed(document)
     end,
   })
   vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "InsertEnter", "InsertLeave",

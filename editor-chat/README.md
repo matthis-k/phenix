@@ -42,13 +42,13 @@ If the agent queues prompts, you can send the next one during an answer. It show
 
 The bar above the transcript shows the open chats, what this one does (ready, working, waiting for you, or blocked and why) and how many agents it has. Click `+` for another chat.
 
-`<C-w>k` and `<C-w>j` go between the transcript and the prompt. The prompt grows with its text, up to a third of the window. Pictures and quotes above it take their lines from the transcript.
+`<C-w>k` and `<C-w>j` go between the transcript, what is attached and the prompt. The prompt grows with its text, up to a third of the window. Pictures and quotes above it take their lines from the transcript.
 
 ## References
 
 Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Quotes, code and pictures share one count through the session, so `2` means one thing in it. Behind a number the name is shown dimmed, such as `[1](main.lua)`, `[2](photo.png)` or `[3](“I would take…”)`. The name is not part of the text, so there is nothing to edit around.
 
-In the prompt and in a sent message, what the markers mean stands above the text: pictures first, then one line per quote or place. While the cursor is on a `[1]`, the transcript highlights its passage.
+What the markers mean stands above the text: pictures first, then one line per quote or place. For the prompt it has a window of its own, `Attached`, which closes with the last item. There `dd`, `x` or a visual selection removes items from the prompt, `u` undoes that, and Enter goes to the source. While the cursor is on a `[1]`, the transcript highlights its passage.
 
 The agent gets the marker where you put it and the quoted text or code below your prompt. `gd` on a marker goes to its source, in the prompt and in the transcript, where Enter does the same. Delete the marker to drop the reference; undo brings it back.
 

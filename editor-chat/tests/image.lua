@@ -120,7 +120,7 @@ assert(host.lines(above)[1]:find("^ %[1%] a%.png"), host.lines(above)[1])
 assert(only().height == 4)
 local function top_of(win) return vim.api.nvim_win_get_position(win)[1] end
 assert(only().row > top_of(above) and only().row + 3 <= top_of(host.surface().compose_win))
-assert(heights() == transcript_rows - 5, "the transcript gives the rows for a picture")
+assert(heights() == transcript_rows - 6, "the transcript gives the rows for a picture")
 assert(text_rows() >= room - 1, "a picture must not take the room for the text")
 
 -- A second one goes to the right of the first, and both titles stay readable.
@@ -132,7 +132,7 @@ table.sort(places, function(left, right) return left.col < right.col end)
 assert(places[1].row == places[2].row and places[2].col >= places[1].col + 11, vim.inspect(places))
 assert(places[2].col == vim.api.nvim_win_get_position(above)[2]
   + host.lines(above)[1]:find("[2]", 1, true), vim.inspect(places))
-assert(heights() == transcript_rows - 5)
+assert(heights() == transcript_rows - 6)
 host.press("u")
 vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
 only()

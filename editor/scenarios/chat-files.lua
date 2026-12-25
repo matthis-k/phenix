@@ -26,7 +26,16 @@ return scenario("send a file", {
   keys("<C-n><CR>", { interval_ms = 100 }),
   wait_for("and [3](src/notes.md)"),
   look(),
-  keys("<Esc><CR>", { interval_ms = 50 }),
+  -- What is attached stands in a window of its own. Deleting an item there
+  -- takes it out of the text.
+  expect("Attached 3"),
+  keys("<Esc><C-w>kGdd", { interval_ms = 50 }),
+  wait_for("Attached 2"),
+  expect_no("[3]"),
+  keys("u"),
+  wait_for("and [3](src/notes.md)"),
+  keys("<C-w>j<CR>", { interval_ms = 50 }),
+  wait_for_no("Attached"),
   wait_for("I would take the second one."),
   look(),
 }, chat.open)

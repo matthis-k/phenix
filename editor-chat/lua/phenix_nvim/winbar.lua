@@ -358,9 +358,13 @@ function M.refresh()
   maybe_stop_listener()
 end
 
----After a change of what the draft in this window has attached.
-function M.refresh_prompt(win)
-  if attached[win] ~= nil then refresh_window(win, attached[win]) end
+---The bar of the window with what is attached to the prompt.
+function M.attachments(count, width)
+  local title = { { " Attached", "WinBar" }, { " " .. count, "Comment" } }
+  local keys = { { "dd removes ", "Comment" } }
+  local gap = width - width_of(title) - width_of(keys)
+  if gap < 1 then return format(title) end
+  return format(title) .. (" "):rep(gap) .. format(keys)
 end
 
 ---@param place fun() puts the prompt's window where it belongs, with `M.prompt_title`

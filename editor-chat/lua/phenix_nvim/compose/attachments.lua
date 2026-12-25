@@ -1,12 +1,13 @@
--- What a prompt refers to, above its text like in the transcript: first the
--- pictures, side by side with a title and a small preview, then one line for
--- each quote or place. The titles are what the text calls them.
+-- What a prompt refers to, in a window above it: first the pictures, side by
+-- side with a title and a small preview, then one line for each quote or place.
+-- The titles are what the text calls them. Deleting one here deletes its marker.
 local image = require("phenix_nvim.image")
 local pictures = require("phenix_nvim.pictures")
 local reference = require("phenix_nvim.reference")
 
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-attachments")
+local preview_namespace = vim.api.nvim_create_namespace("phenix-attachments-previews")
 -- A thumbnail: the transcript shows the picture larger.
 local PICTURE_ROWS = 4
 local MAX_REFERENCES = 4
@@ -20,15 +21,6 @@ local function store(document)
     stores[document] = view
   end
   return view
-end
-
-local function ensure(view)
-  if view.buffer == nil or not vim.api.nvim_buf_is_valid(view.buffer) then
-    view.buffer = vim.api.nvim_create_buf(false, true)
-    vim.bo[view.buffer].bufhidden = "hide"
-    vim.b[view.buffer].phenix_internal = true
-  end
-  return view.buffer
 end
 
 ---@return table[] images
@@ -48,23 +40,16 @@ local function attached(document)
   return images, references
 end
 
--- Rows for the pictures and for the references. Previews go first if there is
--- not enough room.
-local function layout(images, references, room)
-  local first = #images > 0 and (image.supported() and 1 + PICTURE_ROWS or 1) or 0
-  local second = math.min(#references, MAX_REFERENCES)
-  if first + second > room then first = math.min(first, 1) end
-  first = math.max(0, math.min(first, room))
-  return first, math.max(0, math.min(second, room - first))
-end
-
----How many rows the attachments of this prompt need.
+---How many rows the attachments of this prompt need. Further ones scroll, and
+---previews go first if there is not enough room.
 ---@param room integer
----@return integer
+---@return integer rows
+---@return boolean previews
 function M.rows(document, room)
   local images, references = attached(document)
-  local first, second = layout(images, references, room)
-  return first + second
+  local rows = (#images > 0 and 1 or 0) + math.min(#references, MAX_REFERENCES)
+  local previews = #images > 0 and image.supported() and rows + PICTURE_ROWS <= room
+  return math.max(0, math.min(rows + (previews and PICTURE_ROWS or 0), room)), previews
 end
 
 -- The size of a picture on screen. Some formats have to be converted first.
@@ -77,7 +62,7 @@ local function columns_of(document, view, item)
     image.to_png(item, function(_, width, height)
       if width == nil then return end
       size.columns = select(2, pictures.fit_size(width, height, PICTURE_ROWS, view.width or 80))
-      if waited and document.items[item.id] ~= nil then M.render(document, view.width, view.rows) end
+      if waited and document.items[item.id] ~= nil then M.render(document, view.width, view.previews) end
     end)
     waited = true
   end
@@ -135,40 +120,38 @@ local function title_line(document, view, images, previews)
 end
 
 ---@param width integer
----@param rows integer what `M.rows` said
+---@param previews boolean what `M.rows` said
 ---@return integer buffer
-function M.render(document, width, rows)
+function M.render(document, width, previews)
   local view = store(document)
-  local buffer = ensure(view)
-  view.width, view.rows, view.titles = width, rows, {}
+  local buffer = M.buffer(document)
+  view.width, view.previews, view.titles = width, previews, {}
   local images, references = attached(document)
-  local picture_rows, reference_rows = layout(images, references, rows)
   local lines, columns = {}, {}
-  if picture_rows > 0 then
-    lines[1], columns = title_line(document, view, images, picture_rows > 1)
-    for row = 2, picture_rows do lines[row] = "" end
+  if #images > 0 then
+    lines[1], columns = title_line(document, view, images, previews)
   end
-  for index = 1, reference_rows do
-    local left = #references - index + 1
-    if index == reference_rows and left > 1 then
-      lines[#lines + 1] = string.format(" +%d more", left)
-    else
-      local item = references[index]
-      local marker = reference.marker(item)
-      local line = shorten(" " .. marker .. " " .. reference.label(reference.from_item(item)), width)
-      view.titles[item.id] = { row = #lines, first = 1, last = #line, marker = 1 + #marker }
-      lines[#lines + 1] = line
-    end
+  for _, item in ipairs(references) do
+    local marker = reference.marker(item)
+    local line = shorten(" " .. marker .. " " .. reference.label(reference.from_item(item)), width)
+    view.titles[item.id] = { row = #lines, first = 1, last = #line, marker = 1 + #marker }
+    lines[#lines + 1] = line
   end
   vim.bo[buffer].modifiable = true
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
   vim.bo[buffer].modifiable = false
   highlight(view)
+  vim.api.nvim_buf_clear_namespace(buffer, preview_namespace, 0, -1)
+  if previews then
+    local blank = {}
+    for row = 1, PICTURE_ROWS do blank[row] = { { "" } } end
+    vim.api.nvim_buf_set_extmark(buffer, preview_namespace, 0, 0, { virt_lines = blank })
+  end
   for id in pairs(view.sizes) do
     if document.items[id] == nil then view.sizes[id] = nil end
   end
   local keep = {}
-  for _, item in ipairs(picture_rows > 1 and images or {}) do
+  for _, item in ipairs(previews and images or {}) do
     if columns[item.id] ~= nil then
       keep[item.id] = true
       pictures.show(buffer, item.id, { row = 0, column = columns[item.id], blank = true,
@@ -176,6 +159,94 @@ function M.render(document, width, rows)
     end
   end
   pictures.keep(buffer, keep)
+  return buffer
+end
+
+---How many attachments the prompt has.
+function M.count(document)
+  local images, references = attached(document)
+  return #images + #references
+end
+
+-- The attachments from one position to another one, in their order. Positions
+-- are rows from 0 and byte columns.
+local function between(view, first, last)
+  local ids = {}
+  for id, title in pairs(view.titles) do
+    local after = title.row > first[1] or title.row == first[1] and title.last > first[2]
+    local before = title.row < last[1] or title.row == last[1] and title.first <= last[2]
+    if after and before then ids[#ids + 1] = id end
+  end
+  return ids
+end
+
+---The attachment under the cursor of the current window, or the one before it.
+---@return string? id
+function M.at_cursor(document)
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local found, column
+  for id, title in pairs(store(document).titles) do
+    local distance = cursor[2] - title.first
+    if title.row == cursor[1] - 1 and (column == nil or distance >= 0 and (column < 0 or distance < column)) then
+      found, column = id, distance
+    end
+  end
+  return found
+end
+
+local function selected(document)
+  local first, last = vim.fn.getpos("v"), vim.fn.getpos(".")
+  if first[2] > last[2] or first[2] == last[2] and first[3] > last[3] then first, last = last, first end
+  if vim.fn.mode() == "V" then first[3], last[3] = 1, vim.v.maxcol end
+  return between(store(document), { first[2] - 1, first[3] - 1 }, { last[2] - 1, last[3] - 1 })
+end
+
+---@class phenix.AttachmentActions
+---@field remove fun(ids: string[])
+---@field undo fun()
+---@field redo fun()
+---@field open fun(id: string)
+---@field point fun(id?: string)
+
+---The buffer with the attachments of this prompt.
+---@param actions? phenix.AttachmentActions for a new buffer
+function M.buffer(document, actions)
+  local view = store(document)
+  if view.buffer ~= nil and vim.api.nvim_buf_is_valid(view.buffer) then
+    return view.buffer
+  end
+  local buffer = vim.api.nvim_create_buf(false, true)
+  view.buffer = buffer
+  vim.bo[buffer].bufhidden = "hide"
+  vim.api.nvim_buf_set_name(buffer, "phenix://attached/" .. buffer)
+  vim.bo[buffer].modifiable = false
+  vim.b[buffer].phenix_internal = true
+  local function map(modes, keys, callback, description)
+    for _, key in ipairs(keys) do
+      vim.keymap.set(modes, key, callback, { buf = buffer, silent = true, nowait = true, desc = description })
+    end
+  end
+  map("n", { "dd", "x", "D", "<Del>" }, function()
+    local id = M.at_cursor(document)
+    if id ~= nil then actions.remove({ id }) end
+  end, "Remove this attachment from the prompt")
+  map("x", { "d", "x", "<Del>" }, function()
+    local ids = selected(document)
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx", false)
+    actions.remove(ids)
+  end, "Remove these attachments from the prompt")
+  map("n", { "u" }, function() actions.undo() end, "Undo the last change of the prompt")
+  map("n", { "<C-r>" }, function() actions.redo() end, "Redo the last change of the prompt")
+  map("n", { "<CR>", "gd" }, function()
+    local id = M.at_cursor(document)
+    if id ~= nil then actions.open(id) end
+  end, "Go to what this attachment refers to")
+  vim.api.nvim_create_autocmd({ "CursorMoved", "WinEnter", "WinLeave" }, {
+    buf = buffer,
+    callback = function(args)
+      actions.point(args.event ~= "WinLeave" and M.at_cursor(document) or nil)
+    end,
+  })
   return buffer
 end
 
