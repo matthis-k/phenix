@@ -103,7 +103,7 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
         let backend = FailAfterTool {
             environment: environment.into(),
         };
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| {
                 Model::new("model", ModelProfile::new("test", "fail"), move || {
                     backend.clone()
@@ -117,20 +117,18 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
             },
         )
         .unwrap();
-        let generation = host.active().unwrap();
         assert!(
             history
-                .run_turn(&generation, "change".into(), Default::default(), |_| {})
+                .run_turn(&kernel, "change".into(), Default::default(), |_| {})
                 .is_err()
         );
         assert!(history.load().unwrap().is_empty());
         assert!(
             history
-                .begin(&generation, "must not retry".into(), Default::default())
+                .begin(&kernel, "must not retry".into(), Default::default())
                 .is_err()
         );
-        drop(generation);
-        drop(host);
+        drop(kernel);
         drop(history);
 
         let history = provision(&database);
@@ -154,7 +152,7 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
                 .is_err()
         );
         history.require_recovered().unwrap();
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| phenix_agent::model::fake::provider(),
             Environment::new(),
             BTreeMap::new(),
@@ -166,21 +164,16 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
         .unwrap();
         let mut answer = String::new();
         history
-            .run_turn(
-                &host.active().unwrap(),
-                "continue".into(),
-                Default::default(),
-                |event| {
-                    if let AgentEvent::Delta(text) = event {
-                        answer.push_str(text);
-                    }
-                },
-            )
+            .run_turn(&kernel, "continue".into(), Default::default(), |event| {
+                if let AgentEvent::Delta(text) = event {
+                    answer.push_str(text);
+                }
+            })
             .unwrap();
         assert!(answer.contains("Verified the file change"));
         assert!(answer.contains("succeeded: changed"));
         assert_eq!(history.load().unwrap().len(), 1);
-        drop(host);
+        drop(kernel);
         drop(history);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -193,7 +186,7 @@ fn cancelling_after_an_effect_keeps_unknown_outcome_and_rejects_late_completion(
     let history = conversation(registry);
     let effects = Arc::new(AtomicUsize::new(0));
     let changed = effects.clone();
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| MockModel {
             tool_by_prompt: [("run".into(), "effect".into())].into(),
             ..Default::default()
@@ -209,9 +202,8 @@ fn cancelling_after_an_effect_keeps_unknown_outcome_and_rejects_late_completion(
         },
     )
     .unwrap();
-    let generation = host.active().unwrap();
     let mut turn = history
-        .begin(&generation, "run".into(), Default::default())
+        .begin(&kernel, "run".into(), Default::default())
         .unwrap();
     let mut inspected = None;
     for _ in 0..256 {
@@ -239,7 +231,7 @@ fn cancelling_after_an_effect_keeps_unknown_outcome_and_rejects_late_completion(
     assert!(recovery.attempt.tools[0].outcome.is_none());
     assert!(
         history
-            .begin(&generation, "run".into(), Default::default())
+            .begin(&kernel, "run".into(), Default::default())
             .is_err()
     );
     let inspected = inspected.unwrap();
@@ -275,7 +267,7 @@ fn crash_during_tool() {
         }),
         &environment,
     );
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| MockModel {
             environment: environment.clone(),
             tool_by_prompt: [("run".into(), "effect".into())].into(),
@@ -290,12 +282,7 @@ fn crash_during_tool() {
     )
     .unwrap();
     history
-        .run_turn(
-            &host.active().unwrap(),
-            "run".into(),
-            Default::default(),
-            |_| {},
-        )
+        .run_turn(&kernel, "run".into(), Default::default(), |_| {})
         .unwrap();
     panic!("crash fixture did not execute its tool");
 }
@@ -410,7 +397,7 @@ fn intent_write_failure_prevents_effect_and_outcome_write_failure_preserves_unce
         let effects = Arc::new(AtomicUsize::new(0));
         let changed = effects.clone();
         let fail = reject.clone();
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| MockModel {
                 tool_by_prompt: [("run".into(), "effect".into())].into(),
                 ..Default::default()
@@ -427,9 +414,8 @@ fn intent_write_failure_prevents_effect_and_outcome_write_failure_preserves_unce
             },
         )
         .unwrap();
-        let generation = host.active().unwrap();
         let mut turn = history
-            .begin(&generation, "run".into(), Default::default())
+            .begin(&kernel, "run".into(), Default::default())
             .unwrap();
         reject.store(!fail_outcome, Ordering::SeqCst);
         let mut failed = false;
@@ -478,7 +464,7 @@ fn cancellation_does_not_wait_for_a_blocked_journal_write() {
     let history = conversation(registry);
     let effects = Arc::new(AtomicUsize::new(0));
     let changed = effects.clone();
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| MockModel {
             tool_by_prompt: [("run".into(), "effect".into())].into(),
             ..Default::default()
@@ -494,9 +480,8 @@ fn cancellation_does_not_wait_for_a_blocked_journal_write() {
         },
     )
     .unwrap();
-    let generation = host.active().unwrap();
     let mut turn = history
-        .begin(&generation, "run".into(), Default::default())
+        .begin(&kernel, "run".into(), Default::default())
         .unwrap();
     let mut worker = JobWorker::new().unwrap();
     let mut cancelled = false;
@@ -588,7 +573,7 @@ fn durable_dispatch_enforces_tool_limit_even_without_a_model_announcement() {
     let history = conversation(registry);
     let effects = Arc::new(AtomicUsize::new(0));
     let changed = effects.clone();
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| DirectModel,
         Environment::new().with_tool(Tool::new("effect", move |text: String| {
             changed.fetch_add(1, Ordering::SeqCst);
@@ -606,7 +591,7 @@ fn durable_dispatch_enforces_tool_limit_even_without_a_model_announcement() {
         ..Default::default()
     };
     let error = history
-        .run_turn(&host.active().unwrap(), "run".into(), limits, |_| {})
+        .run_turn(&kernel, "run".into(), limits, |_| {})
         .unwrap_err();
     assert_eq!(
         TurnLimitExceeded::from_error(error.as_ref()),

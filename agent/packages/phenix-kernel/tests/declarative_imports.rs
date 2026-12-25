@@ -254,21 +254,19 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
             if key == requirement() && offers == vec![offer("y-provider"), offer("z-provider")])
         );
         assert_eq!(count.load(Ordering::SeqCst), 0);
-        let mut old = build(snapshots.clone(), &selected("z-provider")).unwrap();
-        let mut switched = build(
+        let old = build(snapshots.clone(), &selected("z-provider")).unwrap();
+        let switched = build(
             snapshots.into_iter().rev().collect(),
             &selected("y-provider"),
         )
         .unwrap();
-        old.start().unwrap();
-        switched.start().unwrap();
         execute(&old, 1);
         execute(&switched, 1);
         let staged = plugins
             .prepare_reload(&z, Provider::new("renamed", module, 30, &count))
             .unwrap();
         let candidate = staged.candidate().unwrap();
-        let mut new = build(
+        let new = build(
             plugins
                 .snapshots()
                 .filter(|s| s.name() != "z-provider")
@@ -278,7 +276,6 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
         )
         .unwrap();
         plugins.commit(staged).unwrap();
-        new.start().unwrap();
         execute(&new, 1);
         execute(&old, 2);
         assert_eq!(*observed.lock().unwrap(), [11, 21, 31, 12]);
@@ -478,13 +475,12 @@ fn self_imports_do_not_create_an_inter_composer_cycle() {
                 Key::new("combined", "offer"),
             );
         }
-        let mut kernel = Kernel::build_with_options(
+        let kernel = Kernel::build_with_options(
             "imports",
             plugins.snapshots(),
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )
         .unwrap();
-        kernel.start().unwrap();
         support::run(&kernel, "request", 1);
     }
 }

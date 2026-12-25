@@ -16,6 +16,7 @@ mod recovery;
 mod sessions;
 use clap::{ArgMatches, Args, FromArgMatches};
 use phenix_kernel::CallbackError;
+use phenix_kernel::Kernel;
 use phenix_launcher::{Command, Plugins};
 use phenix_plugin::PluginSet;
 use phenix_provider::{
@@ -74,12 +75,12 @@ struct ChatModel<'a> {
     limits: Limits,
 }
 
-fn chat_host(
+fn chat_kernel(
     chat: ChatModel,
     local: Environment,
     additional: BTreeMap<String, Environment>,
     composition: Composition,
-) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
+) -> Result<Arc<Kernel>, Box<dyn Error + Send + Sync>> {
     let owner = chat.instance.plugin_id().to_owned();
     let models = harness::Models::new().try_with_tool_contributions(owner.clone(), |_, tools| {
         chat.instance
@@ -207,7 +208,7 @@ fn host_chat(
                 let binding = Binding::new(id, workspace.into(), chat.model.clone(), &grants);
                 let conversation =
                     session_history(root, action, id, &binding, identity.adopt_unbound_session)?;
-                let host = chat_host(
+                let kernel = chat_kernel(
                     ChatModel {
                         instance: &chat.instance.for_conversation(id),
                         ..chat
@@ -219,7 +220,7 @@ fn host_chat(
                         ..Default::default()
                     },
                 )?;
-                Ok(phenix_sessions::Agent::new(host, conversation, limits)
+                Ok(phenix_sessions::Agent::new(kernel, conversation, limits)
                     .with_unavailability_check(upstream_unavailable))
             },
         },
@@ -565,8 +566,8 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
             Run::One(show) => show,
         };
         let conversation = native_history(&args, offline::model(), &grants)?;
-        let host = offline::compose(&conversation)?;
-        return run_frontend(show, conversation, host, limits);
+        let kernel = offline::compose(&conversation)?;
+        return run_frontend(show, conversation, kernel, limits);
     }
 
     if args.ephemeral {
@@ -623,7 +624,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     };
 
     let conversation = native_history(&args, model.clone(), &grants)?;
-    let host = chat_host(
+    let kernel = chat_kernel(
         chat,
         grants.tools()?,
         BTreeMap::new(),
@@ -632,7 +633,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
             ..Default::default()
         },
     )?;
-    run_frontend(show, conversation, host, limits)
+    run_frontend(show, conversation, kernel, limits)
 }
 
 fn native_history(
@@ -653,11 +654,11 @@ fn native_history(
 fn run_frontend(
     show: fn(&Service, &str) -> Result<(), CallbackError>,
     conversation: Conversation,
-    host: phenix_kernel::host::KernelHost,
+    kernel: Arc<Kernel>,
     limits: TurnLimits,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let service = Service::new();
-    let agent = phenix_sessions::Agent::new(host, conversation, limits)
+    let agent = phenix_sessions::Agent::new(kernel, conversation, limits)
         .with_unavailability_check(upstream_unavailable);
     service.open(Info::new(NATIVE), agent)?;
     let result = show(&service, NATIVE);

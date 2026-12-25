@@ -8,55 +8,19 @@ use phenix_graph::{
     process::LocalProcessDispatcher,
     runtime::{RequestError, RequestFailurePolicy, RequestQueuePolicy},
 };
-use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Key,
-    Producer, SessionAccessError,
-    host::{Binding, KernelHost, LifecycleError},
-};
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Kernel, Key};
+use phenix_plugin::{Failure, PluginInstance, Registrar};
+use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Default)]
-struct Counts {
-    activation: Arc<AtomicUsize>,
-    poll: Arc<AtomicUsize>,
-    read: Arc<AtomicUsize>,
-}
-struct Idle(Counts);
-impl Producer for Idle {
-    fn poll(&mut self) -> Result<Option<InputEvent>, CallbackError> {
-        self.0.poll.fetch_add(1, Ordering::SeqCst);
-        Ok(None)
-    }
-}
-struct Fixture {
-    counts: Counts,
-    definition: Arc<ComponentDef>,
-}
-impl Fixture {
-    fn new(counts: &Counts) -> Self {
-        let read = counts.read.clone();
-        Self {
-            counts: counts.clone(),
-            definition: support::function(move |value| {
-                read.fetch_add(1, Ordering::SeqCst);
-                value + 1
-            }),
-        }
-    }
-}
+struct Fixture;
 impl PluginInstance for Fixture {
     fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-        let counts = self.counts.clone();
         Contribution::new(
             "main",
             NetworkPatch::new([
                 Edit::Add {
                     path: "worker".into(),
-                    definition: self.definition.clone(),
+                    definition: support::function(|value| value + 1),
                 },
                 Edit::ExposeInput {
                     name: "input".into(),
@@ -73,15 +37,6 @@ impl PluginInstance for Fixture {
                 },
             ]),
         )
-        .prepare(move |_| {
-            let counts = counts.clone();
-            let mut artifacts = CandidateArtifacts::default();
-            artifacts.activate(move || {
-                counts.activation.fetch_add(1, Ordering::SeqCst);
-                Ok(Box::new(Idle(counts.clone())))
-            })?;
-            Ok(artifacts)
-        })
         .register(into)
     }
 }
@@ -97,7 +52,8 @@ struct Handles {
     alias: CaptureHandle,
     declaration: BoundDeclaration,
 }
-fn bind(binding: &Binding<'_>) -> Handles {
+fn bind(kernel: &Kernel) -> Handles {
+    let binding = kernel.compiled();
     let declaration = binding.declaration("worker").unwrap();
     let key = declaration.definition_key().unwrap();
     assert_eq!(binding.bind_definition(key).unwrap().path(), "worker");
@@ -129,7 +85,7 @@ fn bind(binding: &Binding<'_>) -> Handles {
 }
 
 #[test]
-fn host_final_binding_failure_archival_successor_and_alias_authentication() {
+fn handles_belong_to_one_kernel_and_one_exported_name() {
     for queue in [
         RequestQueuePolicy::SharedFifo,
         RequestQueuePolicy::BoundedLanes,
@@ -138,114 +94,52 @@ fn host_final_binding_failure_archival_successor_and_alias_authentication() {
             RequestFailurePolicy::FailSession,
             RequestFailurePolicy::RestartAffectedProcess,
         ] {
-            let counts = Counts::default();
-            let mut catalog = PluginCatalog::new();
-            let key = catalog
-                .register("fixture", |fixture: Fixture| Ok(fixture))
-                .unwrap();
-            let mut host = KernelHost::new(catalog.instance());
-            let stage = host
-                .plugins()
-                .prepare_load(&key, Fixture::new(&counts))
-                .unwrap();
-            let mut handles = None;
-            let candidate = host
-                .prepare(
-                    vec![stage],
+            let snapshot = support::snapshot("fixture", Fixture);
+            let build = || {
+                Kernel::build_with_options(
+                    "fixture",
+                    [snapshot.clone()],
                     options(queue, failure).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                    "first",
-                    |binding| {
-                        handles = Some(bind(binding));
-                        assert_eq!(counts.activation.load(Ordering::SeqCst), 0);
-                        assert_eq!(counts.poll.load(Ordering::SeqCst), 0);
-                        assert_eq!(counts.read.load(Ordering::SeqCst), 0);
-                        Ok(())
-                    },
                 )
-                .unwrap();
-            let old = host.publish(candidate).unwrap();
-            let handles = handles.unwrap();
-            assert_eq!(counts.activation.load(Ordering::SeqCst), 1);
-            assert_eq!(counts.poll.load(Ordering::SeqCst), 0);
-            assert_eq!(counts.read.load(Ordering::SeqCst), 0);
-
-            let mut escaped = None;
-            for panic in [false, true] {
-                let rejected = host.prepare(
-                    vec![],
-                    options(queue, failure).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                    "failed",
-                    |binding| {
-                        escaped = Some(bind(binding));
-                        if panic {
-                            panic!("binding failure");
-                        }
-                        Err(phenix_graph::Failure::application_message("binding rejection").into())
-                    },
+                .unwrap()
+            };
+            // Two kernels of the same plugins still have separate authority.
+            let (old, next) = (build(), build());
+            let (handles, next_handles) = (bind(&old), bind(&next));
+            next.with_session(|_| {
+                // Foreign must win over recursive session access for every surface.
+                assert_eq!(
+                    next.inject_bound(&handles.ingress, 4).unwrap_err().reason,
+                    ConnectionError::ForeignTopology
                 );
-                assert!(matches!(rejected, Err(LifecycleError::Binding(_))));
-                assert_eq!(counts.activation.load(Ordering::SeqCst), 1);
-                assert_eq!(counts.poll.load(Ordering::SeqCst), 0);
-                assert_eq!(counts.read.load(Ordering::SeqCst), 0);
-                let error = old
-                    .inject_bound(&escaped.as_ref().unwrap().ingress, 17)
-                    .unwrap_err();
-                assert_eq!(error.reason, ConnectionError::ForeignTopology);
-                assert_eq!(error.value.borrow::<i64>(), Some(&17));
-            }
-            let escaped = escaped.unwrap();
-            let mut next_handles = None;
-            let candidate = host
-                .prepare(
-                    vec![],
-                    options(queue, failure).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                    "successor",
-                    |binding| {
-                        next_handles = Some(bind(binding));
-                        Ok(())
-                    },
-                )
-                .unwrap();
-            let next = host.publish(candidate).unwrap();
-            let next_handles = next_handles.unwrap();
-            assert!(old.drain(8).unwrap().is_empty());
-            assert_eq!(counts.poll.load(Ordering::SeqCst), 0);
-            for foreign in [&handles, &escaped] {
-                next.with_session(|_| {
-                    // Foreign must win over recursive session access for every surface.
-                    assert_eq!(
-                        next.inject_bound(&foreign.ingress, 4).unwrap_err().reason,
-                        ConnectionError::ForeignTopology
-                    );
-                    assert_eq!(
-                        next.begin_bound_request(&foreign.capture).unwrap(),
-                        Err(RequestError::Foreign)
-                    );
-                    assert_eq!(
-                        next.close_bound_input(&foreign.ingress).unwrap(),
-                        Err(ConnectionError::ForeignTopology)
-                    );
-                    assert_eq!(
-                        next.take_bound_output(&foreign.capture)
-                            .unwrap()
-                            .unwrap_err(),
-                        ConnectionError::ForeignTopology
-                    );
-                    assert_eq!(
-                        next.bound_output_closed(&foreign.capture).unwrap(),
-                        Err(ConnectionError::ForeignTopology)
-                    );
-                    assert!(matches!(
-                        next.bound_wake_handle(&foreign.declaration).unwrap(),
-                        Err(NetworkError::ForeignScope)
-                    ));
-                    assert!(matches!(
-                        next.bound_process_notifier(&foreign.declaration).unwrap(),
-                        Err(NetworkError::ForeignScope)
-                    ));
-                })
-                .unwrap();
-            }
+                assert_eq!(
+                    next.begin_bound_request(&handles.capture).unwrap(),
+                    Err(RequestError::Foreign)
+                );
+                assert_eq!(
+                    next.close_bound_input(&handles.ingress).unwrap(),
+                    Err(ConnectionError::ForeignTopology)
+                );
+                assert_eq!(
+                    next.take_bound_output(&handles.capture)
+                        .unwrap()
+                        .unwrap_err(),
+                    ConnectionError::ForeignTopology
+                );
+                assert_eq!(
+                    next.bound_output_closed(&handles.capture).unwrap(),
+                    Err(ConnectionError::ForeignTopology)
+                );
+                assert!(matches!(
+                    next.bound_wake_handle(&handles.declaration).unwrap(),
+                    Err(NetworkError::ForeignScope)
+                ));
+                assert!(matches!(
+                    next.bound_process_notifier(&handles.declaration).unwrap(),
+                    Err(NetworkError::ForeignScope)
+                ));
+            })
+            .unwrap();
             let request = old.begin_bound_request(None).unwrap().unwrap();
             let new_request = next
                 .begin_bound_request(&next_handles.capture)
@@ -256,24 +150,21 @@ fn host_final_binding_failure_archival_successor_and_alias_authentication() {
                 .unwrap_err();
             assert_eq!(rejected.reason, RequestError::Foreign);
             assert_eq!(rejected.value.borrow::<i64>(), Some(&9));
-            for foreign in [&handles, &escaped] {
-                next.with_session(|_| {
-                    assert_eq!(
-                        next.inject_bound_request(new_request, &foreign.ingress, 5)
-                            .unwrap_err()
-                            .reason,
-                        RequestError::Foreign
-                    );
-                    assert_eq!(
-                        next.take_bound_request_output(new_request, &foreign.capture)
-                            .unwrap()
-                            .unwrap_err(),
-                        RequestError::Foreign
-                    );
-                })
-                .unwrap();
-            }
-            // Retained old authority remains executable after real publication (C3).
+            next.with_session(|_| {
+                assert_eq!(
+                    next.inject_bound_request(new_request, &handles.ingress, 5)
+                        .unwrap_err()
+                        .reason,
+                    RequestError::Foreign
+                );
+                assert_eq!(
+                    next.take_bound_request_output(new_request, &handles.capture)
+                        .unwrap()
+                        .unwrap_err(),
+                    RequestError::Foreign
+                );
+            })
+            .unwrap();
             old.inject_bound_request(request, &handles.ingress, 10)
                 .unwrap();
             old.with_session(|session| session.close_request(request).unwrap())
@@ -406,14 +297,7 @@ fn preview_endpoints_never_become_final_authority() {
         final_ingress.matches_input(&preview),
         Err(NetworkError::ForeignScope)
     );
-    assert_eq!(
-        kernel.inject_bound(&final_ingress, 1).unwrap_err().reason,
-        ConnectionError::Cancelled
-    );
-    assert_eq!(
-        kernel.close_bound_input(&final_ingress),
-        Err(SessionAccessError::NotStarted)
-    );
+    kernel.inject_bound(&final_ingress, 1).unwrap();
 }
 
 #[test]
@@ -467,50 +351,35 @@ fn final_bound_source_and_wakes_keep_actual_session_request_authority() {
             RequestFailurePolicy::FailSession,
             RequestFailurePolicy::RestartAffectedProcess,
         ] {
-            let mut catalog = PluginCatalog::new();
-            let key = catalog
-                .register("source", |_: ()| Ok(SourcePlugin))
-                .unwrap();
-            let mut host = KernelHost::new(catalog.instance());
-            let stage = host.plugins().prepare_load(&key, ()).unwrap();
             let mut options = BuildOptions::default();
             options.execution.auto_start_sources = false;
             options.execution.request_queue_policy = queue;
             options.execution.request_failure_policy = failure;
-            let mut handles = None;
-            let candidate = host
-                .prepare(
-                    vec![stage],
-                    options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                    "source",
-                    |binding| {
-                        let declaration = binding.declaration("source")?;
-                        handles = Some((
-                            binding.source(&declaration)?,
-                            binding.capture("output")?,
-                            declaration,
-                        ));
-                        Ok(())
-                    },
-                )
-                .unwrap();
-            let generation = host.publish(candidate).unwrap();
-            let (source, capture, declaration) = handles.unwrap();
-            let wake = generation
+            let kernel = Kernel::build_with_options(
+                "source",
+                [support::snapshot("source", SourcePlugin)],
+                options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
+            )
+            .unwrap();
+            let compiled = kernel.compiled();
+            let declaration = compiled.declaration("source").unwrap();
+            let source = compiled.source(&declaration).unwrap();
+            let capture = compiled.capture("output").unwrap();
+            let wake = kernel
                 .bound_wake_handle(&declaration)
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            let notifier = generation
+            let notifier = kernel
                 .bound_process_notifier(&declaration)
                 .unwrap()
                 .unwrap()
                 .unwrap();
             notifier.notify();
             assert!(wake.wake());
-            let request = generation.begin_bound_request(&capture).unwrap().unwrap();
+            let request = kernel.begin_bound_request(&capture).unwrap().unwrap();
             let mut second =
-                generation
+                kernel
                     .compiled()
                     .start_with_options(phenix_graph::runtime::SessionOptions {
                         auto_start_sources: false,
@@ -520,7 +389,7 @@ fn final_bound_source_and_wakes_keep_actual_session_request_authority() {
                     });
             let other_request = second.begin_bound_request(&capture).unwrap();
             assert_eq!(
-                generation
+                kernel
                     .start_bound_request_source(other_request, &source)
                     .unwrap(),
                 Err(RequestError::Foreign)
@@ -529,43 +398,37 @@ fn final_bound_source_and_wakes_keep_actual_session_request_authority() {
                 second.start_bound_request_source(request, &source),
                 Err(RequestError::Foreign)
             );
-            generation
+            kernel
                 .start_bound_request_source(request, &source)
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                generation
-                    .start_bound_request_source(request, &source)
-                    .unwrap(),
+                kernel.start_bound_request_source(request, &source).unwrap(),
                 Err(RequestError::Busy)
             );
-            generation
+            kernel
                 .with_session(|session| session.close_request(request).unwrap())
                 .unwrap();
             assert_eq!(
-                generation
-                    .start_bound_request_source(request, &source)
-                    .unwrap(),
+                kernel.start_bound_request_source(request, &source).unwrap(),
                 Err(RequestError::Sealed)
             );
-            generation.run_steps(32).unwrap();
-            let packet = generation
+            kernel.run_steps(32).unwrap();
+            let packet = kernel
                 .take_bound_request_output(request, &capture)
                 .unwrap()
                 .unwrap()
                 .unwrap();
             assert_eq!(packet.value().borrow::<i64>(), Some(&42));
-            generation
+            kernel
                 .validate_bound_capture(request, &capture, &packet)
                 .unwrap()
                 .unwrap();
-            generation
+            kernel
                 .with_session(|session| session.release_request(request).unwrap())
                 .unwrap();
             assert_eq!(
-                generation
-                    .start_bound_request_source(request, &source)
-                    .unwrap(),
+                kernel.start_bound_request_source(request, &source).unwrap(),
                 Err(RequestError::Stale)
             );
             // The topology handle is shared, but each session allocates its own request authority.

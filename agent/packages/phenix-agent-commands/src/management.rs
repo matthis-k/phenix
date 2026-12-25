@@ -3,7 +3,7 @@
 use crate::{
     ChatModel,
     binding::{self, Access, Binding, Model, ProjectAccess, Started, StartedFiles},
-    chat_host, credentials, open_history, project, providers, session_database,
+    chat_kernel, credentials, open_history, project, providers, session_database,
 };
 use credentials::AccountStore;
 use phenix_agent::{
@@ -747,7 +747,7 @@ impl Host {
         } else {
             sessions.limits
         };
-        let host = chat_host(
+        let kernel = chat_kernel(
             ChatModel {
                 plugins: self.plugins,
                 instance: &instance.for_conversation(id),
@@ -759,7 +759,7 @@ impl Host {
             composition,
         )
         .map_err(failed)?;
-        let agent = Agent::new(host, conversation, limits)
+        let agent = Agent::new(kernel, conversation, limits)
             .with_unavailability_check(crate::upstream_unavailable);
         let agent = match approval {
             Some(gate) => agent.with_read_only_approval(gate),

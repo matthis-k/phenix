@@ -13,16 +13,14 @@ fn main() {
         "q3_kernel: warmup=2 samples=7; end-to-end setup/prepare/compile/assertions/teardown included; explicit planning policy adapter; no timing allocator"
     );
     for n in [16, 32, 64] {
-        for kind in ["prefix", "preview", "rebuild", "rebuild_preview"] {
+        for kind in ["prefix", "preview"] {
             let name = format!("kernel_{kind}{n}");
             if !name.contains(&filter) {
                 continue;
             }
             let run = || match kind {
                 "prefix" => cases::build(n, false, policy::configure),
-                "preview" => cases::build(n, true, policy::configure),
-                "rebuild" => cases::rebuild(n, false, policy::configure),
-                _ => cases::rebuild(n, true, policy::configure),
+                _ => cases::build(n, true, policy::configure),
             };
             for _ in 0..2 {
                 run();

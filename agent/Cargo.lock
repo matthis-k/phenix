@@ -2044,7 +2044,6 @@ version = "0.1.0"
 dependencies = [
  "phenix-graph",
  "phenix-plugin",
- "phenix-storage",
  "tempfile",
 ]
 

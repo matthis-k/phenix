@@ -1,12 +1,11 @@
 #[path = "../benches/support/composition_cases.rs"]
 mod cases;
+mod support;
 use phenix_graph::{
     compose::{ComposeError, PlanningLimits},
     process::LocalProcessDispatcher,
 };
-use phenix_kernel::host::{KernelHost, LifecycleError};
 use phenix_kernel::{Kernel, ResolutionError};
-use phenix_plugin::PluginCatalog;
 use std::{
     error::Error,
     sync::{Arc, atomic::Ordering},
@@ -56,12 +55,11 @@ fn minimum(n: usize, previews: bool) -> usize {
 }
 
 #[test]
-fn default_success_envelope_real_prefixes_previews_and_rebuilds() {
+fn default_success_envelope_real_prefixes_and_previews() {
     for n in [16, 32] {
         cases::build(n, false, |_| {});
         cases::build(n, true, |_| {});
     }
-    cases::rebuild(16, true, |_| {});
     let preview32 = minimum(32, true);
     println!(
         "default success envelope: Kernel32 real-write prefixes+previews exact_planning_units={preview32}"
@@ -98,11 +96,6 @@ fn cumulative_counter_covers_every_prefix_and_preview_with_exact_retry_and_clean
                 counts.dropped.load(Ordering::SeqCst),
                 counts.prepared.load(Ordering::SeqCst)
             );
-            assert_eq!(
-                counts.factory_dropped.load(Ordering::SeqCst),
-                counts.prepared.load(Ordering::SeqCst)
-            );
-            assert_eq!(counts.activated.load(Ordering::SeqCst), 0);
             if limit == 0 && preview {
                 assert_eq!(counts.prepared.load(Ordering::SeqCst), 0);
             }
@@ -115,62 +108,6 @@ fn cumulative_counter_covers_every_prefix_and_preview_with_exact_retry_and_clean
     println!(
         "Kernel4 exact planning units: main_only={plain} with_previews={previews}; single_preview={single}"
     );
-}
-
-#[test]
-fn failed_host_prepare_preserves_epoch_inventory_and_published_generation_then_retries() {
-    let mut catalog = PluginCatalog::new();
-    let key = catalog
-        .register("q3", |plugin: cases::Plugin| Ok(plugin))
-        .unwrap();
-    let mut host = KernelHost::new(catalog.instance());
-    let counts = Arc::new(cases::Counts::default());
-    let plugin = |revision| cases::Plugin {
-        n: 4,
-        previews: true,
-        revision,
-        counts: counts.clone(),
-    };
-    let stage = host.plugins().prepare_load(&key, plugin(1)).unwrap();
-    let candidate = host
-        .prepare(
-            vec![stage],
-            cases::options(4, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "initial",
-            |_| Ok(()),
-        )
-        .unwrap();
-    let old = host.publish(candidate).unwrap();
-    let epoch = old.epoch();
-    let revision = host.plugins().snapshot(&key).unwrap().revision();
-    let stage = host.plugins().prepare_reload(&key, plugin(2)).unwrap();
-    let mut options = cases::options(4, true);
-    options.planning_limits = PlanningLimits { max_units: 0 };
-    assert!(matches!(
-        host.prepare(
-            vec![stage],
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "limited",
-            |_| panic!("binding must not run")
-        ),
-        Err(LifecycleError::Build(_))
-    ));
-    assert!(Arc::ptr_eq(&old, &host.active().unwrap()));
-    assert_eq!(host.active().unwrap().epoch(), epoch);
-    assert_eq!(host.plugins().snapshot(&key).unwrap().revision(), revision);
-    let stage = host.plugins().prepare_reload(&key, plugin(2)).unwrap();
-    let candidate = host
-        .prepare(
-            vec![stage],
-            cases::options(4, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "retry",
-            |_| Ok(()),
-        )
-        .unwrap();
-    let current = host.publish(candidate).unwrap();
-    assert_eq!(current.epoch(), epoch + 1);
-    assert!(!Arc::ptr_eq(&old, &current));
-    assert!(old.compiled().inspect("unit0000").is_ok());
 }
 
 #[test]
@@ -207,14 +144,7 @@ fn later_valid_batch_cannot_repair_a_rejected_kernel_prefix() {
         }
     }
     let called = Arc::new(AtomicUsize::new(0));
-    let mut catalog = PluginCatalog::new();
-    let key = catalog
-        .register("prefix", |plugin: Prefix| Ok(plugin))
-        .unwrap();
-    let snapshot = catalog
-        .instance()
-        .load(&key, Prefix(called.clone()))
-        .unwrap();
+    let snapshot = support::snapshot("prefix", Prefix(called.clone()));
     let options = BuildOptions::default();
     assert!(matches!(
         Kernel::build_with_options(

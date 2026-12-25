@@ -57,7 +57,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         let history = provision(&path);
         assert_eq!(history.load().unwrap(), vec![first.clone()]);
         assert_eq!(history.first_prompt().unwrap(), Some(first.prompt.clone()));
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| provider(),
             Environment::new(),
             BTreeMap::new(),
@@ -67,7 +67,6 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
             },
         )
         .unwrap();
-        let generation = host.active().unwrap();
         let expected = ModelContext {
             tools: BTreeMap::from([("local".into(), BTreeMap::new())]),
             history: vec![first.clone()],
@@ -76,7 +75,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         let mut response = String::new();
         history
             .run_turn(
-                &generation,
+                &kernel,
                 "inspect restored history".into(),
                 Default::default(),
                 |event| {
@@ -94,7 +93,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         assert!(
             history
                 .run_turn(
-                    &generation,
+                    &kernel,
                     "cancel before execution".into(),
                     phenix_agent::frontend::TurnLimits {
                         max_jobs: Some(0),
@@ -108,7 +107,7 @@ fn reopen_storage_and_observe_previous_turn_in_actual_model_context() {
         let mut next_response = String::new();
         history
             .run_turn(
-                &generation,
+                &kernel,
                 "inspect latest history".into(),
                 Default::default(),
                 |event| {
@@ -188,19 +187,14 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
         history: turns[1..].to_vec(),
         ..Default::default()
     };
-    let host = compose(vec![recent(2), history.extension()]).unwrap();
+    let kernel = compose(vec![recent(2), history.extension()]).unwrap();
     let mut response = String::new();
     history
-        .run_turn(
-            &host.active().unwrap(),
-            "inspect".into(),
-            Default::default(),
-            |event| {
-                if let AgentEvent::Delta(text) = event {
-                    response.push_str(text);
-                }
-            },
-        )
+        .run_turn(&kernel, "inspect".into(), Default::default(), |event| {
+            if let AgentEvent::Delta(text) = event {
+                response.push_str(text);
+            }
+        })
         .unwrap();
     assert_eq!(response, format!("{expected:#?}"));
     assert_eq!(history.load().unwrap()[..5], turns);
@@ -263,7 +257,7 @@ fn typed_tool_failure_without_output_persists_in_both_compositions() {
         } else {
             BTreeMap::new()
         };
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| MockModel {
                 environment: environment.into(),
                 tool_by_prompt: [("fail".into(), "number".into())].into(),
@@ -279,12 +273,7 @@ fn typed_tool_failure_without_output_persists_in_both_compositions() {
         )
         .unwrap();
         history
-            .run_turn(
-                &host.active().unwrap(),
-                "fail".into(),
-                Default::default(),
-                |_| {},
-            )
+            .run_turn(&kernel, "fail".into(), Default::default(), |_| {})
             .unwrap();
         let records = history.load().unwrap();
         assert_eq!(
@@ -328,7 +317,7 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
         } else {
             BTreeMap::new()
         };
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| tool_roundtrip(environment),
             tools(),
             additional,
@@ -338,9 +327,8 @@ fn persist_structured_arguments_and_outcome_through_correlated_feedback() {
             },
         )
         .unwrap();
-        let generation = host.active().unwrap();
         history
-            .run_turn(&generation, "ab".into(), Default::default(), |_| {})
+            .run_turn(&kernel, "ab".into(), Default::default(), |_| {})
             .unwrap();
         let records = history.load().unwrap();
         let record = records.last().unwrap();
@@ -400,7 +388,7 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
         } else {
             BTreeMap::new()
         };
-        let host = harness::compose(
+        let kernel = harness::compose(
             |_| tool_roundtrip(environment),
             tools(),
             additional,
@@ -410,10 +398,9 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
             },
         )
         .unwrap();
-        let generation = host.active().unwrap();
         let before = history.load().unwrap();
         let mut cancelled = history
-            .begin(&generation, "cancel".into(), Default::default())
+            .begin(&kernel, "cancel".into(), Default::default())
             .unwrap();
         let ConversationPoll::Job(job) = cancelled.poll().unwrap() else {
             panic!("expected an owned job");
@@ -427,17 +414,17 @@ fn incremental_conversation_completes_only_on_settlement_and_retains_cancelled_a
         assert!(recovery.attempt.tools.is_empty());
         assert!(recovery.attempt.review.is_some());
 
-        let ingress = generation
+        let ingress = kernel
             .compiled()
             .bind_ingress(acp::INPUT, InputKey::<acp::PromptRequest>::new(acp::INPUT))
             .unwrap();
-        let capture = generation
+        let capture = kernel
             .compiled()
             .bind_capture(acp::OUTPUT, OutputKey::<acp::Message>::new(acp::OUTPUT))
             .unwrap();
         let mut turn = history
             .begin_with(
-                &generation,
+                &kernel,
                 &ingress,
                 acp::PromptRequest { text: "ab".into() },
                 "ab".into(),
@@ -543,7 +530,7 @@ fn images_stay_beside_a_journal_that_was_written_before_them() {
         Conversation::new(session, turns, None, None).with_images(images)
     };
     let history = open();
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| provider(),
         Environment::new(),
         BTreeMap::new(),
@@ -558,9 +545,9 @@ fn images_stay_beside_a_journal_that_was_written_before_them() {
         images: vec![image],
     };
     history
-        .run_turn(&host.active().unwrap(), prompt, Default::default(), |_| {})
+        .run_turn(&kernel, prompt, Default::default(), |_| {})
         .unwrap();
-    drop((host, history));
+    drop((kernel, history));
     let turns = open().load().unwrap();
     assert_eq!(turns[0], old);
     assert_eq!(

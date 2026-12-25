@@ -408,10 +408,7 @@ in
       '';
     };
     integration =
-      if integrationPackages == [ ] then
-        test "integration" [ "phenix-kernel" ] "--test storage"
-      else
-        test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
+      test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
   };
   devShells.${system}.default = pkgs.mkShell {
     packages = [

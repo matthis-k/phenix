@@ -129,7 +129,7 @@ fn granted_root_identity_and_write_authority_survive_session_composition() {
                 })
             },
         );
-        let host = harness::compose_selected(
+        let kernel = harness::compose_selected(
             models,
             Default::default(),
             granted.tools().unwrap(),
@@ -137,10 +137,9 @@ fn granted_root_identity_and_write_authority_survive_session_composition() {
             Composition::default(),
         )
         .unwrap();
-        let generation = host.active().unwrap();
         let run = |prompt: &str| {
             let mut events = Vec::new();
-            run_turn(&generation, prompt.into(), Default::default(), |event| {
+            run_turn(&kernel, prompt.into(), Default::default(), |event| {
                 events.push(event.clone())
             })
             .unwrap();

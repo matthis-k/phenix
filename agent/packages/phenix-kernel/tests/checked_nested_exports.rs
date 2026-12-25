@@ -9,10 +9,10 @@ use phenix_graph::{
     runtime::RequestQueuePolicy,
 };
 use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Key, ResolutionError,
-    host::{Generation, KernelHost, LifecycleError},
+    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Kernel, Key,
+    ResolutionError,
 };
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
+use phenix_plugin::{Failure, PluginInstance, PluginSnapshot, Registrar};
 use std::sync::{Arc, Mutex};
 
 const STAGE: &str = "checked-stage@1";
@@ -103,18 +103,12 @@ impl PluginInstance for Provider {
 }
 
 struct Extension {
-    enabled: bool,
     wrong_parent: bool,
     seen: Arc<Mutex<Vec<i64>>>,
     preview: Arc<Mutex<Option<BoundOutput<i64>>>>,
 }
 impl PluginInstance for Extension {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
-        if !self.enabled {
-            return Contribution::new("extend", NetworkPatch::new([]))
-                .after([Key::new("provider", "provide")])
-                .register(registrar);
-        }
         let definition = support::definition(false, true, 7, STAGE);
         let add = Edit::Add {
             path: SIDE.into(),
@@ -204,10 +198,10 @@ fn options(queue: RequestQueuePolicy, enabled: bool) -> BuildOptions {
     options
 }
 
-fn execute(generation: &Generation, value: i64) {
-    let capture = generation.compiled().capture("reply").unwrap();
-    let request = generation.begin_bound_request(&capture).unwrap().unwrap();
-    generation
+fn execute(kernel: &Kernel, value: i64) {
+    let capture = kernel.compiled().capture("reply").unwrap();
+    let request = kernel.begin_bound_request(&capture).unwrap().unwrap();
+    kernel
         .with_session(|session| {
             session
                 .inject_request(request, "request", Value::local(value))
@@ -215,23 +209,35 @@ fn execute(generation: &Generation, value: i64) {
             session.close_request(request).unwrap();
         })
         .unwrap();
-    assert!(!generation.run_steps(128).unwrap().budget_exhausted);
-    let packet = generation
+    assert!(!kernel.run_steps(128).unwrap().budget_exhausted);
+    let packet = kernel
         .take_bound_request_output(request, &capture)
         .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(packet.value().borrow::<i64>(), Some(&(value + 1)));
-    generation
+    kernel
         .validate_bound_capture(request, &capture, &packet)
         .unwrap()
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             assert!(session.failure().is_none());
             session.release_request(request).unwrap();
         })
         .unwrap();
+}
+
+fn build(
+    provider: &PluginSnapshot,
+    extension: Option<&PluginSnapshot>,
+    options: BuildOptions,
+) -> Result<Kernel, ResolutionError> {
+    Kernel::build_with_options(
+        "nested",
+        [provider].into_iter().chain(extension).cloned(),
+        options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
+    )
 }
 
 #[test]
@@ -242,123 +248,57 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
     ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let preview = Arc::new(Mutex::new(None));
-        let extension = |enabled, wrong_parent| Extension {
-            enabled,
+        let extension = |wrong_parent| Extension {
             wrong_parent,
             seen: seen.clone(),
             preview: preview.clone(),
         };
-        let mut catalog = PluginCatalog::new();
-        let provider = catalog
-            .register("provider", |freeze_inner| Ok(Provider { freeze_inner }))
-            .unwrap();
-        let extender = catalog.register("extension", |p: Extension| Ok(p)).unwrap();
-        let mut host = KernelHost::new(catalog.instance());
-        let candidate = host
-            .prepare(
-                vec![
-                    host.plugins()
-                        .prepare_load(&extender, extension(false, false))
-                        .unwrap(),
-                    host.plugins().prepare_load(&provider, false).unwrap(),
-                ],
-                options(queue, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                "base",
-                |_| Ok(()),
-            )
-            .unwrap();
-        let old = host.publish(candidate).unwrap();
+        let provider = support::snapshot(
+            "provider",
+            Provider {
+                freeze_inner: false,
+            },
+        );
+        let old = build(&provider, None, options(queue, false)).unwrap();
         execute(&old, 2);
         assert!(seen.lock().unwrap().is_empty());
         let old_outer = old.compiled().inspect("service").unwrap();
         let old_leaf = old.compiled().inspect(LEAF).unwrap();
-        let old_revision = host.plugins().snapshot(&extender).unwrap().revision();
 
-        // Failed checked preparation and final binding both
-        // preserve the active generation and the staged plugin revision.
-        for case in ["projection", "binding"] {
-            let stage = host
-                .plugins()
-                .prepare_reload(&extender, extension(true, case == "projection"))
-                .unwrap();
-            let opts = options(queue, true);
-            let result = host.prepare(
-                vec![stage],
-                opts.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                case,
-                |binding| {
-                    assert!(binding.declaration(MONITOR).is_ok());
-                    Err("final binding refused".into())
-                },
-            );
-            match (case, result) {
-                ("projection", Err(LifecycleError::Build(error))) => {
-                    let ResolutionError::Composition {
-                        contribution,
-                        cause,
-                    } = error.as_ref()
-                    else {
-                        panic!("{error}");
-                    };
-                    assert_eq!(*contribution, Key::new("extension", "extend"));
-                    assert_eq!(
-                        cause.source().unwrap().downcast_ref::<NetworkError>(),
-                        Some(&NetworkError::InvalidProjection("service/inner2".into()))
-                    );
-                }
-                ("binding", Err(LifecycleError::Binding(_))) => {}
-                _ => panic!("unexpected {case} outcome"),
-            }
-            assert!(Arc::ptr_eq(&old, &host.active().unwrap()));
-            assert_eq!(
-                host.plugins().snapshot(&extender).unwrap().revision(),
-                old_revision
-            );
-            let rejected_preview = preview.lock().unwrap().take().unwrap();
-            assert_eq!(
-                rejected_preview.validate(old.compiled()),
-                Err(NetworkError::ForeignScope)
-            );
-            drop(rejected_preview);
-            assert!(old.compiled().inspect(SIDE).is_err());
-            execute(&old, 3);
-            assert!(seen.lock().unwrap().is_empty());
-        }
-
-        let stage = host
-            .plugins()
-            .prepare_reload(&extender, extension(true, false))
+        let rejected = support::snapshot("extension", extension(true));
+        let error = build(&provider, Some(&rejected), options(queue, true))
+            .err()
             .unwrap();
-        let next_snapshot = stage.candidate().unwrap();
-        let candidate = host
-            .prepare(
-                vec![stage],
-                options(queue, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                "extended",
-                |binding| {
-                    assert!(binding.declaration(MONITOR).is_ok());
-                    // Release the escaped preview after checking it, so its
-                    // preparation lease cannot cycle through the fixture plugin.
-                    let preview = preview.lock().unwrap().take().unwrap();
-                    assert_eq!(
-                        binding.capture("reply").unwrap().matches_output(&preview),
-                        Err(NetworkError::ForeignScope)
-                    );
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert!(Arc::ptr_eq(&old, &host.active().unwrap()));
+        let ResolutionError::Composition {
+            contribution,
+            cause,
+        } = &error
+        else {
+            panic!("{error}");
+        };
+        assert_eq!(*contribution, Key::new("extension", "extend"));
         assert_eq!(
-            host.plugins().snapshot(&extender).unwrap().revision(),
-            old_revision
+            cause.source().unwrap().downcast_ref::<NetworkError>(),
+            Some(&NetworkError::InvalidProjection("service/inner2".into()))
         );
+        preview.lock().unwrap().take().unwrap();
+
+        let extender = support::snapshot("extension", extension(false));
+        let active = build(&provider, Some(&extender), options(queue, true)).unwrap();
+        assert!(active.compiled().inspect(MONITOR).is_ok());
+        // Release the escaped preview after checking it, so its preparation
+        // lease cannot cycle through the fixture plugin.
+        let escaped = preview.lock().unwrap().take().unwrap();
+        assert_eq!(
+            active
+                .compiled()
+                .capture("reply")
+                .unwrap()
+                .matches_output(&escaped),
+            Err(NetworkError::ForeignScope)
+        );
+        drop(escaped);
         assert!(seen.lock().unwrap().is_empty());
-        let active = host.publish(candidate).unwrap();
-        assert_eq!(
-            host.plugins().snapshot(&extender).unwrap().revision(),
-            next_snapshot.revision()
-        );
         execute(&active, 5);
         assert_eq!(*seen.lock().unwrap(), vec![13]);
         execute(&old, 5);
@@ -404,7 +344,6 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
         );
         assert!(outer.interface.input("alternate").is_some());
         assert_eq!(outer.claims, old_outer.claims);
-        let provider_snapshot = host.plugins().snapshot(&provider).unwrap();
         // Each Kernel build issues a fresh contribution child origin, retaining
         // the unchanged provider revision's ancestry rather than origin equality.
         assert!(
@@ -413,11 +352,11 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
                 .as_ref()
                 .unwrap()
                 .belongs_to(&phenix_graph::GraphOrigin::from_root(
-                    provider_snapshot.revision_identity().clone(),
+                    provider.revision_identity().clone(),
                 ))
         );
         assert!(old_outer.origin.as_ref().unwrap().belongs_to(
-            &phenix_graph::GraphOrigin::from_root(provider_snapshot.revision_identity().clone(),)
+            &phenix_graph::GraphOrigin::from_root(provider.revision_identity().clone(),)
         ));
         assert_eq!(leaf.definition_key, old_leaf.definition_key);
         assert_eq!(leaf.origin, outer.origin);
@@ -430,11 +369,11 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
             let added = active.compiled().inspect(path).unwrap();
             let origin = added.origin.as_ref().unwrap();
             assert!(origin.belongs_to(&phenix_graph::GraphOrigin::from_root(
-                next_snapshot.revision_identity().clone(),
+                extender.revision_identity().clone(),
             )));
             assert_eq!(added.declared_origin.as_ref(), Some(origin));
             assert!(!origin.belongs_to(&phenix_graph::GraphOrigin::from_root(
-                provider_snapshot.revision_identity().clone(),
+                provider.revision_identity().clone(),
             )));
         }
         active
@@ -445,36 +384,6 @@ fn prepared_private_add_connect_and_checked_exports_reach_enclosing_monitor_atom
             .compiled()
             .check_implementation(SIDE, &support::contract(STAGE))
             .unwrap();
-
-        let stage = host.plugins().prepare_unload(&extender).unwrap();
-        let candidate = host
-            .prepare(
-                vec![stage],
-                options(queue, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                "removed",
-                |_| Ok(()),
-            )
-            .unwrap();
-        let removed = host.publish(candidate).unwrap();
-        assert_eq!(
-            removed.compiled().inspect("service").unwrap().interface,
-            old_outer.interface
-        );
-        assert!(removed.compiled().inspect(SIDE).is_err());
-        assert!(removed.compiled().inspect(MONITOR).is_err());
-        assert!(
-            removed
-                .compiled()
-                .inspect(INNER)
-                .unwrap()
-                .interface
-                .output("telemetry")
-                .is_none()
-        );
-        execute(&removed, 7);
-        assert_eq!(*seen.lock().unwrap(), vec![13, 12]);
-        execute(&active, 7);
-        assert_eq!(*seen.lock().unwrap(), vec![13, 12, 15]);
     }
 }
 
@@ -486,61 +395,27 @@ fn nested_export_cannot_grow_an_exact_claimed_and_required_inner_interface() {
     ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let preview = Arc::new(Mutex::new(None));
-        let extension = |enabled| Extension {
-            enabled,
-            wrong_parent: false,
-            seen: seen.clone(),
-            preview: preview.clone(),
-        };
-        let mut catalog = PluginCatalog::new();
-        let provider = catalog
-            .register("provider", |freeze_inner| Ok(Provider { freeze_inner }))
-            .unwrap();
-        let extender = catalog.register("extension", |p: Extension| Ok(p)).unwrap();
-        let mut host = KernelHost::new(catalog.instance());
-        let candidate = host
-            .prepare(
-                vec![
-                    host.plugins().prepare_load(&provider, true).unwrap(),
-                    host.plugins()
-                        .prepare_load(&extender, extension(false))
-                        .unwrap(),
-                ],
-                options(queue, false).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                "frozen",
-                |_| Ok(()),
-            )
-            .unwrap();
-        let active = host.publish(candidate).unwrap();
-        active
-            .compiled()
+        let provider = support::snapshot("provider", Provider { freeze_inner: true });
+        let base = build(&provider, None, options(queue, false)).unwrap();
+        base.compiled()
             .check_implementation(INNER, &support::contract(INNER_CONTRACT))
             .unwrap();
-        let inner = active.compiled().inspect(INNER).unwrap();
-        let revisions: Vec<_> = host
-            .plugins()
-            .snapshots()
-            .map(|snapshot| (snapshot.name().to_owned(), snapshot.revision()))
-            .collect();
-        let stage = host
-            .plugins()
-            .prepare_reload(&extender, extension(true))
-            .unwrap();
-        let error = host
-            .prepare(
-                vec![stage],
-                options(queue, true).with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                "cannot grow",
-                |_| panic!("exact inner contract must fail before final binding"),
-            )
+        execute(&base, 5);
+
+        let extender = support::snapshot(
+            "extension",
+            Extension {
+                wrong_parent: false,
+                seen: seen.clone(),
+                preview: preview.clone(),
+            },
+        );
+        let error = build(&provider, Some(&extender), options(queue, true))
             .err()
             .expect("nested export must preserve exact inner contract");
-        let LifecycleError::Build(error) = error else {
-            panic!("{error}");
-        };
         let ResolutionError::Compilation {
             cause: NetworkError::Interface(cause),
-        } = error.as_ref()
+        } = &error
         else {
             panic!("{error}");
         };
@@ -548,28 +423,7 @@ fn nested_export_cannot_grow_an_exact_claimed_and_required_inner_interface() {
         assert_eq!(cause.phase, InterfacePhase::Compiled);
         assert_eq!(cause.contract.as_deref(), Some(INNER_CONTRACT));
         assert_eq!(cause.endpoint.as_deref(), Some("input alternate"));
-        let rejected_preview = preview.lock().unwrap().take().unwrap();
-        assert_eq!(
-            rejected_preview.validate(active.compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        drop(rejected_preview);
-        assert!(Arc::ptr_eq(&active, &host.active().unwrap()));
-        assert_eq!(
-            host.plugins()
-                .snapshots()
-                .map(|snapshot| (snapshot.name().to_owned(), snapshot.revision()))
-                .collect::<Vec<_>>(),
-            revisions
-        );
-        let unchanged = active.compiled().inspect(INNER).unwrap();
-        assert_eq!(unchanged.interface, inner.interface);
-        assert_eq!(unchanged.claims, inner.claims);
-        assert!(unchanged.interface.input("alternate").is_none());
-        assert!(unchanged.interface.output("telemetry").is_none());
-        assert!(active.compiled().inspect(SIDE).is_err());
-        assert!(active.compiled().inspect(MONITOR).is_err());
-        execute(&active, 5);
+        preview.lock().unwrap().take().unwrap();
         assert!(seen.lock().unwrap().is_empty());
     }
 }

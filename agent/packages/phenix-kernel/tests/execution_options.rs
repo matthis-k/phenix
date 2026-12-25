@@ -6,8 +6,8 @@ use phenix_graph::{
     process::{ActivationJob, DispatchResult, LocalProcessDispatcher, ProcessDispatcher},
     runtime::SessionState,
 };
-use phenix_kernel::{BuildOptions, Kernel, host::KernelHost};
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
+use phenix_kernel::{BuildOptions, Kernel};
+use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -60,23 +60,18 @@ impl Dag {
     }
 }
 #[test]
-fn large_valid_dag_uses_bounded_steps_through_kernel_and_host() {
+fn large_valid_dag_uses_bounded_steps_through_the_kernel() {
     let length = 1025;
-    let mut catalog = PluginCatalog::new();
-    let key = catalog.register("dag", |dag: Dag| Ok(dag)).unwrap();
-    let mut plugins = catalog.instance();
     let mut options = BuildOptions::default();
-    let mut host_options = BuildOptions::default();
-    let snapshot = plugins.load(&key, Dag(length)).unwrap();
     options
         .execution
         .discard_outputs
         .extend((1..length - 1).map(|index| (format!("step-{index}"), "value".into())));
-    host_options.execution.discard_outputs = options.execution.discard_outputs.clone();
     let dispatcher = Arc::new(CountingDispatcher::default());
     options.execution.dispatcher = dispatcher.clone();
-    let mut kernel = Kernel::build_with_options("bounded", [snapshot.clone()], options).unwrap();
-    kernel.start().unwrap();
+    let kernel =
+        Kernel::build_with_options("bounded", [support::snapshot("dag", Dag(length))], options)
+            .unwrap();
     kernel.inject("input", Value::local(0_i64)).unwrap();
     let report = kernel.run_steps(8).unwrap();
     assert!(
@@ -107,26 +102,4 @@ fn large_valid_dag_uses_bounded_steps_through_kernel_and_host() {
         2
     );
     assert_eq!(dispatcher.0.load(Ordering::SeqCst), length * 2);
-    let mut host = KernelHost::new(plugins);
-    let host_dispatcher = Arc::new(CountingDispatcher::default());
-    host_options.execution.dispatcher = host_dispatcher.clone();
-    let candidate = host
-        .prepare(vec![], host_options, "configured", |_| Ok(()))
-        .unwrap();
-    let generation = host.publish(candidate).unwrap();
-    generation.inject("input", Value::local(0_i64)).unwrap();
-    assert_eq!(generation.run_steps(length * 3).unwrap().steps, length * 2);
-    assert_eq!(host_dispatcher.0.load(Ordering::SeqCst), length * 2);
-    assert_eq!(
-        generation
-            .with_session(|session| *session
-                .take_output("result")
-                .unwrap()
-                .unwrap()
-                .value()
-                .borrow::<i64>()
-                .unwrap())
-            .unwrap(),
-        2
-    );
 }

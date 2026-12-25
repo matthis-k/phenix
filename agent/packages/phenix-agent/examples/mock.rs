@@ -6,9 +6,9 @@ use phenix_agent::{
     frontend::run_turn,
     mock::{self, MockModel, MockTool},
 };
-use phenix_kernel::{CallbackError, host::KernelHost};
+use phenix_kernel::{CallbackError, Kernel};
 
-fn fixture(advanced: bool) -> Result<KernelHost, CallbackError> {
+fn fixture(advanced: bool) -> Result<std::sync::Arc<Kernel>, CallbackError> {
     let model = MockModel {
         environment_by_prompt: [
             ("remote".into(), "remote".into()),
@@ -37,7 +37,7 @@ fn fixture(advanced: bool) -> Result<KernelHost, CallbackError> {
         ..Default::default()
     };
     if advanced {
-        mock::host_with_environments(
+        mock::kernel_with_environments(
             model,
             [
                 (
@@ -58,7 +58,7 @@ fn fixture(advanced: bool) -> Result<KernelHost, CallbackError> {
             .into(),
         )
     } else {
-        mock::host(model, MockTool::default())
+        mock::kernel(model, MockTool::default())
     }
 }
 
@@ -72,10 +72,9 @@ fn main() -> Result<(), CallbackError> {
     if prompts.is_empty() {
         prompts.push("chain".into());
     }
-    let host = fixture(advanced)?;
-    let generation = host.active().expect("published mock generation");
+    let kernel = fixture(advanced)?;
     for prompt in prompts {
-        run_turn(&generation, prompt.into(), Default::default(), |event| {
+        run_turn(&kernel, prompt.into(), Default::default(), |event| {
             println!("{event:?}")
         })?;
     }
@@ -98,10 +97,9 @@ mod tests {
     }
 
     fn exercise(advanced: bool) {
-        let host = fixture(advanced).unwrap();
-        let generation = host.active().unwrap();
+        let kernel = fixture(advanced).unwrap();
         // Inspect the actual compiled composition, not a second fixture.
-        let compiled = generation.compiled();
+        let compiled = kernel.compiled();
         let mut expected = std::collections::BTreeSet::from([
             "agent-prompt",
             "agent-tool-invocation",
@@ -149,7 +147,7 @@ mod tests {
             ("again", &["local"], "lookup(again)"),
         ] {
             let mut events = Vec::new();
-            run_turn(&generation, prompt.into(), Default::default(), |event| {
+            run_turn(&kernel, prompt.into(), Default::default(), |event| {
                 events.push(event.clone())
             })
             .unwrap();

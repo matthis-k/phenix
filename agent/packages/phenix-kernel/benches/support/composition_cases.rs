@@ -5,10 +5,8 @@ use phenix_graph::{
     network::PortPath,
     process::LocalProcessDispatcher,
 };
-use phenix_kernel::host::KernelHost;
 use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, ContractDefinition, Contribution, InputEvent,
-    Kernel, Key, Producer,
+    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Kernel, Key,
 };
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, PluginSnapshot, Registrar};
 use std::{
@@ -23,8 +21,6 @@ use std::{
 pub struct Counts {
     pub prepared: AtomicUsize,
     pub dropped: AtomicUsize,
-    pub activated: AtomicUsize,
-    pub factory_dropped: AtomicUsize,
 }
 struct Artifact(Arc<Counts>);
 impl Drop for Artifact {
@@ -32,19 +28,6 @@ impl Drop for Artifact {
         self.0.dropped.fetch_add(1, Ordering::SeqCst);
     }
 }
-struct FactoryArtifact(Arc<Counts>);
-impl Drop for FactoryArtifact {
-    fn drop(&mut self) {
-        self.0.factory_dropped.fetch_add(1, Ordering::SeqCst);
-    }
-}
-struct Idle;
-impl Producer for Idle {
-    fn poll(&mut self) -> Result<Option<InputEvent>, CallbackError> {
-        Ok(None)
-    }
-}
-
 pub struct Plugin {
     pub n: usize,
     pub previews: bool,
@@ -126,13 +109,6 @@ impl PluginInstance for Plugin {
                     }
                     let mut artifacts = CandidateArtifacts::default();
                     artifacts.export(Artifact(counts.clone()))?;
-                    let factory = FactoryArtifact(counts.clone());
-                    let activated = counts.clone();
-                    artifacts.activate(move || {
-                        let _ = &factory;
-                        activated.activated.fetch_add(1, Ordering::SeqCst);
-                        Ok(Box::new(Idle))
-                    })?;
                     // The final payload is intentionally not the preview payload.
                     artifacts.patch = Some(patch(i, revision + 1));
                     Ok(artifacts)
@@ -174,15 +150,12 @@ pub fn build(n: usize, previews: bool, configure: fn(&mut BuildOptions)) {
     })];
     let mut options = options(n, previews);
     configure(&mut options);
-    let mut kernel = Kernel::build_with_options(
+    let kernel = Kernel::build_with_options(
         "q3",
         snapshots,
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
     .unwrap();
-    assert_eq!(counts.activated.load(Ordering::SeqCst), 0);
-    kernel.start().unwrap();
-    assert_eq!(counts.activated.load(Ordering::SeqCst), n);
     assert_eq!(counts.prepared.load(Ordering::SeqCst), n);
     assert_eq!(kernel.compiled().processes().len(), n);
     let input = format!("in{:04}", n - 1);
@@ -204,58 +177,4 @@ pub fn build(n: usize, previews: bool, configure: fn(&mut BuildOptions)) {
         .unwrap();
     drop(kernel);
     assert_eq!(counts.dropped.load(Ordering::SeqCst), n);
-    assert_eq!(counts.factory_dropped.load(Ordering::SeqCst), n);
-}
-
-pub fn rebuild(n: usize, previews: bool, configure: fn(&mut BuildOptions)) {
-    let mut catalog = PluginCatalog::new();
-    let key = catalog.register("q3", |plugin: Plugin| Ok(plugin)).unwrap();
-    let mut host = KernelHost::new(catalog.instance());
-    let counts = Arc::new(Counts::default());
-    for revision in 1..=3 {
-        let plugin = Plugin {
-            n,
-            previews,
-            revision,
-            counts: counts.clone(),
-        };
-        let stage = if revision == 1 {
-            host.plugins().prepare_load(&key, plugin)
-        } else {
-            host.plugins().prepare_reload(&key, plugin)
-        }
-        .unwrap();
-        let mut options = options(n, previews);
-        configure(&mut options);
-        let candidate = host
-            .prepare(
-                vec![stage],
-                options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                "q3-rebuild",
-                |_| Ok(()),
-            )
-            .unwrap();
-        let generation = host.publish(candidate).unwrap();
-        assert_eq!(generation.epoch(), revision as u64);
-        generation.inject("in0000", Value::local(1_i64)).unwrap();
-        generation.run_steps(10_000).unwrap();
-        generation
-            .with_session(|session| {
-                assert_eq!(
-                    session
-                        .take_output("out0000")
-                        .unwrap()
-                        .unwrap()
-                        .value()
-                        .borrow::<i64>(),
-                    Some(&(revision + 2))
-                )
-            })
-            .unwrap();
-    }
-    drop(host);
-    assert_eq!(counts.prepared.load(Ordering::SeqCst), 3 * n);
-    assert_eq!(counts.dropped.load(Ordering::SeqCst), 3 * n);
-    assert_eq!(counts.factory_dropped.load(Ordering::SeqCst), 3 * n);
-    assert_eq!(counts.activated.load(Ordering::SeqCst), 3 * n);
 }

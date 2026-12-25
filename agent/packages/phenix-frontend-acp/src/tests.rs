@@ -20,7 +20,7 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
                     let started = started.clone();
                     let gate = gate.clone();
                     let history = memory_history();
-                    let host = harness::compose(
+                    let kernel = harness::compose(
                         |_| MockModel {
                             tool_by_prompt: [("wait".into(), "wait".into())].into(),
                             ..Default::default()
@@ -39,7 +39,7 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
                             ..Default::default()
                         },
                     )?;
-                    Ok(Agent::new(host, history, TurnLimits::default()))
+                    Ok(Agent::new(kernel, history, TurnLimits::default()))
                 },
             },
             move |_| {
@@ -381,7 +381,7 @@ fn session(started: Sender<()>) -> Agent {
             }),
         ),
     );
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| MockModel {
             tool_by_prompt: [("wait".into(), "deferred".into())].into(),
             ..Default::default()
@@ -400,7 +400,7 @@ fn session(started: Sender<()>) -> Agent {
         },
     )
     .unwrap();
-    Agent::new(host, history, Default::default())
+    Agent::new(kernel, history, Default::default())
 }
 
 fn prompt() -> PromptRequest {
@@ -411,8 +411,8 @@ fn prompt() -> PromptRequest {
 fn external_tool_wake_completes_and_persists_acp_turn() {
     let (started, waiting) = channel();
     let mut session = session(started);
-    let generation = session.host().active().unwrap();
-    let wake = generation
+    let kernel = session.kernel().clone();
+    let wake = kernel
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
     let notifier = std::thread::spawn(move || {
@@ -449,8 +449,8 @@ fn external_tool_wake_completes_and_persists_acp_turn() {
 fn native_conversation_waits_for_the_same_external_tool() {
     let (started, waiting) = channel();
     let session = session(started);
-    let generation = session.host().active().unwrap();
-    let wake = generation
+    let kernel = session.kernel().clone();
+    let wake = kernel
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
     let notifier = std::thread::spawn(move || {
@@ -458,10 +458,9 @@ fn native_conversation_waits_for_the_same_external_tool() {
         std::thread::sleep(Duration::from_millis(30));
         wake.wake()
     });
-    let response =
-        session
-            .history()
-            .run_turn(&generation, "wait".into(), Default::default(), |_| {});
+    let response = session
+        .history()
+        .run_turn(&kernel, "wait".into(), Default::default(), |_| {});
     assert!(notifier.join().unwrap());
     response.unwrap();
     assert_eq!(
@@ -474,8 +473,8 @@ fn native_conversation_waits_for_the_same_external_tool() {
 fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() {
     let (started, waiting) = channel();
     let mut session = session(started);
-    let generation = session.host().active().unwrap();
-    let stale_wake = generation
+    let kernel = session.kernel().clone();
+    let stale_wake = kernel
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -541,7 +540,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
             .is_err()
     );
     assert!(asked && session.history().require_recovered().is_err());
-    let wake = generation
+    let wake = kernel
         .with_session(|s| s.wake_handle("deferred").unwrap())
         .unwrap();
     let notifier = std::thread::spawn(move || {
@@ -603,7 +602,7 @@ fn streaming(
             Ok(())
         }));
     }
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| {
             Model::new(
                 "stream",
@@ -619,7 +618,7 @@ fn streaming(
         },
     )
     .unwrap();
-    Agent::new(host, history, limits)
+    Agent::new(kernel, history, limits)
 }
 
 #[test]
@@ -643,16 +642,11 @@ fn same_output_settles_across_chunking_observers_and_both_frontends() {
             let mut native_text = String::new();
             session
                 .history()
-                .run_turn(
-                    &session.host().active().unwrap(),
-                    "native".into(),
-                    limits,
-                    |e| {
-                        if let AgentEvent::Delta(text) = e {
-                            native_text.push_str(text);
-                        }
-                    },
-                )
+                .run_turn(&session.kernel().clone(), "native".into(), limits, |e| {
+                    if let AgentEvent::Delta(text) = e {
+                        native_text.push_str(text);
+                    }
+                })
                 .unwrap();
             assert_eq!(native_text, output);
             let mut acp_text = String::new();
@@ -710,12 +704,7 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
         let mut session = streaming(model, true, limit);
         let failure = session
             .history()
-            .run_turn(
-                &session.host().active().unwrap(),
-                "native".into(),
-                limit,
-                |_| {},
-            )
+            .run_turn(&session.kernel().clone(), "native".into(), limit, |_| {})
             .unwrap_err();
         assert_eq!(failure.downcast_ref::<TurnLimitExceeded>(), Some(&cause));
         let failure = session

@@ -78,11 +78,6 @@ pub fn callback_panicked(phase: CallbackPhase, payload: Box<dyn std::any::Any + 
         CallbackPhase::Readiness => "readiness policy panicked",
         CallbackPhase::Dispatch => "process dispatcher panicked",
         CallbackPhase::Prepare => "plugin preparation panicked",
-        CallbackPhase::ProducerActivate => "producer activation panicked",
-        CallbackPhase::ProducerPoll => "producer poll panicked",
-        CallbackPhase::GenerationBind => "generation binding panicked",
-        CallbackPhase::WakeRegistration => "producer wake registration panicked",
-        CallbackPhase::Event => "event callback panicked",
         CallbackPhase::Adapter => "packet preparation panicked",
         _ => "callback panicked",
     };

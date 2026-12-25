@@ -342,8 +342,8 @@ impl ReadyContributions {
 }
 
 impl Kernel {
-    /// Resolve all dependencies before composing and build one native session,
-    /// without activating producers. Lexical keys break topological ties.
+    /// Resolve all dependencies before composing and build one native session.
+    /// Lexical keys break topological ties.
     pub fn build(
         name: impl Into<String>,
         snapshots: impl IntoIterator<Item = PluginSnapshot>,
@@ -572,33 +572,6 @@ impl Kernel {
                     cause: Box::new(cause),
                 })?;
         }
-        let mut routes = BTreeMap::new();
-        for (key, contribution) in keys.iter().zip(&leases) {
-            if artifacts[key].activate.is_none() && !contribution.routes.is_empty() {
-                return Err(ConfigurationError::RoutesWithoutProducer {
-                    contribution: key.clone(),
-                }
-                .into());
-            }
-            let mut selected = BTreeSet::new();
-            for name in &contribution.routes {
-                if !compiled.inputs().contains_key(name) {
-                    return Err(ConfigurationError::UnknownRoute {
-                        contribution: key.clone(),
-                        route: name.clone(),
-                    }
-                    .into());
-                }
-                if !selected.insert(name.clone()) {
-                    return Err(ConfigurationError::DuplicateRoute {
-                        contribution: key.clone(),
-                        route: name.clone(),
-                    }
-                    .into());
-                }
-            }
-            routes.insert(key.clone(), selected);
-        }
         // The session propagates this lease into dispatched jobs and queued packets.
         // Do not let a caller-provided lease displace the plugin revision leases.
         options.execution.lease = Some(code_lease.clone());
@@ -617,16 +590,9 @@ impl Kernel {
             session: ExclusiveSlot::new(session),
             session_identity,
             compiled,
-            producers: Mutex::new(ProducerState::default()),
-            producer_drain: Mutex::new(()),
-            producer_ownership: AtomicUsize::new(0),
-            driver_wake: Mutex::new(None),
             artifacts,
             _leases: leases,
-            keys,
-            started: false,
-            routes,
-            _snapshots: snapshots,
+            plugins: snapshots,
             code_lease,
         })
     }

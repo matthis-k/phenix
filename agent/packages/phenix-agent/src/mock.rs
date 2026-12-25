@@ -12,7 +12,7 @@ use phenix_graph::{
     compose::{Edit, NetworkPatch},
     runtime::RequestFailurePolicy,
 };
-use phenix_kernel::{BuildOptions, CallbackError, Contribution, Key, host::KernelHost};
+use phenix_kernel::{BuildOptions, CallbackError, Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -217,26 +217,26 @@ pub fn options() -> BuildOptions {
     options
 }
 
-pub fn host(model: MockModel, tool: MockTool) -> Result<KernelHost, CallbackError> {
-    host_with_options(model, tool, options())
+pub fn kernel(model: MockModel, tool: MockTool) -> Result<Arc<Kernel>, CallbackError> {
+    kernel_with_options(model, tool, options())
 }
 
 /// Compose independently authored providers under the same host-selected roles.
 /// Providers must offer the canonical contracts.
-pub fn host_with_options(
+pub fn kernel_with_options(
     model: impl PluginInstance + 'static,
     tool: impl PluginInstance + 'static,
     options: BuildOptions,
-) -> Result<KernelHost, CallbackError> {
+) -> Result<Arc<Kernel>, CallbackError> {
     compose_mock(model, tool, options, BTreeMap::new())
 }
 
 /// Compose a mock loop with additional independently selected tool environments.
 /// The local provider, model and base loop are unchanged.
-pub fn host_with_environments(
+pub fn kernel_with_environments(
     model: MockModel,
     environments: BTreeMap<String, MockTool>,
-) -> Result<KernelHost, CallbackError> {
+) -> Result<Arc<Kernel>, CallbackError> {
     compose_mock(model, MockTool::default(), options(), environments)
 }
 
@@ -245,7 +245,7 @@ fn compose_mock(
     tool: impl PluginInstance + 'static,
     mut options: BuildOptions,
     environments: BTreeMap<String, MockTool>,
-) -> Result<KernelHost, CallbackError> {
+) -> Result<Arc<Kernel>, CallbackError> {
     use crate::environment::{EnvironmentRoutes, environment_tool_import};
 
     const ROUTES_PLUGIN: &str = "mock-environment-routes";
@@ -285,20 +285,19 @@ fn compose_mock(
     } else {
         Some(catalog.register(ROUTES_PLUGIN, Ok)?)
     };
-    let mut host = KernelHost::new(catalog.instance());
+    let plugins = catalog.instance();
     let mut stages = vec![
-        host.plugins().prepare_load(&contracts_key, ())?,
-        host.plugins()
-            .prepare_load(&loop_key, AgentLoop::new(["lookup"]))?,
-        host.plugins().prepare_load(&model_key, model)?,
-        host.plugins().prepare_load(&tool_key, tool)?,
+        plugins.prepare_load(&contracts_key, ())?,
+        plugins.prepare_load(&loop_key, AgentLoop::new(["lookup"]))?,
+        plugins.prepare_load(&model_key, model)?,
+        plugins.prepare_load(&tool_key, tool)?,
     ];
     for (key, provider) in providers {
-        stages.push(host.plugins().prepare_load(&key, provider)?);
+        stages.push(plugins.prepare_load(&key, provider)?);
     }
     if let Some(key) = routes_key {
         stages.push(
-            host.plugins().prepare_load(
+            plugins.prepare_load(
                 &key,
                 EnvironmentRoutes {
                     environments: placements
@@ -309,7 +308,10 @@ fn compose_mock(
             )?,
         );
     }
-    let candidate = host.prepare(stages, options, "mock-agent", |_| Ok(()))?;
-    host.publish(candidate)?;
-    Ok(host)
+    let snapshots = plugins.candidate_snapshots(&stages)?;
+    Ok(Arc::new(Kernel::build_with_options(
+        "mock-agent",
+        snapshots,
+        options,
+    )?))
 }

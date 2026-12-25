@@ -28,7 +28,7 @@ fn selected_provider_executes_and_unselected_revision_is_not_published() {
         } else {
             BTreeMap::new()
         };
-        let host = harness::compose_selected(
+        let kernel = harness::compose_selected(
             candidates(),
             ModelSelection {
                 required_capabilities: ["reasoning".into()].into(),
@@ -39,17 +39,16 @@ fn selected_provider_executes_and_unselected_revision_is_not_published() {
             Composition::default(),
         )
         .unwrap();
-        let names: Vec<_> = host
+        let names: Vec<_> = kernel
             .plugins()
-            .snapshots()
+            .iter()
             .map(|snapshot| snapshot.name().to_owned())
             .collect();
         assert!(names.iter().any(|name| name == "provider-b"));
         assert!(!names.iter().any(|name| name == "provider-a"));
 
-        let generation = host.active().unwrap();
         let mut events = Vec::new();
-        run_turn(&generation, "context".into(), Default::default(), |event| {
+        run_turn(&kernel, "context".into(), Default::default(), |event| {
             events.push(event.clone());
         })
         .unwrap();
@@ -71,7 +70,7 @@ fn selected_provider_executes_and_unselected_revision_is_not_published() {
 
 #[test]
 fn explicit_offer_runs_the_other_provider() {
-    let host = harness::compose_selected(
+    let kernel = harness::compose_selected(
         candidates(),
         ModelSelection {
             offer: Some(Key::new("provider-a", "model")),
@@ -82,9 +81,8 @@ fn explicit_offer_runs_the_other_provider() {
         Composition::default(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
     let mut answer = String::new();
-    run_turn(&generation, "hello".into(), Default::default(), |event| {
+    run_turn(&kernel, "hello".into(), Default::default(), |event| {
         if let AgentEvent::Delta(text) = event {
             answer.push_str(text);
         }
@@ -167,22 +165,21 @@ fn profiles_select_and_run_their_own_offers_within_one_revision() {
             required_capabilities: [capability.into()].into(),
             ..Default::default()
         };
-        let host = build(selection.clone()).unwrap();
-        let generation = host.active().unwrap();
+        let kernel = build(selection.clone()).unwrap();
         assert!(
-            generation
+            kernel
                 .compiled()
                 .inspect(&format!("process-{other}"))
                 .is_err()
         );
-        let published = selection.select(host.plugins().snapshots()).unwrap();
+        let published = selection.select(kernel.plugins().iter().cloned()).unwrap();
         assert_eq!(published.component.offer, Key::new("independent", offer));
         assert_eq!(
             published.component.producer,
             Key::new("independent", format!("build-{offer}"))
         );
         let mut answer = String::new();
-        run_turn(&generation, "prompt".into(), Default::default(), |event| {
+        run_turn(&kernel, "prompt".into(), Default::default(), |event| {
             if let AgentEvent::Delta(text) = event {
                 answer.push_str(text);
             }

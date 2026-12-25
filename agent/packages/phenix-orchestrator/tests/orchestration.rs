@@ -220,8 +220,8 @@ impl Host {
             Ok(Model::new("scripted", profile, move || backend.clone()))
         });
         let selection = ModelSelection::default();
-        let host = compose_selected(models, selection, tools, BTreeMap::new(), composition);
-        Agent::new(host.unwrap(), conversation, Default::default()).with_confined_effects()
+        let kernel = compose_selected(models, selection, tools, BTreeMap::new(), composition);
+        Agent::new(kernel.unwrap(), conversation, Default::default()).with_confined_effects()
     }
 }
 

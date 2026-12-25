@@ -7,11 +7,10 @@ use phenix_graph::{
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Key, ResolutionError,
-    ResolvedImport,
-    host::{Generation, KernelHost, LifecycleError},
+    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Kernel, Key,
+    ResolutionError, ResolvedImport,
 };
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
+use phenix_plugin::{Failure, PluginInstance, PluginSnapshot, Registrar};
 use std::sync::Arc;
 
 const OUTER: &str = "test/outer@1";
@@ -151,11 +150,11 @@ fn options() -> BuildOptions {
     options
 }
 
-fn execute(generation: &Generation, input: i64) -> i64 {
-    generation.inject("request", Value::local(input)).unwrap();
-    let report = generation.run_steps(100).unwrap();
+fn execute(kernel: &Kernel, input: i64) -> i64 {
+    kernel.inject("request", Value::local(input)).unwrap();
+    let report = kernel.run_steps(100).unwrap();
     assert!(!report.budget_exhausted);
-    generation
+    kernel
         .with_session(|session| {
             assert!(
                 session
@@ -176,82 +175,41 @@ fn execute(generation: &Generation, input: i64) -> i64 {
         .unwrap()
 }
 
+fn build(provider: &PluginSnapshot, extension: Extension) -> Result<Kernel, ResolutionError> {
+    Kernel::build_with_options(
+        "nested",
+        [
+            support::snapshot("consumer", Consumer),
+            support::snapshot("extension", extension),
+            provider.clone(),
+        ],
+        options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
+    )
+}
+
 #[test]
-fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
-    let mut catalog = PluginCatalog::new();
-    let provider = catalog.register("provider", |p: Provider| Ok(p)).unwrap();
-    let consumer = catalog.register("consumer", |_: ()| Ok(Consumer)).unwrap();
-    let extension = catalog.register("extension", |p: Extension| Ok(p)).unwrap();
-    let mut host = KernelHost::new(catalog.instance());
-    let stages = vec![
-        host.plugins().prepare_load(&consumer, ()).unwrap(),
-        host.plugins()
-            .prepare_load(&extension, Extension(None))
-            .unwrap(),
-        host.plugins()
-            .prepare_load(
-                &provider,
-                Provider {
-                    expose_inner: true,
-                    expose_leaf: true,
-                },
-            )
-            .unwrap(),
-    ];
-    let candidate = host
-        .prepare(
-            stages,
-            options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "nested",
-            |_| Ok(()),
-        )
-        .unwrap();
-    assert!(host.active().is_none());
-    assert_eq!(host.plugins().snapshots().count(), 0);
-    let old = host.publish(candidate).unwrap();
+fn a_plugin_replaces_a_leaf_nested_in_another_plugins_component() {
+    let provider = support::snapshot(
+        "provider",
+        Provider {
+            expose_inner: true,
+            expose_leaf: true,
+        },
+    );
+    let old = build(&provider, Extension(None)).unwrap();
     assert_eq!(execute(&old, 2), 30);
-    let provider_snapshot = host.plugins().snapshot(&provider).unwrap();
-    let old_extension = host.plugins().snapshot(&extension).unwrap();
     let old_outer = old.compiled().inspect("service").unwrap();
     let old_leaf = old.compiled().inspect(LEAF_PATH).unwrap();
     let old_sibling = old.compiled().inspect("service/inner/sibling").unwrap();
     assert_eq!(old_leaf.origin, old_sibling.origin);
 
-    let stage = host
-        .plugins()
-        .prepare_reload(
-            &extension,
-            Extension(Some(support::definition(false, true, 7, LEAF))),
-        )
+    let extension = Extension(Some(support::definition(false, true, 7, LEAF)));
+    let active = build(&provider, extension).unwrap();
+    let imported = active
+        .export::<ResolvedImport>(&Key::new("consumer", "consume"))
         .unwrap();
-    let replacement = stage.candidate().unwrap();
-    let candidate = host
-        .prepare(
-            vec![stage],
-            options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "extended",
-            |binding| {
-                let imported = binding
-                    .export::<ResolvedImport>(&Key::new("consumer", "consume"))
-                    .unwrap();
-                assert_eq!(imported.offer, Key::new("provider", "outer"));
-                assert_eq!(imported.producer, Key::new("provider", "provide"));
-                Ok(())
-            },
-        )
-        .unwrap();
-    assert!(Arc::ptr_eq(&old, &host.active().unwrap()));
-    assert_eq!(
-        host.plugins().snapshot(&extension).unwrap().revision(),
-        old_extension.revision()
-    );
-    assert_eq!(execute(&old, 3), 40);
-    let active = host.publish(candidate).unwrap();
-    assert_eq!(active.epoch(), old.epoch() + 1);
-    assert_eq!(
-        host.plugins().snapshot(&extension).unwrap().revision(),
-        replacement.revision()
-    );
+    assert_eq!(imported.offer, Key::new("provider", "outer"));
+    assert_eq!(imported.producer, Key::new("provider", "provide"));
     assert_eq!(execute(&active, 2), 90);
     assert_eq!(execute(&old, 2), 30);
 
@@ -262,7 +220,7 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
     let provider_origin = outer.origin.as_ref().unwrap();
     assert!(
         provider_origin.belongs_to(&phenix_graph::GraphOrigin::from_root(
-            provider_snapshot.revision_identity().clone(),
+            provider.revision_identity().clone(),
         ))
     );
     assert_eq!(outer.declared_origin.as_ref(), Some(provider_origin));
@@ -279,18 +237,8 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
     assert_eq!(leaf.declared_origin.as_ref(), Some(leaf_origin));
     assert_ne!(leaf.definition_key, old_leaf.definition_key);
     assert!(
-        leaf_origin.belongs_to(&phenix_graph::GraphOrigin::from_root(
-            replacement.revision_identity().clone(),
-        ))
-    );
-    assert!(
         !leaf_origin.belongs_to(&phenix_graph::GraphOrigin::from_root(
-            provider_snapshot.revision_identity().clone(),
-        ))
-    );
-    assert!(
-        !leaf_origin.belongs_to(&phenix_graph::GraphOrigin::from_root(
-            old_extension.revision_identity().clone(),
+            provider.revision_identity().clone(),
         ))
     );
     active
@@ -306,11 +254,6 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
         old_leaf.origin
     );
 
-    let revisions: Vec<_> = host
-        .plugins()
-        .snapshots()
-        .map(|snapshot| (snapshot.name().to_owned(), snapshot.revision()))
-        .collect();
     let claimed = support::definition(false, true, 100, LEAF);
     for (case, expose_inner, expose_leaf, definition) in [
         ("private intermediate", false, true, claimed.clone()),
@@ -323,34 +266,17 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
             support::definition(false, false, 100, LEAF),
         ),
     ] {
-        // Both plugin revisions are staged, and neither may commit on failure.
-        let stages = vec![
-            host.plugins()
-                .prepare_reload(
-                    &provider,
-                    Provider {
-                        expose_inner,
-                        expose_leaf,
-                    },
-                )
-                .unwrap(),
-            host.plugins()
-                .prepare_reload(&extension, Extension(Some(definition)))
-                .unwrap(),
-        ];
-        let error = host
-            .prepare(
-                stages,
-                options().with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                case,
-                |_| Ok(()),
-            )
+        let provider = support::snapshot(
+            "provider",
+            Provider {
+                expose_inner,
+                expose_leaf,
+            },
+        );
+        let error = build(&provider, Extension(Some(definition)))
             .err()
             .expect("invalid nested replacement must fail");
-        let LifecycleError::Build(error) = error else {
-            panic!("{case}: {error}");
-        };
-        match (case, error.as_ref()) {
+        match (case, &error) {
             (
                 "private intermediate" | "private leaf",
                 ResolutionError::Composition {
@@ -394,16 +320,5 @@ fn three_plugins_replace_a_nested_leaf_atomically_and_retain_old_generations() {
             ) => {}
             _ => panic!("{case}: unexpected failure: {error}"),
         }
-        assert!(Arc::ptr_eq(&active, &host.active().unwrap()), "{case}");
-        assert_eq!(
-            host.plugins()
-                .snapshots()
-                .map(|snapshot| (snapshot.name().to_owned(), snapshot.revision()))
-                .collect::<Vec<_>>(),
-            revisions,
-            "{case}"
-        );
-        assert_eq!(execute(&active, 4), 110, "{case}");
-        assert_eq!(execute(&old, 4), 50, "{case}");
     }
 }
