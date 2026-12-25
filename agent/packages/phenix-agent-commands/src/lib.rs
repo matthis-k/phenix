@@ -3,20 +3,14 @@ use phenix_agent::{
     conversation::Conversation,
     frontend::TurnLimits,
     harness::{self, Composition, Environment},
-    local::READ_TEXT,
-    mock::MockModel,
-    model::{
-        fake::{self, FakeArguments},
-        selection::ModelSelection,
-    },
-    tools::Tool,
+    model::selection::ModelSelection,
 };
-mod advanced;
 mod binding;
-use advanced::ChatTools;
 mod credentials;
 mod management;
+mod offline;
 mod options;
+mod project;
 mod providers;
 mod recovery;
 mod sessions;
@@ -43,125 +37,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+type LaunchError = Box<dyn Error + Send + Sync>;
 /// A front end that opens its own sessions.
 type HostedRun = fn(&Service, bool, Source) -> Result<(), CallbackError>;
 /// The only session of a front end that does not.
 const NATIVE: &str = "native";
-
-fn fake_model(profile: &str) -> binding::Model {
-    binding::Model {
-        provider_id: "fake".into(),
-        connection_id: String::new(),
-        protocol_id: String::new(),
-        model_id: profile.into(),
-    }
-}
-
-fn fixture_tools() -> Environment {
-    Environment::new().with_tool(Tool::new("repeat", |args: FakeArguments| {
-        if !(0..=16).contains(&args.count) {
-            return Err("invalid repeat count".into());
-        }
-        Ok(args.text.repeat(args.count as usize))
-    }))
-}
-
-fn host_fake(
-    serve: HostedRun,
-    profile: &str,
-    root: Option<&Path>,
-    limits: TurnLimits,
-    identity: &options::SessionIdentityArgs,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let advanced = match profile {
-        "local" => false,
-        "advanced" => true,
-        _ => return Err(io::Error::other("unknown fake composition profile").into()),
-    };
-    let _lock = root.map(lock_session_root).transpose()?;
-    let grants = Grants::default();
-    serve(
-        &Service::new(),
-        root.is_some(),
-        Source::Preselected {
-            workspace: &|cwd| {
-                Ok(workspace_key(
-                    &grants,
-                    Some(cwd),
-                    identity.workspace_id.as_deref(),
-                )?)
-            },
-            compose: &mut |action, id, workspace| {
-                let conversation = match root {
-                    Some(root) => {
-                        let binding =
-                            Binding::new(id, workspace.into(), fake_model(profile), &grants);
-                        session_history(root, action, id, &binding, identity.adopt_unbound_session)?
-                    }
-                    None => open_history(":memory:")?.1,
-                };
-                let additional = if advanced {
-                    BTreeMap::from([("reference".into(), fixture_tools())])
-                } else {
-                    BTreeMap::new()
-                };
-                let host = harness::compose(
-                    |_| fake::tool_roundtrip(if advanced { "reference" } else { "local" }),
-                    fixture_tools(),
-                    additional,
-                    Composition {
-                        extensions: vec![conversation.extension()],
-                        ..Default::default()
-                    },
-                )?;
-                Ok(phenix_sessions::Agent::new(host, conversation, limits))
-            },
-        },
-    )
-}
-
-fn host_read_fixture(
-    serve: HostedRun,
-    grants: Grants,
-    limits: TurnLimits,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let identity = grants.identity();
-    let files = identity["files"]["files"].as_object();
-    let mut aliases: Vec<_> = files
-        .into_iter()
-        .flat_map(|files| files.keys().cloned())
-        .collect();
-    aliases.push("missing".into());
-    serve(
-        &Service::new(),
-        false,
-        Source::Preselected {
-            workspace: &|cwd| Ok(workspace_key(&grants, Some(cwd), None)?),
-            compose: &mut |_, _, _| {
-                let conversation = open_history(":memory:")?.1;
-                let local = grants.tools()?;
-                let host = harness::compose(
-                    |context| MockModel {
-                        // Every prompt is the alias of a file.
-                        tool_by_prompt: aliases
-                            .iter()
-                            .map(|alias| (alias.clone(), READ_TEXT.into()))
-                            .collect(),
-                        available_tools: context.tools["local"].clone(),
-                        ..Default::default()
-                    },
-                    local,
-                    BTreeMap::new(),
-                    Composition {
-                        extensions: vec![conversation.extension()],
-                        ..Default::default()
-                    },
-                )?;
-                Ok(phenix_sessions::Agent::new(host, conversation, limits))
-            },
-        },
-    )
-}
 
 fn authorize_provider(
     plugins: Plugins,
@@ -196,18 +76,11 @@ struct ChatModel<'a> {
 
 fn chat_host(
     chat: ChatModel,
-    tools: ChatTools,
-    mut composition: Composition,
+    local: Environment,
+    additional: BTreeMap<String, Environment>,
+    composition: Composition,
 ) -> Result<phenix_kernel::host::KernelHost, Box<dyn Error + Send + Sync>> {
     let owner = chat.instance.plugin_id().to_owned();
-    let ChatTools {
-        local,
-        additional,
-        context_turns,
-    } = tools;
-    composition
-        .extensions
-        .extend(context_turns.map(phenix_agent::conversation::recent_turns));
     let models = harness::Models::new().try_with_tool_contributions(owner.clone(), |_, tools| {
         chat.instance
             .model(
@@ -339,7 +212,8 @@ fn host_chat(
                         instance: &chat.instance.for_conversation(id),
                         ..chat
                     },
-                    ChatTools::basic(&grants)?,
+                    grants.tools()?,
+                    BTreeMap::new(),
                     Composition {
                         extensions: vec![conversation.extension()],
                         ..Default::default()
@@ -535,43 +409,39 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     {
         return Err(io::Error::other("session identity options require durable storage").into());
     }
-    let advanced = args.profile == "advanced" && args.provider.is_none();
-    if args.profile == "managed" || advanced {
+    // Without a provider, the user chooses a model for each chat.
+    if args.provider.is_none() {
         if identity.workspace_id.is_some() || identity.adopt_unbound_session {
             return Err(io::Error::other(
-                "managed sessions require their own project and account binding",
+                "session identity options require --provider; other chats are bound to their project and account",
             )
             .into());
         }
-        let project = if advanced {
-            if args.session_root.is_none() {
-                return Err(io::Error::other("Advanced requires a private session root").into());
-            }
-            Some(advanced::project(&grants)?)
-        } else {
-            None
-        };
-        let Run::Hosting(serve) = frontend else {
-            return Err(format!(
-                "the front end {:?} cannot open managed sessions",
-                args.frontend
-            )
-            .into());
-        };
-        if args.provider.is_some()
-            || args.connection.is_some()
+        if args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
             || args.credential.is_some()
             || args.database.is_some()
             || args.ephemeral
-            || (!advanced && !grants.is_empty())
         {
             return Err(io::Error::other(
-                "managed sessions accept account grants, not a preselected model or local tool grants",
+                "--connection, --protocol, --model, --credential, --database and --ephemeral require --provider",
             )
             .into());
         }
+        let Run::Hosting(serve) = frontend else {
+            return Err(format!("the front end {:?} requires --provider", args.frontend).into());
+        };
+        let project = if grants.is_empty() {
+            None
+        } else if args.session_root.is_none() {
+            return Err(io::Error::other(
+                "--workspace requires a private --session-root or --provider",
+            )
+            .into());
+        } else {
+            Some(project::directory(&grants)?)
+        };
         let mut accounts = args.grant_account;
         // A rotating browser registration requires one stable, locked owner.
         for grant in &accounts {
@@ -616,7 +486,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         )?;
         let service = Service::new();
         let agents = args.agents.project()?;
-        if advanced || agents.is_some() {
+        if project.is_some() || agents.is_some() {
             // Otherwise only the first session would report it.
             FileTools::find(plugins)?;
         }
@@ -645,19 +515,16 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         return serve(&service, restorable, Source::Managed(management));
     }
     if !args.agents.is_empty() {
-        return Err(io::Error::other("agent options require managed sessions").into());
+        return Err(io::Error::other("agent options do not go with --provider").into());
     }
     if args.credential_store.is_some()
         || !args.grant_account.is_empty()
         || !args.grant_provider.is_empty()
         || !args.grant_anonymous_model.is_empty()
     {
-        return Err(io::Error::other("account grants require managed sessions").into());
+        return Err(io::Error::other("account grants do not go with --provider").into());
     }
-    let provider = args
-        .provider
-        .as_deref()
-        .ok_or_else(|| io::Error::other("run requires --provider"))?;
+    let provider = args.provider.as_deref().expect("handled above");
     // The options themselves exclude each other.
     let missing = match frontend {
         Run::One(_) if args.database.is_none() => Some("--database"),
@@ -681,58 +548,29 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
                 io::Error::other("fake provider does not accept remote provider options").into(),
             );
         }
-        if let Run::Hosting(serve) = frontend
-            && args.profile == "advanced"
-            && args.ephemeral
-            && !grants.is_empty()
-        {
-            return advanced::fixture(serve, FileTools::find(plugins)?, grants, limits);
-        }
-        if let Run::Hosting(serve) = frontend
-            && args.profile == "read-fixture"
-            && args.ephemeral
-        {
-            return host_read_fixture(serve, grants, limits);
-        }
-        if !matches!(args.profile.as_str(), "local" | "advanced") || !grants.is_empty() {
-            return Err(io::Error::other("invalid fake composition or grant").into());
-        }
         let show = match frontend {
-            Run::One(show) => show,
-            Run::Hosting(serve) => {
-                return host_fake(
-                    serve,
-                    &args.profile,
-                    args.session_root.as_deref().map(Path::new),
-                    limits,
-                    identity,
-                );
+            Run::Hosting(serve) if !grants.is_empty() && args.ephemeral => {
+                return offline::host_files(serve, plugins, grants, limits);
             }
+            _ if !grants.is_empty() => {
+                return Err(io::Error::other(
+                    "the fake provider uses tools only with --ephemeral and a front end that opens sessions",
+                )
+                .into());
+            }
+            Run::Hosting(serve) => {
+                let root = args.session_root.as_deref().map(Path::new);
+                return offline::host(serve, root, limits, identity);
+            }
+            Run::One(show) => show,
         };
-        let conversation = native_history(&args, fake_model(&args.profile), &Grants::default())?;
-        let advanced = args.profile == "advanced";
-        let additional = if advanced {
-            BTreeMap::from([("reference".into(), fixture_tools())])
-        } else {
-            BTreeMap::new()
-        };
-        let host = harness::compose(
-            |_| fake::tool_roundtrip(if advanced { "reference" } else { "local" }),
-            fixture_tools(),
-            additional,
-            Composition {
-                extensions: vec![conversation.extension()],
-                ..Default::default()
-            },
-        )?;
+        let conversation = native_history(&args, offline::model(), &grants)?;
+        let host = offline::compose(&conversation)?;
         return run_frontend(show, conversation, host, limits);
     }
 
-    if args.profile != "local" || args.ephemeral {
-        return Err(io::Error::other(
-            "remote provider requires local composition and explicit storage",
-        )
-        .into());
+    if args.ephemeral {
+        return Err(io::Error::other("a remote provider requires explicit storage").into());
     }
     let connection = args
         .connection
@@ -787,7 +625,8 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     let conversation = native_history(&args, model.clone(), &grants)?;
     let host = chat_host(
         chat,
-        ChatTools::basic(&grants)?,
+        grants.tools()?,
+        BTreeMap::new(),
         Composition {
             extensions: vec![conversation.extension()],
             ..Default::default()
@@ -853,7 +692,7 @@ fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Binding, Grants, SessionAction, fake_model, lock_session_root, session_history};
+    use super::{Binding, Grants, SessionAction, lock_session_root, offline, session_history};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
@@ -885,7 +724,7 @@ mod tests {
             let binding = Binding::new(
                 id,
                 "project:one".into(),
-                fake_model("local"),
+                offline::model(),
                 &Grants::default(),
             );
             session_history(root, action, id, &binding, false)
@@ -909,7 +748,7 @@ mod tests {
 fn fixture_grants(options: &[&str]) -> Grants {
     let plugins = providers::fixture();
     let command = phenix_launcher::command(plugins, "run").unwrap();
-    let required = ["run", "--frontend", "terminal", "--profile", "local"];
+    let required = ["run", "--frontend", "terminal"];
     let matches = command.get_matches_from(required.iter().chain(options));
     Grants::open(plugins, &matches).unwrap()
 }

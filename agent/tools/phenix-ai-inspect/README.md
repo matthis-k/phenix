@@ -21,7 +21,7 @@ nix run .#phenix-ai-inspect -- --agent agent/target/debug/phenix-agent
 
 | Tool | Purpose |
 |---|---|
-| `start` | Choose the profile, files, limits and durability |
+| `start` | Choose the files, limits and durability |
 | `act` | Run steps, stop at the first failure, return the state |
 | `inspect` | The state, the compiled network, or every ACP event |
 | `save_scenario` | Write the session to `scenarios/`, after two fresh runs reproduced it |
@@ -34,7 +34,7 @@ nix run .#phenix-ai-inspect -- --agent agent/target/debug/phenix-agent
   "version": 1,
   "name": "permission-denied",
   "description": "A denied read reveals nothing",
-  "start": {"profile": "advanced", "files": {"sample.txt": "secret"}},
+  "start": {"files": {"sample.txt": "secret"}},
   "steps": [
     {"do": "prompt", "text": "read", "permission": "deny"},
     {"do": "expect", "state": {"tools.0.status": "failed", "answer": {"not": {"contains": "secret"}}}}

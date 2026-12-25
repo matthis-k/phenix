@@ -260,9 +260,7 @@ in
         { nativeBuildInputs = [ self.packages.${system}.phenix-agent ]; }
         ''
           phenix-agent provider list
-          for profile in local advanced; do
-            printf 'smoke\n' | phenix-agent run --frontend terminal --profile "$profile" --provider fake --database :memory:
-          done
+          printf 'smoke\n' | phenix-agent run --frontend terminal --provider fake --database :memory:
           touch $out
         '';
     # Without plugins only the launcher itself is compiled.

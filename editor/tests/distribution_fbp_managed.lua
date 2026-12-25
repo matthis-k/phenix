@@ -44,14 +44,7 @@ end
 local caps = await(runtime.capabilities)
 assert(caps.session_operations.list and caps.session_operations.load)
 assert(caps.management.managed_session_selection)
-if advanced then
-  assert(caps.harness == "advanced")
-  local preset = caps.management.advanced
-  assert(preset.approval == "once" and preset.environment == "project" and preset.context_turns == 12)
-  assert(vim.deep_equal(preset.tools, { "history-search", "workspace-list", "workspace-read" }))
-else
-  assert(caps.management.advanced == nil and caps.harness == nil)
-end
+assert(caps.management.project_reads_ask == advanced)
 -- Choose with the picker's own keys: enter the folder, then its only model.
 local function enter(label)
   local row

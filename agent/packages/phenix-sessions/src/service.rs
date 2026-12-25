@@ -624,11 +624,17 @@ impl Service {
     }
 
     /// Let every session plugin add its parts to a session being composed.
-    pub fn extend(&self, session: &Info, mut parts: Parts) -> Result<Parts, CallbackError> {
+    pub fn extend(
+        &self,
+        session: &Info,
+        history: &Conversation,
+        mut parts: Parts,
+    ) -> Result<Parts, CallbackError> {
         if let Some(setup) = self.setup() {
             let context = Context {
                 service: self,
                 session,
+                history,
             };
             for plugin in &setup.plugins {
                 parts = plugin.extend(&context, parts)?;
@@ -1113,12 +1119,17 @@ impl Service {
         result: &TurnResult,
         cancelled: &dyn Fn() -> bool,
     ) {
-        let (Some(setup), Some(session)) = (self.setup(), self.info(id)) else {
+        let session = lock(&self.0.table)
+            .sessions
+            .get(id)
+            .map(|entry| (entry.info(), entry.history.clone()));
+        let (Some(setup), Some((session, history))) = (self.setup(), session) else {
             return;
         };
         let context = Context {
             service: self,
             session: &session,
+            history: &history,
         };
         let turn = Finished {
             by_user: batch.iter().any(|q| q.message.origin == Origin::User),

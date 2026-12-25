@@ -150,9 +150,9 @@ pub trait Management {
         Vec::new()
     }
 
-    /// Optional host-selected Advanced preset. The peer cannot request it.
-    fn advanced(&self) -> Option<Value> {
-        None
+    /// Whether chats can ask the user to read files of the project.
+    fn asks_for_project(&self) -> bool {
+        false
     }
 
     /// Whether sessions can start others that the client may open.

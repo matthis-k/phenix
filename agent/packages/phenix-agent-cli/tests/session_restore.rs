@@ -20,8 +20,6 @@ fn native_restore_checks_exact_provider_model_workspace_and_grants() {
                 "run",
                 "--frontend",
                 "terminal",
-                "--profile",
-                "local",
                 "--database",
                 db.to_str().unwrap(),
                 "--workspace-id",

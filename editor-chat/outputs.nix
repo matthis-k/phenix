@@ -56,6 +56,7 @@ in
       mkP1Plugin =
         pname: acpPackage: executable:
         mkPlugin pname acpPackage executable (phenix-ai.rev or "dirty");
+      inherit (phenix-ai-fbp.packages.${system}) phenix-agent;
       # The preview launcher composes the scripted ACP host and an isolated
       # state directory. Lua still receives only the ordinary ACP process.
       fbpLauncher = pkgs.writeShellApplication {
@@ -64,8 +65,8 @@ in
           umask 077
           root="''${PHENIX_FBP_REVIEW_STATE:-''${XDG_STATE_HOME:-$HOME/.local/state}/phenix/fbp-review}"
           mkdir -p -- "$root"
-          exec ${phenix-ai-fbp.packages.${system}.phenix-agent}/bin/phenix-agent run \
-            --frontend acp --profile local --provider fake --session-root "$root"
+          exec ${phenix-agent}/bin/phenix-agent run \
+            --frontend acp --provider fake --session-root "$root"
         '';
       };
       fbpPlugin = mkPlugin "phenix-ai.nvim-fbp-review" fbpLauncher "phenix-fbp-review-acp" (
@@ -88,8 +89,8 @@ in
             exit 2
           fi
           mkdir -p -- "$PHENIX_FBP_STATE"
-          exec ${phenix-ai-fbp.packages.${system}.phenix-agent}/bin/phenix-agent run \
-            --frontend acp --profile local \
+          exec ${phenix-agent}/bin/phenix-agent run \
+            --frontend acp \
             --provider "$PHENIX_FBP_PROVIDER" --connection "$PHENIX_FBP_CONNECTION" \
             --protocol "$PHENIX_FBP_PROTOCOL" --model "$PHENIX_FBP_MODEL" \
             --credential "$PHENIX_FBP_CREDENTIAL" --session-root "$PHENIX_FBP_STATE"
@@ -98,11 +99,12 @@ in
       fbpRealPlugin = mkPlugin "phenix-ai.nvim-fbp" fbpRealLauncher "phenix-fbp-acp" (
         phenix-ai-fbp.rev or "dirty"
       );
-      # Both profiles share every account grant. Advanced adds project access.
+      # Both share every account grant. Advanced adds approved project reads, the
+      # search in older messages and the limit to recent turns.
       mkFbpLauncher =
-        profile: grants:
+        name: agent: grants:
         pkgs.writeShellApplication {
-          name = "phenix-fbp-${profile}-acp";
+          name = "phenix-fbp-${name}-acp";
           text = ''
             umask 077
             root="''${XDG_STATE_HOME:-$HOME/.local/state}/phenix/fbp-managed"
@@ -116,8 +118,8 @@ in
                 [ -z "$check" ] || agents+=(--agent-check "$check")
               done <<< "''${PHENIX_AGENT_CHECKS:-}"
             fi
-            exec ${phenix-ai-fbp.packages.${system}.phenix-agent}/bin/phenix-agent run \
-              --frontend acp --profile ${profile} ${grants} --credential-store auto "''${agents[@]}" \
+            exec ${agent}/bin/phenix-agent run \
+              --frontend acp ${grants} --credential-store auto "''${agents[@]}" \
               --grant-provider openrouter/api --grant-provider openai/api \
               --grant-provider openai/chatgpt --grant-provider opencode-go/api \
               --grant-provider anthropic/api \
@@ -129,8 +131,14 @@ in
               --provider-timeout-seconds 600
           '';
         };
-      fbpManagedLauncher = mkFbpLauncher "managed" "";
-      fbpAdvancedLauncher = mkFbpLauncher "advanced" ''--workspace "$(pwd -P)" --max-tool-calls 8'';
+      fbpManagedLauncher = mkFbpLauncher "managed" (phenix-agent.override (agent: {
+        plugins = pkgs.lib.filter (
+          plugin: plugin.id != "session.history-search" && plugin.id != "session.recent-turns"
+        ) agent.plugins;
+      })) "";
+      fbpAdvancedLauncher =
+        mkFbpLauncher "advanced" phenix-agent
+          ''--workspace "$(pwd -P)" --max-tool-calls 8'';
       fbpAdvancedPlugin =
         mkPlugin "phenix-ai.nvim-fbp-advanced" fbpAdvancedLauncher "phenix-fbp-advanced-acp"
           (phenix-ai-fbp.rev or "dirty");

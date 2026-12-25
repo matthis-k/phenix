@@ -7,29 +7,25 @@ selected typed ingress. Tool updates are correlated to the native tool result.
 A successful end-turn response follows durable settlement, not merely model
 completion.
 
-Run a deterministic local or additional-environment fixture using the launcher:
+Run a deterministic fixture using the launcher:
 
 ```sh
-phenix-agent run --frontend acp --profile local --provider fake --ephemeral
-phenix-agent run --frontend acp --profile advanced --provider fake --ephemeral
+phenix-agent run --frontend acp --provider fake --ephemeral
 ```
 
 These are stdio ACP agents, not interactive terminal commands. This first
 slice supports initialize, session/new, session/prompt and session/cancel.
 The default fixture has in-memory history; persistent fixtures support session/load.
 The working directory identifies the workspace. It does not grant filesystem access.
-The [Advanced launcher](../phenix-agent-cli/README.md#advanced-acp-on-linux)
-uses the same ACP frontend for real providers.
 
-A managed Advanced host advertises the project environment, tool names,
-approval mode and recent turn count in
-`agentCapabilities._meta["io.github.matthis-k.phenix-ai/advanced"]`.
+A host whose chats can [read the project](../phenix-agent-cli/README.md#project-files-in-chats)
+sets `agentCapabilities._meta["io.github.matthis-k.phenix-ai/projectReads"]` to `"ask"`.
 The host requests a one-time decision through `session/request_permission`
 before a project tool can open its target. Dismissal, timeout and unknown
 choices grant nothing. A separate review of an interrupted read-only turn
 can authorize continuation without repeating the call.
 
-An Advanced end-turn response reports completed and failed tool counts and
+An end-turn response reports completed and failed tool counts and
 the last reported input and output token counts under
 `_meta["io.github.matthis-k.phenix-ai/turn"]`. Missing token counts are null.
 These observations cover the live turn. Replay never repeats a request.
@@ -39,18 +35,18 @@ launcher-owned private directory on Unix:
 
 ```sh
 mkdir -m 700 -p "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
-phenix-agent run --frontend acp --profile local --provider openai \
+phenix-agent run --frontend acp --provider openai \
   --connection api --protocol chat-completions --model MODEL \
   --credential env:OPENAI_API_KEY --session-root "${XDG_STATE_HOME:-$HOME/.local/state}/phenix-ai/sessions"
 ```
 
 Each ACP session receives its own SQLite conversation under a newly created
 private directory. No client-controlled working directory or session ID is
-used as a storage path. The local profile fixes the provider at launch and requires explicit file grants.
+used as a storage path. `--provider` fixes the provider at launch, and files require explicit grants.
 
 Persistent fixtures accept an optional private session root:
 ```sh
-phenix-agent run --frontend acp --profile local --provider fake --session-root /path/to/private/session-root
+phenix-agent run --frontend acp --provider fake --session-root /path/to/private/session-root
 ```
 
 With a private root the server advertises `session/load` and restores committed
@@ -88,13 +84,15 @@ and a 128 KiB read bound. The model sees aliases, not the configured paths.
 The launcher configuration and its filesystem paths must be trusted.
 
 ```sh
-phenix-agent run --frontend acp --profile local --provider openai \
+phenix-agent run --frontend acp --provider openai \
   --connection api --protocol chat-completions --model MODEL \
   --credential env:OPENAI_API_KEY --session-root /private/session-root --file notes=/absolute/notes.txt
 ```
 
-The deterministic `run --frontend acp --profile read-fixture --provider fake --ephemeral --file notes=/absolute/notes.txt` entrypoint
-exercises real file reads through ACP without using a network provider.
+The deterministic `run --frontend acp --provider fake --ephemeral --file notes=/absolute/notes.txt` entrypoint
+exercises real file reads through ACP without using a network provider: a prompt
+is the alias of a file. With `--workspace "$PWD"` instead, the prompts `read` and
+`list` ask to use the project, and `recall` searches the chat.
 This slice does not grant arbitrary directory traversal, writes or shell execution.
 
 Each open ACP session owns one prompt slot and one bounded native job worker.

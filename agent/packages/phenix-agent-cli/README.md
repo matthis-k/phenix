@@ -7,19 +7,18 @@ text to stdout. A newline is written only after successful settlement and
 conversation append. Errors terminate the process; previously streamed output
 and tool effects are not rolled back. It is not a machine framing protocol.
 
-Offline smoke (both profiles use the ordinary composed loop and a deterministic
-tool roundtrip, not a live remote environment):
+Offline smoke. It uses the ordinary composed loop and a deterministic tool
+roundtrip:
 
 ```sh
-printf 'hello\n' | ./result/bin/phenix-agent run --frontend terminal --profile local --provider fake --database :memory:
-printf 'hello\n' | ./result/bin/phenix-agent run --frontend terminal --profile advanced --provider fake --database :memory:
+printf 'hello\n' | ./result/bin/phenix-agent run --frontend terminal --provider fake --database :memory:
 ```
 
 Real OpenAI text inference uses an explicitly selected model, existing
 credential source and conversation SQLite path:
 
 ```sh
-./result/bin/phenix-agent run --frontend terminal --profile local --provider openai \
+./result/bin/phenix-agent run --frontend terminal --provider openai \
   --connection api --protocol chat-completions --model MODEL \
   --credential env:OPENAI_API_KEY --database ./conversation.sqlite
 ```
@@ -61,13 +60,13 @@ opened files, so replacing a file can still prevent restore.
 
 To adopt a populated journal without a binding, verify its original
 configuration, then start with `--adopt-unbound-session`. Remove the flag
-after adoption. The flag never overrides a mismatch. Managed ACP uses its
-own project and account binding and rejects both flags.
+after adoption. The flag never overrides a mismatch. Without `--provider`, chats
+have their own project and account binding, and `run` rejects both flags.
 
 ### Turn limits
 
 Both frontends accept named host limits on the run command. For example,
-`phenix-agent run --frontend acp --profile local --provider fake --ephemeral --max-tool-calls=8 --max-output-bytes=65536`
+`phenix-agent run --frontend acp --provider fake --ephemeral --max-tool-calls=8 --max-output-bytes=65536`
 allows eight tool calls and 64 KiB of assistant text per turn. Set
 `--max-tool-calls=0` for text-only turns.
 
@@ -238,12 +237,12 @@ permission. A stored session only opens again with the same permissions.
 `tools.files` adds `--workspace`, `--workspace-write` and `--file`.
 `tools.commands` adds `--command` and requires `tools.files`. Without them, the
 agent has neither the options nor the code behind them. Sessions started by
-other sessions and the Advanced profile use the file tools of `tools.files`, so
-`run` refuses them without it.
+other sessions, and chats that ask before each read, use the file tools of
+`tools.files`, so `run` refuses them without it.
 
 ### Add tools to sessions
 
-A plugin changes ACP sessions of the managed and Advanced profiles by contributing a
+A plugin changes sessions that run without `--provider` by contributing a
 `phenix_sessions::SessionExtension`, which wraps a `SessionPlugin`. Its `extend` adds
 tools and instructions when a session is composed, `finished` runs after each
 turn, and `start` gets the `Service`, to follow all sessions as a `Listener`.
@@ -277,7 +276,14 @@ mkPhenixAgent {
 fields as an entry there, without `requires`. The build fails and names the
 plugin if one it requires is not listed, or if a plugin is listed twice. A
 package from this repository needs no `src`. The `phenix-agent` package is
-`mkPhenixAgent` with every plugin of `plugins.json`.
+`mkPhenixAgent` with every plugin of `plugins.json`. To leave some out, override
+its list:
+
+```nix
+phenix-agent.override (agent: {
+  plugins = lib.filter (plugin: plugin.id != "session.review") agent.plugins;
+})
+```
 
 `src` is the crate's root, for a package outside this repository. The build:
 
@@ -327,10 +333,10 @@ a native GenerateContent adapter. References for the additional endpoints:
 Example using a declared provider and an explicitly selected compatible model:
 
 ```sh
-phenix-agent run --frontend terminal --profile local --provider groq \
+phenix-agent run --frontend terminal --provider groq \
   --connection api --protocol chat-completions --model MODEL \
   --credential env:GROQ_API_KEY --database :memory:
-phenix-agent run --frontend acp --profile local --provider deepseek \
+phenix-agent run --frontend acp --provider deepseek \
   --connection api --protocol chat-completions --model MODEL \
   --credential env:DEEPSEEK_API_KEY --session-root /private/session-root
 ```
@@ -347,7 +353,7 @@ Console. It bills that organization, never a Claude plan. Anthropic reports no
 usage limits for such a key.
 
 ```sh
-phenix-agent run --frontend terminal --profile local --provider anthropic \
+phenix-agent run --frontend terminal --provider anthropic \
   --connection api --protocol messages --model claude-opus-5-6 \
   --credential env:ANTHROPIC_API_KEY --database :memory:
 ```
@@ -362,7 +368,7 @@ the credential, so the connection counts as anonymous. Install Claude Code and r
 [Anthropic does not permit it in third-party applications](https://code.claude.com/docs/en/legal-and-compliance).
 
 ```sh
-printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal --profile local \
+printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal \
   --provider claude-code --connection local --protocol claude-code --model sonnet \
   --credential anonymous --database :memory:
 ```
@@ -392,7 +398,7 @@ Use an explicitly anonymous connection (never a dummy or fallback API key).
 Send only synthetic prompts; do not grant any local tools for this smoke test.
 
 ```sh
-printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal --profile local --provider ovhcloud-anonymous \
+printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal --provider ovhcloud-anonymous \
   --connection api --protocol chat-completions --model Olala-v1.0-mini-7A1B \
   --credential anonymous --database :memory: \
   --provider-timeout-seconds=60 --provider-response-bytes=1048576
@@ -459,10 +465,10 @@ Both launchers also support an explicitly selected OpenRouter Chat Completions
 model and its own credential source:
 
 ```sh
-phenix-agent run --frontend terminal --profile local --provider openrouter \
+phenix-agent run --frontend terminal --provider openrouter \
   --connection api --protocol chat-completions --model PROVIDER/MODEL \
   --credential env:OPENROUTER_API_KEY --database :memory:
-phenix-agent run --frontend acp --profile local --provider openrouter \
+phenix-agent run --frontend acp --provider openrouter \
   --connection api --protocol chat-completions --model PROVIDER/MODEL \
   --credential env:OPENROUTER_API_KEY --session-root /private/session-root
 ```
@@ -510,7 +516,7 @@ With an explicit workspace grant, the plugin `tools.commands` can run fixed comm
 by alias:
 
 ```sh
-phenix-agent run --frontend terminal --profile local --provider openrouter \
+phenix-agent run --frontend terminal --provider openrouter \
   --connection api --protocol chat-completions --model PROVIDER/MODEL \
   --credential env:OPENROUTER_API_KEY --database :memory: \
   --workspace-write /absolute/project --command 'check=["/absolute/path/to/cargo","check"]'
@@ -535,10 +541,10 @@ with independently selected credentials. The Go endpoint is separate to avoid
 silently routing subscription requests to the balance-billed Console endpoint.
 
 ```sh
-phenix-agent run --frontend terminal --profile local --provider opencode-go \
+phenix-agent run --frontend terminal --provider opencode-go \
   --connection api --protocol chat-completions --model glm-5.3 \
   --credential env:OPENCODE_GO_API_KEY --database :memory:
-phenix-agent run --frontend acp --profile local --provider opencode-zen \
+phenix-agent run --frontend acp --provider opencode-zen \
   --connection api --protocol chat-completions --model kimi-k3 \
   --credential env:OPENCODE_API_KEY --session-root /private/session-root
 ```
@@ -579,11 +585,11 @@ own account slots. Use `:Phenix auth` to enroll a key in that launcher.
 
 ### Managed ACP authentication boundary
 
-A trusted launcher may start ACP without a preselected provider, model,
-session root or credential environment variable:
+Without `--provider`, you choose a model for each chat. A trusted launcher may
+then start ACP without a session root or credential environment variable:
 
 ```sh
-phenix-agent run --frontend acp --profile managed \
+phenix-agent run --frontend acp \
   --credential-store keyring \
   --grant-account openrouter/api/df1f6b8c-04d9-4c62-9d73-2cdafc3db6b2=Personal
 ```
@@ -618,7 +624,7 @@ This initially provisions one Personal profile per connection; additional
 independent account identities can be explicitly granted. No automatic
 provider routing or account pool is involved.
 
-### Shared Basic and Advanced accounts
+### Account storage and grants
 
 `--credential-store` decides where the secrets of managed accounts go:
 
@@ -634,8 +640,8 @@ it instead. After you add a keyring, `auto` moves each secret there when it next
 changes, for example when you sign in again. To check that nothing is left in a
 file, list `.credentials/`.
 
-Use the following grants for either managed preset. Choose a provider in `:Phenix auth`. The browser must share the
-host's loopback interface.
+Use the following grants. Choose a provider in `:Phenix auth`. The browser must
+share the host's loopback interface.
 
 | Grant | Authentication | Inference |
 | --- | --- | --- |
@@ -658,7 +664,7 @@ To offer one remote model without a key, run the launcher from your project.
 Use an existing private directory for `--session-root`.
 
 ```sh
-phenix-agent run --frontend acp --profile managed --session-root /private/sessions \
+phenix-agent run --frontend acp --session-root /private/sessions \
   --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B
 ```
 
@@ -667,44 +673,55 @@ ACP advertises the anonymous choices under
 `agentCapabilities._meta["io.github.matthis-k.phenix-ai/anonymousModels"]`.
 Send one complete choice as the `modelSelection` value on `session/new`.
 Only that explicit selection enables anonymous inference. The provider
-receives your prompts and chat history. The managed launcher grants no tools.
+receives your prompts and chat history.
 
-### Advanced ACP on Linux
+### Project files in chats
 
-Launch from the project directory. Keep session storage private and outside
-the project. Select a model with tool calling support in the ACP client.
+On Linux, `--workspace` without `--provider` lets your chats ask to read the
+project. Launch from the project directory. Keep session storage private and
+outside the project. Select a model with tool calling support in the ACP client.
 
 ```sh
-phenix-agent run --frontend acp --profile advanced --workspace "$(pwd -P)" \
+phenix-agent run --frontend acp --workspace "$(pwd -P)" \
   --session-root /private/sessions --max-tool-calls 8 \
   --credential-store auto --grant-provider openrouter/api \
   --grant-provider openai/api --grant-provider openai/chatgpt
 ```
 
-The same anonymous grant works for model selection. Actual tool use depends
-on the selected model. Advanced adds these tools to the provider request.
+Actual tool use depends on the selected model. The provider request gets these
+tools in the environment `project`:
 
-| Environment | Operation | Authority |
-| --- | --- | --- |
-| project | workspace-list | Approve one directory listing, up to 512 names |
-| project | workspace-read | Approve one UTF-8 file, up to 128 KiB |
-| local | history-search | Search completed messages in this chat, up to six excerpts |
+| Tool | You approve |
+| --- | --- |
+| `workspace-list` | One directory listing, up to 512 names |
+| `workspace-read` | One UTF-8 file, up to 128 KiB |
 
 Review the provider, root and relative path before allowing a request.
 Approval shares that result with the provider and saves it in plaintext in
 the conversation. The result can remain in future context. Denying a new
 read does not remove previously shared content. Project reads reject links
-and mount crossings. This preset accepts no command or write grants.
+and mount crossings. Without `--provider`, `run` refuses command and write
+grants, because nothing would ask you before each use.
 
-The model receives the latest 12 completed turns and reviewed interruptions.
-The client can replay the full history. An interrupted tool attempt requires
-explicit review before the next prompt. Review never repeats the operation.
-Both presets can share an account store. Run one launcher per session root
-at a time. Listing and reopening require the original preset.
+An interrupted tool attempt requires explicit review before the next prompt.
+Review never repeats the operation.
+Run one launcher per session root at a time. A chat keeps what it was created
+with: a launcher without `--workspace` does not list or open chats that can read
+the project, and the reverse.
+
+### Long chats
+
+| Plugin | Effect |
+| --- | --- |
+| `session.recent-turns` | The model receives only the latest turns, 12 by default (`turns`), and reviewed interruptions. You still see the full chat |
+| `session.history-search` | The model can search the completed messages of the same chat, up to six excerpts |
+
+They apply to chats that you open without `--provider`, not to agents. Leave them
+out of the plugin list to send the full history.
 
 ### Agents and reviews
 
-In a managed or Advanced ACP chat, the model can start other sessions and direct
+In an ACP chat whose model you chose, the model can start other sessions and direct
 them. Ask for it in words, for example "let two agents compare these parsers".
 You talk to the chat you opened, and it reports what the agents found.
 
@@ -730,7 +747,7 @@ message. A review does not continue by itself after a restart, but its branch st
 Agents have no files by default. Two options give them a Git project:
 
 ```sh
-phenix-agent run --frontend acp --profile managed --session-root /private/session-root \
+phenix-agent run --frontend acp --session-root /private/session-root \
   --grant-anonymous-model claude-code/local/claude-code/opus \
   --grant-anonymous-model claude-code/local/claude-code/sonnet \
   --agent-project /absolute/project --agent-check 'test=["cargo","test"]'

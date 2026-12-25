@@ -83,9 +83,9 @@ def session(command, scenarios):
     ok, text = client.call("replay_scenario", name="turn")
     assert ok, text
 
-    ok, _ = client.call("start", profile="advanced", files={"../escape": "x"})
+    ok, _ = client.call("start", files={"../escape": "x"})
     assert not ok, "files stay in the workspace"
-    ok, text = client.call("start", profile="local", durable=True)
+    ok, text = client.call("start", durable=True)
     assert ok and json.loads(text)["turns"] == 0, text
 
     client.process.stdin.close()

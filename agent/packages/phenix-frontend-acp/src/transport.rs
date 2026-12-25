@@ -615,8 +615,8 @@ fn capabilities(
                     meta.insert(key.into(), true.into());
                 }
             }
-            if let Some(advanced) = host.advanced() {
-                meta.insert(key!("advanced").into(), advanced);
+            if host.asks_for_project() {
+                meta.insert(key!("projectReads").into(), "ask".into());
             }
             let models = host.anonymous_models();
             if !models.is_empty() {

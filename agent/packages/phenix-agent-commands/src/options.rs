@@ -10,10 +10,7 @@ pub struct RunArgs {
     /// How to use the agent: the name of a front-end plugin, such as acp or terminal.
     #[arg(long)]
     pub frontend: String,
-    /// Host composition profile (local, managed, advanced or read-fixture).
-    #[arg(long)]
-    pub profile: String,
-    /// Provider identity; omit for managed or advanced sessions with model selection.
+    /// Provider of every session. Without it, the user chooses a model for each chat.
     #[arg(long)]
     pub provider: Option<String>,
     /// Host-granted account identity PROVIDER/CONNECTION/UUID[=LABEL].
@@ -290,8 +287,6 @@ mod tests {
             "terminal",
             "--model",
             "any-model",
-            "--profile",
-            "local",
             "--connection",
             "custom-connection",
             "--protocol",

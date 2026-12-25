@@ -1,6 +1,7 @@
 //! What a plugin can add to sessions.
 use crate::{Info, Service, TurnResult};
 use phenix_agent::{
+    conversation::Conversation,
     harness::{Composition, Environment, Extension},
     model::context::Skill,
 };
@@ -12,6 +13,7 @@ use std::sync::Arc;
 pub struct Context<'a> {
     pub service: &'a Service,
     pub session: &'a Info,
+    pub history: &'a Conversation,
 }
 
 /// Everything a plugin may change before the model is composed.
@@ -22,6 +24,8 @@ pub struct Parts {
     pub tools: Environment,
     /// Instructions the model sees in every turn.
     pub skills: Vec<Skill>,
+    /// Changes to the flow of a turn.
+    pub extensions: Vec<Extension>,
     /// Set this when a tool can change something that a later turn cannot
     /// inspect. An interrupted call then waits for the user's review.
     pub outside_effects: bool,
@@ -49,8 +53,9 @@ impl PluginInstance for Skills {
 }
 
 impl Parts {
-    /// Select the skills in `composition` and return the tools.
+    /// Add everything but the tools to `composition` and return the tools.
     pub fn compose(self, composition: &mut Composition) -> Environment {
+        composition.extensions.extend(self.extensions);
         if !self.skills.is_empty() {
             let keys = self.skills.iter().map(|skill| Key::new(SKILLS, &*skill.id));
             composition.skills.extend(keys);

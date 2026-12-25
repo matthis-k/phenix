@@ -269,8 +269,8 @@ they wrote with your permissions.
 
 ### Advanced FBP on Linux
 
-Select `phenix-ai-nvim-fbp-advanced` for the P2 harness. Start Neovim in
-the project directory. Follow the same authentication and chat steps as
+`phenix-ai-nvim-fbp-advanced` adds approved project reads, a limit to recent
+turns and a search in older messages. Start Neovim in the project directory. Follow the same authentication and chat steps as
 managed FBP. Select a model that supports function calls. Try asking it to
 read a specific file and summarize it.
 
@@ -281,9 +281,8 @@ read a specific file and summarize it.
 - The model sees 12 recent completed turns, can search this chat's older
   messages and gets up to eight tool calls per turn. It has no write or
   command grant. Review interrupted reads before continuing.
-- Use `:Phenix capabilities` for the active harness and `:Phenix usage` for
-  the account's usage limits and the last completed live turn. Token counts are
-  the last provider report, with `?` for missing values. Replay clears the turn.
+- Use `:Phenix usage` for the account's usage limits and the last completed live
+  turn. Token counts are the last provider report, with `?` for missing values. Replay clears the turn.
 
 Managed and Advanced share account storage and the launcher lock. Each
 preset lists and reopens only its own conversations.

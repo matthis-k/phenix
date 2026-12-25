@@ -1,0 +1,16 @@
+[package]
+name = "phenix-history"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+phenix-agent = { path = "../phenix-agent" }
+phenix-kernel = { path = "../phenix-kernel" }
+phenix-launcher = { path = "../phenix-launcher" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
+phenix-sessions = { path = "../phenix-sessions" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+phenix-storage = { path = "../phenix-storage" }

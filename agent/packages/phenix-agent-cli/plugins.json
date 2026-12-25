@@ -45,6 +45,23 @@
       "command.run"
     ]
   },
+  "session.history-search": {
+    "package": "phenix-history",
+    "entry": "phenix_history::search",
+    "requires": [
+      "command.run"
+    ]
+  },
+  "session.recent-turns": {
+    "package": "phenix-history",
+    "entry": "phenix_history::recent",
+    "requires": [
+      "command.run"
+    ],
+    "options": {
+      "turns": 12
+    }
+  },
   "frontend.acp": {
     "package": "phenix-frontend-acp",
     "entry": "phenix_frontend_acp::frontend",

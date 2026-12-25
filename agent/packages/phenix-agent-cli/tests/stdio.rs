@@ -4,57 +4,18 @@ use std::{
 };
 
 #[test]
-fn executable_runs_both_profiles_over_stdio() {
-    for profile in ["local", "advanced"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-            .args([
-                "run",
-                "--frontend",
-                "terminal",
-                "--profile",
-                profile,
-                "--provider",
-                "fake",
-                "--database",
-                ":memory:",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(b"ab\ncd\n").unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"fake: abab\nfake: cdcd\n");
-    }
-}
-
-#[test]
-fn invalid_profile_fails_before_opening_storage() {
-    let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-        .args([
-            "run",
-            "--frontend",
-            "terminal",
-            "--profile",
-            "advanced",
-            "--provider",
-            "openai",
-            "--database",
-            ":memory:",
-            "--model",
-            "model",
-            "--connection",
-            "api",
-            "--protocol",
-            "chat-completions",
-            "--credential",
-            "env:KEY",
-        ])
-        .output()
+fn every_line_is_a_turn() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+        .args(["run", "--frontend", "terminal"])
+        .args(["--provider", "fake", "--database", ":memory:"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    child.stdin.take().unwrap().write_all(b"ab\ncd\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"fake: abab\nfake: cdcd\n");
 }
 
 #[test]
@@ -64,8 +25,6 @@ fn launcher_turn_limits_reach_the_native_session() {
             "run",
             "--frontend",
             "terminal",
-            "--profile",
-            "local",
             "--provider",
             "fake",
             "--database",
@@ -91,8 +50,6 @@ fn default_launcher_accepts_more_than_128_durable_turns() {
             "run",
             "--frontend",
             "terminal",
-            "--profile",
-            "local",
             "--provider",
             "fake",
             "--database",
@@ -128,8 +85,6 @@ fn rejects_missing_remote_selection_before_creating_database() {
             "run",
             "--frontend",
             "terminal",
-            "--profile",
-            "local",
             "--provider",
             "openai",
             "--database",
@@ -179,27 +134,37 @@ fn generated_help_and_provider_inventory_are_available() {
 
 #[test]
 fn an_unusable_front_end_is_explained() {
-    let local = &["--profile", "local", "--provider", "fake"][..];
+    let fake = &["--provider", "fake"][..];
     for (frontend, options, expected) in [
         (
             "window",
-            local,
+            fake,
             r#"no plugin provides the front end "window""#,
         ),
         (
             "terminal",
-            local,
+            fake,
             r#"the front end "terminal" requires --database"#,
         ),
         (
             "acp",
-            local,
+            fake,
             r#"the front end "acp" requires --session-root or --ephemeral"#,
         ),
         (
             "terminal",
-            &["--profile", "managed"][..],
-            r#"the front end "terminal" cannot open managed sessions"#,
+            &[],
+            r#"the front end "terminal" requires --provider"#,
+        ),
+        (
+            "acp",
+            &["--model", "model"],
+            "--ephemeral require --provider",
+        ),
+        (
+            "acp",
+            &["--workspace", "/"],
+            "--workspace requires a private --session-root",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
@@ -216,7 +181,7 @@ fn an_unusable_front_end_is_explained() {
 #[test]
 fn a_closed_output_ends_the_program() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-        .args(["run", "--frontend", "terminal", "--profile", "local"])
+        .args(["run", "--frontend", "terminal"])
         .args(["--provider", "fake", "--database", ":memory:"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -235,7 +200,7 @@ fn a_closed_output_ends_the_program() {
 #[test]
 fn a_missing_credential_is_explained() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-        .args(["run", "--frontend", "terminal", "--profile", "local"])
+        .args(["run", "--frontend", "terminal"])
         .args(["--provider", "openai", "--connection", "api"])
         .args(["--protocol", "chat-completions", "--model", "model"])
         .args(["--credential", "env:PHENIX_UNSET_TEST_KEY"])
