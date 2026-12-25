@@ -21,7 +21,8 @@ end
 
 local function describe(session)
   return { parent = session.parent or vim.NIL, name = session.name or vim.NIL,
-    state = session.state, model = "scripted", queued = 0 }
+    state = session.state, blocked = session.blocked, last = session.last, asking = session.asking,
+    model = "scripted", queued = 0 }
 end
 
 local function changed(session, state)
@@ -63,6 +64,7 @@ local function usage(session)
 end
 
 local function turn(session, prompt, answer, origin)
+  session.blocked = nil
   changed(session, "running")
   local words = ""
   for _, block in ipairs(prompt) do
@@ -80,6 +82,7 @@ local function turn(session, prompt, answer, origin)
       update(session, "agent_message_chunk", { type = "text", text = word })
     end
   end
+  session.last = "complete"
   changed(session, "idle")
   if session.parent == nil and words:find("split", 1, true) then
     for _, name in ipairs({ "review the parser", "write the tests" }) do
@@ -88,6 +91,38 @@ local function turn(session, prompt, answer, origin)
         { kind = "agent", session = session.id, name = "orchestrator" })
     end
   end
+end
+
+-- Prompts whose tool waits for the user, by the ID of the question.
+local questions = {}
+
+-- Prompts with these words end in a state that needs the user.
+local function needs_user(session, prompt, id)
+  local words = prompt[1].text or ""
+  if words:find("Deploy", 1, true) then
+    session.asking = true
+    changed(session, "running")
+    update(session, "user_message_chunk", prompt[1])
+    questions["q-" .. id] = function()
+      session.asking = false
+      turn(session, {}, "Deployed.")
+      send({ id = id, result = { stopReason = "end_turn" } })
+    end
+    send({ id = "q-" .. id, method = "session/request_permission", params = { sessionId = session.id,
+      toolCall = { toolCallId = "deploy", title = "deploy (production)" },
+      options = { { optionId = "allow", name = "Allow once", kind = "allow_once" },
+        { optionId = "deny", name = "Deny", kind = "reject_once" } } } })
+    return true
+  elseif words:find("everything", 1, true) then
+    session.blocked, session.last = "sign-in", "failed"
+    changed(session, "running")
+    update(session, "user_message_chunk", prompt[1])
+    changed(session, "blocked")
+    send({ id = id, error = { code = -32603, message = "Internal error", data = {
+      format = "phenix.basic.error.v1", code = "ModelFailed", message = "Sign in again." } } })
+    return true
+  end
+  return false
 end
 
 local methods = {
@@ -144,7 +179,13 @@ local methods = {
 for line in io.lines() do
   local message = vim.json.decode(line)
   local method = methods[message.method]
-  if message.id ~= nil and method ~= nil then
+  if questions[message.id] ~= nil then
+    questions[message.id]()
+    questions[message.id] = nil
+  elseif message.method == "session/prompt"
+    and needs_user(sessions[message.params.sessionId], message.params.prompt, message.id) then
+    -- It answers itself, now or after the user.
+  elseif message.id ~= nil and method ~= nil then
     local result, failure = method(message.params)
     send({ id = message.id, result = result, error = failure })
   elseif message.id ~= nil and message.method ~= nil then

@@ -132,6 +132,11 @@
         src = ../pack/phenix/opt/phenix-notify;
         description = "Notification frontend";
       };
+      phenixQueuePlugin = mkFeature {
+        pname = "phenix-queue.nvim";
+        src = ../pack/phenix/opt/phenix-queue;
+        description = "What needs the user, most urgent first";
+      };
       pickResessionPlugin = pkgs.vimUtils.buildVimPlugin {
         pname = "pick-resession.nvim";
         version = "0";
@@ -314,6 +319,7 @@
         phenix-explorer-plugin = phenixExplorerPlugin;
         phenix-terminal-plugin = phenixTerminalPlugin;
         phenix-notify-plugin = phenixNotifyPlugin;
+        phenix-queue-plugin = phenixQueuePlugin;
       }
       // lib.optionalAttrs hasOpenAiApiClient {
         nvim-nix-openai-api = nvimNixOpenAiApi;

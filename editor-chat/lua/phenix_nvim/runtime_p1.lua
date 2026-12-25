@@ -564,6 +564,26 @@ function M.agent(session_id)
   return state.agents[session_id]
 end
 
+---Every session that the host told about.
+---@return table<string, phenix.Agent>
+function M.agents()
+  return state.agents
+end
+
+---Go to the open question of this session.
+---@return boolean whether there is one
+function M.focus_permission(session_id)
+  for _, entry in pairs(state.permissions) do
+    local buffer = entry.session == session_id and entry.dialog and entry.dialog.buffer
+    local win = buffer and vim.fn.win_findbuf(buffer)[1]
+    if win ~= nil then
+      vim.api.nvim_set_current_win(win)
+      return true
+    end
+  end
+  return false
+end
+
 ---The sessions that this one started.
 ---@return table<string, phenix.Agent>
 function M.workers(session_id)
