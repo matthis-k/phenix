@@ -1,6 +1,6 @@
 use phenix_graph::{
-    ComponentDef, Interface, PortDef, Value,
-    network::{CompiledNetwork, NetworkBuilder, NetworkDef, PortPath},
+    Interface, PortDef, Value,
+    network::{CompiledNetwork, NetworkBuilder, PortPath},
     process::{Process, ProcessContext, ProcessEmission, Step},
     runtime::{NetworkSession, SessionOptions, SessionState},
 };
@@ -251,11 +251,7 @@ fn unknown_duplicate_foreign_and_unconnected_selections_deliver_nothing_atomical
         (vec![path("a", "run"), path("c", "run")], "not connected"),
         (vec![path("router", "out")], "unknown selected input"),
         (vec![path("router", "command")], "not connected"),
-        (vec![path("", "input")], "not connected"),
-        (
-            vec![path("a", "run"), path("", "alias_a")],
-            "duplicate selected input",
-        ),
+        (vec![path("", "input")], "unknown selected input"),
     ];
     for (destinations, diagnostic) in cases {
         let (compiled, effects, deliveries) = fixture(true);
@@ -377,7 +373,6 @@ fn erased_paths_resolve_only_existing_edges_and_never_grant_injection_authority(
         )
         .unwrap();
     let erased = foreign_sink.input::<i64>("run").unwrap().path().clone();
-    assert!(compiled.resolve_input(&erased).is_some());
     let mut session = compiled.start();
     inject(&mut session, 3, Some(vec![erased]));
     assert_eq!(session.run_until_idle(100).state, SessionState::Failed);
@@ -391,174 +386,10 @@ fn erased_paths_resolve_only_existing_edges_and_never_grant_injection_authority(
     assert!(deliveries.lock().unwrap().is_empty());
     assert_eq!(take(&mut session, "tap"), None);
     let mut allowed = compiled.start();
-    inject(&mut allowed, 5, Some(vec![path("", "alias_a")]));
+    inject(&mut allowed, 5, Some(vec![path("a", "run")]));
     allowed.run_until_idle(100);
     assert_eq!(*deliveries.lock().unwrap(), vec![("a", 5)]);
     assert_eq!(take(&mut allowed, "tap"), Some(5));
-}
-
-struct Echo(bool);
-impl Process for Echo {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        if self.0 {
-            self.0 = false;
-            return Ok(Step::Complete);
-        }
-        let Some(value) = cx.take("run") else {
-            assert!(cx.is_eos("run"));
-            return Ok(Step::Finished);
-        };
-        self.0 = true;
-        Ok(Step::Emit(ProcessEmission::new("out", value)))
-    }
-}
-fn nested_module() -> NetworkDef {
-    let mut inner = NetworkBuilder::new();
-    for name in ["left", "right"] {
-        let p = inner
-            .node(
-                name,
-                Arc::new(
-                    Interface::new(
-                        [PortDef::local::<i64>("run")],
-                        [PortDef::local::<i64>("out")],
-                    )
-                    .unwrap(),
-                ),
-                Arc::new(|| Echo(false)),
-            )
-            .unwrap();
-        for alias in ["all", "alias"] {
-            inner
-                .expose_input(alias, p.input::<i64>("run").unwrap(), one())
-                .unwrap();
-        }
-        if name == "left" {
-            inner
-                .expose_input("one", p.input::<i64>("run").unwrap(), one())
-                .unwrap();
-        }
-        inner
-            .expose_output(name, p.output::<i64>("out").unwrap())
-            .unwrap();
-    }
-    let mut outer = NetworkBuilder::new();
-    let child = outer.module("inner", inner.build().unwrap()).unwrap();
-    for (name, inner_name) in [("public", "all"), ("alias", "alias"), ("one", "one")] {
-        outer
-            .expose_input(name, child.input::<i64>(inner_name).unwrap(), one())
-            .unwrap();
-    }
-    for name in ["left", "right"] {
-        outer
-            .expose_output(name, child.output::<i64>(name).unwrap())
-            .unwrap();
-    }
-    outer.build().unwrap()
-}
-fn nested_fixture(partial: bool) -> (CompiledNetwork, Arc<AtomicUsize>) {
-    let effects = Arc::new(AtomicUsize::new(0));
-    let mut root = NetworkBuilder::new();
-    let router = add_router(&mut root, effects.clone());
-    let definition = Arc::new(ComponentDef::composite(nested_module()));
-    for name in ["first", "second"] {
-        let module = root.add(name, definition.clone()).unwrap();
-        if !partial || name == "first" {
-            root.connect(
-                router.output::<i64>("out").unwrap(),
-                module
-                    .input::<i64>(if partial { "one" } else { "public" })
-                    .unwrap(),
-                one(),
-            )
-            .unwrap();
-        }
-        for port in ["left", "right"] {
-            root.expose_output(
-                format!("{name}.{port}"),
-                module.output::<i64>(port).unwrap(),
-            )
-            .unwrap();
-        }
-    }
-    root.expose_output("tap", router.output::<i64>("out").unwrap())
-        .unwrap();
-    (root.build().unwrap().compile().unwrap(), effects)
-}
-
-#[test]
-fn nested_repeated_module_aliases_select_their_flattened_fanout_without_wrapper_execution() {
-    let (compiled, effects) = nested_fixture(false);
-    let resolved = compiled.resolve_input(&path("first", "public")).unwrap();
-    assert_eq!(
-        resolved
-            .iter()
-            .map(|(index, port)| (compiled.processes()[*index].path(), port.as_str()))
-            .collect::<Vec<_>>(),
-        vec![("first/inner/left", "run"), ("first/inner/right", "run")]
-    );
-    assert_eq!(compiled.processes().len(), 5);
-    let mut session = compiled.start();
-    for (value, destination, expected) in [
-        (
-            7,
-            path("first", "public"),
-            vec!["first.left", "first.right"],
-        ),
-        (
-            9,
-            path("second/inner", "all"),
-            vec!["second.left", "second.right"],
-        ),
-        (11, path("first/inner/left", "run"), vec!["first.left"]),
-    ] {
-        inject(&mut session, value, Some(vec![destination]));
-        session.run_until_idle(100);
-        for output in ["first.left", "first.right", "second.left", "second.right"] {
-            assert_eq!(
-                take(&mut session, output),
-                expected.contains(&output).then_some(value)
-            );
-        }
-        assert_eq!(take(&mut session, "tap"), Some(value));
-    }
-    assert_eq!(effects.load(Ordering::SeqCst), 3);
-}
-
-#[test]
-fn alias_overlap_and_partially_connected_alias_fanout_reject_before_any_delivery() {
-    for partial in [false, true] {
-        let (compiled, effects) = nested_fixture(partial);
-        let mut session = compiled.start();
-        let destinations = if partial {
-            vec![path("first", "public")]
-        } else {
-            vec![path("first", "public"), path("first/inner", "alias")]
-        };
-        inject(&mut session, 77, Some(destinations));
-        assert_eq!(session.run_until_idle(100).state, SessionState::Failed);
-        assert!(
-            session
-                .failure()
-                .map(phenix_graph::Failure::summary)
-                .unwrap()
-                .contains(if partial {
-                    "not connected"
-                } else {
-                    "duplicate selected input"
-                })
-        );
-        for output in [
-            "tap",
-            "first.left",
-            "first.right",
-            "second.left",
-            "second.right",
-        ] {
-            assert_eq!(take(&mut session, output), None);
-        }
-        assert_eq!(effects.load(Ordering::SeqCst), 1);
-    }
 }
 
 #[test]

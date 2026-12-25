@@ -1,8 +1,9 @@
 #[cfg(feature = "derive")]
 use phenix_graph::testing::portable::{GoldenVector, check};
 use phenix_graph::{
-    ContractValue, Interface, NetworkBuilder, PortDef, Process, ProcessContext, ProcessEmission,
-    Step, Value,
+    ContractValue, GraphOrigin, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
+    ProcessEmission, Step, Value,
+    compose::{Composer, Edit, NetworkPatch, Registration},
 };
 use portable_consumer::Number as ConsumerNumber;
 use portable_provider::Number as ProviderNumber;
@@ -56,19 +57,6 @@ fn main() {
         .unwrap();
     let capacity = NonZeroUsize::new(1).unwrap();
     graph
-        .connect_dynamic(
-            provider
-                .wire_output::<ProviderNumber>("out")
-                .unwrap()
-                .endpoint(),
-            consumer
-                .wire_input::<ConsumerNumber>("in")
-                .unwrap()
-                .endpoint(),
-            capacity,
-        )
-        .unwrap();
-    graph
         .expose_input(
             "request",
             provider.wire_input::<ProviderNumber>("in").unwrap(),
@@ -81,7 +69,18 @@ fn main() {
             consumer.wire_output::<ConsumerNumber>("out").unwrap(),
         )
         .unwrap();
-    let mut session = graph.build().unwrap().compile().unwrap().start();
+    // The two crates name the shared schema with different Rust types.
+    let edge = Edit::connect(("provider", "out"), ("consumer", "in"), capacity);
+    let mut composer = Composer::new(graph.build().unwrap()).unwrap();
+    let mut session = composer
+        .register(Registration::new(
+            "edge",
+            [],
+            GraphOrigin::default(),
+            NetworkPatch::new([edge]),
+        ))
+        .unwrap()
+        .start();
     for value in [i64::MIN, -1, 0, 1, 42, i64::MAX] {
         session
             .inject("request", Value::of(ProviderNumber { value }))

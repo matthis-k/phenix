@@ -335,9 +335,5 @@ pub fn compose_selected(
         );
     }
     let snapshots = plugins.candidate_snapshots(&stages)?;
-    Ok(Arc::new(Kernel::build_with_options(
-        "agent-harness",
-        snapshots,
-        options,
-    )?))
+    Ok(Arc::new(Kernel::build_with_options(snapshots, options)?))
 }

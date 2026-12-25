@@ -4,10 +4,7 @@ use phenix_graph::{
     compose::{Edit, NetworkPatch},
     process::LocalProcessDispatcher,
 };
-use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Kernel, Key,
-    ResolutionError,
-};
+use phenix_kernel::{BuildOptions, ContractDefinition, Contribution, Kernel, Key, ResolutionError};
 use phenix_plugin::{CallbackPhase, Code, Failure, PluginCatalog, PluginInstance, Registrar};
 use std::sync::{
     Arc, Mutex,
@@ -148,11 +145,11 @@ fn multiple_offers_and_self_imports_derive_the_actual_composer_identity() {
     let patch = NetworkPatch::new([
         Edit::Add {
             path: "unit-one".into(),
-            definition: support::definition(false, true, 1, "test/service@1"),
+            definition: support::definition(true, 1, "test/service@1"),
         },
         Edit::Add {
             path: "unit-two".into(),
-            definition: support::definition(false, true, 10, "test/service@1"),
+            definition: support::definition(true, 10, "test/service@1"),
         },
     ]);
     let authored = patch.clone();
@@ -178,12 +175,6 @@ fn multiple_offers_and_self_imports_derive_the_actual_composer_identity() {
                 .import("service", contract.clone())
                 .import("second", contract)
                 .prepare(move |context| {
-                    let first = context.import("service")?;
-                    let second = context.import("second")?;
-                    assert_eq!(first.producer, Key::new("actual-owner", "service"));
-                    assert_eq!(second.producer, first.producer);
-                    assert_eq!(first.offer, Key::new("actual-owner", "service"));
-                    assert_eq!(second.offer, Key::new("actual-owner", "secondary"));
                     let mut edits = prepared.edits().to_vec();
                     for (id, expected_unit) in [("service", "unit-one"), ("second", "unit-two")] {
                         let bound = context.bind_import(id)?;
@@ -196,44 +187,26 @@ fn multiple_offers_and_self_imports_derive_the_actual_composer_identity() {
                         edits
                             .push(context.expose_bound_output(id, &bound.output::<i64>("value")?)?);
                     }
-                    assert!(context.import("undeclared").is_err());
-                    assert!(context.inspect_network().is_err());
-                    let mut artifacts = CandidateArtifacts {
-                        patch: Some(NetworkPatch::new(edits)),
-                        ..Default::default()
-                    };
-                    artifacts.export((first.producer, second.offer))?;
-                    Ok(artifacts)
+                    assert!(context.bind_import("undeclared").is_err());
+                    Ok(NetworkPatch::new(edits))
                 })
                 .register(r)
         }),
     );
     // Composer, contract, offer and import IDs retain their distinct namespaces.
     assert_eq!(snapshot.keys().count(), 6);
-    let ambiguous = Kernel::build(
-        "unselected",
-        [snapshot.clone()],
-        Arc::new(LocalProcessDispatcher),
-    )
-    .err()
-    .expect("two compatible offers must be ambiguous by default");
+    let ambiguous = Kernel::build([snapshot.clone()], Arc::new(LocalProcessDispatcher))
+        .err()
+        .expect("two compatible offers must be ambiguous by default");
     assert!(
         matches!(ambiguous, ResolutionError::Ambiguous { offers, .. }
         if offers == [Key::new("actual-owner", "secondary"), Key::new("actual-owner", "service")])
     );
     let kernel = Kernel::build_with_options(
-        "self-imports",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
     .unwrap();
-    assert_eq!(
-        kernel.export::<(Key, Key)>(&Key::new("actual-owner", "service")),
-        Some(&(
-            Key::new("actual-owner", "service"),
-            Key::new("actual-owner", "secondary")
-        )),
-    );
     for (id, expected) in [("service", 8), ("second", 17)] {
         support::run(&kernel, id, 7);
         let actual = kernel
@@ -305,13 +278,13 @@ fn reserved_kind_spoofs_collide_atomically_and_noncolliding_spoofs_fail_before_p
                 Contribution::new("real", NetworkPatch::new([]))
                     .prepare(move |_| {
                         observed.store(true, Ordering::SeqCst);
-                        Ok(CandidateArtifacts::default())
+                        Ok(NetworkPatch::default())
                     })
                     .register(r)?;
                 spoof(r, composer, "spoof")
             }),
         );
-        let error = Kernel::build("spoof", [snapshot], Arc::new(LocalProcessDispatcher))
+        let error = Kernel::build([snapshot], Arc::new(LocalProcessDispatcher))
             .err()
             .expect("reserved kind must retain its concrete payload type");
         assert!(
@@ -351,7 +324,7 @@ fn repeated_after_appends_and_prepare_replaces() {
                 })
                 .prepare(move |_| {
                     prepared.lock().unwrap().push("a");
-                    Ok(CandidateArtifacts::default())
+                    Ok(NetworkPatch::default())
                 });
             assert!(observed.load(Ordering::SeqCst));
             main.register(r)?;
@@ -360,7 +333,7 @@ fn repeated_after_appends_and_prepare_replaces() {
                 Contribution::new(id, NetworkPatch::new([]))
                     .prepare(move |_| {
                         prepared.lock().unwrap().push(id);
-                        Ok(CandidateArtifacts::default())
+                        Ok(NetworkPatch::default())
                     })
                     .register(r)?;
             }
@@ -369,7 +342,6 @@ fn repeated_after_appends_and_prepare_replaces() {
     );
     assert!(replaced.load(Ordering::SeqCst));
     Kernel::build_with_options(
-        "append-and-replace",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -410,7 +382,7 @@ fn failed_bundles_drop_their_callbacks_before_the_plugin_instance() {
             let mut failed = Contribution::new("fresh", NetworkPatch::new([]))
                 .prepare(move |_| {
                     let _ = &captured;
-                    Ok(CandidateArtifacts::default())
+                    Ok(NetworkPatch::default())
                 })
                 .offer("fresh", "unit", contract.clone())
                 .import("fresh", contract.clone())

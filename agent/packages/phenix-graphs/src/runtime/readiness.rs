@@ -603,18 +603,6 @@ impl NetworkSession {
             .map(ReadinessError::failure)
     }
 
-    pub(super) fn declared_selection_names(
-        &self,
-        index: usize,
-        snapshot: &ReadinessSnapshot,
-    ) -> Option<Vec<String>> {
-        let p = &self.processes[index];
-        p.waiting_policy
-            .as_ref()
-            .unwrap_or(&p.policy)
-            .passive_selection(snapshot)
-    }
-
     pub(super) fn selected_ports(
         &self,
         index: usize,
@@ -790,13 +778,6 @@ impl NetworkSession {
             .with_request_closed(request_closed)
             .with_resources(self.processes[index].resources.clone())
     }
-}
-
-pub(crate) fn validate_policy<'a>(
-    policy: &Readiness,
-    input_names: impl IntoIterator<Item = &'a str>,
-) -> Result<(), ReadinessError> {
-    validate_policy_ports(input_names.into_iter(), policy)
 }
 
 #[cfg(test)]

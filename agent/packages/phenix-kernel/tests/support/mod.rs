@@ -4,7 +4,7 @@ use phenix_graph::{
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     contract::Contract,
-    network::{NetworkBuilder, PortPath},
+    network::PortPath,
     process::{Process, ProcessContext, ProcessEmission, Step},
 };
 use phenix_kernel::Contribution;
@@ -58,7 +58,7 @@ impl Process for Transform {
         )))
     }
 }
-pub fn definition(module: bool, claim: bool, increment: i64, semantic: &str) -> Arc<ComponentDef> {
+pub fn definition(claim: bool, increment: i64, semantic: &str) -> Arc<ComponentDef> {
     let contract = contract(semantic);
     let mut definition = ComponentDef::primitive(
         contract.required().clone(),
@@ -70,32 +70,12 @@ pub fn definition(module: bool, claim: bool, increment: i64, semantic: &str) -> 
     if claim {
         definition = definition.claim(&contract).unwrap();
     }
-    if module {
-        let mut child = NetworkBuilder::new();
-        let node = child.add("private", Arc::new(definition)).unwrap();
-        child
-            .expose_input("run", node.input::<i64>("run").unwrap(), capacity())
-            .unwrap();
-        child
-            .expose_output("value", node.output::<i64>("value").unwrap())
-            .unwrap();
-        if claim {
-            child.claim(&contract).unwrap();
-        }
-        definition = ComponentDef::composite(child.build().unwrap());
-    }
     Arc::new(definition)
 }
-pub fn patch(
-    process: &str,
-    module: bool,
-    claim: bool,
-    increment: i64,
-    semantic: &str,
-) -> NetworkPatch {
+pub fn patch(process: &str, claim: bool, increment: i64, semantic: &str) -> NetworkPatch {
     NetworkPatch::new([Edit::Add {
         path: process.into(),
-        definition: definition(module, claim, increment, semantic),
+        definition: definition(claim, increment, semantic),
     }])
 }
 pub fn contribution(id: &str, patch: NetworkPatch) -> Contribution {

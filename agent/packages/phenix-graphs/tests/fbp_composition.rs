@@ -5,7 +5,7 @@ use phenix_graph::compose::{
 use phenix_graph::contract::Contract;
 use phenix_graph::network::{ConnectionDef, NetworkBuilder, NetworkDef, PortPath};
 use phenix_graph::process::{Process, ProcessContext, Step};
-use phenix_graph::{Body, ComponentDef, GraphOrigin, Interface, PortDef};
+use phenix_graph::{ComponentDef, GraphOrigin, InputKey, Interface, PortDef};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -34,99 +34,47 @@ fn edge(a: &str, b: &str) -> ConnectionDef {
         capacity: cap(),
     }
 }
-fn primitive() -> Arc<ComponentDef> {
-    Arc::new(ComponentDef::primitive(
+/// Compiling must never run a factory.
+fn component(inputs: &[&'static str], outputs: &[&'static str]) -> ComponentDef {
+    ComponentDef::primitive(
         Arc::new(
             Interface::new(
-                [PortDef::local::<i64>("in")],
-                [PortDef::local::<i64>("out")],
+                inputs.iter().map(|name| PortDef::local::<i64>(*name)),
+                outputs.iter().map(|name| PortDef::local::<i64>(*name)),
             )
             .unwrap(),
         ),
-        Arc::new(|| Idle),
-    ))
+        Arc::new(|| -> Idle { panic!("composition must not instantiate") }),
+    )
 }
-fn composite() -> Arc<ComponentDef> {
-    let mut builder = NetworkBuilder::new();
-    let child = builder.add("leaf", primitive()).unwrap();
-    builder
-        .expose_input("in", child.input::<i64>("in").unwrap(), cap())
-        .unwrap();
-    builder
-        .expose_output("out", child.output::<i64>("out").unwrap())
-        .unwrap();
-    Arc::new(ComponentDef::composite(builder.build().unwrap()))
+fn primitive() -> Arc<ComponentDef> {
+    Arc::new(component(&["in"], &["out"]))
 }
 fn add(path: &str) -> Edit {
-    Edit::Add {
-        path: path.into(),
-        definition: primitive(),
-    }
+    Edit::add(path, primitive())
+}
+fn splice_edit(id: &str) -> Edit {
+    Edit::splice(("a", "out"), ("b", "in"), (id, "in"), (id, "out"))
 }
 fn reg(id: &str, deps: &[&str], edits: Vec<Edit>) -> Registration {
-    let patch = NetworkPatch::new(edits);
     Registration::new(
         id,
         deps.iter().map(|s| (*s).into()),
         GraphOrigin::default(),
-        patch,
+        NetworkPatch::new(edits),
     )
 }
-fn empty() -> NetworkDef {
-    NetworkBuilder::new().build().unwrap()
+fn splice(id: &str, dependencies: &[&str]) -> Registration {
+    reg(id, dependencies, vec![add(id), splice_edit(id)])
 }
+/// `a` feeds `b`, plus an unconnected source.
 fn base() -> NetworkDef {
     let mut builder = NetworkBuilder::new();
     let a = builder.add("a", primitive()).unwrap();
     let b = builder.add("b", primitive()).unwrap();
-    builder
-        .connect(
-            a.output::<i64>("out").unwrap(),
-            b.input::<i64>("in").unwrap(),
-            cap(),
-        )
+    let source = builder
+        .add("source", Arc::new(component(&[], &["out"])))
         .unwrap();
-    builder.build().unwrap()
-}
-
-fn contract() -> Contract {
-    Contract::new("composition/worker", primitive().interface().clone()).unwrap()
-}
-fn claimed() -> Arc<ComponentDef> {
-    Arc::new((*primitive()).clone().claim(&contract()).unwrap())
-}
-
-#[test]
-fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unchanged() {
-    use InvalidEditReason::*;
-    use std::error::Error;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let observed = calls.clone();
-    let definition = Arc::new(
-        ComponentDef::primitive(
-            primitive().interface().clone(),
-            Arc::new(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
-                Idle
-            }),
-        )
-        .claim(&contract())
-        .unwrap(),
-    );
-    let observed = calls.clone();
-    let source = Arc::new(ComponentDef::primitive(
-        Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
-        Arc::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
-            Idle
-        }),
-    ));
-    let mut builder = NetworkBuilder::new();
-    let a = builder.add("a", definition.clone()).unwrap();
-    let b = builder.add("b", definition.clone()).unwrap();
-    let s = builder.add("source", source).unwrap();
     builder
         .connect(
             a.output::<i64>("out").unwrap(),
@@ -140,26 +88,25 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
     builder
         .expose_output("result", b.output::<i64>("out").unwrap())
         .unwrap();
-    builder.start(&s).unwrap();
-    let base = builder.build().unwrap();
+    builder.start(&source).unwrap();
+    builder.build().unwrap()
+}
+fn edges(composer: &Composer) -> Vec<ConnectionDef> {
+    let mut edges = composer.network().connections().to_vec();
+    edges.sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
+    edges
+}
+fn contract(outputs: &[&'static str]) -> Contract {
+    let interface = component(&["in"], outputs).interface().clone();
+    Contract::new("composition/worker", interface).unwrap()
+}
+
+#[test]
+fn an_edit_that_does_not_apply_names_its_reason_and_changes_nothing() {
+    use InvalidEditReason::*;
 
     for (edit, reason) in [
-        (
-            Edit::Add {
-                path: "a".into(),
-                definition: definition.clone(),
-            },
-            DuplicateComponent { path: "a".into() },
-        ),
-        (
-            Edit::Replace {
-                path: "missing".into(),
-                definition: definition.clone(),
-            },
-            MissingReplacement {
-                path: "missing".into(),
-            },
-        ),
+        (add("a"), DuplicateComponent { path: "a".into() }),
         (
             Edit::Connect(edge("a", "b")),
             DuplicateConnection {
@@ -173,69 +120,44 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
             },
         ),
         (
-            Edit::ExposeInput {
-                name: "request".into(),
-                targets: vec![],
-                capacity: cap(),
-            },
+            Edit::expose_input("request", [port("a", "in")], cap()),
             DuplicateInputExport {
                 name: "request".into(),
             },
         ),
         (
-            Edit::ExposeInput {
-                name: "new".into(),
-                targets: vec![],
-                capacity: cap(),
-            },
+            Edit::expose_input("new", Vec::<PortPath>::new(), cap()),
             EmptyInputProjection { name: "new".into() },
         ),
         (
-            Edit::ExposeInput {
-                name: "new".into(),
-                targets: vec![port("missing", "in")],
-                capacity: cap(),
-            },
+            Edit::expose_input("new", [port("missing", "in")], cap()),
             MissingInputComponent {
                 name: "new".into(),
                 target: port("missing", "in"),
             },
         ),
         (
-            Edit::ExposeInput {
-                name: "new".into(),
-                targets: vec![port("a", "absent")],
-                capacity: cap(),
-            },
+            Edit::expose_input("new", [port("a", "absent")], cap()),
             MissingInputPort {
                 name: "new".into(),
                 target: port("a", "absent"),
             },
         ),
         (
-            Edit::ExposeOutput {
-                name: "result".into(),
-                from: port("missing", "out"),
-            },
+            Edit::expose_output("result", port("a", "out")),
             DuplicateOutputExport {
                 name: "result".into(),
             },
         ),
         (
-            Edit::ExposeOutput {
-                name: "new".into(),
-                from: port("missing", "out"),
-            },
+            Edit::expose_output("new", port("missing", "out")),
             MissingOutputComponent {
                 name: "new".into(),
                 target: port("missing", "out"),
             },
         ),
         (
-            Edit::ExposeOutput {
-                name: "new".into(),
-                from: port("a", "absent"),
-            },
+            Edit::expose_output("new", port("a", "absent")),
             MissingOutputPort {
                 name: "new".into(),
                 target: port("a", "absent"),
@@ -248,49 +170,26 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
             },
         ),
         (
-            Edit::Splice {
-                anchor: key("b", "a"),
-                input: port("scratch", "in"),
-                output: port("scratch", "out"),
-            },
+            Edit::splice(
+                ("b", "out"),
+                ("a", "in"),
+                ("scratch", "in"),
+                ("scratch", "out"),
+            ),
             MissingSpliceConnection {
                 anchor: key("b", "a"),
                 connection: key("b", "a"),
             },
         ),
-        (
-            Edit::Replace {
-                path: "missing/child".into(),
-                definition: definition.clone(),
-            },
-            UnknownComposite {
-                path: "missing".into(),
-            },
-        ),
     ] {
-        let mut composer = Composer::new(base.clone()).unwrap();
-        composer.register([reg("keeper", &[], vec![])]).unwrap();
-        let published = composer.current().clone();
-        let output = published
+        let mut composer = Composer::new(base()).unwrap();
+        composer.register(reg("keeper", &[], vec![])).unwrap();
+        let handle = composer
             .compiled()
-            .bind("a", &contract())
-            .unwrap()
-            .output::<i64>("out")
+            .bind_ingress("request", InputKey::<i64>::new("in"))
             .unwrap();
-        let patch = NetworkPatch::new([
-            Edit::Add {
-                path: "scratch".into(),
-                definition: definition.clone(),
-            },
-            edit,
-        ]);
         let error = composer
-            .register([Registration::new(
-                "bad",
-                ["keeper".into()],
-                GraphOrigin::default(),
-                patch,
-            )])
+            .register(reg("bad", &["keeper"], vec![add("scratch"), edit]))
             .unwrap_err();
         assert_eq!(
             error,
@@ -299,758 +198,234 @@ fn invalid_edits_report_owned_reasons_and_leave_registry_and_compiled_scope_unch
                 reason: Box::new(reason)
             }
         );
-        assert!(error.source().is_none());
-        assert!(error.to_string().contains("bad"));
-        let failure = phenix_graph::Failure::external("composition replay rejected", error.clone());
-        let source = failure
-            .source()
-            .unwrap()
-            .downcast_ref::<ComposeError>()
-            .unwrap();
-        assert_eq!(source, &error);
-        assert!(source.source().is_none());
-        assert_eq!(composer.current().active(), published.active());
-        assert_eq!(composer.current().footprints(), published.footprints());
-        assert_eq!(
-            composer.current().network().connections(),
-            published.network().connections()
-        );
-        assert_eq!(
-            composer.current().network().input_projections(),
-            published.network().input_projections()
-        );
-        assert_eq!(
-            composer.current().network().output_projections(),
-            published.network().output_projections()
-        );
-        assert_eq!(
-            composer.current().network().source_starts(),
-            published.network().source_starts()
-        );
-        assert!(
-            !composer
-                .current()
-                .network()
-                .instances()
-                .contains_key("scratch")
-        );
-        for (path, before) in published.network().instances() {
-            assert_eq!(
-                composer.current().network().instances()[path].definition_key(),
-                before.definition_key()
-            );
-        }
-        assert_eq!(
-            output.resolve(composer.current().compiled()).unwrap(),
-            (0, "out")
-        );
-        assert_eq!(
-            composer.register([reg("keeper", &[], vec![])]).unwrap_err(),
-            ComposeError::DuplicateRegistration("keeper".into())
-        );
-        assert!(composer.revoke("bad").unwrap().is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(!composer.network().instances().contains_key("scratch"));
+        assert_eq!(composer.network().connections(), base().connections());
+        // Same generation, so handles stay valid, and the name is still free.
+        handle.validate(composer.compiled()).unwrap();
+        composer.register(reg("bad", &[], vec![])).unwrap();
     }
 }
 
 #[test]
-fn invalid_edit_does_not_retain_the_rejected_factory() {
+fn a_rejected_edit_does_not_retain_its_factory() {
     let definition = primitive();
     let weak = Arc::downgrade(&definition);
     let mut composer = Composer::new(base()).unwrap();
     let error = composer
-        .register([reg(
-            "bad",
-            &[],
-            vec![Edit::Add {
-                path: "a".into(),
-                definition,
-            }],
-        )])
+        .register(reg("bad", &[], vec![Edit::add("a", definition)]))
         .unwrap_err();
     assert!(weak.upgrade().is_none());
-    assert_eq!(
-        error,
-        ComposeError::InvalidEdit {
-            registration: "bad".into(),
-            reason: Box::new(InvalidEditReason::DuplicateComponent { path: "a".into() })
-        }
-    );
+    assert!(error.to_string().contains("bad"));
 }
 
 #[test]
-fn introduced_add_and_replace_claims_cannot_be_stripped_by_later_registration() {
-    for (path, introduce) in [
-        (
-            "new",
-            Edit::Add {
-                path: "new".into(),
-                definition: claimed(),
-            },
-        ),
-        (
-            "a",
-            Edit::Replace {
-                path: "a".into(),
-                definition: claimed(),
-            },
-        ),
+fn a_network_that_does_not_compile_is_discarded() {
+    let wrong = component(&["in"], &[])
+        .claim(&contract(&[]))
+        .map(Arc::new)
+        .unwrap();
+    let claimed = component(&["in"], &["out"])
+        .claim(&contract(&["out"]))
+        .map(Arc::new)
+        .unwrap();
+    for edits in [
+        vec![add("extra"), Edit::Connect(edge("extra", "missing"))],
+        vec![Edit::expose_input(
+            "in",
+            [port("a", "in"), port("missing", "in")],
+            cap(),
+        )],
+        vec![Edit::AddSource("a".into())],
+        // Two definitions of one contract.
+        vec![Edit::add("x", claimed), Edit::add("y", wrong)],
     ] {
-        let mut composer = Composer::new(base()).unwrap();
-        let before = composer.current().network().instances()["a"].definition_key();
-        let result = composer.register([
-            reg("introduce", &[], vec![introduce]),
-            reg(
-                "strip",
-                &["introduce"],
-                vec![Edit::Replace {
-                    path: path.into(),
-                    definition: primitive(),
-                }],
-            ),
-        ]);
-        assert!(matches!(result, Err(ComposeError::Network(_))));
-        assert!(composer.current().active().is_empty());
-        assert_eq!(
-            composer.current().network().instances()["a"].definition_key(),
-            before
-        );
-        assert_eq!(
-            composer.current().network().connections(),
-            &[edge("a", "b")]
-        );
-        assert!(composer.revoke("introduce").unwrap().is_empty());
-    }
-}
-
-#[test]
-fn each_edit_checkpoints_claims_even_within_one_patch() {
-    let mut composer = Composer::new(empty()).unwrap();
-    assert!(matches!(
-        composer.register([reg(
-            "bad",
-            &[],
-            vec![
-                Edit::Add {
-                    path: "worker".into(),
-                    definition: primitive()
-                },
-                Edit::Replace {
-                    path: "worker".into(),
-                    definition: claimed()
-                },
-                Edit::Replace {
-                    path: "worker".into(),
-                    definition: primitive()
-                },
-            ]
-        )]),
-        Err(ComposeError::Network(_))
-    ));
-    assert!(composer.current().network().instances().is_empty());
-    assert!(composer.current().network().requirements().is_empty());
-}
-
-#[test]
-fn failed_claim_stripping_preserves_published_native_bindings_and_registry() {
-    let mut composer = Composer::new(empty()).unwrap();
-    composer
-        .register([reg(
-            "introduce",
-            &[],
-            vec![Edit::Add {
-                path: "worker".into(),
-                definition: claimed(),
-            }],
-        )])
-        .unwrap();
-    let published = composer.current().clone();
-    let output = published
-        .compiled()
-        .bind("worker", &contract())
-        .unwrap()
-        .output::<i64>("out")
-        .unwrap();
-    assert!(matches!(
-        composer.register([reg(
-            "strip",
-            &["introduce"],
-            vec![Edit::Replace {
-                path: "worker".into(),
-                definition: primitive()
-            }]
-        )]),
-        Err(ComposeError::Network(_))
-    ));
-    assert_eq!(
-        output.resolve(composer.current().compiled()).unwrap(),
-        (0, "out")
-    );
-    assert_eq!(&composer.current().active(), &["introduce".into()].into());
-    assert_eq!(
-        composer
-            .current()
-            .compiled()
-            .inspect("worker")
-            .unwrap()
-            .declared_origin,
-        published
-            .compiled()
-            .inspect("worker")
-            .unwrap()
-            .declared_origin
-    );
-    assert!(composer.revoke("strip").unwrap().is_empty());
-    composer.revoke("introduce").unwrap();
-    assert!(composer.current().network().requirements().is_empty());
-}
-
-#[test]
-fn replacing_an_introduced_claim_with_a_different_same_id_definition_fails() {
-    let wrong = Contract::new(contract().id(), Arc::new(Interface::default())).unwrap();
-    let definition = Arc::new(
-        ComponentDef::primitive(wrong.required().clone(), Arc::new(|| Idle))
-            .claim(&wrong)
-            .unwrap(),
-    );
-    let mut composer = Composer::new(empty()).unwrap();
-    assert!(matches!(
-        composer.register([
-            reg(
-                "introduce",
-                &[],
-                vec![Edit::Add {
-                    path: "worker".into(),
-                    definition: claimed()
-                }]
-            ),
-            reg(
-                "change",
-                &["introduce"],
-                vec![Edit::Replace {
-                    path: "worker".into(),
-                    definition
-                }]
-            ),
-        ]),
-        Err(ComposeError::Network(_))
-    ));
-    assert!(composer.current().active().is_empty());
-}
-
-#[test]
-fn introduced_private_requirements_survive_replacement_in_the_same_replay() {
-    let mut child = NetworkBuilder::new();
-    let leaf = child.add("leaf", claimed()).unwrap();
-    child
-        .expose_input("in", leaf.input::<i64>("in").unwrap(), cap())
-        .unwrap();
-    child
-        .expose_output("out", leaf.output::<i64>("out").unwrap())
-        .unwrap();
-    child.require_contract("leaf", &contract()).unwrap();
-    let definition = Arc::new(ComponentDef::composite(child.build().unwrap()));
-    for introduce in [
-        Edit::Add {
-            path: "new".into(),
-            definition: definition.clone(),
-        },
-        Edit::Replace {
-            path: "a".into(),
-            definition,
-        },
-    ] {
-        let path = match &introduce {
-            Edit::Add { path, .. } | Edit::Replace { path, .. } => path.clone(),
-            _ => unreachable!(),
-        };
         let mut composer = Composer::new(base()).unwrap();
         assert!(matches!(
-            composer.register([
-                reg("introduce", &[], vec![introduce]),
-                reg(
-                    "remove-private",
-                    &["introduce"],
-                    vec![Edit::Replace {
-                        path,
-                        definition: primitive()
-                    }]
-                ),
-            ]),
+            composer.register(reg("bad", &[], edits)),
             Err(ComposeError::Network(_))
         ));
-        assert_eq!(
-            composer.current().network().connections(),
-            &[edge("a", "b")]
-        );
-        assert!(composer.current().active().is_empty());
+        assert_eq!(composer.network().instances().len(), 3);
+        assert_eq!(composer.network().connections(), base().connections());
+        assert_eq!(composer.network().interface(), base().interface());
+        composer.register(reg("bad", &[], vec![])).unwrap();
     }
 }
 
 #[test]
-fn preserved_claims_and_unrelated_rewire_commute_and_revoke_rebuilds_obligations() {
+fn dependencies_are_registered_first_and_ids_once() {
+    let mut composer = Composer::default();
+    assert_eq!(
+        composer.register(reg("a", &["absent"], vec![])).err(),
+        Some(ComposeError::MissingDependency {
+            registration: "a".into(),
+            dependency: "absent".into()
+        })
+    );
+    composer.register(reg("a", &[], vec![])).unwrap();
+    assert_eq!(
+        composer.register(reg("a", &[], vec![])).err(),
+        Some(ComposeError::DuplicateRegistration("a".into()))
+    );
+}
+
+#[test]
+fn only_a_dependent_may_write_what_another_registration_wrote() {
+    let cases: [(Vec<Edit>, Vec<Edit>, Footprint); 5] = [
+        (
+            vec![add("x")],
+            vec![add("x")],
+            Footprint::Component("x".into()),
+        ),
+        (
+            vec![Edit::Disconnect(key("a", "b"))],
+            vec![Edit::Connect(edge("a", "b"))],
+            Footprint::Connection(key("a", "b")),
+        ),
+        (
+            vec![add("x"), splice_edit("x")],
+            vec![Edit::Disconnect(key("a", "x"))],
+            Footprint::Connection(key("a", "x")),
+        ),
+        (
+            vec![Edit::expose_input("extra", [port("a", "in")], cap())],
+            vec![Edit::expose_input("extra", [port("b", "in")], cap())],
+            Footprint::InputExport("extra".into()),
+        ),
+        (
+            vec![Edit::expose_output("extra", port("a", "out"))],
+            vec![Edit::expose_output("extra", port("b", "out"))],
+            Footprint::OutputExport("extra".into()),
+        ),
+    ];
+    for (first, second, footprint) in cases {
+        let mut composer = Composer::new(base()).unwrap();
+        composer.register(reg("first", &[], first)).unwrap();
+        composer
+            .register(reg("between", &["first"], vec![]))
+            .unwrap();
+        assert_eq!(
+            composer.register(reg("second", &[], second.clone())).err(),
+            Some(ComposeError::Conflict {
+                first: "first".into(),
+                second: "second".into(),
+                footprint: Box::new(footprint)
+            })
+        );
+        // An indirect dependency is enough to get past the conflict.
+        let result = composer.register(reg("second", &["between"], second));
+        assert!(!matches!(result, Err(ComposeError::Conflict { .. })));
+    }
+}
+
+#[test]
+fn unrelated_registrations_give_the_same_network_in_every_order() {
+    let registrations = [
+        reg("x", &[], vec![add("x"), Edit::Connect(edge("b", "x"))]),
+        reg("y", &[], vec![add("y"), Edit::Connect(edge("b", "y"))]),
+        splice("z", &[]),
+        reg("w", &[], vec![Edit::expose_output("w", port("a", "out"))]),
+    ];
+    let compose = |order: &[usize]| {
+        let mut composer = Composer::new(base()).unwrap();
+        for index in order {
+            composer.register(registrations[*index].clone()).unwrap();
+        }
+        composer
+    };
+    let expected = compose(&[0, 1, 2, 3]);
+    for a in 0..4 {
+        for b in (0..4).filter(|b| *b != a) {
+            for c in (0..4).filter(|c| ![a, b].contains(c)) {
+                let actual = compose(&[a, b, c, 6 - a - b - c]);
+                assert_eq!(edges(&actual), edges(&expected));
+                assert_eq!(actual.network().interface(), expected.network().interface());
+                let paths = |composer: &Composer| -> Vec<String> {
+                    let processes = composer.compiled().processes();
+                    processes.iter().map(|p| p.path().into()).collect()
+                };
+                assert_eq!(paths(&actual), paths(&expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn added_components_carry_the_origin_of_their_registration() {
+    let origin = GraphOrigin::default();
     let mut composer = Composer::new(base()).unwrap();
     composer
-        .register([
-            reg(
-                "introduce",
-                &[],
-                vec![Edit::Replace {
-                    path: "a".into(),
-                    definition: claimed(),
-                }],
-            ),
-            reg(
-                "replace",
-                &["introduce"],
-                vec![Edit::Replace {
-                    path: "a".into(),
-                    definition: claimed(),
-                }],
-            ),
-            reg(
-                "rewire",
-                &[],
-                vec![
-                    add("c"),
-                    Edit::Disconnect(key("a", "b")),
-                    Edit::Connect(edge("a", "c")),
-                ],
-            ),
-        ])
+        .register(Registration::new(
+            "x",
+            [],
+            origin.clone(),
+            NetworkPatch::new([add("x")]),
+        ))
         .unwrap();
-    assert_eq!(composer.current().active().len(), 3);
-    composer
-        .current()
-        .compiled()
-        .check_implementation("a", &contract())
-        .unwrap();
-    assert!(
-        composer
-            .current()
-            .network()
-            .requirements()
-            .contains(&("a".into(), contract()))
-    );
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "c")]
-    );
-    assert_eq!(
-        composer.revoke("introduce").unwrap(),
-        ["introduce".into(), "replace".into()].into()
-    );
-    assert!(composer.current().network().requirements().is_empty());
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "c")]
-    );
-    composer
-        .register([reg(
-            "unclaimed",
-            &[],
-            vec![Edit::Replace {
-                path: "a".into(),
-                definition: primitive(),
-            }],
-        )])
-        .unwrap();
+    composer.register(reg("y", &[], vec![add("y")])).unwrap();
+    let origin_of = |path| composer.compiled().inspect(path).unwrap().origin();
+    assert_eq!(origin_of("x"), Some(&origin));
+    assert!(origin_of("y").is_some_and(|other| *other != origin));
+    assert_eq!(origin_of("a"), None);
 }
 
 #[test]
-fn plugin_a_add_b_extend_c_replace_opposite_body_and_revoke() {
-    let a = reg("A", &[], vec![add("a")]);
-    let b = reg(
-        "B",
-        &["A"],
-        vec![
-            add("b"),
-            Edit::Connect(edge("a", "b")),
-            Edit::ExposeInput {
-                name: "request".into(),
-                targets: vec![port("a", "in")],
-                capacity: cap(),
-            },
-            Edit::ExposeOutput {
-                name: "reply".into(),
-                from: port("b", "out"),
-            },
-        ],
-    );
-    let c_origin = GraphOrigin::default();
-    let patch = NetworkPatch::new([Edit::Replace {
-        path: "a".into(),
-        definition: composite(),
-    }]);
-    let c = Registration::new("C", ["B".into()], c_origin.clone(), patch);
-    for registrations in [vec![a.clone(), b.clone(), c.clone()], vec![c, a, b]] {
-        let mut composer = Composer::new(empty()).unwrap();
-        composer.register(registrations).unwrap();
-        let result = composer.current();
-        assert_eq!(result.active().len(), 3);
-        assert!(matches!(
-            result.network().instances()["a"].body(),
-            Body::Composite(_)
-        ));
-        assert_eq!(result.network().instances()["a"].origin(), Some(&c_origin));
-        assert_eq!(result.network().connections(), &[edge("a", "b")]);
-        assert_eq!(result.compiled().processes()[0].path(), "a/leaf");
-        assert_eq!(result.compiled().processes()[0].origin(), Some(&c_origin));
-        assert_eq!(
-            composer.revoke("A").unwrap(),
-            ["A".into(), "B".into(), "C".into()].into()
-        );
-        assert!(composer.current().network().instances().is_empty());
-    }
-}
-
-#[test]
-fn independent_registrations_commute_even_when_admitted_separately() {
-    let a = reg("a", &[], vec![add("a")]);
-    let b = reg("b", &[], vec![add("b")]);
-    let mut first = Composer::new(empty()).unwrap();
-    first.register([a.clone()]).unwrap();
-    first.register([b.clone()]).unwrap();
-    let mut second = Composer::new(empty()).unwrap();
-    second.register([b]).unwrap();
-    second.register([a]).unwrap();
-    assert_eq!(&first.current().active(), &second.current().active());
-    assert_eq!(
-        first
-            .current()
-            .network()
-            .instances()
-            .keys()
-            .collect::<Vec<_>>(),
-        second
-            .current()
-            .network()
-            .instances()
-            .keys()
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn independent_writes_conflict_without_publishing_or_registering() {
-    let mut composer = Composer::new(empty()).unwrap();
-    composer
-        .register([reg("a", &[], vec![add("shared")])])
-        .unwrap();
+fn dependent_splices_of_one_edge_form_a_chain() {
+    let mut composer = Composer::new(base()).unwrap();
+    composer.register(splice("x", &[])).unwrap();
     assert!(matches!(
-        composer.register([reg("b", &[], vec![add("shared")])]),
+        composer.register(splice("z", &[])),
         Err(ComposeError::Conflict { .. })
     ));
-    assert_eq!(&composer.current().active(), &["a".into()].into());
-    assert!(composer.revoke("b").unwrap().is_empty());
-}
-
-#[test]
-fn missing_and_cyclic_dependencies_are_atomic() {
-    let mut composer = Composer::new(empty()).unwrap();
-    assert!(matches!(
-        composer.register([reg("a", &["absent"], vec![])]),
-        Err(ComposeError::MissingDependency { .. })
-    ));
-    assert!(matches!(
-        composer.register([reg("a", &["b"], vec![]), reg("b", &["a"], vec![])]),
-        Err(ComposeError::DependencyCycle)
-    ));
-    assert!(composer.current().active().is_empty());
-}
-
-#[test]
-fn final_compile_failure_discards_entire_candidate_and_registry() {
-    let mut composer = Composer::new(base()).unwrap();
-    let bad = reg(
-        "bad",
-        &[],
-        vec![add("extra"), Edit::Connect(edge("extra", "missing"))],
-    );
-    assert!(matches!(
-        composer.register([bad]),
-        Err(ComposeError::Network(_))
-    ));
-    assert_eq!(composer.current().network().instances().len(), 2);
+    composer.register(splice("z", &["x"])).unwrap();
     assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "b")]
+        edges(&composer),
+        [edge("a", "x"), edge("x", "z"), edge("z", "b")]
     );
-    assert!(composer.revoke("bad").unwrap().is_empty());
-}
-
-#[test]
-fn replacement_and_unrelated_rewire_do_not_conflict_or_touch_incidents() {
-    let replacement = reg(
-        "replace",
-        &[],
-        vec![Edit::Replace {
-            path: "a".into(),
-            definition: composite(),
-        }],
-    );
-    let rewire = reg(
-        "rewire",
-        &[],
-        vec![
-            add("c"),
-            Edit::Disconnect(key("a", "b")),
-            Edit::Connect(edge("a", "c")),
-        ],
-    );
-    let mut composer = Composer::new(base()).unwrap();
-    composer.register([rewire, replacement]).unwrap();
-    assert_eq!(composer.current().active().len(), 2);
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "c")]
-    );
-    composer.revoke("replace").unwrap();
-    assert!(matches!(
-        composer.current().network().instances()["a"].body(),
-        Body::Primitive(_)
-    ));
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "c")]
-    );
-    composer.revoke("rewire").unwrap();
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "b")]
-    );
-}
-
-fn splice(id: &str, dependencies: &[&str]) -> Registration {
-    let patch = NetworkPatch::new([
-        add(id),
-        Edit::Splice {
-            anchor: key("a", "b"),
-            input: port(id, "in"),
-            output: port(id, "out"),
-        },
-    ]);
-    Registration::new(
-        id,
-        dependencies.iter().map(|s| (*s).into()),
-        GraphOrigin::default(),
-        patch,
-    )
-}
-
-#[test]
-fn splice_chains_keep_original_anchor_capacity_and_dependency_order() {
+    // One patch can splice the edge more than once, too.
     let mut composer = Composer::new(base()).unwrap();
     composer
-        .register([splice("z", &["x"]), splice("x", &[])])
+        .register(reg(
+            "both",
+            &[],
+            vec![add("x"), add("z"), splice_edit("x"), splice_edit("z")],
+        ))
         .unwrap();
     assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "x"), edge("x", "z"), edge("z", "b")]
-    );
-    assert!(composer.current().footprints()["z"].contains(&Footprint::Connection(key("x", "b"))));
-    composer.revoke("x").unwrap();
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "b")]
+        edges(&composer),
+        [edge("a", "x"), edge("x", "z"), edge("z", "b")]
     );
 }
 
 #[test]
-fn missing_dependent_splice_reports_both_original_anchor_and_resolved_connection() {
+fn a_splice_whose_edge_is_gone_names_the_anchor_and_the_edge_it_looked_for() {
     let mut composer = Composer::new(base()).unwrap();
-    composer.register([splice("x", &[])]).unwrap();
-    let published = composer.current().clone();
-    let patch = NetworkPatch::new([
-        add("z"),
-        Edit::Disconnect(key("x", "b")),
-        Edit::Splice {
-            anchor: key("a", "b"),
-            input: port("z", "in"),
-            output: port("z", "out"),
-        },
-    ]);
+    composer.register(splice("x", &[])).unwrap();
+    let edits = vec![add("z"), Edit::Disconnect(key("x", "b")), splice_edit("z")];
     assert_eq!(
-        composer
-            .register([Registration::new(
-                "bad",
-                ["x".into()],
-                GraphOrigin::default(),
-                patch
-            )])
-            .unwrap_err(),
-        ComposeError::InvalidEdit {
+        composer.register(reg("bad", &["x"], edits)).err(),
+        Some(ComposeError::InvalidEdit {
             registration: "bad".into(),
             reason: Box::new(InvalidEditReason::MissingSpliceConnection {
                 anchor: key("a", "b"),
                 connection: key("x", "b")
             }),
-        }
+        })
     );
-    assert_eq!(composer.current().active(), published.active());
-    assert_eq!(
-        composer.current().compiled().connections(),
-        published.compiled().connections()
-    );
-    assert_eq!(
-        composer.current().network().connections(),
-        published.network().connections()
-    );
-    assert!(composer.revoke("bad").unwrap().is_empty());
+    // The failed splice did not move the anchor.
+    composer.register(splice("z", &["x"])).unwrap();
 }
 
 #[test]
-fn generated_splice_edges_conflict_with_explicit_writes() {
+fn a_dependent_can_rewire_around_a_component_it_did_not_add() {
     let mut composer = Composer::new(base()).unwrap();
-    assert!(matches!(
-        composer.register([
-            splice("x", &[]),
-            reg("other", &[], vec![Edit::Connect(edge("a", "x"))])
-        ]),
-        Err(ComposeError::Conflict { .. })
-    ));
-}
-
-#[test]
-fn source_start_compiles_without_factory_execution() {
-    let interface = Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap());
-    let definition = Arc::new(ComponentDef::primitive(
-        interface,
-        Arc::new(|| -> Idle { panic!("compile must not instantiate") }),
-    ));
-    let mut composer = Composer::new(empty()).unwrap();
-    composer
-        .register([reg(
-            "source",
-            &[],
-            vec![
-                Edit::Add {
-                    path: "source".into(),
-                    definition,
-                },
-                Edit::AddSource("source".into()),
-            ],
-        )])
-        .unwrap();
-    assert_eq!(composer.current().compiled().source_starts(), &[0]);
-}
-
-#[test]
-fn final_compile_checks_all_fanout_targets_and_source_contracts() {
-    for edit in [
-        Edit::ExposeInput {
-            name: "in".into(),
-            targets: vec![port("a", "in"), port("missing", "in")],
-            capacity: cap(),
-        },
-        Edit::AddSource("a".into()),
-    ] {
-        let mut composer = Composer::new(base()).unwrap();
-        assert!(matches!(
-            composer.register([reg("bad", &[], vec![edit])]),
-            Err(ComposeError::Network(_))
-        ));
-        assert!(composer.current().network().interface().inputs().is_empty());
-        assert!(composer.current().network().source_starts().is_empty());
-    }
-}
-
-#[test]
-fn interface_changing_replacement_is_atomic() {
-    let definition = Arc::new(ComponentDef::composite(empty()));
-    let mut composer = Composer::new(base()).unwrap();
-    assert!(matches!(
-        composer.register([reg(
-            "bad",
-            &[],
-            vec![Edit::Replace {
-                path: "a".into(),
-                definition
-            }]
-        )]),
-        Err(ComposeError::Network(_))
-    ));
-    assert_eq!(
-        composer.current().network().connections(),
-        &[edge("a", "b")]
-    );
-}
-
-#[test]
-fn composite_to_primitive_replacement_and_base_origin_restore() {
-    let base_origin = GraphOrigin::default();
-    let mut builder = NetworkBuilder::new();
-    builder
-        .add(
-            "module",
-            Arc::new((*composite()).clone().with_origin(base_origin.clone())),
-        )
-        .unwrap();
-    let base = builder.build().unwrap();
-    let mut composer = Composer::new(base).unwrap();
-    composer
-        .register([reg(
-            "replace",
-            &[],
-            vec![Edit::Replace {
-                path: "module".into(),
-                definition: primitive(),
-            }],
-        )])
-        .unwrap();
-    assert_eq!(
-        composer.current().compiled().processes()[0].path(),
-        "module"
-    );
-    composer.revoke("replace").unwrap();
-    assert_eq!(
-        composer.current().network().instances()["module"].origin(),
-        Some(&base_origin)
-    );
-    assert_eq!(
-        composer.current().compiled().processes()[0].path(),
-        "module/leaf"
-    );
-    assert_eq!(
-        composer.current().compiled().processes()[0].origin(),
-        Some(&base_origin)
-    );
-}
-
-#[test]
-fn dependency_ordered_writes_need_no_fractional_positions() {
-    let mut composer = Composer::new(empty()).unwrap();
-    composer
-        .register([
-            reg(
-                "last",
-                &["middle"],
-                vec![Edit::Replace {
-                    path: "module".into(),
-                    definition: primitive(),
-                }],
-            ),
-            reg(
-                "first",
-                &[],
-                vec![Edit::Add {
-                    path: "module".into(),
-                    definition: primitive(),
-                }],
-            ),
-            reg(
-                "middle",
-                &["first"],
-                vec![Edit::Replace {
-                    path: "module".into(),
-                    definition: composite(),
-                }],
-            ),
-        ])
-        .unwrap();
-    assert_eq!(composer.current().active().len(), 3);
-    assert!(matches!(
-        composer.current().network().instances()["module"].body(),
-        Body::Primitive(_)
-    ));
+    composer.register(splice("x", &[])).unwrap();
+    let edits = vec![
+        add("y"),
+        Edit::Disconnect(key("a", "x")),
+        Edit::Disconnect(key("x", "b")),
+        Edit::Connect(edge("a", "y")),
+        Edit::Connect(edge("y", "b")),
+    ];
+    composer.register(reg("swap", &["x"], edits)).unwrap();
+    assert_eq!(edges(&composer), [edge("a", "y"), edge("y", "b")]);
 }

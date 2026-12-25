@@ -31,7 +31,6 @@ fn main() -> Result<(), phenix_kernel::CallbackError> {
     plugins.load(&key, ())?;
     let options = BuildOptions::default();
     let kernel = Kernel::build_with_options(
-        "example",
         plugins.snapshots(),
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )?;

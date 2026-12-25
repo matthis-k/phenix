@@ -195,7 +195,7 @@ fn environment_host(
         Key::new(REMOTE, "tool"),
     ));
     let snapshots = plugins.candidate_snapshots(&stages).unwrap();
-    Kernel::build_with_options("advanced", snapshots, options).unwrap()
+    Kernel::build_with_options(snapshots, options).unwrap()
 }
 
 const TEST_REMOTE_PATH: &str = "remote-tool";
@@ -737,7 +737,7 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
         compose::{Edit, NetworkPatch},
         network::{ConnectionDef, PortPath},
     };
-    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Key};
+    use phenix_kernel::{BuildOptions, Contribution, Key};
     use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
     use std::{
         num::NonZeroUsize,
@@ -756,39 +756,34 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                     let model = context.bind_import("model")?;
                     let input = model.input::<ModelInput>("input")?;
                     let events = model.output::<AgentEvent>("events")?;
-                    Ok(CandidateArtifacts {
-                        patch: Some(NetworkPatch::new([
-                            Edit::Add {
-                                path: DIRECT_PROMPT.into(),
-                                definition: Arc::new(ComponentDef::map(
-                                    |prompt: phenix_agent::UserPrompt| {
-                                        ModelInput::prompt(prompt.text)
-                                    },
-                                )),
+                    Ok(NetworkPatch::new([
+                        Edit::Add {
+                            path: DIRECT_PROMPT.into(),
+                            definition: Arc::new(ComponentDef::map(
+                                |prompt: phenix_agent::UserPrompt| ModelInput::prompt(prompt.text),
+                            )),
+                        },
+                        Edit::Connect(ConnectionDef {
+                            from: PortPath {
+                                process: DIRECT_PROMPT.into(),
+                                port: "output".into(),
                             },
-                            Edit::Connect(ConnectionDef {
-                                from: PortPath {
-                                    process: DIRECT_PROMPT.into(),
-                                    port: "output".into(),
-                                },
-                                to: PortPath {
-                                    process: model.path().into(),
-                                    port: input.name().into(),
-                                },
-                                capacity: NonZeroUsize::new(1).unwrap(),
-                            }),
-                            Edit::ExposeInput {
-                                name: PROMPT.into(),
-                                targets: vec![PortPath {
-                                    process: DIRECT_PROMPT.into(),
-                                    port: "input".into(),
-                                }],
-                                capacity: NonZeroUsize::new(1).unwrap(),
+                            to: PortPath {
+                                process: model.path().into(),
+                                port: input.name().into(),
                             },
-                            context.expose_bound_output(EVENTS, &events)?,
-                        ])),
-                        ..Default::default()
-                    })
+                            capacity: NonZeroUsize::new(1).unwrap(),
+                        }),
+                        Edit::ExposeInput {
+                            name: PROMPT.into(),
+                            targets: vec![PortPath {
+                                process: DIRECT_PROMPT.into(),
+                                port: "input".into(),
+                            }],
+                            capacity: NonZeroUsize::new(1).unwrap(),
+                        },
+                        context.expose_bound_output(EVENTS, &events)?,
+                    ]))
                 })
                 .register(registrar)
         }
@@ -807,23 +802,20 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                 .prepare(move |context| {
                     let model = context.bind_import("model")?;
                     let events = model.output::<AgentEvent>("events")?;
-                    Ok(CandidateArtifacts {
-                        patch: Some(NetworkPatch::new([
-                            Edit::Add {
-                                path: OBSERVER.into(),
-                                definition: definition.clone(),
+                    Ok(NetworkPatch::new([
+                        Edit::Add {
+                            path: OBSERVER.into(),
+                            definition: definition.clone(),
+                        },
+                        context.connect_bound_output(
+                            &events,
+                            PortPath {
+                                process: OBSERVER.into(),
+                                port: "input".into(),
                             },
-                            context.connect_bound_output(
-                                &events,
-                                PortPath {
-                                    process: OBSERVER.into(),
-                                    port: "input".into(),
-                                },
-                                NonZeroUsize::new(1).unwrap(),
-                            )?,
-                        ])),
-                        ..Default::default()
-                    })
+                            NonZeroUsize::new(1).unwrap(),
+                        )?,
+                    ]))
                 })
                 .register(registrar)
         }
@@ -879,7 +871,7 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
         .discard_outputs
         .insert((mock::MODEL_PATH.into(), "tool".into()));
     let snapshots = plugins.candidate_snapshots(&stages).unwrap();
-    let kernel = Kernel::build_with_options("alternate", snapshots, options).unwrap();
+    let kernel = Kernel::build_with_options(snapshots, options).unwrap();
     for prompt in ["first", "second"] {
         let events = turn(&kernel, prompt);
         assert_eq!(

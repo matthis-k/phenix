@@ -8,7 +8,7 @@ use agent_loop::{memory, model, tool};
 use phenix_graph::{
     ComponentDef, GraphOrigin, Value,
     compose::{Composer, ConnectionKey, Edit, NetworkPatch, Registration},
-    network::{ConnectionDef, NetworkBuilder, PortPath},
+    network::{ConnectionDef, PortPath},
     runtime::{NetworkSession, SessionOptions, SessionState},
 };
 use std::{
@@ -46,31 +46,19 @@ fn compaction(effects: Arc<AtomicUsize>) -> Arc<ComponentDef> {
     }))
 }
 
-fn register(
-    id: &str,
-    dependencies: &[&str],
-    origin: GraphOrigin,
-    edits: Vec<Edit>,
-) -> Registration {
+fn register(id: &str, dependencies: &[&str], edits: Vec<Edit>) -> Registration {
     let patch = NetworkPatch::new(edits);
     Registration::new(
         id,
         dependencies.iter().map(|id| (*id).to_owned()),
-        origin,
+        GraphOrigin::default(),
         patch,
     )
 }
 
 fn preset(model_calls: Arc<AtomicUsize>, tool_calls: Arc<AtomicUsize>) -> Composer {
-    let host = GraphOrigin::default();
-    let mut composer = Composer::new(
-        NetworkBuilder::new()
-            .with_origin(host.clone())
-            .build()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(composer.current().compiled().processes().is_empty());
+    let mut composer = Composer::default();
+    assert!(composer.compiled().processes().is_empty());
     let edits = vec![
         Edit::Add {
             path: "memory".into(),
@@ -98,9 +86,7 @@ fn preset(model_calls: Arc<AtomicUsize>, tool_calls: Arc<AtomicUsize>) -> Compos
             from: port("model", "final"),
         },
     ];
-    composer
-        .register([register("preset", &[], host.child(), edits)])
-        .unwrap();
+    composer.register(register("preset", &[], edits)).unwrap();
     composer
 }
 fn receive(session: &mut NetworkSession, prompt: &str) -> String {
@@ -117,13 +103,10 @@ fn receive(session: &mut NetworkSession, prompt: &str) -> String {
     (*reply.value().borrow::<String>().unwrap()).clone()
 }
 fn session(composer: &Composer) -> NetworkSession {
-    composer
-        .current()
-        .compiled()
-        .start_with_options(SessionOptions {
-            capture_capacity: NonZeroUsize::new(1).unwrap(),
-            ..Default::default()
-        })
+    composer.compiled().start_with_options(SessionOptions {
+        capture_capacity: NonZeroUsize::new(1).unwrap(),
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -140,20 +123,9 @@ fn ordinary_plugins_form_a_real_multi_activation_agent_cycle() {
     assert_eq!(model_calls.load(Ordering::SeqCst), 2);
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
 
-    let host = GraphOrigin::default();
-    let provider = register(
-        "provider",
-        &["preset"],
-        host.child(),
-        vec![Edit::Replace {
-            path: "model".into(),
-            definition: model("alternative", model_calls.clone()),
-        }],
-    );
     let patch = register(
         "compaction",
         &["preset"],
-        host.child(),
         vec![
             Edit::Add {
                 path: "compaction".into(),
@@ -166,26 +138,15 @@ fn ordinary_plugins_form_a_real_multi_activation_agent_cycle() {
             },
         ],
     );
-    composer.register([provider, patch]).unwrap();
+    composer.register(patch).unwrap();
     let modified = receive(&mut session(&composer), "question-B");
-    assert!(modified.starts_with("alternative:answer#2:"));
+    assert!(modified.starts_with("builtin:answer#2:"));
     assert!(modified.contains("compact<"));
-    assert!(modified.contains("observation:lookup:alternative"));
+    assert!(modified.contains("observation:lookup:builtin"));
     assert!(modified.contains("question-B"));
     assert_eq!(tool_calls.load(Ordering::SeqCst), 2);
     assert_eq!(model_calls.load(Ordering::SeqCst), 4);
     assert_eq!(compact_calls.load(Ordering::SeqCst), 2);
-
-    composer.revoke("compaction").unwrap();
-    let no_compaction = receive(&mut session(&composer), "question-C");
-    assert!(no_compaction.starts_with("alternative:answer#2:"));
-    assert!(!no_compaction.contains("compact<"));
-    assert_eq!(compact_calls.load(Ordering::SeqCst), 2);
-    composer.revoke("provider").unwrap();
-    let restored = receive(&mut session(&composer), "question-D");
-    assert!(restored.starts_with("builtin:answer#2:"));
-    composer.revoke("preset").unwrap();
-    assert!(composer.current().compiled().processes().is_empty());
 }
 
 #[test]

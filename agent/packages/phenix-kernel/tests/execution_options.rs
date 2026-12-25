@@ -70,8 +70,7 @@ fn large_valid_dag_uses_bounded_steps_through_the_kernel() {
     let dispatcher = Arc::new(CountingDispatcher::default());
     options.execution.dispatcher = dispatcher.clone();
     let kernel =
-        Kernel::build_with_options("bounded", [support::snapshot("dag", Dag(length))], options)
-            .unwrap();
+        Kernel::build_with_options([support::snapshot("dag", Dag(length))], options).unwrap();
     kernel.inject("input", Value::local(0_i64)).unwrap();
     let report = kernel.run_steps(8).unwrap();
     assert!(

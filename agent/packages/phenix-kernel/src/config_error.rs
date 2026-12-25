@@ -118,19 +118,12 @@ impl std::error::Error for ConfigurationError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CandidateError {
-    ExportAlreadyRegistered,
     UndeclaredImport { id: String },
-    InspectionNotGranted,
 }
 impl fmt::Display for CandidateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ExportAlreadyRegistered => f.write_str("candidate export already registered"),
-            Self::UndeclaredImport { id } => write!(f, "undeclared import: {id}"),
-            Self::InspectionNotGranted => {
-                f.write_str("full compiled network inspection not granted")
-            }
-        }
+        let Self::UndeclaredImport { id } = self;
+        write!(f, "undeclared import: {id}")
     }
 }
 impl std::error::Error for CandidateError {}

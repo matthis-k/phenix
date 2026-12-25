@@ -1,8 +1,9 @@
 //! Public, derive-free coverage of owned declaration and execution capabilities.
 use phenix_graph::{
-    CompiledNetwork, ComponentDef, ContractValue, Edit, Failure, InputKey, Interface,
+    CompiledNetwork, ComponentDef, ContractValue, Failure, GraphOrigin, InputKey, Interface,
     NetworkBuilder, NetworkDef, NetworkError, OutputKey, PortDef, Process, ProcessContext,
-    ProcessEmission, Schema, SessionOptions, Step, Value,
+    ProcessEmission, Schema, SessionOptions, SourceHandle, Step, Value,
+    compose::{Composer, Edit, NetworkPatch, Registration},
     connection::ConnectionError,
     runtime::{
         Readiness, RequestError, RequestFailurePolicy, RequestQueuePolicy, RequestStatus,
@@ -37,25 +38,28 @@ impl Process for Echo {
     }
 }
 fn definition<T: 'static>(key: InputKey<T>) -> NetworkDef {
+    exported(key, &["result", "alias"])
+}
+fn exported<T: 'static>(key: InputKey<T>, aliases: &[&str]) -> NetworkDef {
     let mut input = key.definition().unwrap();
     input.name = "in".into();
     let mut output = input.clone();
     output.name = "out".into();
-    let mut b = NetworkBuilder::new();
-    let node = b
-        .node(
-            "echo",
-            Arc::new(Interface::new([input], [output]).unwrap()),
-            Arc::new(|| Echo(false)),
-        )
-        .unwrap();
-    b.expose_input_dynamic("input", &node.input_endpoint("in").unwrap(), one())
-        .unwrap();
-    for name in ["result", "alias"] {
-        b.expose_output_dynamic(name, &node.output_endpoint("out").unwrap())
-            .unwrap();
-    }
-    b.build().unwrap()
+    let interface = Arc::new(Interface::new([input], [output]).unwrap());
+    let echo = ComponentDef::primitive(interface, Arc::new(|| Echo(false)));
+    let mut edits = vec![
+        Edit::add("echo", echo),
+        Edit::expose_input("input", [("echo", "in")], one()),
+    ];
+    edits.extend(
+        aliases
+            .iter()
+            .map(|name| Edit::expose_output(*name, ("echo", "out"))),
+    );
+    let mut composer = Composer::default();
+    let echo = Registration::new("echo", [], GraphOrigin::default(), NetworkPatch::new(edits));
+    composer.register(echo).unwrap();
+    composer.network().clone()
 }
 fn options(queue: RequestQueuePolicy, failure: RequestFailurePolicy) -> SessionOptions {
     SessionOptions {
@@ -195,120 +199,6 @@ fn owned_move_only_endpoints_and_handles_accept_clones_not_recompilation() {
             .unwrap_err()
             .reason,
         ConnectionError::ReaderClosed
-    );
-}
-
-#[test]
-fn composite_root_occurrences_and_complete_fanout_are_not_guessed() {
-    let leaf = Arc::new(ComponentDef::primitive(
-        Arc::new(
-            Interface::new(
-                [PortDef::local::<i64>("in")],
-                [PortDef::local::<i64>("out")],
-            )
-            .unwrap(),
-        ),
-        Arc::new(|| Echo(false)),
-    ));
-    let mut inner = NetworkBuilder::new();
-    let a = inner.add("a", leaf.clone()).unwrap();
-    let b = inner.add("b", leaf.clone()).unwrap();
-    for node in [&a, &b] {
-        inner
-            .expose_input("in", node.input::<i64>("in").unwrap(), one())
-            .unwrap();
-    }
-    inner
-        .expose_output("out", a.output::<i64>("out").unwrap())
-        .unwrap();
-    let composite = Arc::new(ComponentDef::composite(inner.build().unwrap()));
-    let mut outer = NetworkBuilder::new();
-    let first = outer.add("first", composite.clone()).unwrap();
-    outer.add("second", composite.clone()).unwrap();
-    outer
-        .expose_input("all", first.input::<i64>("in").unwrap(), one())
-        .unwrap();
-    let compiled = outer.build().unwrap().compile().unwrap();
-    assert_eq!(
-        compiled.bind_definition(leaf.definition_key()).unwrap_err(),
-        NetworkError::AmbiguousDefinition
-    );
-    assert_eq!(
-        compiled
-            .bind_definition(composite.definition_key())
-            .unwrap_err(),
-        NetworkError::AmbiguousDefinition
-    );
-    let declarations = compiled.declarations(composite.definition_key());
-    assert_eq!(
-        declarations.iter().map(|d| d.path()).collect::<Vec<_>>(),
-        ["first", "second"]
-    );
-    assert_eq!(compiled.declarations(leaf.definition_key()).len(), 4);
-    assert_eq!(compiled.declaration("").unwrap().definition_key(), None);
-    let ingress = compiled
-        .bind_ingress("all", InputKey::<i64>::new("in"))
-        .unwrap();
-    assert!(
-        ingress
-            .matches_input(&declarations[0].input::<i64>("in").unwrap())
-            .unwrap()
-    );
-    assert!(
-        ingress
-            .matches_input(
-                &compiled
-                    .declaration("")
-                    .unwrap()
-                    .input::<i64>("all")
-                    .unwrap()
-            )
-            .unwrap()
-    );
-    assert!(
-        !ingress
-            .matches_input(
-                &compiled
-                    .declaration("first/a")
-                    .unwrap()
-                    .input::<i64>("in")
-                    .unwrap()
-            )
-            .unwrap()
-    );
-    assert!(
-        !ingress
-            .matches_input(&declarations[1].input::<i64>("in").unwrap())
-            .unwrap()
-    );
-    assert!(
-        compiled
-            .bind_ingress("first/a/in", InputKey::<i64>::new("in"))
-            .is_err()
-    );
-    assert!(compiled.capture("first/a/out").is_err());
-    assert!(compiled.declaration("missing").is_err());
-    let unique = definition(InputKey::<i64>::new("input")).compile().unwrap();
-    let key = unique.inspect("echo").unwrap().definition_key.unwrap();
-    assert_eq!(unique.bind_definition(key).unwrap().path(), "echo");
-    assert_eq!(
-        compiled.bind_definition(key).unwrap_err(),
-        NetworkError::UnknownDefinition
-    );
-    let replacement = definition(InputKey::<i64>::new("input")).compile().unwrap();
-    assert_eq!(
-        replacement.bind_definition(key).unwrap_err(),
-        NetworkError::UnknownDefinition
-    );
-    // Detached inspection cannot mutate final membership or endpoint type.
-    let mut detached = unique.inspect("echo").unwrap();
-    detached.interface = Arc::new(Interface::default());
-    assert!(
-        unique
-            .declaration("echo")
-            .unwrap()
-            .input::<i64>("in")
-            .is_ok()
     );
 }
 
@@ -511,17 +401,7 @@ fn bound_requests_keep_session_ids_aliases_exact_counts_and_lane_staleness() {
 
 #[test]
 fn scoped_reads_skip_unrelated_heads_and_exact_single_capture_settles() {
-    let mut def = definition(InputKey::<i64>::new("input"));
-    // Use a single export by authoring, not by mutating compiled diagnostics.
-    let mut builder = NetworkBuilder::new();
-    let module = builder.module("module", def.clone()).unwrap();
-    builder
-        .expose_input("input", module.input::<i64>("input").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_output("result", module.output::<i64>("result").unwrap())
-        .unwrap();
-    def = builder.build().unwrap();
+    let def = exported(InputKey::<i64>::new("input"), &["result"]);
     let compiled = def.compile().unwrap();
     let input = compiled
         .bind_ingress("input", InputKey::<i64>::new("input"))
@@ -579,6 +459,10 @@ impl Process for Source {
         }
     }
 }
+fn designated(compiled: &CompiledNetwork) -> SourceHandle {
+    let declaration = compiled.declaration("designated").unwrap();
+    compiled.source(&declaration).unwrap()
+}
 fn sources() -> NetworkDef {
     let mut b = NetworkBuilder::new();
     let interface = Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap());
@@ -590,40 +474,17 @@ fn sources() -> NetworkDef {
     b.start(&designated).unwrap();
     b.expose_output("out", designated.output::<i64>("out").unwrap())
         .unwrap();
-    let mut outer = NetworkBuilder::new();
-    let nested = outer.module("nested", b.build().unwrap()).unwrap();
-    outer.start(&nested).unwrap();
-    outer
-        .expose_output("out", nested.output::<i64>("out").unwrap())
-        .unwrap();
-    outer.build().unwrap()
+    b.build().unwrap()
 }
 #[test]
-fn only_designated_physical_sources_start_and_composites_enumerate_them() {
+fn only_designated_sources_start() {
     let def = sources();
     let compiled = def.compile().unwrap();
-    let declaration = compiled.declaration("nested/designated").unwrap();
-    let composite_key = compiled.inspect("nested").unwrap().definition_key.unwrap();
-    assert_eq!(
-        compiled.bind_definition(composite_key).unwrap().path(),
-        "nested"
-    );
+    let declaration = compiled.declaration("designated").unwrap();
     let source = compiled.source(&declaration).unwrap();
-    for path in ["", "nested"] {
-        let declaration = compiled.declaration(path).unwrap();
-        assert_eq!(
-            declaration
-                .sources()
-                .iter()
-                .map(|s| s.path())
-                .collect::<Vec<_>>(),
-            ["nested/designated"]
-        );
-        assert!(compiled.source(&declaration).is_err());
-    }
     assert!(
         compiled
-            .source(&compiled.declaration("nested/not_designated").unwrap())
+            .source(&compiled.declaration("not_designated").unwrap())
             .is_err()
     );
     assert_eq!(
@@ -682,13 +543,7 @@ fn foreign_and_stale_front_doors_never_supervise_overdue_jobs() {
         .unwrap();
     let capture = compiled.capture("result").unwrap();
     let wrong_capture = foreign.capture("result").unwrap();
-    let foreign_source = sources()
-        .compile()
-        .unwrap()
-        .declaration("")
-        .unwrap()
-        .sources()
-        .remove(0);
+    let foreign_source = designated(&sources().compile().unwrap());
     for (q, f) in policies() {
         let mut opts = options(q, f);
         opts.deferred_timeout = Some(Duration::from_millis(20));
@@ -799,16 +654,12 @@ fn checked_configuration_and_symbolic_composition_bridge_keep_owner_proofs() {
     let declaration = compiled.declaration("echo").unwrap();
     let input = declaration.input::<i64>("in").unwrap();
     let output = declaration.output::<i64>("out").unwrap();
-    assert!(matches!(
-        Edit::connect_bound(&compiled, &output, &input, one()).unwrap(),
-        Edit::Connect(_)
-    ));
     assert!(
         Edit::expose_bound_input(&compiled, "extra", std::slice::from_ref(&input), one()).is_ok()
     );
     assert!(Edit::expose_bound_output(&compiled, "extra", &output).is_ok());
     assert!(matches!(
-        Edit::connect_bound(&other, &output, &input, one()),
+        Edit::expose_bound_output(&other, "extra", &output),
         Err(NetworkError::ForeignScope)
     ));
     assert!(matches!(
@@ -831,23 +682,11 @@ fn checked_configuration_and_symbolic_composition_bridge_keep_owner_proofs() {
     );
     assert!(
         session
-            .bound_wake_handle(&compiled.declaration("").unwrap())
-            .is_err()
-    );
-    assert!(
-        session
             .bound_process_notifier(&other.declaration("echo").unwrap())
             .is_err()
     );
     let foreign = other.start_with_options(opts);
     assert_eq!(foreign.state(), SessionState::Failed);
-    let mut opts = SessionOptions::default();
-    opts.bound
-        .readiness(&compiled.declaration("").unwrap(), Readiness::ALL);
-    assert_eq!(
-        compiled.start_with_options(opts).state(),
-        SessionState::Failed
-    );
     let mut opts = SessionOptions::default();
     opts.bound.readiness(
         &declaration,
@@ -1165,12 +1004,7 @@ fn source_handoff_keeps_issuance_and_extra_leases_after_handle_and_session_drop(
     let extra = Arc::new(());
     let extra_weak = Arc::downgrade(&extra);
     let compiled = base.with_lease(lease.clone());
-    let source = compiled
-        .declaration("")
-        .unwrap()
-        .sources()
-        .remove(0)
-        .with_lease(extra.clone());
+    let source = designated(&compiled).with_lease(extra.clone());
     // Owner identity is preserved by with_lease; an older clone is not enriched.
     let mut session = base.start_with_options(SessionOptions {
         auto_start_sources: false,
@@ -1377,4 +1211,26 @@ fn bound_fanout_full_is_atomic_for_slow_branch_and_raw_retry() {
         );
         session.release_request(id).unwrap();
     }
+}
+
+#[test]
+fn an_ingress_matches_only_the_component_port_it_feeds() {
+    let compiled = definition(InputKey::<i64>::new("input")).compile().unwrap();
+    let ingress = compiled
+        .bind_ingress("input", InputKey::<i64>::new("in"))
+        .unwrap();
+    let echo = compiled.declaration("echo").unwrap();
+    assert!(
+        ingress
+            .matches_input(&echo.input::<i64>("in").unwrap())
+            .unwrap()
+    );
+    // Only root exports are front doors, not component ports.
+    assert!(
+        compiled
+            .bind_ingress("echo/in", InputKey::<i64>::new("in"))
+            .is_err()
+    );
+    assert!(compiled.capture("echo/out").is_err());
+    assert!(compiled.declaration("missing").is_err());
 }

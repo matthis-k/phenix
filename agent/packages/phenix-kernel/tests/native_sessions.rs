@@ -71,7 +71,6 @@ fn fixture(capture: bool) -> (Kernel, Arc<AtomicUsize>) {
         },
     );
     let kernel = Kernel::build_with_options(
-        "bounded",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -174,7 +173,6 @@ fn portless_sources_require_explicit_start_edits() {
         let options = BuildOptions::default();
         let snapshot = support::snapshot("fixture", Plugin(calls.clone(), explicit));
         let kernel = Kernel::build_with_options(
-            "source",
             [snapshot],
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )
@@ -216,7 +214,6 @@ fn dispatcher_jobs_enter_guards_on_the_executing_worker() {
         },
     );
     let kernel = Kernel::build_with_options(
-        "worker",
         [snapshot],
         options.with_dispatcher(Arc::new(Dispatcher(jobs.clone()))),
     )
@@ -297,7 +294,6 @@ fn process_callback_reentry_fails_fast_without_holding_the_session_mutex() {
     let options = BuildOptions::default();
     let snapshot = support::snapshot("reentrant", Plugin(access.clone(), failures.clone()));
     let kernel = Kernel::build_with_options(
-        "reentrant-process",
         [snapshot],
         options.with_dispatcher(Arc::new(WorkerDispatcher)),
     )
@@ -363,7 +359,6 @@ fn process_callback_does_not_hold_kernel_session_mutex() {
         Plugin(kernel_ref.clone(), result.clone()),
     );
     let kernel = Kernel::build_with_options(
-        "session-lock-probe",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -392,7 +387,6 @@ fn request_scopes_are_bounded_authenticated_and_reusable_after_release() {
         },
     );
     let kernel = Kernel::build_with_options(
-        "requests",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )

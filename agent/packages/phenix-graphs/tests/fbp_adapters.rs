@@ -1,6 +1,6 @@
 use phenix_graph::{
     Value,
-    component::{Body, ComponentDef},
+    component::ComponentDef,
     connection::*,
     network::NetworkBuilder,
     process::{Process, ProcessContext, ProcessHandoff, Step},
@@ -16,10 +16,10 @@ use std::{
 };
 
 fn spawn(def: &ComponentDef) -> Box<dyn Process> {
-    let Body::Primitive(factory) = def.body() else {
-        panic!("expected primitive")
-    };
-    factory.spawn()
+    let mut builder = NetworkBuilder::new();
+    builder.add("only", Arc::new(def.clone())).unwrap();
+    let compiled = builder.build().unwrap().compile().unwrap();
+    compiled.processes()[0].factory().spawn()
 }
 fn step(handoff: &mut ProcessHandoff) -> Step {
     let job = handoff.next_job().unwrap();

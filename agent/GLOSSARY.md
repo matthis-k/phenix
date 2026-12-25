@@ -7,20 +7,12 @@ Phenix composes independently usable libraries into an extensible agent runtime.
 ### Graph
 
 **Component definition**:
-A reusable unit of work with a declared interface. Its body is a primitive or a composite.
+A reusable unit of work with a declared interface.
 _Avoid_: Node template, operation package
 
 **Component instance**:
 A named placement of a component definition in a network.
 _Avoid_: Node (when the distinction from a definition or process matters)
-
-**Primitive**:
-A component whose body describes a process rather than a nested network.
-_Avoid_: Leaf module, action
-
-**Composite**:
-A component whose body is a network with a public interface.
-_Avoid_: Subgraph wrapper, executable module
 
 **Network**:
 A set of component instances, connections, public ports, and explicitly started sources.
@@ -31,7 +23,7 @@ An immutable executable interpretation of a network definition.
 _Avoid_: Kernel, deployment
 
 **Process**:
-A stateful executable instance of a primitive in a network session.
+A stateful executable instance of a component in a network session.
 _Avoid_: Component definition, node factory
 
 **Activation**:

@@ -551,8 +551,8 @@ fn sealed_zero_input_source_delegation_blocks_downstream_absence_until_completio
                 readiness: [("sink".into(), Readiness::optional(vec![], vec!["a".into()]))].into(),
                 ..Default::default()
             });
-        let source = s.compiled.physical_process_index("source").unwrap();
-        let sink = s.compiled.physical_process_index("sink").unwrap();
+        let source = s.compiled.process_index("source").unwrap();
+        let sink = s.compiled.process_index("sink").unwrap();
         let r = s.begin_request(None).unwrap();
         s.start_request_source(r, "source").unwrap();
         s.close_request(r).unwrap();

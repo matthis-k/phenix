@@ -396,15 +396,6 @@ impl ProcessContext {
         self.correlation_lane = lane;
         self
     }
-    pub(crate) fn rename_inputs(&mut self, mut rename: impl FnMut(&str) -> String) {
-        self.inputs = std::mem::take(&mut self.inputs)
-            .into_iter()
-            .map(|(name, value)| (rename(&name), value))
-            .collect();
-        for name in self.closed.iter_mut().chain(&mut self.request_closed) {
-            *name = rename(name);
-        }
-    }
     pub fn with_resources(mut self, grants: ValidatedResourceSet) -> Self {
         self.grants = grants;
         self

@@ -46,7 +46,7 @@ impl PluginInstance for EnvironmentRoutes {
             });
         }
         contribution
-            .prepare_patch(move |context| {
+            .prepare(move |context| {
                 let router = tool_router(
                     environments.keys().cloned().collect(),
                     std::convert::identity,

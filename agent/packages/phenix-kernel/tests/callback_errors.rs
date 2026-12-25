@@ -49,7 +49,7 @@ fn build(panics: bool, identity: &Arc<()>) -> ResolutionError {
     let mut plugins = catalog.instance();
     let identity = identity.clone();
     let snapshot = plugins.load(&key, Plugin { panics, identity }).unwrap();
-    let error = Kernel::build("callback", [snapshot], Arc::new(LocalProcessDispatcher))
+    let error = Kernel::build([snapshot], Arc::new(LocalProcessDispatcher))
         .err()
         .unwrap();
     assert!(

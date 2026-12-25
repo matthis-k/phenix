@@ -1,6 +1,7 @@
-use phenix_graph::network::{InputRef, NetworkBuilder, NetworkError, OutputRef};
+use phenix_graph::compose::{ComposeError, Composer, Edit, NetworkPatch, Registration};
+use phenix_graph::network::{CompiledNetwork, InputRef, NetworkBuilder, NetworkError, OutputRef};
 use phenix_graph::process::{Process, ProcessContext, ProcessFactory, Step};
-use phenix_graph::{ContractValue, Interface, PortDef, Schema, TypeIdentity};
+use phenix_graph::{ContractValue, GraphOrigin, Interface, PortDef, Schema, TypeIdentity};
 use std::any::TypeId;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -16,6 +17,15 @@ fn factory() -> Arc<dyn ProcessFactory> {
 }
 fn capacity() -> NonZeroUsize {
     NonZeroUsize::new(2).unwrap()
+}
+/// Connects `source` to `sink` by name, as a plugin's patch does.
+fn connect(builder: NetworkBuilder, from: &str, to: &str) -> Result<CompiledNetwork, ComposeError> {
+    let mut composer = Composer::new(builder.build().unwrap())?;
+    let edge = Edit::connect(("source", from), ("sink", to), capacity());
+    let patch = NetworkPatch::new([edge]);
+    composer
+        .register(Registration::new("edge", [], GraphOrigin::default(), patch))
+        .cloned()
 }
 fn schema() -> Schema {
     Schema {
@@ -203,7 +213,7 @@ fn local_identity_cannot_be_forged_with_a_diagnostic_wire_label() {
     );
     let mut builder = NetworkBuilder::new();
     let source = builder.node("source", forged, factory()).unwrap();
-    let sink = builder
+    builder
         .node(
             "sink",
             Arc::new(Interface::new([PortDef::local::<i64>("value")], []).unwrap()),
@@ -215,14 +225,9 @@ fn local_identity_cannot_be_forged_with_a_diagnostic_wire_label() {
         Err(NetworkError::WrongType { .. })
     ));
     assert!(matches!(
-        builder.connect_dynamic(
-            &source.output_endpoint("value").unwrap(),
-            &sink.input_endpoint("value").unwrap(),
-            capacity()
-        ),
-        Err(NetworkError::WrongType { .. })
+        connect(builder, "value", "value"),
+        Err(ComposeError::Network(NetworkError::WrongType { .. }))
     ));
-    assert!(builder.build().unwrap().connections().is_empty());
 }
 
 #[test]
@@ -238,7 +243,7 @@ fn local_types_with_identical_shape_are_not_interchangeable() {
             factory(),
         )
         .unwrap();
-    let sink = builder
+    builder
         .node(
             "sink",
             Arc::new(Interface::new([PortDef::local::<B>("in")], []).unwrap()),
@@ -247,15 +252,7 @@ fn local_types_with_identical_shape_are_not_interchangeable() {
         .unwrap();
     assert!(source.output::<A>("out").is_ok());
     assert!(source.output::<B>("out").is_err());
-    assert!(
-        builder
-            .connect_dynamic(
-                &source.output_endpoint("out").unwrap(),
-                &sink.input_endpoint("in").unwrap(),
-                capacity()
-            )
-            .is_err()
-    );
+    assert!(connect(builder, "out", "in").is_err());
 }
 
 struct Provider;
@@ -299,27 +296,12 @@ fn independently_declared_portable_rust_types_connect_by_complete_schema() {
     assert!(sink.input::<Consumer>("in").is_err());
     assert!(source.wire_output::<Provider>("out").is_ok());
     assert!(sink.wire_input::<Consumer>("in").is_ok());
-    builder
-        .connect_dynamic(
-            &source.output_endpoint("out").unwrap(),
-            &sink.input_endpoint("in").unwrap(),
-            capacity(),
-        )
-        .unwrap();
-    assert_eq!(
-        builder
-            .build()
-            .unwrap()
-            .compile()
-            .unwrap()
-            .connections()
-            .len(),
-        1
-    );
+    let compiled = connect(builder, "out", "in").unwrap();
+    assert_eq!(compiled.connections().len(), 1);
 }
 
 #[test]
-fn portable_mismatches_in_each_schema_field_reject_dynamic_wiring() {
+fn portable_mismatches_in_each_schema_field_reject_a_connection() {
     let original = schema();
     for changed in [
         Schema {
@@ -340,7 +322,7 @@ fn portable_mismatches_in_each_schema_field_reject_dynamic_wiring() {
         },
     ] {
         let mut builder = NetworkBuilder::new();
-        let source = builder
+        builder
             .node(
                 "source",
                 Arc::new(
@@ -349,7 +331,7 @@ fn portable_mismatches_in_each_schema_field_reject_dynamic_wiring() {
                 factory(),
             )
             .unwrap();
-        let sink = builder
+        builder
             .node(
                 "sink",
                 Arc::new(Interface::new([PortDef::portable("in", &changed).unwrap()], []).unwrap()),
@@ -357,12 +339,8 @@ fn portable_mismatches_in_each_schema_field_reject_dynamic_wiring() {
             )
             .unwrap();
         assert!(matches!(
-            builder.connect_dynamic(
-                &source.output_endpoint("out").unwrap(),
-                &sink.input_endpoint("in").unwrap(),
-                capacity()
-            ),
-            Err(NetworkError::WrongType { .. })
+            connect(builder, "out", "in"),
+            Err(ComposeError::Network(NetworkError::WrongType { .. }))
         ));
     }
 }
@@ -428,7 +406,7 @@ fn portable_declarations_and_typed_lookup_do_not_trust_overridden_wire_labels() 
 }
 
 #[test]
-fn typed_handles_clone_and_debug_without_payload_trait_bounds() {
+fn typed_handles_clone_without_payload_trait_bounds() {
     struct MoveOnly;
     fn clone_input<T>(input: &InputRef<T>) -> InputRef<T> {
         input.clone()
@@ -452,7 +430,6 @@ fn typed_handles_clone_and_debug_without_payload_trait_bounds() {
         .unwrap();
     let input = clone_input(&node.input::<MoveOnly>("in").unwrap());
     let output = clone_output(&node.output::<MoveOnly>("out").unwrap());
-    assert!(!format!("{input:?} {output:?}").is_empty());
     builder.connect(output, input, capacity()).unwrap();
     assert_eq!(
         builder

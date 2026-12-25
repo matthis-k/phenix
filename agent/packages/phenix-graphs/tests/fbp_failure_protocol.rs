@@ -1,5 +1,5 @@
 use phenix_graph::{
-    CallbackPhase, Failure, InputKey, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
+    CallbackPhase, Failure, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
     SessionOptions, Step, Value,
     connection::{ConnectionQueue, ConnectionSet, EdgeAdapter, FanoutTarget, Packet},
     process::{ProcessExecutionGuard, ProcessHandoff},
@@ -13,7 +13,6 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Instant,
 };
 
 struct Cause {
@@ -149,9 +148,8 @@ fn worker_request_session_preserve_non_clone_cause_and_actual_input_leases_after
             assert_eq!(failure.context().request, Some(request));
             assert_eq!(failure.context().process, Some(0));
             assert_eq!(failure.context().path.as_deref(), Some("worker"));
-            let snapshot = session.explain_process(0, Instant::now()).unwrap();
             for _ in 0..4 {
-                let _ = format!("{failure} {failure:?} {snapshot:#?}");
+                let _ = format!("{failure} {failure:?}");
             }
             session.release_request(request).unwrap();
             drop(session);
@@ -172,42 +170,8 @@ fn worker_request_session_preserve_non_clone_cause_and_actual_input_leases_after
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             assert!(weak.iter().all(|lease| lease.upgrade().is_none()));
             assert_eq!(calls.load(Ordering::SeqCst), 0);
-            let _ = format!("{snapshot:#?}");
         }
     }
-}
-
-#[test]
-fn consuming_helper_error_retains_the_independent_input_lease_without_its_envelope() {
-    struct MoveOnly;
-    let lease = Arc::new(());
-    let weak = Arc::downgrade(&lease);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let drops = Arc::new(AtomicUsize::new(0));
-    let mut context = ProcessContext::new(
-        [("in".into(), Value::local(MoveOnly).with_lease(lease))].into(),
-        vec![],
-    );
-    let failure = InputKey::<MoveOnly>::new("in")
-        .map_input(&mut context, "", |_, _| {
-            Err(Failure::external(
-                "helper callback failed",
-                Cause {
-                    leases: vec![weak.clone()],
-                    calls: calls.clone(),
-                    drops: drops.clone(),
-                },
-            ))
-        })
-        .unwrap_err();
-    assert!(context.input("in").is_none());
-    drop(context);
-    assert_eq!(failure.context().field.as_deref(), Some("in"));
-    assert!(weak.upgrade().is_some());
-    drop(failure);
-    assert!(weak.upgrade().is_none());
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 struct Token {
@@ -2062,7 +2026,6 @@ fn late_return_and_inherited_cleanup_update_only_matching_current_failure_slots(
                 );
                 assert_eq!(session.request_status(peer).unwrap(), RequestStatus::Failed);
                 let escaped = request_failure.cleanup().last().unwrap().clone();
-                let snapshot = session.explain_request(request, Instant::now()).unwrap();
                 let disposal = session.request_disposal(request).unwrap();
                 session.cancel_request(request).unwrap();
                 assert_eq!(session.request_disposal(request).unwrap(), disposal);
@@ -2081,7 +2044,6 @@ fn late_return_and_inherited_cleanup_update_only_matching_current_failure_slots(
                 assert!(weak.upgrade().is_some());
                 drop(escaped);
                 assert!(weak.upgrade().is_none());
-                let _ = format!("{snapshot:#?}");
             }
         }
     }

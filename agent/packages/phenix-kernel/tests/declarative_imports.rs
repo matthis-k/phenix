@@ -6,14 +6,14 @@ use phenix_graph::{
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, ImportPolicy,
-    IneligibleReason, Kernel, Key, ResolutionError,
+    BuildOptions, ContractDefinition, Contribution, ImportPolicy, IneligibleReason, Kernel, Key,
+    ResolutionError,
 };
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, PluginSnapshot, Registrar};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -24,7 +24,6 @@ fn contract(id: &str) -> Contract {
 #[derive(Clone)]
 struct Provider {
     path: String,
-    module: bool,
     increment: i64,
     semantic: &'static str,
     requires: Vec<Key>,
@@ -34,10 +33,9 @@ struct Provider {
 }
 
 impl Provider {
-    fn new(path: &str, module: bool, increment: i64, compositions: &Arc<AtomicUsize>) -> Self {
+    fn new(path: &str, increment: i64, compositions: &Arc<AtomicUsize>) -> Self {
         Self {
             path: path.into(),
-            module,
             increment,
             semantic: "service@1",
             requires: vec![],
@@ -56,15 +54,13 @@ impl PluginInstance for Provider {
             contract: contract(self.semantic),
         })?;
         let config = self.clone();
-        let mut contribution = Contribution::new(
-            self.actual_composer,
-            support::patch(&self.path, self.module, true, self.increment, self.semantic),
-        )
-        .after(self.requires.clone())
-        .prepare(move |_| {
-            config.compositions.fetch_add(1, Ordering::SeqCst);
-            Ok(CandidateArtifacts::default())
-        });
+        let patch = support::patch(&self.path, true, self.increment, self.semantic);
+        let mut contribution = Contribution::new(self.actual_composer, patch.clone())
+            .after(self.requires.clone())
+            .prepare(move |_| {
+                config.compositions.fetch_add(1, Ordering::SeqCst);
+                Ok(patch.clone())
+            });
         if self.actual_composer == "main" {
             contribution = contribution.offer(
                 "offer",
@@ -85,7 +81,6 @@ impl PluginInstance for Provider {
 
 #[derive(Clone)]
 struct Consumer {
-    observed: Arc<Mutex<Vec<i64>>>,
     compositions: Arc<AtomicUsize>,
 }
 
@@ -95,23 +90,17 @@ impl PluginInstance for Consumer {
         Contribution::new("main", NetworkPatch::new([]))
             .import("service", Key::new("z-provider", "definition"))
             .prepare(move |context| {
-                assert!(context.import("service").is_ok());
-                assert!(context.import("undeclared").is_err());
                 assert!(context.bind_import("undeclared").is_err());
-                assert!(context.inspect_network().is_err());
                 config.compositions.fetch_add(1, Ordering::SeqCst);
                 let bound = context.bind_import("service")?;
                 assert!(bound.input::<i64>("private").is_err());
                 assert!(bound.output::<String>("value").is_err());
                 let input = bound.input::<i64>("run")?;
                 let output = bound.output::<i64>("value")?;
-                let mut artifacts = CandidateArtifacts::default();
-                artifacts.export(config.observed.clone())?;
-                artifacts.patch = Some(NetworkPatch::new([
+                Ok(NetworkPatch::new([
                     context.expose_bound_input("request", &[input], support::capacity())?,
                     context.expose_bound_output("result", &output)?,
-                ]));
-                Ok(artifacts)
+                ]))
             })
             .register(into)
     }
@@ -134,15 +123,14 @@ fn build(snapshots: Vec<PluginSnapshot>, policy: &ImportPolicy) -> Result<Kernel
         ..Default::default()
     };
     Kernel::build_with_options(
-        "imports",
         snapshots,
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
 }
 
-fn execute(kernel: &Kernel, value: i64) {
+fn execute(kernel: &Kernel, value: i64) -> i64 {
     support::run(kernel, "request", value);
-    let value = kernel
+    kernel
         .with_session(|session| {
             session
                 .take_output("result")
@@ -153,13 +141,7 @@ fn execute(kernel: &Kernel, value: i64) {
                 .copied()
                 .unwrap()
         })
-        .unwrap();
-    kernel
-        .export::<Arc<Mutex<Vec<i64>>>>(&Key::new("a-consumer", "main"))
         .unwrap()
-        .lock()
-        .unwrap()
-        .push(value);
 }
 
 #[test]
@@ -170,13 +152,12 @@ fn every_policy_table_rejects_unknown_requirement_and_offer_keys() {
     let a = catalog.register("a-consumer", |p: Consumer| Ok(p)).unwrap();
     let mut plugins = catalog.instance();
     plugins
-        .load(&z, Provider::new("service", false, 1, &count))
+        .load(&z, Provider::new("service", 1, &count))
         .unwrap();
     plugins
         .load(
             &a,
             Consumer {
-                observed: Arc::default(),
                 compositions: count.clone(),
             },
         )
@@ -221,29 +202,27 @@ fn every_policy_table_rejects_unknown_requirement_and_offer_keys() {
 }
 
 #[test]
-fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
-    for module in [false, true] {
+fn providers_switch_without_changing_the_consumer() {
+    {
         let mut catalog = PluginCatalog::new();
         let z = catalog.register("z-provider", |p: Provider| Ok(p)).unwrap();
         let y = catalog.register("y-provider", |p: Provider| Ok(p)).unwrap();
         let a = catalog.register("a-consumer", |p: Consumer| Ok(p)).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::new(Mutex::new(vec![]));
         let mut plugins = catalog.instance();
         plugins
             .load(
                 &a,
                 Consumer {
-                    observed: observed.clone(),
                     compositions: count.clone(),
                 },
             )
             .unwrap();
         plugins
-            .load(&z, Provider::new("first", module, 10, &count))
+            .load(&z, Provider::new("first", 10, &count))
             .unwrap();
         plugins
-            .load(&y, Provider::new("second", !module, 20, &count))
+            .load(&y, Provider::new("second", 20, &count))
             .unwrap();
         let snapshots: Vec<_> = plugins.snapshots().collect();
         let error = build(snapshots.clone(), &ImportPolicy::default())
@@ -260,25 +239,9 @@ fn node_and_module_providers_switch_and_reload_without_consumer_paths() {
             &selected("y-provider"),
         )
         .unwrap();
-        execute(&old, 1);
-        execute(&switched, 1);
-        let staged = plugins
-            .prepare_reload(&z, Provider::new("renamed", module, 30, &count))
-            .unwrap();
-        let candidate = staged.candidate().unwrap();
-        let new = build(
-            plugins
-                .snapshots()
-                .filter(|s| s.name() != "z-provider")
-                .chain([candidate])
-                .collect(),
-            &selected("z-provider"),
-        )
-        .unwrap();
-        plugins.commit(staged).unwrap();
-        execute(&new, 1);
-        execute(&old, 2);
-        assert_eq!(*observed.lock().unwrap(), [11, 21, 31, 12]);
+        assert_eq!(execute(&old, 1), 11);
+        assert_eq!(execute(&switched, 1), 21);
+        assert_eq!(execute(&old, 2), 12);
     }
 }
 
@@ -294,15 +257,14 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
         .load(
             &a,
             Consumer {
-                observed: Arc::default(),
                 compositions: count.clone(),
             },
         )
         .unwrap();
     plugins
-        .load(&z, Provider::new("first", false, 10, &count))
+        .load(&z, Provider::new("first", 10, &count))
         .unwrap();
-    let mut unrelated = Provider::new("second", true, 20, &count);
+    let mut unrelated = Provider::new("second", 20, &count);
     unrelated.semantic = "unrelated@1";
     plugins.load(&y, unrelated).unwrap();
     for denied in [false, true] {
@@ -380,7 +342,7 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
     policy.deny.clear();
     policy.selections.clear();
     build(plugins.snapshots().collect(), &policy).unwrap();
-    let mut cycle = Provider::new("first", false, 10, &count);
+    let mut cycle = Provider::new("first", 10, &count);
     cycle.requires.push(Key::new("a-consumer", "main"));
     plugins.reload(&z, cycle).unwrap();
     let before = count.load(Ordering::SeqCst);
@@ -389,10 +351,10 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
         Err(ResolutionError::Cycle(_))
     ));
     assert_eq!(count.load(Ordering::SeqCst), before);
-    let mut foreign = Provider::new("first", false, 10, &count);
+    let mut foreign = Provider::new("first", 10, &count);
     foreign.advertised_path = Some("second".into());
     plugins
-        .reload(&y, Provider::new("second", true, 20, &count))
+        .reload(&y, Provider::new("second", 20, &count))
         .unwrap();
     policy = selected("y-provider");
     plugins.reload(&z, foreign).unwrap();
@@ -402,7 +364,7 @@ fn eligibility_semantics_cycles_and_exact_ownership_fail_closed() {
         if *offer == Key::new("z-provider", "offer") && **producer == Key::new("z-provider", "main") && unit == "second"),
         "{error}"
     );
-    let mut sibling = Provider::new("first", false, 10, &count);
+    let mut sibling = Provider::new("first", 10, &count);
     sibling.actual_composer = "sibling";
     plugins.reload(&z, sibling).unwrap();
     let error = build(plugins.snapshots().collect(), &policy)
@@ -418,11 +380,9 @@ fn duplicate_owner_is_rejected_even_for_distinct_revisions_before_composition() 
     let z = catalog.register("z-provider", |p: Provider| Ok(p)).unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let mut plugins = catalog.instance();
-    let old = plugins
-        .load(&z, Provider::new("old", false, 1, &count))
-        .unwrap();
+    let old = plugins.load(&z, Provider::new("old", 1, &count)).unwrap();
     let staged = plugins
-        .prepare_reload(&z, Provider::new("new", true, 2, &count))
+        .prepare_reload(&z, Provider::new("new", 2, &count))
         .unwrap();
     assert!(
         matches!(build(vec![old, staged.candidate().unwrap()], &ImportPolicy::default()),
@@ -440,27 +400,25 @@ fn self_imports_do_not_create_an_inter_composer_cycle() {
                 id: "definition".into(),
                 contract: contract("service@1"),
             })?;
-            Contribution::new(
-                "main",
-                NetworkPatch::new([
-                    Edit::Add {
-                        path: "provider".into(),
-                        definition: support::definition(false, true, 1, "service@1"),
-                    },
-                    Edit::ExposeInput {
-                        name: "request".into(),
-                        targets: vec![support::path("provider", "run")],
-                        capacity: support::capacity(),
-                    },
-                ]),
-            )
-            .offer("offer", "provider", Key::new("combined", "definition"))
-            .import("service", Key::new("combined", "definition"))
-            .prepare(|cx| {
-                cx.bind_import("service")?.input::<i64>("run")?;
-                Ok(CandidateArtifacts::default())
-            })
-            .register(into)
+            let patch = NetworkPatch::new([
+                Edit::Add {
+                    path: "provider".into(),
+                    definition: support::definition(true, 1, "service@1"),
+                },
+                Edit::ExposeInput {
+                    name: "request".into(),
+                    targets: vec![support::path("provider", "run")],
+                    capacity: support::capacity(),
+                },
+            ]);
+            Contribution::new("main", patch.clone())
+                .offer("offer", "provider", Key::new("combined", "definition"))
+                .import("service", Key::new("combined", "definition"))
+                .prepare(move |cx| {
+                    cx.bind_import("service")?.input::<i64>("run")?;
+                    Ok(patch.clone())
+                })
+                .register(into)
         }
     }
     let mut catalog = PluginCatalog::new();
@@ -476,7 +434,6 @@ fn self_imports_do_not_create_an_inter_composer_cycle() {
             );
         }
         let kernel = Kernel::build_with_options(
-            "imports",
             plugins.snapshots(),
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )

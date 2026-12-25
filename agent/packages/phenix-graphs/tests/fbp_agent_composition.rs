@@ -1,9 +1,9 @@
-//! Ordinary plugins author, replace, splice and revoke high-level agent stages.
+//! Ordinary plugins author and splice high-level agent stages.
 //! Deterministic string stages prove topology and authority, not LLM features.
 use phenix_graph::{
     ComponentDef, GraphOrigin, Value,
     compose::{Composer, ConnectionKey, Edit, NetworkPatch, Registration},
-    network::{ConnectionDef, NetworkBuilder, PortPath},
+    network::{ConnectionDef, PortPath},
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -36,23 +36,17 @@ fn key(from: &str, to: &str) -> ConnectionKey {
     ConnectionKey::new(path(from, "output"), path(to, "input"))
 }
 
-fn registration(
-    id: &str,
-    dependencies: &[&str],
-    origin: GraphOrigin,
-    edits: Vec<Edit>,
-) -> Registration {
-    let patch = NetworkPatch::new(edits);
+fn registration(id: &str, dependencies: &[&str], edits: Vec<Edit>) -> Registration {
     Registration::new(
         id,
         dependencies.iter().map(|id| (*id).to_owned()),
-        origin,
-        patch,
+        GraphOrigin::default(),
+        NetworkPatch::new(edits),
     )
 }
 
 fn execute(composer: &Composer) -> String {
-    let mut session = composer.current().compiled().start();
+    let mut session = composer.compiled().start();
     session
         .inject("prompt", Value::local(String::from("Q")))
         .unwrap();
@@ -63,83 +57,46 @@ fn execute(composer: &Composer) -> String {
 }
 
 #[test]
-fn unprivileged_preset_and_independent_plugins_edit_agent_semantics() {
-    let origin = GraphOrigin::default();
-    // The kernel starts with no graph and no distinguished agent component.
-    let mut composer = Composer::new(
-        NetworkBuilder::new()
-            .with_origin(origin.clone())
-            .build()
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(composer.current().compiled().processes().is_empty());
+fn a_preset_and_independent_plugins_edit_agent_semantics() {
+    // An empty network has no distinguished agent component.
+    let mut composer = Composer::default();
+    assert!(composer.compiled().processes().is_empty());
 
-    let mut preset_edits = Vec::new();
-    for name in ["memory", "model", "tools", "reply"] {
-        preset_edits.push(Edit::Add {
-            path: name.to_owned(),
-            definition: stage(name),
-        });
-    }
+    let mut preset: Vec<_> = ["memory", "model", "tools", "reply"]
+        .map(|name| Edit::add(name, stage(name)))
+        .into();
     for (from, to) in [("memory", "model"), ("model", "tools"), ("tools", "reply")] {
-        preset_edits.push(Edit::Connect(edge(from, to)));
+        preset.push(Edit::Connect(edge(from, to)));
     }
-    preset_edits.extend([
-        Edit::ExposeInput {
-            name: "prompt".to_owned(),
-            targets: vec![path("memory", "input")],
-            capacity: capacity(),
-        },
-        Edit::ExposeOutput {
-            name: "reply".to_owned(),
-            from: path("reply", "output"),
-        },
+    preset.extend([
+        Edit::expose_input("prompt", [path("memory", "input")], capacity()),
+        Edit::expose_output("reply", path("reply", "output")),
     ]);
-    let preset = registration("preset", &[], origin.child(), preset_edits);
-    composer.register([preset]).unwrap();
+    composer
+        .register(registration("preset", &[], preset))
+        .unwrap();
     assert_eq!(execute(&composer), "reply[tools[model[memory[Q]]]]");
 
-    // A provider plugin replaces the model without changing the interface.
-    let provider = registration(
-        "provider",
-        &["preset"],
-        origin.child(),
-        vec![Edit::Replace {
-            path: "model".to_owned(),
-            definition: stage("alternative-model"),
-        }],
-    );
-    // An independent compaction plugin injects a new ordinary process.
-    let compaction = registration(
-        "compaction",
-        &["preset"],
-        origin.child(),
-        vec![
-            Edit::Add {
-                path: "compaction".to_owned(),
-                definition: stage("compaction"),
-            },
+    // Two plugins that do not know each other each add one stage.
+    let splice = |id: &'static str, anchor: ConnectionKey| {
+        let edits = vec![
+            Edit::add(id, stage(id)),
             Edit::Splice {
-                anchor: key("memory", "model"),
-                input: path("compaction", "input"),
-                output: path("compaction", "output"),
+                anchor,
+                input: path(id, "input"),
+                output: path(id, "output"),
             },
-        ],
-    );
-    composer.register([compaction, provider]).unwrap();
+        ];
+        registration(id, &["preset"], edits)
+    };
+    composer
+        .register(splice("redaction", key("tools", "reply")))
+        .unwrap();
+    composer
+        .register(splice("compaction", key("memory", "model")))
+        .unwrap();
     assert_eq!(
         execute(&composer),
-        "reply[tools[alternative-model[compaction[memory[Q]]]]]"
+        "reply[redaction[tools[model[compaction[memory[Q]]]]]]"
     );
-
-    composer.revoke("compaction").unwrap();
-    assert_eq!(
-        execute(&composer),
-        "reply[tools[alternative-model[memory[Q]]]]"
-    );
-    // Removing the unprivileged preset transitively deactivates its dependents.
-    composer.revoke("preset").unwrap();
-    assert!(composer.current().active().is_empty());
-    assert!(composer.current().compiled().processes().is_empty());
 }

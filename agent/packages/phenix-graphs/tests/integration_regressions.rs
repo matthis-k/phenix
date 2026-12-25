@@ -1,8 +1,9 @@
 //! Cross-cutting regressions retained when the wave engine was removed.
 use phenix_graph::{
-    Contract, ContractValue, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
-    ProcessEmission, ResourceError, ResourceGrant, Schema, Step, TypeIdentity,
-    ValidatedResourceSet, Value,
+    ComponentDef, Contract, ContractValue, GraphOrigin, Interface, NetworkBuilder, PortDef,
+    Process, ProcessContext, ProcessEmission, ResourceError, ResourceGrant, Schema, Step,
+    TypeIdentity, ValidatedResourceSet, Value,
+    compose::{Composer, Edit, NetworkPatch, Registration},
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -220,19 +221,18 @@ fn network_schema_metadata_and_captures_release_after_unload() {
                 )
                 .unwrap(),
             );
-            let mut builder = NetworkBuilder::new();
-            let node = builder.node("echo", interface, Arc::new(|| Echo)).unwrap();
-            builder
-                .expose_input_dynamic(
-                    "in",
-                    &node.input_endpoint("in").unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                )
+            let echo = ComponentDef::primitive(interface, Arc::new(|| Echo));
+            let one = NonZeroUsize::new(1).unwrap();
+            let patch = NetworkPatch::new([
+                Edit::add("echo", echo),
+                Edit::expose_input("in", [("echo", "in")], one),
+                Edit::expose_output("out", ("echo", "out")),
+            ]);
+            let mut composer = Composer::default();
+            composer
+                .register(Registration::new("echo", [], GraphOrigin::default(), patch))
                 .unwrap();
-            builder
-                .expose_output_dynamic("out", &node.output_endpoint("out").unwrap())
-                .unwrap();
-            let definition = builder.build().unwrap();
+            let definition = composer.network().clone();
             let compiled = definition.compile().unwrap();
             let independently_compiled = definition.compile().unwrap();
             let mut session = compiled.start();
@@ -257,7 +257,7 @@ fn network_schema_metadata_and_captures_release_after_unload() {
 }
 
 #[test]
-fn generated_dags_and_contributor_orders_match_an_independent_reference() {
+fn generated_dags_match_an_independent_reference() {
     use phenix_graph::network::ConnectionDef;
     use phenix_graph::runtime::{Readiness, SessionOptions};
     use phenix_graph::{
@@ -372,38 +372,31 @@ fn generated_dags_and_contributor_orders_match_an_independent_reference() {
 
         // The reference evaluates integer equations only. It does not use the
         // compiler's flattened topology, scheduling decisions, or captured values.
-        for reverse in [false, true] {
-            let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
-            let mut ordered = registrations.clone();
-            if reverse {
-                ordered.reverse();
+        let mut composer = Composer::default();
+        for registration in registrations {
+            composer.register(registration).unwrap();
+        }
+        let mut session = composer.compiled().start_with_options(options);
+        for input in [-7_i64, 0, 19] {
+            let mut expected = Vec::<i64>::new();
+            for index in 0..count {
+                let sum = if index == 0 {
+                    input
+                } else {
+                    parents[index].iter().map(|parent| expected[*parent]).sum()
+                };
+                expected.push(sum + biases[index]);
             }
-            composer.register(ordered).unwrap();
-            let mut session = composer
-                .current()
-                .compiled()
-                .start_with_options(options.clone());
-            for input in [-7_i64, 0, 19] {
-                let mut expected = Vec::<i64>::new();
-                for index in 0..count {
-                    let sum = if index == 0 {
-                        input
-                    } else {
-                        parents[index].iter().map(|parent| expected[*parent]).sum()
-                    };
-                    expected.push(sum + biases[index]);
-                }
-                session.inject("input", Value::of(input)).unwrap();
-                session.run_until_idle(1000);
-                for (index, expected) in expected.iter().enumerate() {
-                    let output = session.take_output(&format!("p{index}")).unwrap().unwrap();
-                    assert_eq!(
-                        output.value().get::<i64>().unwrap(),
-                        *expected,
-                        "case {case}, reverse {reverse}, node {index}, input {input}"
-                    );
-                    assert!(session.take_output(&format!("p{index}")).unwrap().is_none());
-                }
+            session.inject("input", Value::of(input)).unwrap();
+            session.run_until_idle(1000);
+            for (index, expected) in expected.iter().enumerate() {
+                let output = session.take_output(&format!("p{index}")).unwrap().unwrap();
+                assert_eq!(
+                    output.value().get::<i64>().unwrap(),
+                    *expected,
+                    "case {case}, node {index}, input {input}"
+                );
+                assert!(session.take_output(&format!("p{index}")).unwrap().is_none());
             }
         }
     }

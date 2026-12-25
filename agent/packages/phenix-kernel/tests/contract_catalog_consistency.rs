@@ -67,7 +67,7 @@ impl PluginInstance for Fixture {
             support::contribution("consumer", NetworkPatch::new([]))
                 .import("request", Key::new("provider", "y"))
                 .register(into)?;
-            let definition = support::definition(false, true, 1, x.id());
+            let definition = support::definition(true, 1, x.id());
             NetworkPatch::new([Edit::Add {
                 path: "service".into(),
                 definition: Arc::new((*definition).clone().claim(&y).unwrap()),
@@ -90,7 +90,6 @@ fn build(case: Case) -> Result<Kernel, ResolutionError> {
         );
     }
     Kernel::build_with_options(
-        "host",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -138,47 +137,5 @@ fn conflicting_registered_contract_and_unoffered_network_claim_fail_closed() {
             .unwrap()
             .to_string()
             .contains("catalog conflict")
-    );
-}
-#[test]
-fn foreign_plugin_cannot_launder_a_claim_onto_the_selected_provider_unit() {
-    // There is no claim-mutation edit. Even a claimed replacement needs an exact
-    // host write grant and changes producer provenance, so cannot fix this offer.
-    struct Honest;
-    impl PluginInstance for Honest {
-        fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-            into.add(ContractDefinition {
-                id: "x".into(),
-                contract: support::contract("example/x@1"),
-            })?;
-            support::contribution(
-                "main",
-                support::patch("service", false, false, 1, "example/x@1"),
-            )
-            .offer("offer", "service", Key::new("provider", "x"))
-            .register(into)?;
-            support::contribution(
-                "foreign",
-                NetworkPatch::new([Edit::Replace {
-                    path: "service".into(),
-                    definition: support::definition(false, true, 1, "example/x@1"),
-                }]),
-            )
-            .after([Key::new("provider", "main")])
-            .register(into)
-        }
-    }
-    let options = BuildOptions::default();
-    let snapshot = support::snapshot("provider", Honest);
-    assert!(
-        Kernel::build_with_options(
-            "host",
-            [snapshot],
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher))
-        )
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("origin mismatch")
     );
 }

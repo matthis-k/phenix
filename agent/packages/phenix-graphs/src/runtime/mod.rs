@@ -12,13 +12,11 @@
 //! emission waits for all selected destinations without rerunning its action.
 //! `run_until_idle(budget)` yields at quiescence, delayed work or backpressure; it
 //! does not imply completion. Close public inputs and drain captures to complete.
-//! Feedback is legal, but full queue cycles can deadlock and are diagnostic.
+//! Feedback is legal, but full queue cycles can deadlock.
 //!
 //! Custom `Process::step` implementations return one `Step::Emit` at a time.
 //! `Step::Complete` settles an activation; `Step::Finished` terminates the process.
-//! `WaitInput`, `WaitInputs` and `WaitWake` preserve its continuation. Typed `Ports`
-//! keys and input-record reconstruction are optional; manual interfaces use the
-//! same representation and do not require derive support.
+//! `WaitInput`, `WaitInputs` and `WaitWake` preserve its continuation.
 //!
 //! Local values use `TypeId`; encoded values use the complete versioned schema and
 //! codec identity. Structural compatibility never establishes a semantic `Contract`
@@ -77,13 +75,6 @@
 //! wire codec/schema. Keys name public exports and grant no authority or topology
 //! identity. Conversion runs before admission checks, and failures retain the
 //! constructed Value. Runtime-discovered inputs continue using raw `inject`.
-//!
-//! For a pending request, `request_blocked_queues(id)` passively reports its exact
-//! full publication destinations, including occupancy/capacity. Attribution follows
-//! the pending producer request, not the request owning older buffered packets.
-//! Foreign/released request IDs reject; the query neither supervises deadlines nor
-//! proves deadlock or progress. `blocked_queues()` remains the session-wide view.
-//!
 use crate::connection::{
     ConnectionError, ConnectionQueue, ConnectionSet, FanoutTarget, Packet, PreparedFanout,
 };
@@ -103,7 +94,6 @@ mod bootstrap;
 mod bound;
 pub use bound::BoundSessionOptions;
 mod closure;
-mod diagnostics;
 mod errors;
 mod execution;
 mod observation;
@@ -115,9 +105,7 @@ mod scheduling;
 // Production builds retain std types and the unchanged public runtime API.
 #[allow(unexpected_cfgs)]
 mod wake;
-pub use diagnostics::*;
 pub use errors::{CleanupStage, InputFailureReason, RuntimeError};
-pub(crate) use readiness::validate_policy;
 pub use readiness::{
     InputHead, PolicyDeclaration, Readiness, ReadinessError, ReadinessPolicy, ReadinessSnapshot,
     SelectionRule,
