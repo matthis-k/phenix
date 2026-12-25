@@ -22,6 +22,7 @@ end
 local function describe(session)
   return { parent = session.parent or vim.NIL, name = session.name or vim.NIL,
     state = session.state, blocked = session.blocked, last = session.last, asking = session.asking,
+    published = session.published,
     model = "scripted", queued = 0 }
 end
 
@@ -63,6 +64,66 @@ local function usage(session)
   } }
 end
 
+local function git(...)
+  local result = vim.system({ "git", "-C", "project", "-c", "user.name=agent",
+    "-c", "user.email=agent@localhost", "-c", "commit.gpgsign=false", ... }):wait()
+  assert(result.code == 0, result.stderr)
+  return vim.trim(result.stdout)
+end
+
+local function write(path, ...)
+  local file = assert(io.open("project/" .. path, "w"))
+  file:write(table.concat({ ... }, "\n"), "\n")
+  file:close()
+end
+
+-- A change for the user to judge, as an agent with a worktree publishes it. It
+-- explains only a part of it. The user's remarks lead to a second commit.
+local function work(session)
+  if session.published == nil then
+    vim.fn.mkdir("project/src", "p")
+    git("init", "--quiet", "--initial-branch=main")
+    write("src/greet.lua", "local M = {}", "", "function M.greet(name)", '  print("Hello " .. name)', "end",
+      "", "return M")
+    write("src/main.lua", 'local greet = require("greet")', "", "greet.greet(arg[1])")
+    write("settings.lua", "return { color = true }")
+    git("add", "."); git("commit", "--quiet", "-m", "start")
+    local base = git("rev-parse", "HEAD")
+    git("checkout", "--quiet", "-b", "phenix/greeting-1")
+    write("src/greet.lua", "local M = {}", "", "---@return string", "function M.greeting(name)",
+      '  if name == nil then return "Hello" end', '  return "Hello " .. name', "end", "", "return M")
+    write("src/main.lua", 'local greet = require("greet")', "", "print(greet.greeting(arg[1]))")
+    write("settings.lua", "return { color = false }")
+    git("commit", "--quiet", "-am", "greet nobody")
+    local commit = git("rev-parse", "HEAD")
+    git("checkout", "--quiet", "main")
+    git("worktree", "add", "--quiet", "--detach", "../tree", commit)
+    session.published = { change = { name = "greeting", project = vim.fn.getcwd() .. "/project",
+      directory = vim.fn.getcwd() .. "/tree", branch = "phenix/greeting-1", base = base, commit = commit, running = false,
+      outcome = "agreed", checks = { { name = "test", passed = true } },
+      findings = { { id = "F1", by = "greeting-2-glm", open = false, commit = commit,
+        text = "src/greet.lua:5 fails without a name" } },
+      reply = { session = session.id, intro = "I reviewed the change of review greeting. Please continue it:" },
+      guide = { commit = commit,
+        overview = "The greeting no longer fails without a name. The function returns the text now, and the "
+          .. "program prints it.",
+        segments = {
+          { title = "Build the greeting", text = "Returning the text makes it testable. Look at the case "
+            .. "without a name.", hunks = { { path = "src/greet.lua", old = { 1, 7 }, new = { 1, 9 } } } },
+          { title = "Print it", text = "The caller of segment 1 now does the output.",
+            hunks = { { path = "src/main.lua", old = { 1, 3 }, new = { 1, 3 } } } },
+        } } } }
+    return "The change is ready for you."
+  end
+  local change = session.published.change
+  git("checkout", "--quiet", change.branch)
+  write("settings.lua", "return { color = true }")
+  git("commit", "--quiet", "-am", "keep the color")
+  change.commit = git("rev-parse", "HEAD")
+  git("checkout", "--quiet", "main")
+  return "I took the color setting out of the change."
+end
+
 local function turn(session, prompt, answer, origin)
   session.blocked = nil
   changed(session, "running")
@@ -76,6 +137,7 @@ local function turn(session, prompt, answer, origin)
     if #prompt > 1 then answer = "I see " .. (#prompt - 1) .. " picture." end
     if words:find("split", 1, true) then answer = "I started two sessions." end
   end
+  if words:find("greeting", 1, true) then answer = work(session) end
   for word in answer:gmatch("%S*%s*") do
     if word ~= "" then
       vim.uv.sleep(5)

@@ -558,6 +558,7 @@ end
 ---@field model? string
 ---@field problem? string why it is blocked or its last turn failed
 ---@field queued integer
+---@field published? table<string, any> what plugins of the host tell about it, by key
 
 ---@return phenix.Agent?
 function M.agent(session_id)

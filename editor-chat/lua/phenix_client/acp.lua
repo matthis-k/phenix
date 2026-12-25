@@ -171,7 +171,8 @@ local function agent_info(value)
   end
   local info = { parent = text("parent"), name = text("name"), state = text("state"),
     model = text("model"), problem = type(value.problem) == "string" and value.problem or nil,
-    blocked = text("blocked"), last = text("last"), asking = value.asking == true }
+    blocked = text("blocked"), last = text("last"), asking = value.asking == true,
+    published = type(value.published) == "table" and value.published or nil }
   info.queued = count(value.queued) and value.queued or 0
   return info
 end

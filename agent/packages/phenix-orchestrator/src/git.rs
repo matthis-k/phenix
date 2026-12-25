@@ -1,6 +1,7 @@
 //! Private Git worktrees. The user's checkout and branches never change: a
 //! worktree has a detached HEAD, and its commits appear on a branch
 //! `phenix/<name>` that the user can merge.
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -65,6 +66,30 @@ pub struct Change {
     pub rewrote_other: usize,
     /// Removed lines that the same author wrote since the base commit.
     pub rewrote_own: usize,
+}
+
+/// A piece of a change. Clients compute the same list from Git, so they notice
+/// what an explanation leaves out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hunk {
+    pub path: String,
+    /// First line and number of lines.
+    pub old: (usize, usize),
+    pub new: (usize, usize),
+    /// With the headers of the file if it is the first one there.
+    #[serde(skip)]
+    pub text: String,
+}
+
+impl Hunk {
+    fn new(path: &str, (old, new): ((usize, usize), (usize, usize))) -> Self {
+        Self {
+            path: path.into(),
+            old,
+            new,
+            text: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -280,6 +305,73 @@ impl Worktree {
         Ok(change)
     }
 
+    /// Every part of the change from `from` to `to`, in Git's order. Nothing is
+    /// left out: a change without lines, such as a new mode or a binary file, is
+    /// a hunk of zero lines.
+    pub fn hunks(&self, from: &str, to: &str) -> Result<Vec<Hunk>, String> {
+        let diff = |options: &[&str]| {
+            let mut command = self.git();
+            command
+                .args(["diff", "--no-color", "--no-ext-diff", "--no-textconv"])
+                .args([
+                    "--no-renames",
+                    "--submodule=short",
+                    "--ignore-submodules=none",
+                    "--unified=3",
+                ])
+                .args(["--inter-hunk-context=0", "--diff-algorithm=histogram"])
+                .args(["--indent-heuristic", "--no-relative", "-O/dev/null"])
+                .args(options)
+                .args([from, to]);
+            run(&mut command, None)
+        };
+        let names = diff(&["--name-status", "-z"])?;
+        let mut names = names.split_terminator('\0');
+        let mut paths = Vec::new();
+        while let (Some(status), Some(path)) = (names.next(), names.next()) {
+            paths.push(path);
+            // Git shows a file that became a link as removed and added.
+            if status == "T" {
+                paths.push(path);
+            }
+        }
+        let patch = diff(&["--patch"])?;
+        let mut paths = paths.into_iter();
+        let mut hunks: Vec<Hunk> = Vec::new();
+        for line in patch.split_inclusive('\n') {
+            // Lines of a file begin with a space, `+`, `-` or `\`.
+            if line.starts_with("diff --git ") {
+                let path = paths.next().ok_or("git: unexpected patch")?;
+                hunks.push(Hunk::new(path, ((0, 0), (0, 0))));
+            }
+            let last = hunks.last_mut().ok_or("git: unexpected patch")?;
+            match hunk(line) {
+                Some(sides) if last.new == (0, 0) && last.old == (0, 0) => {
+                    (last.old, last.new) = sides;
+                }
+                Some(sides) => {
+                    let path = last.path.clone();
+                    hunks.push(Hunk::new(&path, sides));
+                }
+                None => {}
+            }
+            let last = hunks.last_mut().expect("not empty");
+            last.text.push_str(line);
+        }
+        Ok(hunks)
+    }
+
+    /// Whether the user's checkout contains this commit.
+    pub fn is_merged(&self, commit: &str) -> bool {
+        let mut command = git(&self.project);
+        command.args(["merge-base", "--is-ancestor", commit, "HEAD"]);
+        run(&mut command, None).is_ok()
+    }
+
+    pub fn project(&self) -> &Path {
+        &self.project
+    }
+
     /// Remove a worktree that was never used. It has no branch yet.
     pub fn discard(self) {
         let _ = run(
@@ -300,6 +392,16 @@ fn hunk(line: &str) -> Option<((usize, usize), (usize, usize))> {
         Some((start.parse().ok()?, length.parse().ok()?))
     };
     Some((side(old)?, side(new)?))
+}
+
+/// Whether this branch exists and the checkout does not contain it.
+pub fn is_open(project: &Path, branch: &str) -> bool {
+    let branch = format!("refs/heads/{branch}");
+    let mut exists = git(project);
+    exists.args(["rev-parse", "--verify", "--quiet", &branch]);
+    let mut merged = git(project);
+    merged.args(["merge-base", "--is-ancestor", &branch, "HEAD"]);
+    run(&mut exists, None).is_ok() && run(&mut merged, None).is_err()
 }
 
 /// Whether the checkout has changes that a new worktree will not contain.
@@ -393,6 +495,55 @@ pub(crate) mod tests {
         let again = Worktree::open(&project, &tree.path).unwrap();
         assert_eq!(again.head().unwrap(), third);
         assert!(Worktree::create(&project, &trees, "x", "--help").is_err());
+        fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn hunks_name_every_change_also_those_without_lines() {
+        let (project, trees) = project("hunks");
+        let tree = Worktree::create(&project, &trees, "work", "HEAD").unwrap();
+        let base = tree.head().unwrap();
+        let lines = |first: &str| format!("{first}\n{}last\n", "same\n".repeat(20));
+        fs::write(tree.path.join("a b"), lines("diff --git a/x b/x")).unwrap();
+        fs::write(tree.path.join("empty"), "").unwrap();
+        fs::write(tree.path.join("binary"), b"\0\x01").unwrap();
+        fs::write(tree.path.join("link"), "text\n").unwrap();
+        let first = tree.commit("a", "first").unwrap().unwrap();
+        let of = |hunks: Vec<Hunk>| {
+            let parts = hunks
+                .into_iter()
+                .map(|hunk| (hunk.path, hunk.old, hunk.new));
+            parts.collect::<Vec<_>>()
+        };
+        let named = |path: &str, old, new| (path.to_owned(), old, new);
+        let none = (0, 0);
+        assert_eq!(
+            of(tree.hunks(&base, &first).unwrap()),
+            [
+                named("a b", none, (1, 22)),
+                named("binary", none, none),
+                named("empty", none, none),
+                named("link", none, (1, 1)),
+            ]
+        );
+        let changed = lines("other").replace("last", "end");
+        fs::write(tree.path.join("a b"), changed).unwrap();
+        fs::remove_file(tree.path.join("link")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("empty", tree.path.join("link")).unwrap();
+        let second = tree.commit("a", "second").unwrap().unwrap();
+        let hunks = tree.hunks(&first, &second).unwrap();
+        assert!(hunks[0].text.contains("+other") && !hunks[0].text.contains("+end"));
+        assert_eq!(
+            of(hunks),
+            [
+                named("a b", (1, 4), (1, 4)),
+                named("a b", (19, 4), (19, 4)),
+                named("link", (1, 1), none),
+                named("link", none, (1, 1)),
+            ]
+        );
+        assert!(!tree.is_merged(&first) && tree.is_merged(&base));
         fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 

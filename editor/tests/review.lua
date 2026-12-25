@@ -1,0 +1,131 @@
+-- The review shows every change, whatever the explanation or a setting says.
+local git = require("phenix.review.git")
+local guide = require("phenix.review.guide")
+local record = require("phenix.review.record")
+
+local project = vim.fn.tempname()
+vim.fn.mkdir(project, "p")
+
+local function run(...)
+  local output, problem = git.run(project, { "-c", "user.name=test", "-c", "user.email=test@localhost",
+    "-c", "commit.gpgsign=false", "-c", "diff.orderFile=/dev/null", ... })
+  return vim.trim(assert(output, problem))
+end
+
+local function write(path, text)
+  local file = assert(io.open(project .. "/" .. path, "wb"))
+  file:write(text)
+  file:close()
+end
+
+local function commit(message)
+  run("add", "--all")
+  run("commit", "--quiet", "--message", message)
+  return run("rev-parse", "HEAD")
+end
+
+local function hunks(from, to)
+  return assert(git.hunks(project, from, to))
+end
+
+local function named(list)
+  return vim.tbl_map(function(hunk)
+    return ("%s -%d,%d +%d,%d"):format(hunk.path, hunk.old[1], hunk.old[2], hunk.new[1], hunk.new[2])
+      .. (hunk.about and " " .. hunk.about or "")
+  end, list)
+end
+
+local function equal(found, wanted)
+  assert(vim.deep_equal(found, wanted), vim.inspect(found))
+end
+
+local function numbered(first, last)
+  return first .. "\n" .. ("same\n"):rep(20) .. last .. "\n"
+end
+
+run("init", "--quiet", "--initial-branch=main")
+write("a b", numbered("one", "two"))
+write("spaces", "x\n")
+write("script", "echo\n")
+write("end", "last\n")
+write("ünï", "diff --git a/x b/x\n")
+local base = commit("base")
+
+-- Settings that would hide or rename something.
+run("config", "diff.noprefix", "true")
+run("config", "diff.external", "true")
+run("config", "diff.context", "0")
+run("config", "diff.orderFile", "nowhere")
+write(".gitattributes", "spaces -diff\n")
+write("a b", numbered("ONE", "TWO"))
+write("spaces", "x \n")
+write("end", "last")
+write("empty", "")
+write("binary", "\0\1")
+write("ünï", "@@ -1 +1 @@\n")
+assert(vim.uv.fs_chmod(project .. "/script", 493))
+run("switch", "--quiet", "--create", "work")
+local first = commit("first")
+
+local all = hunks(base, first)
+equal(named(all), {
+  ".gitattributes -0,0 +1,1 new file",
+  "a b -1,4 +1,4",
+  "a b -19,4 +19,4",
+  "binary -0,0 +0,0 new file, binary file",
+  "empty -0,0 +0,0 new file",
+  "end -1,1 +1,1 no newline at the end",
+  "script -0,0 +0,0 mode 100644 to 100755",
+  -- Its attribute hides the lines from Git, not from the two sides.
+  "spaces -0,0 +0,0 binary file",
+  "ünï -1,1 +1,1",
+})
+assert(all[3].at[1] == 22 and all[3].at[2] == 22, vim.inspect(all[3]))
+assert(all[2].added == 1 and all[2].removed == 1)
+equal(git.lines(project, first, "spaces"), { "x " })
+equal(git.lines(project, base, "spaces"), { "x" })
+equal(git.lines(project, base, "empty"), {})
+assert(git.lines(project, first, "binary")[1]:find("^Binary file, 2 bytes"))
+
+-- What no segment names, or names wrongly, is in the rest.
+local function place(hunk) return { path = hunk.path, old = hunk.old, new = hunk.new } end
+local segments = { { title = "Both", text = "", hunks = { place(all[3]), place(all[2]),
+  { path = "a b", old = { 1, 4 }, new = { 1, 5 } } } } }
+local arranged, rest = guide.arrange(all, segments)
+equal(arranged[1].hunks, { 3, 2 })
+equal(rest, { 1, 4, 5, 6, 7, 8, 9 })
+
+-- After another commit only equal hunks stay explained, wherever they are now.
+write("a b", "new\n" .. numbered("ONE", "Two"))
+local second = commit("second")
+local later = hunks(base, second)
+local again
+again, rest = guide.arrange(later, { { title = "", text = "", hunks = { place(all[3]), place(all[7]) } } }, all)
+equal(vim.tbl_map(function(index) return later[index].path end, again[1].hunks), { "script" })
+assert(#rest == #later - 1)
+
+-- A merge conflict changes nothing in the checkout.
+run("switch", "--quiet", "main")
+write("a b", numbered("mine", "two"))
+local mine = commit("mine")
+local merged, problem = git.merge(project, second)
+assert(not merged and problem:find("conflicts with your checkout in a b", 1, true), problem)
+assert(run("rev-parse", "HEAD") == mine and run("status", "--porcelain") == "")
+assert(not git.discard(project, "work", first), "the branch has a later commit")
+assert(git.discard(project, "work", second))
+assert(git.commit(project, "refs/heads/work") == nil)
+
+local change = { project = project, branch = "work" }
+local note = { text = "Why?", path = "a b", side = "new", first = 1, last = 2, commit = first,
+  code = { "```", "x" } }
+record.write(change, { notes = { note }, viewed = {}, sent = first })
+equal(record.read(change), { notes = { note }, viewed = {}, sent = first })
+record.forget(change)
+equal(record.read(change), { notes = {}, viewed = {} })
+equal(vim.split(record.message("Please:", { note, { text = "Split it", about = "The whole change" } }), "\n"), {
+  "Please:", "", "1. a b:1-2 (commit " .. first:sub(1, 12) .. ")", "````", "```", "x", "````", "Why?", "",
+  "2. The whole change", "Split it",
+})
+
+vim.fn.delete(project, "rf")
+print("phenix-review checks passed")

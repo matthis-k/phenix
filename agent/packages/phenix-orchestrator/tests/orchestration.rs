@@ -240,6 +240,43 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Load the plugins, as every start of the program does.
+fn configure(service: &Service, host: &Arc<Host>, root: &Path) {
+    let mut catalog = phenix_plugin::PluginCatalog::new();
+    let mut load = |name: &str, plugin: Box<dyn PluginInstance>| {
+        (
+            catalog
+                .register(name, Ok::<Loaded, phenix_plugin::Failure>)
+                .unwrap(),
+            Loaded(plugin),
+        )
+    };
+    let limits = r#"{"sessions": 4, "running": 2, "turns": 20, "tokens": 1000000}"#;
+    let agents = phenix_orchestrator::agents(limits).unwrap();
+    let review = phenix_orchestrator::review(r#"{"rounds": 3}"#).unwrap();
+    let loaded = [
+        load("agents", Box::new(agents)),
+        load("review", Box::new(review)),
+        load("log", Box::new(phenix_orchestrator::log().unwrap())),
+    ];
+    let mut plugins = catalog.instance();
+    for (key, plugin) in loaded {
+        plugins.load(&key, plugin).unwrap();
+    }
+    let check = ["sh", "-c", "grep -q good result"].map(Into::into).to_vec();
+    service
+        .configure(Setup {
+            factory: Box::new(Shared(host.clone())),
+            plugins: phenix_sessions::plugins(&plugins),
+            project: Some(Project {
+                path: root.join("project"),
+                checks: BTreeMap::from([("good".into(), check)]),
+            }),
+            directory: root.into(),
+        })
+        .unwrap();
+}
+
 impl Test {
     fn new(name: &str, script: impl Fn(&str, &str) -> Act + Send + Sync + 'static) -> Self {
         let root = std::env::temp_dir().join(format!("phenix-orch-{name}-{}", std::process::id()));
@@ -255,41 +292,9 @@ impl Test {
             service: Mutex::new(Some(service.clone())),
             script: Arc::new(script),
         });
-        let mut catalog = phenix_plugin::PluginCatalog::new();
-        let mut load = |name: &str, plugin: Box<dyn PluginInstance>| {
-            (
-                catalog
-                    .register(name, Ok::<Loaded, phenix_plugin::Failure>)
-                    .unwrap(),
-                Loaded(plugin),
-            )
-        };
-        let limits = r#"{"sessions": 4, "running": 2, "turns": 20, "tokens": 1000000}"#;
-        let agents = phenix_orchestrator::agents(limits).unwrap();
-        let review = phenix_orchestrator::review(r#"{"rounds": 3}"#).unwrap();
-        let loaded = [
-            load("agents", Box::new(agents)),
-            load("review", Box::new(review)),
-            load("log", Box::new(phenix_orchestrator::log().unwrap())),
-        ];
-        let mut plugins = catalog.instance();
-        for (key, plugin) in loaded {
-            plugins.load(&key, plugin).unwrap();
-        }
-        let check = ["sh", "-c", "grep -q good result"].map(Into::into).to_vec();
         let (sender, turns) = mpsc::channel();
         service.listen(Arc::new(Watch(Mutex::new(sender), Mutex::default())));
-        service
-            .configure(Setup {
-                factory: Box::new(Shared(host.clone())),
-                plugins: phenix_sessions::plugins(&plugins),
-                project: Some(Project {
-                    path: project,
-                    checks: BTreeMap::from([("good".into(), check)]),
-                }),
-                directory: root.clone(),
-            })
-            .unwrap();
+        configure(&service, &host, &root);
         let info = Info::new(MAIN);
         let agent = host.compose(&info);
         service.open(info, agent).unwrap();
@@ -373,6 +378,11 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
         &["branch", "--list", "phenix/helper-*"],
     );
     assert_eq!(branches.lines().count(), 1);
+    let helper = test.child("helper");
+    let change = &helper.published["change"];
+    assert_eq!(change["outcome"], "finished");
+    assert_eq!(change["reply"]["session"], helper.id);
+    assert_eq!(change["checks"], json!([{"name": "good", "passed": false}]));
 
     let helper = test.child("helper").id;
     let (sender, done) = mpsc::channel();
@@ -517,6 +527,19 @@ fn two_models_swap_until_both_approve_the_same_commit() {
             assert!(text.contains("Check good passed"), "{text}");
             verdict(json!({"approve": true}))
         }
+        ("fix-1-one", text) if text.starts_with("Prepare this change") => {
+            Act::Call("change-explain", json!({}))
+        }
+        ("fix-1-one", text) if text.starts_with("1 hunks:") => {
+            assert!(text.contains("[1] result (-0,0 +1,1)"), "{text}");
+            let segments = json!([{"title": "Result", "text": "Needed", "hunks": [2]}]);
+            Act::Call("change-explain", json!({"segments": segments}))
+        }
+        ("fix-1-one", text) if text.contains("there is no hunk 2") => {
+            let segments = json!([{"title": "Result", "text": "Needed", "hunks": [1]}]);
+            let explained = json!({"overview": "One file", "segments": segments});
+            Act::Call("change-explain", explained)
+        }
         (_, input) => Act::Say(format!(
             "noted: {}",
             input.lines().next().unwrap_or_default()
@@ -535,6 +558,38 @@ fn two_models_swap_until_both_approve_the_same_commit() {
     );
     let file = format!("{}:result", branch.trim());
     assert_eq!(git(&test.root.join("project"), &["show", &file]), "good\n");
+
+    let session = test.child("fix-1-one");
+    let change = &session.published["change"];
+    let head = git(&test.root.join("project"), &["rev-parse", branch.trim()]);
+    assert_eq!(change["commit"], head.trim());
+    assert_eq!(change["branch"], branch.trim());
+    assert_eq!(change["outcome"], "agreed");
+    assert_eq!(change["running"], false);
+    assert_eq!(change["reply"]["session"], MAIN);
+    let finding = &change["findings"][0];
+    assert_eq!(
+        (&finding["id"], &finding["open"]),
+        (&json!("F1"), &json!(false))
+    );
+    assert_ne!(finding["commit"], change["commit"]);
+    let guide = &change["guide"];
+    assert_eq!(guide["commit"], change["commit"]);
+    let hunk = json!({"path": "result", "old": [0, 0], "new": [1, 1]});
+    assert_eq!(guide["segments"][0]["hunks"], json!([hunk]));
+
+    // The next start of the program finds it again, until the user merges it.
+    let again = || {
+        let service = Service::new();
+        configure(&service, &test.host, &test.root);
+        service.published(&session.id)
+    };
+    assert_eq!(again(), session.published);
+    git(
+        &test.root.join("project"),
+        &["merge", "--quiet", branch.trim()],
+    );
+    assert!(again().is_empty());
 
     let logs = fs::read_dir(test.root.join("log")).unwrap();
     let log = fs::read_to_string(logs.map(|e| e.unwrap().path()).next().unwrap()).unwrap();

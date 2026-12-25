@@ -767,7 +767,7 @@ findings and why a turn failed.
 A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
 capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
 `parent`, `name`, `kind`, `model`, `state`, `blocked`, `last`, `asking`, `queued`,
-`problem` and `tokens`. `last` tells how the last turn ended: `complete`, `stopped` or
+`problem`, `tokens` and `published`. `last` tells how the last turn ended: `complete`, `stopped` or
 `failed`. `asking` is true while the running turn waits for an approval. The states are:
 
 | State | Meaning |
@@ -785,6 +785,15 @@ model, or `review` when a tool was interrupted and its result is unknown. The wa
 messages stay. Any message from the user tries again, oldest message first, and so does
 another model for the first three reasons. An agent that writes to a blocked agent gets
 the reason as an error instead.
+
+`published` has what plugins tell about the session, by key. Agents and reviews
+publish a `change` when there is one for the user to judge: `project`, `directory`,
+`branch`, `base` and `commit`, `running` while somebody works on it, `outcome`,
+`findings`, `checks`, and in `reply` the session that takes the user's remarks and the
+words to put above them. `guide` explains the change in `segments` that name hunks as
+`path`, `old` and `new` (first line and number of lines). It holds for `guide.commit`
+only. A client must take the hunks from Git and show those that no segment names; the
+options to get the same ones are in `Worktree::hunks` of `phenix-orchestrator`.
 
 A `user_message_chunk` that another session wrote has an `origin` in its `_meta`.
 Updates that `session/load` replays have `replay`.

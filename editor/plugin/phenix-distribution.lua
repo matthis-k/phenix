@@ -23,6 +23,7 @@ for _, package in ipairs({
   "phenix-lsp",
   "phenix-completion",
   "phenix-queue",
+  "phenix-review",
 }) do
   vim.cmd.packadd(package)
 end

@@ -458,7 +458,10 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                         .into_iter()
                         .map(|(stored, title)| {
                             // The process knows more about an open session.
-                            let info = service.info(&stored.id).unwrap_or(stored);
+                            let info = service.info(&stored.id).unwrap_or_else(|| Info {
+                                published: service.published(&stored.id),
+                                ..stored
+                            });
                             SessionInfo::new(info.id.clone(), cwd.clone())
                                 .title(title)
                                 .meta(single(AGENT, describe(&info)))

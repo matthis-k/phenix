@@ -39,7 +39,8 @@ A plugin adds entries with a function that returns them:
     } }
   end)
 <
-The ranks above are 10, 20, 40 and 50. Call `require("phenix.queue").changed()`
+The ranks above are 10, 20, 40 and 50. A change to review has 30
+(|phenix-review|). Call `require("phenix.queue").changed()`
 when the entries change. `on_change()` and `items()` serve other views.
 
 vim:tw=78:ts=8:noet:ft=help:norl:

@@ -7,6 +7,7 @@
 //! decides when it is over; no model can.
 use crate::{
     agents::{WORKTREES, orchestrator},
+    changes::{self, Change, Reply},
     checks::{self, Check},
     git::{self, Worktree},
     tools::{offer, pick_model, shorten, text, texts, valid_name},
@@ -64,6 +65,8 @@ struct Finding {
     by: usize,
     open: bool,
     reopened: usize,
+    /// The commit that it was found in.
+    commit: String,
 }
 
 /// What a verdict changed, by finding ID.
@@ -216,6 +219,7 @@ impl Progress {
                 by,
                 open: true,
                 reopened: 0,
+                commit: self.commit.clone(),
             });
         }
         let own: Vec<_> = self
@@ -509,6 +513,40 @@ impl Run {
         Ok(())
     }
 
+    /// Tell clients what there is to judge. The first session stands for the
+    /// review; what the user wants changed goes to the parent, which continues it.
+    fn publish(&self, outcome: Option<&str>) {
+        let progress = self.progress();
+        if progress.commit == self.base {
+            return;
+        }
+        let reply = Reply {
+            session: self.parent.clone(),
+            intro: format!(
+                "I reviewed the change of review {} (branch {}). Continue it with \
+                 review-continue and pass these points on as my decision, word for word:",
+                self.name,
+                self.tree.branch()
+            ),
+        };
+        let mut change = Change::new(&self.name, &self.tree, &self.base, reply);
+        change.guide = changes::of(&self.service, &self.sessions[0]).and_then(|old| old.guide);
+        change.commit = progress.commit.clone();
+        change.running = outcome.is_none();
+        change.outcome = outcome.map(Into::into);
+        change.set_checks(&progress.checks);
+        let finding = |finding: &Finding| changes::Finding {
+            id: finding.id.clone(),
+            by: self.names[finding.by].clone(),
+            text: finding.text.clone(),
+            open: finding.open,
+            commit: finding.commit.clone(),
+        };
+        change.findings = progress.findings.iter().map(finding).collect();
+        drop(progress);
+        change.publish(&self.service, &self.sessions[0]);
+    }
+
     fn drive(&self, mut decision: Option<String>) -> End {
         let mut run = || -> Result<End, End> {
             if self.progress().assessments.iter().all(String::is_empty) {
@@ -542,7 +580,14 @@ impl Run {
         self.progress().stops = stops;
         thread::spawn(move || {
             let began = Instant::now();
+            self.publish(None);
             let end = self.drive(decision);
+            self.publish(None);
+            if matches!(end, End::Agreed | End::Undecided) && self.progress().commit != self.base {
+                self.enter("the change is prepared for the user".into());
+                // The user can review it without an explanation, too.
+                let _ = self.ask(0, changes::ASK);
+            }
             let (phase, detail) = match &end {
                 End::Agreed => ("agreed", None),
                 End::Undecided => ("undecided", None),
@@ -562,6 +607,7 @@ impl Run {
                 progress.running = false;
                 progress.round
             };
+            self.publish(Some(phase));
             let ms = began.elapsed().as_millis() as u64;
             self.record(
                 "end",
@@ -770,6 +816,11 @@ fn start(
 }
 
 impl SessionPlugin for Reviews {
+    fn start(&self, service: &Service) -> Result<(), CallbackError> {
+        changes::restore(service);
+        Ok(())
+    }
+
     fn extend(&self, context: &Context, mut parts: Parts) -> Result<Parts, CallbackError> {
         let id = context.session.id.clone();
         let runs = self.runs.clone();
@@ -783,6 +834,7 @@ impl SessionPlugin for Reviews {
                 instructions: REVIEWER.into(),
             });
             parts = checks::offer_checks(context, parts)?;
+            parts = changes::offer_explain(context, parts)?;
             return offer(
                 parts,
                 VERDICT,
@@ -793,7 +845,13 @@ impl SessionPlugin for Reviews {
                         json!({"type": "boolean", "description": "You would merge it as it is"}),
                         true,
                     ),
-                    ("findings", texts("New problems, one text each"), false),
+                    (
+                        "findings",
+                        texts(
+                            "New problems, one text each. Start with path:line if it has a place",
+                        ),
+                        false,
+                    ),
                     (
                         "closed",
                         texts("IDs of findings that are solved or wrong"),
