@@ -26,7 +26,7 @@ function M.name(session_id, text, guessed)
     return
   end
   -- Markers of references and pictures say nothing in a title.
-  local name = shorten(guessed and text:gsub("%[%l* ?%d+%]", "") or text)
+  local name = shorten(guessed and text:gsub("%[%d+%]", "") or text)
   if name ~= "" then
     names[session_id] = name
   end

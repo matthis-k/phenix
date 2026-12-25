@@ -24,7 +24,7 @@ return scenario("refer to a part of an answer", {
   wait_for("I would [2] take the second one."),
   input("really?"),
   keys("<Esc><CR>", { interval_ms = 50 }),
-  wait_for("[1] why? [2] really?"),
+  wait_for("[1](“2. One service for all…”) why? [2](“would”) really?"),
   wait_for("[2] “would”"),
   look(),
 

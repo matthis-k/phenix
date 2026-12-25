@@ -10,7 +10,7 @@ local QUOTES = {
   user = "From my earlier message:",
   other = "From the conversation above:",
 }
-local NAMES = { image = "image", resource = "file" }
+local MAX_QUOTE, MAX_PATH = 24, 40
 -- The model gets the pictures of a prompt in this order, without their names.
 local IMAGE = "Attached image %d: %s"
 
@@ -29,7 +29,8 @@ local function path_of(uri)
   if uri:sub(1, 7) ~= "file://" then
     return uri
   end
-  return vim.fn.fnamemodify(vim.uri_to_fname(uri), ":.")
+  -- Neither the screen nor the model needs the name of the home folder.
+  return vim.fn.fnamemodify(vim.uri_to_fname(uri), ":~:.")
 end
 
 -- What a compose item refers to.
@@ -99,6 +100,14 @@ local function parse_heading(number, text)
   return { number = number, kind = "resource", path = text }
 end
 
+local function shorten(text, width)
+  text = vim.trim((text:gsub("%s+", " ")))
+  if vim.fn.strchars(text) > width then
+    return vim.trim(vim.fn.strcharpart(text, 0, width - 1)) .. "…"
+  end
+  return text
+end
+
 ---How a reference is named in one line of the prompt and of the transcript.
 ---@param reference phenix.Reference
 function M.label(reference)
@@ -108,19 +117,27 @@ function M.label(reference)
   if reference.kind ~= "quote" then
     return heading(reference)
   end
-  local line = vim.trim((reference.text or ""):gsub("%s+", " "))
-  if vim.fn.strchars(line) > 60 then
-    line = vim.fn.strcharpart(line, 0, 59) .. "…"
-  end
-  return "“" .. line .. "”"
+  return "“" .. shorten(reference.text or "", 60) .. "”"
 end
 
----What stands in the text for a reference: its number, and what it is unless
----it is text. Works for compose items too.
----@param reference { kind: string, number: integer }
+---What stands in the text for a reference. Works for compose items too.
+---@param reference { number: integer }
 function M.marker(reference)
-  local name = NAMES[reference.kind]
-  return string.format("[%s%d]", name ~= nil and name .. " " or "", reference.number)
+  return string.format("[%d]", reference.number)
+end
+
+---What is shown behind a marker, so that it says something without a look at
+---its definition. It is not part of the text.
+---@param reference phenix.Reference
+function M.hint(reference)
+  local label = M.label(reference)
+  if reference.kind == "quote" then
+    label = "“" .. shorten(reference.text or "", MAX_QUOTE) .. "”"
+  elseif vim.fn.strchars(label) > MAX_PATH then
+    -- The end of a path says more than its beginning.
+    label = "…" .. vim.fn.strcharpart(label, vim.fn.strchars(label) - MAX_PATH + 1)
+  end
+  return "(" .. label .. ")"
 end
 
 ---Turn the parts of a draft into the text and the pictures that are sent.
@@ -186,7 +203,7 @@ function M.parse(text)
   local references, quotes = {}, {}
   for index = at + 1, #lines do
     local line = lines[index]
-    local number, title = line:match("^%[%l* ?(%d+)%] (.+)$")
+    local number, title = line:match("^%[(%d+)%] (.+)$")
     if number ~= nil then
       references[#references + 1] = parse_heading(tonumber(number), title)
       quotes[#references] = {}

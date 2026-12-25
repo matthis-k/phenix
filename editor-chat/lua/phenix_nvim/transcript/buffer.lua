@@ -538,10 +538,12 @@ local function style_user_extras(view, node, start_row, lines)
     vim.api.nvim_buf_set_extmark(target, style_namespace, first + index - 1, 0,
       { end_col = #entry.line, hl_group = "Comment", priority = 111 })
     if entry.target ~= nil then
-      markers[#markers + 1] = reference.marker(entry.target)
+      markers[#markers + 1] = entry.target
     end
   end
-  for _, marker in ipairs(markers) do
+  local text_row = heading_lines(node)
+  for _, wanted in ipairs(markers) do
+    local marker = reference.marker(wanted)
     for index, line in ipairs(lines) do
       local first, last = line:find(marker, 1, true)
       while first ~= nil do
@@ -551,6 +553,10 @@ local function style_user_extras(view, node, start_row, lines)
         for _, column in ipairs({ first, last }) do
           vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, column - 1,
             { end_col = column, conceal = line:sub(column, column), hl_group = "PhenixReferenceMark", priority = 200 })
+        end
+        if index > text_row then
+          vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, last,
+            { virt_text = { { reference.hint(wanted), "Comment" } }, virt_text_pos = "inline" })
         end
         first, last = line:find(marker, last + 1, true)
       end

@@ -1,6 +1,6 @@
 -- Files in a prompt. `@` completes the files of the project, and a path whose
 -- first folder exists completes without it. Accepting a file, also from another
--- completion of paths, turns the path into a marker such as `[file 2]`.
+-- completion of paths, turns the path into a marker such as `[2]`.
 local M = {}
 
 local MAX_ITEMS = 50

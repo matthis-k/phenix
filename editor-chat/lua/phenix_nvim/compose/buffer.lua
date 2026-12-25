@@ -6,6 +6,7 @@ local reference = require("phenix_nvim.reference")
 
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-compose")
+local hint_namespace = vim.api.nvim_create_namespace("phenix-compose-hints")
 local group = vim.api.nvim_create_augroup("phenix-compose", { clear = true })
 local stores = setmetatable({}, { __mode = "k" })
 local next_buffer_id = 0
@@ -52,6 +53,24 @@ end
 
 ---Match the attachments to the markers that are still in the text. An undone
 ---deletion brings the marker's extmark back, and with it the attachment.
+-- The names behind the markers. They are drawn, not typed.
+local function draw_hints(document)
+  local view = store(document)
+  vim.api.nvim_buf_clear_namespace(view.buffer, hint_namespace, 0, -1)
+  for id in pairs(view.markers) do
+    local item = model.get(document, id)
+    local target = item ~= nil and reference.from_item(item) or nil
+    local row, column
+    if target ~= nil then row, column = marker_position(view, item) end
+    if row ~= nil then
+      vim.api.nvim_buf_set_extmark(view.buffer, hint_namespace, row, column + #M.marker(item), {
+        virt_text = { { reference.hint(target), "Comment" } }, virt_text_pos = "inline",
+        right_gravity = false,
+      })
+    end
+  end
+end
+
 function M.reconcile_markers(document)
   local view = store(document)
   local target = view.buffer
@@ -117,6 +136,7 @@ function M.on_references(document, callback)
 end
 
 local function report_references(document)
+  draw_hints(document)
   local callback = store(document).on_references
   if callback ~= nil then
     callback(M.references(document))

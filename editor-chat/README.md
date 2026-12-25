@@ -46,7 +46,7 @@ The bar above the transcript shows the open chats, what this one does (ready, wo
 
 ## References
 
-Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Quotes, code and pictures share one count through the session, so `2` means one thing in it. A marker says what it is unless it is text, such as `[image 3]`.
+Press Enter on a paragraph, list item or code block of the transcript, or select text and press Enter. The prompt gets `[1]`, and the transcript shows `[1]` behind the passage. `:Phenix reference` does the same for code in a file. Quotes, code and pictures share one count through the session, so `2` means one thing in it. Behind a number the name is shown dimmed, such as `[1](main.lua)`, `[2](photo.png)` or `[3](“I would take…”)`. The name is not part of the text, so there is nothing to edit around.
 
 In the prompt and in a sent message, what the markers mean stands above the text: pictures first, then one line per quote or place. While the cursor is on a `[1]`, the transcript highlights its passage.
 
@@ -54,13 +54,13 @@ The agent gets the marker where you put it and the quoted text or code below you
 
 ## Files
 
-Type `@` and part of a name to pick a file of the project. A path such as `src/` or `./` completes without it. The accepted path becomes `[file 1]`, or `[image 1]` for a picture. Accepting a file from another path completion does the same, with Neovim's own menu or blink.cmp.
+Type `@` and part of a name to pick a file of the project. A path such as `src/` or `./` completes without it. The accepted path becomes a reference, and a picture is attached as one. Accepting a file from another path completion does the same, with Neovim's own menu or blink.cmp.
 
 The agent gets the path and the text of the file as it is when you send the prompt. Files over 32 KB, 64 KB in one prompt, and binary files are only named, so the agent needs access to the workspace to read them.
 
 ## Images
 
-`:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. Small previews with their names stand side by side above the text, which only holds `[image 1]`. A picture is sent with the prompt, saved with the session and shown in both windows.
+`:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. Small previews with their names stand side by side above the text. A picture is sent with the prompt, saved with the session and shown in both windows.
 
 Neovim draws pictures only in terminals with the Kitty graphics protocol, such as kitty, WezTerm and Ghostty. Elsewhere you see only the titles. Formats other than PNG, and PNGs over 1 MB, need ImageMagick to be shown, but not to be sent.
 

@@ -31,10 +31,10 @@ vim.cmd("Phenix")
 -- `@` opens the menu where nothing completes by itself.
 -- `@` opens the menu where nothing completes by itself.
 host.press("iFix @parser<C-n><C-y>like @notes<C-n><C-y>and @dot<C-n><C-y>, not @me or @film<C-n><C-y>@big<C-n><C-y><Esc>")
-assert(host.lines(0)[1] == "Fix [file 1] like [file 2] and [image 3] , not @me or [file 4] [file 5] ", host.lines(0)[1])
+assert(host.lines(0)[1] == "Fix [1] like [2] and [3] , not @me or [4] [5] ", host.lines(0)[1])
 assert(vim.deep_equal(vim.tbl_map(function(line) return vim.trim(line) end, host.lines(host.surface().attachments_win)),
-  { "[image 3] dot.png", "[file 1] src/deep/parser.lua", "[file 2] src/my notes.md", "[file 4] film.mp4",
-    "[file 5] big.txt" }), vim.inspect(host.lines(host.surface().attachments_win)))
+  { "[3] dot.png", "[1] src/deep/parser.lua", "[2] src/my notes.md", "[4] film.mp4",
+    "[5] big.txt" }), vim.inspect(host.lines(host.surface().attachments_win)))
 
 -- The content is the one at the time of sending. Large and binary files are only named.
 write("src/my notes.md", "new\n")
@@ -42,23 +42,23 @@ host.press("<CR>")
 host.eventually(function() return #host.prompts == 1 end)
 local prompt = host.prompts[1].prompt
 assert(prompt[1].text == [=[
-Fix [file 1] like [file 2] and [image 3] , not @me or [file 4] [file 5]
+Fix [1] like [2] and [3] , not @me or [4] [5]
 
 References:
-[file 1] src/deep/parser.lua:
+[1] src/deep/parser.lua:
 > return 1
-[file 2] src/my notes.md:
+[2] src/my notes.md:
 > new
-[image 3] Attached image 1: dot.png
-[file 4] film.mp4
-[file 5] big.txt]=], prompt[1].text)
+[3] Attached image 1: dot.png
+[4] film.mp4
+[5] big.txt]=], prompt[1].text)
 assert(#prompt == 2 and prompt[2].type == "image")
 host.start(1, "Done.")
 host.finish(1)
-host.shows("[file 2] src/my notes.md\n[file 4] film.mp4")
+host.shows("[2] src/my notes.md\n[4] film.mp4")
 
 -- The marker opens the file.
-host.go_to("[file 2] src")
+host.go_to("[2] src")
 host.press("gd")
 assert(vim.api.nvim_buf_get_name(0) == root .. "/src/my notes.md", vim.api.nvim_buf_get_name(0))
 vim.fn.delete(root, "rf")

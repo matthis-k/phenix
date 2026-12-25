@@ -114,9 +114,9 @@ local function text_rows()
 end
 local transcript_rows, room = heights(), text_rows()
 attach("a.png")
-assert(host.lines(0)[1]:find("[image 1]", 1, true))
+assert(host.lines(0)[1]:find("[1]", 1, true))
 local above = assert(host.surface().attachments_win)
-assert(host.lines(above)[1]:find("^ %[image 1%] a%.png"), host.lines(above)[1])
+assert(host.lines(above)[1]:find("^ %[1%] a%.png"), host.lines(above)[1])
 assert(only().height == 4)
 local function top_of(win) return vim.api.nvim_win_get_position(win)[1] end
 assert(only().row > top_of(above) and only().row + 3 <= top_of(host.surface().compose_win))
@@ -131,7 +131,7 @@ local places = vim.tbl_values(shown)
 table.sort(places, function(left, right) return left.col < right.col end)
 assert(places[1].row == places[2].row and places[2].col >= places[1].col + 11, vim.inspect(places))
 assert(places[2].col == vim.api.nvim_win_get_position(above)[2]
-  + host.lines(above)[1]:find("[image 2]", 1, true), vim.inspect(places))
+  + host.lines(above)[1]:find("[2]", 1, true), vim.inspect(places))
 assert(heights() == transcript_rows - 5)
 host.press("u")
 vim.api.nvim_exec_autocmds("TextChanged", { buf = 0 })
@@ -150,14 +150,14 @@ assert(only().height == 4)
 vim.cmd("Phenix send")
 host.eventually(function() return #host.prompts == 1 end)
 local prompt = host.prompts[1].prompt
-assert(prompt[1].text == "Look at [image 1]\n\nReferences:\n[image 1] Attached image 1: a.png" and #prompt == 2,
+assert(prompt[1].text == "Look at [1]\n\nReferences:\n[1] Attached image 1: a.png" and #prompt == 2,
   prompt[1].text)
 assert(prompt[2].type == "image" and prompt[2].mimeType == "image/png")
 assert(vim.base64.decode(prompt[2].data) == png(400, 300))
 assert(#compose.references(host.surface().compose) == 0)
 host.start(1, "A picture.")
 host.finish(1)
-host.shows("You\n\n[image 1] a.png\n\nLook at [image 1]\n\nAssistant\n\nA picture.")
+host.shows("You\n\n[1] a.png\n\nLook at [1]\n\nAssistant\n\nA picture.")
 host.eventually(function() pictures.refresh(); return next(shown) ~= nil end)
 assert(only().height == 15, vim.inspect(shown))
 local before = sent
