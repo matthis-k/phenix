@@ -588,8 +588,9 @@ fn models_receive_exactly_what_the_other_one_sent() {
     assert_eq!(words("ada"), ada.map(pair));
     let bo = [("5", "5 * 3"), ("(5 * 3) + 7", "22")];
     assert_eq!(words("bo"), bo.map(pair));
+    // The same field order as the tool: a build may keep it or sort it.
     let started = |name: &str, model: &str| {
-        json!({"branch": null, "model": model, "notes": [], "started": name}).to_string()
+        json!({"started": name, "model": model, "branch": null, "notes": []}).to_string()
     };
     let received: Vec<_> = words(MAIN)
         .into_iter()
@@ -710,6 +711,9 @@ fn two_models_swap_until_both_approve_the_same_commit() {
     let report = &messages[0].prompt.text;
     assert!(report.contains("both approve commit"), "{report}");
     assert!(report.contains("after 2 rounds"), "{report}");
+    assert!(report.contains("Open findings: none"), "{report}");
+    let closed = "Closed findings:\n- F1 by fix-2-two: result is bad";
+    assert!(report.contains(closed), "{report}");
     let branch = git(
         &test.root.join("project"),
         &["branch", "--list", "phenix/fix-*"],
