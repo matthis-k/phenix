@@ -407,8 +407,7 @@ in
         cargo test --locked --offline -p phenix-graph --no-default-features --doc
       '';
     };
-    integration =
-      test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
+    integration = test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
   };
   devShells.${system}.default = pkgs.mkShell {
     packages = [
