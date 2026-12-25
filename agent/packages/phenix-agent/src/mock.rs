@@ -309,9 +309,5 @@ fn compose_mock(
         );
     }
     let snapshots = plugins.candidate_snapshots(&stages)?;
-    Ok(Arc::new(Kernel::build_with_options(
-        "mock-agent",
-        snapshots,
-        options,
-    )?))
+    Ok(Arc::new(Kernel::build_with_options(snapshots, options)?))
 }

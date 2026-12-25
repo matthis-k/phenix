@@ -1,6 +1,5 @@
 use phenix_graph::{
     Value,
-    correlation::{CorrelationBounds, bounded as bounded_correlation},
     interface::{Interface, PortDef},
     network::{CompiledNetwork, NetworkBuilder},
     process::{
@@ -941,19 +940,25 @@ fn step_budget_and_rejected_jobs_preserve_reservation() {
 
 #[test]
 fn capture_and_step_metadata_use_actual_compiled_producer_origin() {
+    use phenix_graph::compose::{Composer, Edit, NetworkPatch, Registration};
     use phenix_graph::{GraphOrigin, component::ComponentDef};
     let origin = GraphOrigin::default();
     let interface = Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap());
-    let definition = Arc::new(
-        ComponentDef::primitive(interface, Arc::new(|| Source { emitted: false }))
-            .with_origin(origin.clone()),
-    );
-    let mut b = NetworkBuilder::new();
-    let p = b.add("source", definition).unwrap();
-    b.start(&p).unwrap();
-    b.expose_output("out", p.output::<i64>("out").unwrap())
-        .unwrap();
-    let mut s = b.build().unwrap().compile().unwrap().start();
+    let definition = ComponentDef::primitive(interface, Arc::new(|| Source { emitted: false }));
+    let mut composer = Composer::default();
+    let mut s = composer
+        .register(Registration::new(
+            "source",
+            [],
+            origin.clone(),
+            NetworkPatch::new([
+                Edit::add("source", definition),
+                Edit::AddSource("source".into()),
+                Edit::expose_output("out", ("source", "out")),
+            ]),
+        ))
+        .unwrap()
+        .start();
     let (index, job) = s.next_job().unwrap();
     let ticket = job.ticket();
     s.complete(index, job.run()).unwrap();
@@ -1280,7 +1285,6 @@ fn correlated_all_crossed_heads_settle_in_one_bounded_shared_session() {
         session.request_status(b).unwrap(),
         RequestStatus::Settled { captures: 1 }
     );
-    assert!(session.correlation_blocks().is_empty());
 }
 
 #[test]
@@ -1327,7 +1331,6 @@ fn all_join_keeps_requests_separate_and_scoped_capture_reads_preserve_ownership(
     }
     s.close_request(a).unwrap();
     s.close_request(b).unwrap();
-    assert!(s.correlation_blocks().is_empty());
     s.run_until_idle(100);
     // A request-scoped B read selects its own buffered packet past A.
     // The later A read still receives A, without mixing requests.
@@ -1365,18 +1368,9 @@ fn all_join_keeps_requests_separate_and_scoped_capture_reads_preserve_ownership(
     }
     blocked.close_request(a).unwrap();
     blocked.close_request(b).unwrap();
-    let mismatch = blocked.correlation_blocks();
-    assert_eq!(mismatch.len(), 1);
-    assert_eq!(mismatch[0].path, "join");
-    assert_eq!(
-        mismatch[0].heads,
-        vec![("a".into(), vec![a]), ("b".into(), vec![b])]
-    );
-    // Read-only diagnosis does not reserve, dequeue or discard any packet.
-    assert_eq!(blocked.correlation_blocks(), mismatch);
+    // The heads belong to different requests, so the join cannot run.
     assert_eq!(blocked.run_until_idle(100).steps, 0);
     assert_eq!(blocked.state(), SessionState::Waiting);
-    assert_eq!(blocked.correlation_blocks(), mismatch);
     assert_eq!(blocked.request_status(a).unwrap(), RequestStatus::Pending);
 }
 
@@ -2312,18 +2306,6 @@ fn closure_finished_and_complete_report_undelivered_input_without_capture_rollba
 }
 
 #[test]
-fn correlation_diagnostics_ignore_unscoped_inputs_and_incomplete_joins() {
-    let mut incomplete = correlated_join();
-    incomplete.inject("a", Value::of(1_i64)).unwrap();
-    assert!(incomplete.correlation_blocks().is_empty());
-
-    let mut unscoped = correlated_join();
-    unscoped.inject("a", Value::of(1_i64)).unwrap();
-    unscoped.inject("b", Value::of(2_i64)).unwrap();
-    assert!(unscoped.correlation_blocks().is_empty());
-}
-
-#[test]
 fn open_join_and_correlated_fifo_head_blocking_are_not_stranded_eos() {
     let mut s = closure_join(false);
     s.inject("a", Value::of(77_i64)).unwrap();
@@ -2642,168 +2624,6 @@ impl Process for CorrelatedPair {
         self.emitted = true;
         Ok(Step::Emit(ProcessEmission::new("out", Value::local(a + b))))
     }
-}
-
-struct CorrelatedOptionalReadiness;
-impl phenix_graph::runtime::ReadinessPolicy for CorrelatedOptionalReadiness {
-    fn closure_ports(&self, _: usize) -> Vec<String> {
-        vec!["b".into()]
-    }
-
-    fn select(&self, snapshot: &phenix_graph::runtime::ReadinessSnapshot) -> Vec<String> {
-        let a = snapshot
-            .heads
-            .iter()
-            .any(|head| head.port == "a" && head.available);
-        let b = snapshot
-            .heads
-            .iter()
-            .any(|head| head.port == "b" && (head.available || head.closed));
-        if a && b {
-            vec!["a".into(), "b".into()]
-        } else {
-            vec![]
-        }
-    }
-}
-
-#[test]
-fn bounded_correlation_advances_an_independent_request_past_an_incomplete_lane() {
-    use phenix_graph::runtime::RequestStatus;
-
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let factory_seen = seen.clone();
-    let interface = Arc::new(
-        Interface::new(
-            [PortDef::local::<i64>("a"), PortDef::local::<i64>("b")],
-            [PortDef::local::<i64>("out")],
-        )
-        .unwrap(),
-    );
-    let definition = Arc::new(
-        bounded_correlation(
-            interface,
-            Arc::new(move || CorrelatedPair {
-                seen: factory_seen.clone(),
-                emitted: false,
-            }),
-            Readiness::new(Arc::new(CorrelatedOptionalReadiness)),
-            CorrelationBounds {
-                max_live: NonZeroUsize::new(2).unwrap(),
-                distinct_scope_skew: one(),
-                ingress_capacity: NonZeroUsize::new(2).unwrap(),
-                lane_capacity: one(),
-            },
-        )
-        .unwrap(),
-    );
-    let mut builder = NetworkBuilder::new();
-    let join = builder.add("join", definition).unwrap();
-    builder
-        .expose_input("a", join.input::<i64>("a").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_input("b", join.input::<i64>("b").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_output("out", join.output::<i64>("out").unwrap())
-        .unwrap();
-    let compiled = builder.build().unwrap().compile().unwrap();
-    let mut session_options = options();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    let mut session = compiled.start_with_options(session_options);
-    let waiting = session.begin_request(Some("out")).unwrap();
-    let runnable = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(waiting, "a", Value::local(10_i64))
-        .unwrap();
-    session
-        .inject_request(runnable, "a", Value::local(20_i64))
-        .unwrap();
-    session
-        .inject_request(runnable, "b", Value::local(2_i64))
-        .unwrap();
-    session.close_request(runnable).unwrap();
-
-    let mut runnable_output = None;
-    for _ in 0..32 {
-        let report = session.run_until_idle(1);
-        assert_ne!(
-            report.state,
-            SessionState::Failed,
-            "correlated request failed: {:?}",
-            session.failure().map(phenix_graph::Failure::summary)
-        );
-        if runnable_output.is_none() {
-            runnable_output = session.take_request_output(runnable, "out").unwrap();
-        }
-        if session.request_status(runnable).unwrap() == (RequestStatus::Settled { captures: 1 }) {
-            break;
-        }
-    }
-    let packet = runnable_output.expect("runnable lane made bounded progress");
-    assert_eq!(packet.metadata().unwrap().request(), Some(runnable));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&22));
-    assert_eq!(*seen.lock().unwrap(), [(20, 2)]);
-    session.release_request(runnable).unwrap();
-
-    session
-        .inject_request(waiting, "b", Value::local(1_i64))
-        .unwrap();
-    session.close_request(waiting).unwrap();
-    let mut waiting_output = None;
-    for _ in 0..32 {
-        let report = session.run_until_idle(1);
-        assert_ne!(
-            report.state,
-            SessionState::Failed,
-            "correlated request failed: {:?}",
-            session.failure().map(phenix_graph::Failure::summary)
-        );
-        if waiting_output.is_none() {
-            waiting_output = session.take_request_output(waiting, "out").unwrap();
-        }
-        if session.request_status(waiting).unwrap() == (RequestStatus::Settled { captures: 1 }) {
-            break;
-        }
-    }
-    let packet = waiting_output.expect("completed lane made bounded progress");
-    assert_eq!(packet.metadata().unwrap().request(), Some(waiting));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&11));
-    assert_eq!(*seen.lock().unwrap(), [(20, 2), (10, 1)]);
-    session.release_request(waiting).unwrap();
-
-    let optional = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(optional, "a", Value::local(5_i64))
-        .unwrap();
-    session.close_request(optional).unwrap();
-    let mut optional_output = None;
-    for _ in 0..32 {
-        session.run_until_idle(1);
-        if optional_output.is_none() {
-            optional_output = session.take_request_output(optional, "out").unwrap();
-        }
-        if session.request_status(optional).unwrap() == (RequestStatus::Settled { captures: 1 }) {
-            break;
-        }
-    }
-    let packet = optional_output.expect("custom closure was preserved through the lane wrapper");
-    assert_eq!(packet.metadata().unwrap().request(), Some(optional));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&5));
-    assert_eq!(*seen.lock().unwrap(), [(20, 2), (10, 1), (5, 0)]);
-
-    let mut overcommitted = options();
-    overcommitted.max_requests = NonZeroUsize::new(3).unwrap();
-    let failed = compiled.start_with_options(overcommitted);
-    assert_eq!(failed.state(), SessionState::Failed);
-    assert!(
-        failed
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .unwrap()
-            .contains("insufficient correlation bound")
-    );
 }
 
 #[test]
@@ -3305,143 +3125,6 @@ fn bounded_request_lanes_reject_packet_capacity_overflow_before_start() {
             .unwrap()
             .contains("request lane packet capacity overflows")
     );
-}
-
-#[test]
-fn bounded_correlation_preserves_fifo_when_repeated_scope_packets_exceed_lane_credit() {
-    use phenix_graph::runtime::RequestStatus;
-
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let factory_seen = seen.clone();
-    let interface = Arc::new(
-        Interface::new(
-            [PortDef::local::<i64>("a"), PortDef::local::<i64>("b")],
-            [PortDef::local::<i64>("out")],
-        )
-        .unwrap(),
-    );
-    let definition = Arc::new(
-        bounded_correlation(
-            interface,
-            Arc::new(move || CorrelatedPair {
-                seen: factory_seen.clone(),
-                emitted: false,
-            }),
-            Readiness::new(Arc::new(CorrelatedOptionalReadiness)),
-            CorrelationBounds {
-                max_live: NonZeroUsize::new(2).unwrap(),
-                distinct_scope_skew: NonZeroUsize::new(2).unwrap(),
-                ingress_capacity: NonZeroUsize::new(4).unwrap(),
-                lane_capacity: one(),
-            },
-        )
-        .unwrap(),
-    );
-    let mut builder = NetworkBuilder::new();
-    let join = builder.add("join", definition).unwrap();
-    builder
-        .expose_input(
-            "a",
-            join.input::<i64>("a").unwrap(),
-            NonZeroUsize::new(4).unwrap(),
-        )
-        .unwrap();
-    builder
-        .expose_input(
-            "b",
-            join.input::<i64>("b").unwrap(),
-            NonZeroUsize::new(4).unwrap(),
-        )
-        .unwrap();
-    builder
-        .expose_output("out", join.output::<i64>("out").unwrap())
-        .unwrap();
-    let compiled = builder.build().unwrap().compile().unwrap();
-    let mut session_options = options();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    let mut session = compiled.start_with_options(session_options);
-    let blocked = session.begin_request(Some("out")).unwrap();
-    let later = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(blocked, "a", Value::local(10_i64))
-        .unwrap();
-    session
-        .inject_request(blocked, "a", Value::local(11_i64))
-        .unwrap();
-    session
-        .inject_request(later, "a", Value::local(20_i64))
-        .unwrap();
-    session
-        .inject_request(later, "b", Value::local(2_i64))
-        .unwrap();
-    session.close_request(later).unwrap();
-
-    assert_eq!(session.run_until_idle(64).state, SessionState::Waiting);
-    assert!(seen.lock().unwrap().is_empty());
-    assert_eq!(
-        session.request_status(blocked).unwrap(),
-        RequestStatus::Open
-    );
-    assert_eq!(
-        session.request_status(later).unwrap(),
-        RequestStatus::Pending
-    );
-    assert!(session.take_request_output(later, "out").unwrap().is_none());
-}
-
-#[test]
-fn bounded_correlation_rejects_skew_beyond_declared_ingress_credit() {
-    let interface = Arc::new(Interface::new([PortDef::local::<i64>("in")], []).unwrap());
-    let result = bounded_correlation(
-        interface,
-        Arc::new(|| Omit),
-        Readiness::ALL,
-        CorrelationBounds {
-            max_live: NonZeroUsize::new(2).unwrap(),
-            distinct_scope_skew: NonZeroUsize::new(2).unwrap(),
-            ingress_capacity: one(),
-            lane_capacity: one(),
-        },
-    );
-    let Err(error) = result else {
-        panic!("overcommitted correlation bound was accepted");
-    };
-    assert!(matches!(
-        error,
-        phenix_graph::network::NetworkError::CorrelationBounds(
-            phenix_graph::correlation::InvalidCorrelationBounds {
-                distinct_scope_skew: 2,
-                ingress_capacity: 1,
-                ..
-            }
-        )
-    ));
-}
-
-#[test]
-fn bounded_correlation_validates_builtin_readiness_before_wrapping_it() {
-    let interface = Arc::new(Interface::new([PortDef::local::<i64>("in")], []).unwrap());
-    for policy in [
-        Readiness::at_least(NonZeroUsize::new(2).unwrap()),
-        Readiness::optional(vec!["missing".into()], vec![]),
-        Readiness::optional(vec![], vec![]),
-    ] {
-        let result = bounded_correlation(
-            interface.clone(),
-            Arc::new(|| Omit),
-            policy,
-            CorrelationBounds {
-                max_live: one(),
-                distinct_scope_skew: one(),
-                ingress_capacity: one(),
-                lane_capacity: one(),
-            },
-        );
-        assert!(matches!(
-            result,
-            Err(phenix_graph::network::NetworkError::Readiness(_))
-        ));
-    }
 }
 
 struct Omit;

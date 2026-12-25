@@ -37,8 +37,8 @@ impl PluginInstance for Case {
         }
         let mut patch = match self {
             Self::Compilation => NetworkPatch::new([Edit::AddSource("missing".into())]),
-            Self::Catalog => support::patch("service", false, true, 0, "different@1"),
-            _ => support::patch("service", false, false, 0, "diagnostics/test@1"),
+            Self::Catalog => support::patch("service", true, 0, "different@1"),
+            _ => support::patch("service", false, 0, "diagnostics/test@1"),
         };
         if matches!(self, Self::Catalog) {
             let conflicting = Contract::new(
@@ -87,7 +87,6 @@ fn failure(case: Case) -> ResolutionError {
         snapshots.push(support::snapshot("foreign", Foreign));
     }
     Kernel::build_with_options(
-        "diagnostics",
         snapshots,
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )

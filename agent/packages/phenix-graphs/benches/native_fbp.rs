@@ -2,12 +2,11 @@
 use phenix_graph::{
     ComponentDef, GraphOrigin, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
     ProcessEmission, Step, Value,
-    compose::{ComposeError, Composer, Edit, Footprint, NetworkPatch, Registration},
+    compose::{Composer, Edit, NetworkPatch, Registration},
     connection::{ConnectionError, ConnectionQueue, ConnectionSet, FanoutTarget, Packet},
     runtime::{Readiness, SessionOptions, SessionState},
 };
 use std::{
-    collections::BTreeSet,
     hint::black_box,
     num::NonZeroUsize,
     sync::{
@@ -18,10 +17,6 @@ use std::{
 };
 
 const ITEMS: usize = 1_000;
-#[path = "support/composition_cases.rs"]
-mod composition_cases;
-#[path = "support/planning_policy.rs"]
-mod planning_policy;
 fn one() -> NonZeroUsize {
     NonZeroUsize::new(1).unwrap()
 }
@@ -261,303 +256,28 @@ fn finite_feedback() {
     assert_eq!(count.load(Ordering::Relaxed), ITEMS + 1);
 }
 
-fn nested_compile() {
-    let mut definition = Arc::new(ComponentDef::map(|v: i64| v + 1));
-    for _ in 0..4 {
-        let mut b = NetworkBuilder::new();
-        for name in ["left", "right"] {
-            let p = b.add(name, definition.clone()).unwrap();
-            b.expose_input(name, p.input::<i64>("input").unwrap(), one())
-                .unwrap();
-            b.expose_output(name, p.output::<i64>("output").unwrap())
-                .unwrap();
-        }
-        // Preserve a uniform boundary while also repeating the module definition.
-        let network = b.build().unwrap();
-        let mut outer = NetworkBuilder::new();
-        let p = outer
-            .add("module", Arc::new(ComponentDef::composite(network)))
-            .unwrap();
-        outer
-            .expose_input("input", p.input::<i64>("left").unwrap(), one())
-            .unwrap();
-        outer
-            .expose_output("output", p.output::<i64>("left").unwrap())
-            .unwrap();
-        definition = Arc::new(ComponentDef::composite(outer.build().unwrap()));
-    }
-    let mut b = NetworkBuilder::new();
-    b.add("root", definition).unwrap();
-    let network = b.build().unwrap();
-    for _ in 0..20 {
-        let c = network.compile().unwrap();
-        assert_eq!(c.processes().len(), 16);
-        for p in c.processes() {
-            black_box(c.inspect(p.path()).unwrap());
-        }
-    }
-}
-
-fn compose_replace() {
-    let base = Arc::new(ComponentDef::map(|v: i64| v));
-    let replacement = Arc::new(ComponentDef::map(|v: i64| v + 1));
-    let mut b = NetworkBuilder::new();
-    for n in 0..16 {
-        b.add(format!("n{n}"), base.clone()).unwrap();
-    }
-    let mut composer = Composer::new(b.build().unwrap()).unwrap();
-    for _ in 0..20 {
-        let registrations = (0..16).map(|n| {
-            let path = format!("n{n}");
-            Registration::new(
-                path.clone(),
-                [],
-                GraphOrigin::default(),
-                NetworkPatch::new([Edit::Replace {
-                    path,
-                    definition: replacement.clone(),
-                }]),
-            )
-        });
-        composer.register(registrations).unwrap();
-        assert_eq!(composer.current().active().len(), 16);
-        for n in 0..16 {
-            assert_eq!(composer.revoke(&format!("n{n}")).unwrap().len(), 1);
-        }
-        assert!(composer.current().active().is_empty());
-        black_box(composer.current());
-    }
-}
-
-/// Composer end-to-end planning and revocation on a reverse-lexical chain.
-/// The ADD variant also replays N real component writes.
-/// Both include validation, selection, replay and compilation; these are not
-/// planner-only measurements.
-fn compose_reverse_dependency_chain<const N: usize, const ADD: bool>() {
-    assert!(N > 0);
-    let mut builder = NetworkBuilder::new();
-    builder
-        .add("anchor", Arc::new(ComponentDef::map(|v: i64| v)))
-        .unwrap();
-    let mut composer = Composer::new(builder.build().unwrap()).unwrap();
+/// Every registration compiles the whole network again.
+fn compose_chain<const N: usize>() {
     let definition = Arc::new(ComponentDef::map(|v: i64| v));
-    let registrations = (0..N).map(|index| {
-        let id = format!("node{index:04}");
-        let dependencies = if index + 1 < N {
-            vec![format!("node{:04}", index + 1)]
-        } else {
-            Vec::new()
-        };
-        let patch = if ADD {
-            NetworkPatch::new([Edit::Add {
-                path: id.clone(),
-                definition: definition.clone(),
-            }])
-        } else {
-            NetworkPatch::new(Vec::<Edit>::new())
-        };
-        Registration::new(id, dependencies, GraphOrigin::default(), patch)
-    });
-    composer.register(registrations).unwrap();
-    assert_eq!(composer.current().active().len(), N);
-    let removed = composer.revoke(&format!("node{:04}", N - 1)).unwrap();
-    assert_eq!(removed.len(), N);
-    assert!(composer.current().active().is_empty());
-    black_box(composer.current());
-}
-
-/// Real writes on a wide diamond, or a skewed hub/fan-in followed by a long tail.
-/// Removing one branch must remove the join/tail, but preserve sibling branches.
-fn compose_dependency_fan_in<const N: usize, const SKEWED: bool>() {
-    assert!(N >= 4);
-    let id = |index| format!("node{:04}", N - 1 - index);
-    let join = if SKEWED { N / 2 } else { N - 1 };
-    let definition = Arc::new(ComponentDef::map(|v: i64| v));
-    let mut builder = NetworkBuilder::new();
-    builder.add("anchor", definition.clone()).unwrap();
-    let mut composer = Composer::new(builder.build().unwrap()).unwrap();
-    let registrations = (0..N).map(|index| {
-        let dependencies = if index == 0 {
-            Vec::new()
-        } else if index == join {
-            (1..join).map(id).collect()
-        } else if index > join {
-            // The root is both a high-degree hub and a redundant ancestor.
-            vec![id(0), id(index - 1)]
-        } else {
-            vec![id(0)]
-        };
-        let path = id(index);
-        Registration::new(
-            path.clone(),
-            dependencies,
-            GraphOrigin::default(),
-            NetworkPatch::new([Edit::Add {
+    let mut composer = Composer::default();
+    for index in 0..N {
+        let path = format!("node{index}");
+        let previous = index.checked_sub(1).map(|index| format!("node{index}"));
+        let mut edits = vec![Edit::add(&path, definition.clone())];
+        if let Some(previous) = &previous {
+            let from = (previous.as_str(), "output");
+            edits.push(Edit::connect(from, (path.as_str(), "input"), one()));
+        }
+        composer
+            .register(Registration::new(
                 path,
-                definition: definition.clone(),
-            }]),
-        )
-    });
-    composer.register(registrations).unwrap();
-    assert_eq!(&composer.current().active(), &(0..N).map(id).collect());
-    assert_eq!(composer.current().compiled().processes().len(), N + 1);
-    for index in 0..N {
-        assert!(composer.current().compiled().inspect(&id(index)).is_ok());
-        assert_eq!(
-            composer.current().footprints()[&id(index)],
-            BTreeSet::from([Footprint::Component(id(index))])
-        );
-    }
-
-    let removed = composer.revoke(&id(1)).unwrap();
-    assert_eq!(removed, std::iter::once(1).chain(join..N).map(id).collect());
-    let remaining: BTreeSet<_> = std::iter::once(0).chain(2..join).map(id).collect();
-    assert_eq!(&composer.current().active(), &remaining);
-    assert_eq!(composer.current().compiled().processes().len(), join);
-    for index in 0..N {
-        assert_eq!(
-            composer.current().compiled().inspect(&id(index)).is_ok(),
-            remaining.contains(&id(index))
-        );
-    }
-    assert_eq!(composer.revoke(&id(0)).unwrap(), remaining);
-    assert!(composer.current().active().is_empty());
-    assert!(composer.current().footprints().is_empty());
-    assert_eq!(composer.current().compiled().processes().len(), 1);
-    assert!(composer.current().compiled().inspect("anchor").is_ok());
-    black_box(composer.current());
-}
-
-/// All pairs collide, but the first lexical pair must reject the batch atomically.
-/// This measures early rejection, not successful planning.
-fn compose_dense_conflict<const N: usize>() {
-    assert!(N >= 2);
-    let definition = Arc::new(ComponentDef::map(|v: i64| v));
-    let mut builder = NetworkBuilder::new();
-    builder.add("anchor", definition.clone()).unwrap();
-    let mut composer = Composer::new(builder.build().unwrap()).unwrap();
-    composer
-        .register([Registration::new(
-            "sentinel",
-            [],
-            GraphOrigin::default(),
-            NetworkPatch::new([]),
-        )])
-        .unwrap();
-    // Reverse admission order makes the expected error independent of insertion.
-    let registrations = (0..N).rev().map(|index| {
-        Registration::new(
-            format!("node{index:04}"),
-            [],
-            GraphOrigin::default(),
-            NetworkPatch::new([Edit::Replace {
-                path: "anchor".into(),
-                definition: definition.clone(),
-            }]),
-        )
-    });
-    assert_eq!(
-        composer.register(registrations).unwrap_err(),
-        ComposeError::Conflict {
-            first: "node0000".into(),
-            second: "node0001".into(),
-            footprint: Box::new(Footprint::Component("anchor".into())),
-        }
-    );
-    assert_eq!(
-        &composer.current().active(),
-        &BTreeSet::from(["sentinel".into()])
-    );
-    assert_eq!(composer.current().footprints().len(), 1);
-    assert!(composer.current().footprints()["sentinel"].is_empty());
-    assert_eq!(composer.current().compiled().processes().len(), 1);
-    assert!(composer.current().compiled().inspect("anchor").is_ok());
-    // An absent candidate ID proves failed admission did not publish the registry.
-    assert!(composer.revoke("node0000").unwrap().is_empty());
-    assert_eq!(
-        composer.revoke("sentinel").unwrap(),
-        BTreeSet::from(["sentinel".into()])
-    );
-    assert!(composer.current().active().is_empty());
-    black_box(composer.current());
-}
-
-/// Separate end-to-end incremental publication from canonical compilation of
-/// the resulting declaration. Neither sample includes setup or validation.
-fn q2_recomposition(leaves: usize) {
-    let definition = Arc::new(ComponentDef::map(|n: i64| n));
-    let mut nested = NetworkBuilder::new();
-    for index in 0..leaves {
-        nested
-            .add(format!("leaf{index:04}"), definition.clone())
+                previous,
+                GraphOrigin::default(),
+                NetworkPatch::new(edits),
+            ))
             .unwrap();
     }
-    let mut base = NetworkBuilder::new();
-    base.add(
-        "nested",
-        Arc::new(ComponentDef::composite(nested.build().unwrap())),
-    )
-    .unwrap();
-    let worker = base.add("worker", definition).unwrap();
-    base.expose_input("in", worker.input::<i64>("input").unwrap(), one())
-        .unwrap();
-    base.expose_output("out", worker.output::<i64>("output").unwrap())
-        .unwrap();
-    let base = base.build().unwrap();
-    let mut publication_us = Vec::new();
-    let mut canonical_us = Vec::new();
-    for iteration in 0..9 {
-        let mut composer = Composer::new(base.clone()).unwrap();
-        let registration = Registration::new(
-            "replacement",
-            [],
-            GraphOrigin::default(),
-            NetworkPatch::new([Edit::Replace {
-                path: "worker".into(),
-                definition: Arc::new(ComponentDef::map(|n: i64| n + 1)),
-            }]),
-        );
-        let start = Instant::now();
-        composer.register([registration]).unwrap();
-        let publication = start.elapsed().as_micros();
-        let start = Instant::now();
-        let canonical = composer.current().network().compile().unwrap();
-        let compilation = start.elapsed().as_micros();
-        let incremental = composer.current().compiled();
-        assert_eq!(incremental.processes().len(), leaves + 1);
-        assert_eq!(incremental.connections(), canonical.connections());
-        assert_eq!(incremental.inputs(), canonical.inputs());
-        assert_eq!(incremental.outputs(), canonical.outputs());
-        for (actual, expected) in incremental.processes().iter().zip(canonical.processes()) {
-            assert_eq!(actual.path(), expected.path());
-            assert_eq!(actual.interface(), expected.interface());
-            assert_eq!(actual.origin(), expected.origin());
-        }
-        for compiled in [incremental.clone(), canonical] {
-            let mut session = compiled.start();
-            session.inject("in", Value::local(1_i64)).unwrap();
-            // Unconnected nested processes can each consume EOS before the
-            // worker gets its turn. Allow their finite cleanup in validation.
-            let report = session.run_until_idle(leaves * 4 + 32);
-            assert!(!report.budget_exhausted);
-            assert!(session.failure().is_none());
-            assert_eq!(
-                session
-                    .take_output("out")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .borrow::<i64>(),
-                Some(&2)
-            );
-        }
-        if iteration >= 2 {
-            publication_us.push(publication);
-            canonical_us.push(compilation);
-        }
-    }
-    println!("q2_root_replace{leaves}: incremental_publication_us={publication_us:?}");
-    println!("q2_root_replace{leaves}: canonical_compile_only_us={canonical_us:?}");
+    assert_eq!(composer.compiled().processes().len(), N);
 }
 
 fn main() {
@@ -568,87 +288,14 @@ fn main() {
     println!(
         "native_fbp: warmup=2 samples=7; elapsed includes setup, validation and teardown; no allocation instrumentation"
     );
-    for leaves in [64, 256, 1024] {
-        if format!("q2_root_replace{leaves}").contains(&filter) {
-            q2_recomposition(leaves);
-        }
-    }
     for (name, run) in [
         ("source_map_sink_1000", pipeline as fn()),
         ("capacity1_fanout_1000_retry8", fanout_retry),
         ("stateful_split_join_1000", split_join),
         ("finite_feedback_1001", finite_feedback),
-        ("nested16_compile_inspect_x20", nested_compile),
-        ("compose16_replace_revoke_x20", compose_replace),
-        (
-            "compose_revlex_chain16_register_revoke",
-            compose_reverse_dependency_chain::<16, false>,
-        ),
-        (
-            "compose_revlex_chain64_register_revoke",
-            compose_reverse_dependency_chain::<64, false>,
-        ),
-        (
-            "compose_revlex_chain128_register_revoke",
-            compose_reverse_dependency_chain::<128, false>,
-        ),
-        (
-            "compose_revlex_add16_register_revoke",
-            compose_reverse_dependency_chain::<16, true>,
-        ),
-        (
-            "compose_revlex_add64_register_revoke",
-            compose_reverse_dependency_chain::<64, true>,
-        ),
-        (
-            "compose_revlex_add128_register_revoke",
-            compose_reverse_dependency_chain::<128, true>,
-        ),
-        (
-            "compose_diamond_add16_register_partial_revoke",
-            compose_dependency_fan_in::<16, false>,
-        ),
-        (
-            "compose_diamond_add64_register_partial_revoke",
-            compose_dependency_fan_in::<64, false>,
-        ),
-        (
-            "compose_diamond_add128_register_partial_revoke",
-            compose_dependency_fan_in::<128, false>,
-        ),
-        (
-            "compose_skewed_add16_register_partial_revoke",
-            compose_dependency_fan_in::<16, true>,
-        ),
-        (
-            "compose_skewed_add64_register_partial_revoke",
-            compose_dependency_fan_in::<64, true>,
-        ),
-        (
-            "compose_skewed_add128_register_partial_revoke",
-            compose_dependency_fan_in::<128, true>,
-        ),
-        ("compose_dense64_reject", compose_dense_conflict::<64>),
-        ("compose_dense256_reject", compose_dense_conflict::<256>),
-        ("compose_dense1024_reject", compose_dense_conflict::<1024>),
-        ("q3_splices16", || {
-            composition_cases::splices(16, planning_policy::configure)
-        }),
-        ("q3_splices64", || {
-            composition_cases::splices(64, planning_policy::configure)
-        }),
-        ("q3_splices128", || {
-            composition_cases::splices(128, planning_policy::configure)
-        }),
-        ("q3_hierarchical16", || {
-            composition_cases::hierarchical(16, planning_policy::configure)
-        }),
-        ("q3_hierarchical64", || {
-            composition_cases::hierarchical(64, planning_policy::configure)
-        }),
-        ("q3_hierarchical128", || {
-            composition_cases::hierarchical(128, planning_policy::configure)
-        }),
+        ("compose_chain16", compose_chain::<16>),
+        ("compose_chain64", compose_chain::<64>),
+        ("compose_chain256", compose_chain::<256>),
     ] {
         if !name.contains(&filter) {
             continue;

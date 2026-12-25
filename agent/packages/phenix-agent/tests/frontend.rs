@@ -12,7 +12,7 @@ use phenix_graph::{
     network::{ConnectionDef, PortPath},
     runtime::RequestStatus,
 };
-use phenix_kernel::{CandidateArtifacts, Contribution, Kernel, Key};
+use phenix_kernel::{Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -51,36 +51,33 @@ impl PluginInstance for Frontend {
                 let model = context.bind_import("model")?;
                 let events = model.output::<AgentEvent>("events")?;
                 let capacity = NonZeroUsize::new(1).unwrap();
-                Ok(CandidateArtifacts {
-                    patch: Some(NetworkPatch::new([
-                        Edit::Add {
-                            path: DECODE.into(),
-                            definition: Arc::new(ComponentDef::map(|request: MockPrompt| {
-                                phenix_agent::UserPrompt::from(request.0)
-                            })),
-                        },
-                        Edit::Add {
-                            path: ENCODE.into(),
-                            definition: Arc::new(ComponentDef::map(MockUpdate)),
-                        },
-                        Edit::Connect(ConnectionDef {
-                            from: port(DECODE, "output"),
-                            to: port(prompt.path(), input.name()),
-                            capacity,
-                        }),
-                        context.connect_bound_output(&events, port(ENCODE, "input"), capacity)?,
-                        Edit::ExposeInput {
-                            name: INPUT.into(),
-                            targets: vec![port(DECODE, "input")],
-                            capacity,
-                        },
-                        Edit::ExposeOutput {
-                            name: OUTPUT.into(),
-                            from: port(ENCODE, "output"),
-                        },
-                    ])),
-                    ..Default::default()
-                })
+                Ok(NetworkPatch::new([
+                    Edit::Add {
+                        path: DECODE.into(),
+                        definition: Arc::new(ComponentDef::map(|request: MockPrompt| {
+                            phenix_agent::UserPrompt::from(request.0)
+                        })),
+                    },
+                    Edit::Add {
+                        path: ENCODE.into(),
+                        definition: Arc::new(ComponentDef::map(MockUpdate)),
+                    },
+                    Edit::Connect(ConnectionDef {
+                        from: port(DECODE, "output"),
+                        to: port(prompt.path(), input.name()),
+                        capacity,
+                    }),
+                    context.connect_bound_output(&events, port(ENCODE, "input"), capacity)?,
+                    Edit::ExposeInput {
+                        name: INPUT.into(),
+                        targets: vec![port(DECODE, "input")],
+                        capacity,
+                    },
+                    Edit::ExposeOutput {
+                        name: OUTPUT.into(),
+                        from: port(ENCODE, "output"),
+                    },
+                ]))
             })
             .register(registrar)
     }
@@ -194,7 +191,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
         ));
     }
     let snapshots = plugins.candidate_snapshots(&stages).unwrap();
-    let kernel = Kernel::build_with_options("frontend", snapshots, options).unwrap();
+    let kernel = Kernel::build_with_options(snapshots, options).unwrap();
     let native = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))

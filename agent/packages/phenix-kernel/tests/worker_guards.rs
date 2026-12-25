@@ -157,7 +157,6 @@ fn check_worker_reentry(mode: Mode) {
         },
     );
     let kernel = Kernel::build_with_options(
-        "worker-guards",
         [snapshot],
         options.with_dispatcher(Arc::new(JoinedWorker(probe.clone()))),
     )
@@ -260,8 +259,7 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
         }
     }
 
-    let independent =
-        Kernel::build("independent-worker", [], Arc::new(LocalProcessDispatcher)).unwrap();
+    let independent = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
     let independent = Arc::new(independent);
     let independent_probe = Probe::default();
     *independent_probe.kernel.lock().unwrap() = Some(Arc::downgrade(&independent));
@@ -299,7 +297,6 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
                     },
                 );
                 let kernel = Kernel::build_with_options(
-                    "reused-worker",
                     [snapshot],
                     options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
                 )

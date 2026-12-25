@@ -215,6 +215,9 @@ mod tests {
 
     #[test]
     fn typed_map_authoring_lowers_to_exact_symbolic_edits() {
+        let footprints = |patch: &NetworkPatch| -> Vec<_> {
+            patch.edits().iter().map(Edit::footprints).collect()
+        };
         let capacity = NonZeroUsize::new(2).unwrap();
         let mut patch = PatchBuilder::new(capacity);
         let a = patch.map("a", |n: i64| n + 1);
@@ -225,15 +228,14 @@ mod tests {
         let patch = patch.finish();
         assert_eq!(patch.edits().len(), 5);
         assert_eq!(
-            patch.footprints(),
-            NetworkPatch::new([
+            footprints(&patch),
+            footprints(&NetworkPatch::new([
                 Edit::add("a", ComponentDef::map(|n: i64| n + 1)),
                 Edit::add("b", ComponentDef::map(|n: i64| n * 2)),
                 Edit::connect(("a", "output"), ("b", "input"), capacity),
                 Edit::expose_input("request", [("a", "input")], capacity),
                 Edit::expose_output("reply", ("b", "output")),
-            ])
-            .footprints()
+            ]))
         );
     }
 

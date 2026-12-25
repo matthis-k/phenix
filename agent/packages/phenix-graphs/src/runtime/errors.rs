@@ -52,9 +52,6 @@ pub enum RuntimeError {
     UnknownSelection {
         position: usize,
     },
-    EmptySelection {
-        position: usize,
-    },
     UnconnectedSelection {
         path: String,
         input: String,
@@ -135,17 +132,13 @@ impl std::fmt::Display for RuntimeError {
             Self::UnknownSelection { position } => {
                 write!(f, "unknown selected input at destination {position}")
             }
-            Self::EmptySelection { .. } => {
-                f.write_str("selected input has no physical destinations")
-            }
             Self::UnconnectedSelection { path, input } => write!(
                 f,
                 "selected input {path}.{input} is not connected to this output"
             ),
-            Self::DuplicateSelection { path, input } => write!(
-                f,
-                "duplicate selected input after alias resolution: {path}.{input}"
-            ),
+            Self::DuplicateSelection { path, input } => {
+                write!(f, "duplicate selected input: {path}.{input}")
+            }
             Self::UnconnectedOutput { path, output } => write!(
                 f,
                 "unconnected output {path}.{output} requires explicit discard_outputs"

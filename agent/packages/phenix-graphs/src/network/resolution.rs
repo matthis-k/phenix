@@ -1,11 +1,7 @@
-//! Immutable inspection and generation-bound resolution. Coordinates are diagnostic only.
+//! Typed handles bound to one compilation. Another compilation rejects them.
 
 use super::validation::check_type;
-use super::{
-    CompiledNetwork, ComponentSnapshot, NetworkError, PhysicalDeclaration, PortPath,
-    ResolvedBoundary,
-};
-use crate::component::DefinitionKey;
+use super::{CompiledNetwork, FlatProcess, NetworkError, PortPath};
 use crate::contract::{Contract, catalog};
 use crate::interface::{InterfacePhase, PortDef};
 use crate::{ContractValue, InputKey, OutputKey, TypeIdentity, Value};
@@ -81,18 +77,14 @@ impl Owner {
 }
 
 impl CompiledNetwork {
-    /// Exact physical process lookup from the compiler's immutable inspection
-    /// index. Composite declarations and the root do not resolve to a process.
-    pub(crate) fn physical_process_index(&self, path: &str) -> Option<usize> {
-        self.inspections
-            .get(path)
-            .and_then(|snapshot| snapshot.physical_index)
+    pub(crate) fn process_index(&self, path: &str) -> Option<usize> {
+        self.processes
+            .binary_search_by(|process| process.path().cmp(path))
+            .ok()
     }
-
-    pub fn inspect(&self, path: &str) -> Result<ComponentSnapshot, NetworkError> {
-        self.inspections
-            .get(path)
-            .cloned()
+    pub fn inspect(&self, path: &str) -> Result<&FlatProcess, NetworkError> {
+        self.process_index(path)
+            .map(|index| &self.processes[index])
             .ok_or_else(|| NetworkError::UnknownProcess(path.into()))
     }
     pub fn check_implementation(
@@ -100,12 +92,9 @@ impl CompiledNetwork {
         path: &str,
         contract: &Contract,
     ) -> Result<(), NetworkError> {
-        let snapshot = self
-            .inspections
-            .get(path)
-            .ok_or_else(|| NetworkError::UnknownProcess(path.into()))?;
+        let process = self.inspect(path)?;
         contract
-            .check(&snapshot.interface, &snapshot.claims)
+            .check(process.interface(), process.claims())
             .map_err(|e| e.context(InterfacePhase::Compiled, path, Some(contract.id())))?;
         Ok(())
     }
@@ -113,69 +102,23 @@ impl CompiledNetwork {
         &'a self,
         registered: impl IntoIterator<Item = &'a Contract>,
     ) -> Result<(), NetworkError> {
-        catalog(self.contracts.iter().chain(registered))?;
+        catalog(
+            self.processes
+                .iter()
+                .flat_map(FlatProcess::claims)
+                .chain(registered),
+        )?;
         Ok(())
     }
-    /// Detached diagnostic lookup of a unique physical occurrence, not authority.
-    pub fn lookup_definition(
-        &self,
-        key: DefinitionKey,
-    ) -> Result<PhysicalDeclaration, NetworkError> {
-        let mut matches = self
-            .inspections
-            .values()
-            .filter(|s| s.definition_key == Some(key) && s.physical_index.is_some());
-        let found = matches.next().ok_or(NetworkError::UnknownDefinition)?;
-        if matches.next().is_some() {
-            return Err(NetworkError::AmbiguousDefinition);
-        }
-        Ok(PhysicalDeclaration {
-            path: found.path.clone(),
-            index: found.physical_index.unwrap(),
-        })
-    }
-    /// Select an actual declaration; the empty path explicitly selects the root.
     pub fn declaration(&self, path: &str) -> Result<BoundDeclaration, NetworkError> {
-        let snapshot = self.inspect(path)?;
-        let prefix = format!("{path}/");
-        let sources =
-            self.sources
-                .iter()
-                .filter_map(|&index| {
-                    let source_path = self.processes[index].path();
-                    (path.is_empty() || source_path == path || source_path.starts_with(&prefix))
-                        .then(|| SourceHandle {
-                            path: source_path.into(),
-                            index,
-                            owner: Owner::new(self),
-                        })
-                })
-                .collect();
+        let index = self
+            .process_index(path)
+            .ok_or_else(|| NetworkError::UnknownProcess(path.into()))?;
         Ok(BoundDeclaration {
-            snapshot,
-            boundary: self.boundaries[path].clone(),
-            sources,
+            process: self.processes[index].clone(),
+            index,
             owner: Owner::new(self),
         })
-    }
-    /// Includes composite occurrences. Reused definitions require explicit selection.
-    pub fn bind_definition(&self, key: DefinitionKey) -> Result<BoundDeclaration, NetworkError> {
-        let mut matches = self
-            .inspections
-            .values()
-            .filter(|s| s.definition_key == Some(key));
-        let found = matches.next().ok_or(NetworkError::UnknownDefinition)?;
-        if matches.next().is_some() {
-            return Err(NetworkError::AmbiguousDefinition);
-        }
-        self.declaration(&found.path)
-    }
-    pub fn declarations(&self, key: DefinitionKey) -> Vec<BoundDeclaration> {
-        self.inspections
-            .values()
-            .filter(|s| s.definition_key == Some(key))
-            .map(|s| self.declaration(&s.path).expect("compiled declaration"))
-            .collect()
     }
     pub fn bind<'a>(
         &'a self,
@@ -194,66 +137,62 @@ impl CompiledNetwork {
         name: &str,
         key: InputKey<T>,
     ) -> Result<IngressHandle<T>, NetworkError> {
-        let endpoint = self
-            .declaration("")?
-            .typed_input(name, key.definition()?.value)?;
-        Ok(IngressHandle { key, endpoint })
+        let path = PortPath::new("", name);
+        let port = self
+            .interface
+            .input(name)
+            .ok_or_else(|| NetworkError::UnknownInput(path.clone()))?;
+        check_type(&path, &key.definition()?.value, &port.value)?;
+        Ok(IngressHandle {
+            key,
+            endpoint: BoundInput {
+                path,
+                identity: port.value.clone(),
+                targets: self.inputs[name].clone(),
+                marker: PhantomData,
+                owner: Owner::new(self),
+            },
+        })
     }
     pub fn bind_capture<T: 'static>(
         &self,
         name: &str,
         key: OutputKey<T>,
     ) -> Result<CaptureHandle, NetworkError> {
-        let endpoint = self
-            .declaration("")?
-            .typed_output::<T>(name, key.definition()?.value)?;
-        Ok(CaptureHandle {
-            path: endpoint.path,
-            source: endpoint.source,
-            identity: endpoint.identity,
-            owner: endpoint.owner,
-        })
+        let capture = self.capture(name)?;
+        check_type(&capture.path, &key.definition()?.value, &capture.identity)?;
+        Ok(capture)
     }
     /// Erased capture selection for draining every actual exported alias.
     pub fn capture(&self, name: &str) -> Result<CaptureHandle, NetworkError> {
-        let port = self.interface.output(name).ok_or_else(|| {
-            NetworkError::UnknownOutput(PortPath {
-                process: String::new(),
-                port: name.into(),
-            })
-        })?;
-        let endpoint = self
-            .declaration("")?
-            .typed_output::<()>(name, port.value.clone())?;
+        let path = PortPath::new("", name);
+        let port = self
+            .interface
+            .output(name)
+            .ok_or_else(|| NetworkError::UnknownOutput(path.clone()))?;
         Ok(CaptureHandle {
-            path: endpoint.path,
-            source: endpoint.source,
-            identity: endpoint.identity,
-            owner: endpoint.owner,
+            path,
+            source: self.outputs[name].clone(),
+            identity: port.value.clone(),
+            owner: Owner::new(self),
         })
     }
     pub fn source(&self, declaration: &BoundDeclaration) -> Result<SourceHandle, NetworkError> {
         declaration.validate(self)?;
-        let index = declaration
-            .snapshot
-            .physical_index
-            .ok_or_else(|| NetworkError::InvalidSource(declaration.path().into()))?;
-        if !self.sources.contains(&index) {
+        if !self.sources.contains(&declaration.index) {
             return Err(NetworkError::InvalidSource(declaration.path().into()));
         }
         Ok(SourceHandle {
             path: declaration.path().into(),
-            index,
+            index: declaration.index,
             owner: declaration.owner.clone(),
         })
     }
-    /// Diagnostic flattened projection; it supplies no authoring or execution authority.
-    pub fn resolve_input(&self, path: &PortPath) -> Option<&[(usize, String)]> {
-        self.boundaries
-            .get(&path.process)?
-            .inputs
-            .get(&path.port)
-            .map(Vec::as_slice)
+    /// The process input a selected destination names.
+    pub(crate) fn resolve_input(&self, path: &PortPath) -> Option<usize> {
+        let index = self.process_index(&path.process)?;
+        self.processes[index].interface.input(&path.port)?;
+        Some(index)
     }
 }
 
@@ -264,33 +203,19 @@ pub struct BoundComponent<'a> {
     contract: Contract,
 }
 
-/// An owned occurrence, including composites and the root, not a process instance.
+/// One process of a compilation, not a process instance.
 #[derive(Clone, Debug)]
 pub struct BoundDeclaration {
-    snapshot: ComponentSnapshot,
-    boundary: ResolvedBoundary,
-    sources: Vec<SourceHandle>,
+    process: FlatProcess,
+    index: usize,
     owner: Owner,
 }
 impl BoundDeclaration {
     pub fn path(&self) -> &str {
-        &self.snapshot.path
-    }
-    pub fn definition_key(&self) -> Option<DefinitionKey> {
-        self.snapshot.definition_key
+        self.process.path()
     }
     pub fn interface(&self) -> &Arc<crate::Interface> {
-        &self.snapshot.interface
-    }
-    pub fn sources(&self) -> Vec<SourceHandle> {
-        self.sources
-            .iter()
-            .cloned()
-            .map(|mut source| {
-                source.owner = self.owner.clone();
-                source
-            })
-            .collect()
+        self.process.interface()
     }
     pub(crate) fn execution_lease(&self) -> Option<Arc<dyn Send + Sync>> {
         (!self.owner.leases.0.is_empty())
@@ -298,7 +223,7 @@ impl BoundDeclaration {
     }
     pub fn check_implementation(&self, contract: &Contract) -> Result<(), NetworkError> {
         contract
-            .check(&self.snapshot.interface, &self.snapshot.claims)
+            .check(self.process.interface(), self.process.claims())
             .map_err(|e| e.context(InterfacePhase::Compiled, self.path(), Some(contract.id())))?;
         Ok(())
     }
@@ -336,7 +261,7 @@ impl BoundDeclaration {
             port: name.into(),
         };
         let port = self
-            .snapshot
+            .process
             .interface
             .input(name)
             .ok_or_else(|| NetworkError::UnknownInput(path.clone()))?;
@@ -344,7 +269,7 @@ impl BoundDeclaration {
         Ok(BoundInput {
             path,
             identity: port.value.clone(),
-            targets: self.boundary.inputs[name].clone(),
+            targets: vec![(self.index, name.into())],
             marker: PhantomData,
             owner: self.owner.clone(),
         })
@@ -359,7 +284,7 @@ impl BoundDeclaration {
             port: name.into(),
         };
         let port = self
-            .snapshot
+            .process
             .interface
             .output(name)
             .ok_or_else(|| NetworkError::UnknownOutput(path.clone()))?;
@@ -367,16 +292,13 @@ impl BoundDeclaration {
         Ok(BoundOutput {
             path,
             identity: port.value.clone(),
-            source: self.boundary.outputs[name].clone(),
+            source: (self.index, name.into()),
             marker: PhantomData,
             owner: self.owner.clone(),
         })
     }
     pub(crate) fn process_path(&self, network: &CompiledNetwork) -> Result<&str, NetworkError> {
         self.validate(network)?;
-        self.snapshot
-            .physical_index
-            .ok_or_else(|| NetworkError::UnknownProcess(self.path().into()))?;
         Ok(self.path())
     }
 }
@@ -596,7 +518,7 @@ impl BoundComponent<'_> {
             .network
             .declaration(&self.path)
             .expect("bound declaration");
-        declaration.snapshot.interface = self.contract.required().clone();
+        declaration.process.interface = self.contract.required().clone();
         declaration
     }
     pub fn input<T: 'static>(&self, name: &str) -> Result<BoundInput<T>, NetworkError> {

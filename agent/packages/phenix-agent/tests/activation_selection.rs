@@ -7,7 +7,10 @@ use phenix_agent::{
     model::selection::ModelSelection,
     tools::Tool,
 };
-use phenix_graph::{ComponentDef, Process, ProcessContext, Step, ValidatedResourceSet};
+use phenix_graph::{
+    ComponentDef, Process, ProcessContext, Step, ValidatedResourceSet,
+    compose::{Edit, NetworkPatch},
+};
 use phenix_kernel::{Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{
@@ -90,24 +93,23 @@ impl PluginInstance for ModelsInOneRevision {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
         for name in ["small", "large"] {
             let prepared = self.0.clone();
-            Contribution::offered_component(
-                name,
-                format!("model-{name}"),
-                name,
-                Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT),
-                &phenix_agent::model_contract(),
-                ComponentDef::primitive(
-                    phenix_agent::model_contract().required().clone(),
-                    Arc::new(|| Idle),
-                ),
-            )?
-            .prepare(move |_| {
-                if name == "large" {
-                    prepared.fetch_add(1, Ordering::SeqCst);
-                }
-                Ok(Default::default())
-            })
-            .register(registrar)?;
+            let path = format!("model-{name}");
+            let model = ComponentDef::primitive(
+                phenix_agent::model_contract().required().clone(),
+                Arc::new(|| Idle),
+            )
+            .claim(&phenix_agent::model_contract())
+            .unwrap();
+            let patch = NetworkPatch::new([Edit::add(&path, model)]);
+            Contribution::new(name, patch.clone())
+                .offer(name, path, Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT))
+                .prepare(move |_| {
+                    if name == "large" {
+                        prepared.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(patch.clone())
+                })
+                .register(registrar)?;
         }
         Ok(())
     }
@@ -176,28 +178,9 @@ fn independent_tool_instances_keep_their_origins_and_exact_environment_resources
         Composition::default(),
     )
     .unwrap();
-    for (owner, path) in [
-        ("workstation", "desk-label"),
-        ("server", "tool-6-remote-label"),
-        ("empty-server", "tool-5-empty-label"),
-    ] {
-        let snapshot = kernel
-            .plugins()
-            .iter()
-            .find(|snapshot| snapshot.name() == owner)
-            .unwrap();
-        let root = phenix_graph::GraphOrigin::from_root(snapshot.revision_identity().clone());
-        assert!(
-            kernel
-                .compiled()
-                .inspect(path)
-                .unwrap()
-                .origin
-                .as_ref()
-                .unwrap()
-                .belongs_to(&root)
-        );
-    }
+    let origins = ["desk-label", "tool-6-remote-label", "tool-5-empty-label"]
+        .map(|path| kernel.compiled().inspect(path).unwrap().origin().unwrap());
+    assert!(origins[0] != origins[1] && origins[1] != origins[2] && origins[0] != origins[2]);
     for (prompt, expected) in [
         ("here", "mock: desk"),
         ("there", "mock: rack"),

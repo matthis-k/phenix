@@ -3,10 +3,9 @@ use phenix_graph::{
     Interface,
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
-    network::CompiledNetwork,
     process::{LocalProcessDispatcher, Process, ProcessContext, Step},
 };
-use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Kernel, Key, ResolutionError};
+use phenix_kernel::{BuildOptions, Contribution, Kernel, ResolutionError};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{
     error::Error,
@@ -106,7 +105,7 @@ impl PluginInstance for Plugin {
                         log: log.clone(),
                     }));
                 }
-                Ok(CandidateArtifacts::default())
+                Ok(NetworkPatch::default())
             })
             .register(into)
     }
@@ -122,7 +121,6 @@ fn a_moved_preparation_cause_pins_code_and_application_until_it_drops() {
     let mut options = BuildOptions::default();
     options.execution.lease = Some(Arc::new(application));
     let error = Kernel::build_with_options(
-        "errors",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -184,20 +182,12 @@ impl PluginInstance for DeclarationPlugin {
                 Edit::AddSource("worker".into()),
             ]),
         )
-        .register(into)?;
-        Contribution::new("export", NetworkPatch::new([]))
-            .after([Key::new("plugin", "declarations")])
-            .prepare(|context| {
-                let mut artifacts = CandidateArtifacts::default();
-                artifacts.export(context.inspect_network()?.clone())?;
-                Ok(artifacts)
-            })
-            .register(into)
+        .register(into)
     }
 }
 #[test]
-fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_leases() {
-    for exported in [false, true] {
+fn detached_networks_factories_processes_and_sessions_pin_both_leases() {
+    {
         let log = Log::default();
         let life = Life::new("plugin", &log);
         let alive = life.alive.clone();
@@ -206,7 +196,6 @@ fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_l
         let calls = Arc::new(AtomicUsize::new(0));
         let mut options = BuildOptions::default();
         options.execution.lease = Some(Arc::new(application));
-        options.inspect_network.insert(Key::new("plugin", "export"));
         let snapshot = support::snapshot(
             "plugin",
             DeclarationPlugin {
@@ -215,19 +204,11 @@ fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_l
             },
         );
         let kernel = Kernel::build_with_options(
-            "declarations",
             [snapshot],
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )
         .unwrap();
-        let compiled = if exported {
-            kernel
-                .export::<CompiledNetwork>(&Key::new("plugin", "export"))
-                .unwrap()
-                .clone()
-        } else {
-            kernel.compiled().clone()
-        };
+        let compiled = kernel.compiled().clone();
         drop(kernel);
         assert!(alive.load(Ordering::SeqCst));
         assert!(application_alive.load(Ordering::SeqCst));
@@ -266,7 +247,6 @@ fn lease_failure_pins_independently_escaping_nested_cleanup_without_changing_sou
         options.execution.lease = Some(Arc::new(application));
         let snapshot = support::snapshot("plugin", Plugin { life, fail: false });
         let kernel = Kernel::build_with_options(
-            "cleanup",
             [snapshot],
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )

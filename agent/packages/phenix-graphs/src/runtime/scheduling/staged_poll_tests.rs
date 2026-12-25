@@ -119,7 +119,7 @@ fn unresolved_waits_are_polled_but_successful_reservations_remove_historical_mem
                 request_queue_policy: queue_policy,
                 ..Default::default()
             });
-            let index = session.compiled.physical_process_index("stage").unwrap();
+            let index = session.compiled.process_index("stage").unwrap();
             assert!(session.always_poll.is_empty());
             let request = session.begin_request(None).unwrap();
             session
@@ -175,7 +175,7 @@ fn base_polling_survives_resume_but_finish_overrides_every_poll_reason() {
             readiness: [("stage".into(), Readiness::new(policy.clone()))].into(),
             ..Default::default()
         });
-        let index = session.compiled.physical_process_index("stage").unwrap();
+        let index = session.compiled.process_index("stage").unwrap();
         session.inject("stage-start", Value::of(11_u64)).unwrap();
         step(&mut session, index);
         session.inject("stage-next", Value::of(22_u64)).unwrap();
@@ -192,7 +192,7 @@ fn base_polling_survives_resume_but_finish_overrides_every_poll_reason() {
     // Source declarations cannot legally have inputs. Force just that base
     // classification to exercise the resume branch independently of Custom.
     let mut session = stages(None).start();
-    let index = session.compiled.physical_process_index("stage").unwrap();
+    let index = session.compiled.process_index("stage").unwrap();
     session.inject("stage-start", Value::of(11_u64)).unwrap();
     step(&mut session, index);
     session.processes[index].source = true;
@@ -205,7 +205,7 @@ fn base_polling_survives_resume_but_finish_overrides_every_poll_reason() {
     // An unstarted inputless node finishes on the initial refresh. Pin a live
     // continuation instead, isolating the inputless reason from source/Custom.
     let mut session = stages(None).start();
-    let index = session.compiled.physical_process_index("stage").unwrap();
+    let index = session.compiled.process_index("stage").unwrap();
     session.inject("stage-start", Value::of(11_u64)).unwrap();
     step(&mut session, index);
     session.inject("stage-next", Value::of(22_u64)).unwrap();
@@ -238,7 +238,7 @@ fn cancellation_detaches_staged_membership_under_both_failure_and_queue_policies
                     request_queue_policy: queue_policy,
                     ..Default::default()
                 });
-                let index = session.compiled.physical_process_index("stage").unwrap();
+                let index = session.compiled.process_index("stage").unwrap();
                 let request = session.begin_request(None).unwrap();
                 session
                     .inject_request(request, "stage-start", Value::of(11_u64))
@@ -350,10 +350,7 @@ fn full_scan_resume_preserves_suppressed_capacity_event_for_an_earlier_pending_p
         }
     }
     let mut session = builder.build().unwrap().compile().unwrap().start();
-    assert_eq!(
-        session.compiled.physical_process_index("a-producer"),
-        Some(0)
-    );
+    assert_eq!(session.compiled.process_index("a-producer"), Some(0));
     session.inject("b-stage", Value::of(11_u64)).unwrap();
     let (consumer, held) = session.next_job().unwrap();
     assert_eq!(consumer, 1);

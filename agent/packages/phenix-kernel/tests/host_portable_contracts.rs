@@ -5,7 +5,6 @@ use phenix_graph::{
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     contract::Contract,
-    network::NetworkBuilder,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
     runtime::Readiness,
 };
@@ -88,7 +87,6 @@ mod provider {
     #[derive(Clone)]
     pub struct Plugin {
         pub path: &'static str,
-        pub nested: bool,
         pub increment: i64,
         pub fault: Fault,
     }
@@ -158,36 +156,6 @@ mod provider {
                 let claim = Contract::new(definition::contract().id(), interface).unwrap();
                 component = component.claim(&claim).unwrap();
             }
-            if self.nested {
-                for name in ["worker", "inside"] {
-                    let mut child = NetworkBuilder::new();
-                    let claims = component.claims().to_vec();
-                    let node = child.add(name, Arc::new(component)).unwrap();
-                    child
-                        .expose_input_dynamic(
-                            "left",
-                            &node.input_endpoint("left").unwrap(),
-                            support::capacity(),
-                        )
-                        .unwrap();
-                    if !matches!(self.fault, Fault::MissingInput) {
-                        child
-                            .expose_input(
-                                "right",
-                                node.wire_input::<Request>("right").unwrap(),
-                                support::capacity(),
-                            )
-                            .unwrap();
-                    }
-                    child
-                        .expose_output("value", node.wire_output::<Response>("value").unwrap())
-                        .unwrap();
-                    for claim in claims {
-                        child.claim(&claim).unwrap();
-                    }
-                    component = ComponentDef::composite(child.build().unwrap());
-                }
-            }
             Contribution::new(
                 "main",
                 NetworkPatch::new([Edit::Add {
@@ -208,12 +176,10 @@ fn options(providers: &BTreeMap<&str, provider::Plugin>, owner: &str) -> BuildOp
         Key::new(owner, "service"),
     );
     for config in providers.values() {
-        let physical = if config.nested {
-            format!("{}/inside/worker", config.path)
-        } else {
-            config.path.into()
-        };
-        options.execution.readiness.insert(physical, Readiness::ALL);
+        options
+            .execution
+            .readiness
+            .insert(config.path.into(), Readiness::ALL);
     }
     options
 }
@@ -234,7 +200,6 @@ fn build(
             .map(|(owner, plugin)| support::snapshot(owner, plugin.clone())),
     );
     Kernel::build_with_options(
-        "portable",
         snapshots,
         options(providers, owner).with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -258,29 +223,27 @@ fn execute(kernel: &Kernel, left: i64, right: i64) {
     assert!(failure.is_none(), "{failure:?}");
 }
 #[test]
-fn host_selects_portable_node_or_nested_module_and_rejects_bad_providers() {
+fn host_selects_a_portable_provider_and_rejects_bad_ones() {
     let providers = BTreeMap::from([
         (
-            "node-provider",
+            "first-provider",
             provider::Plugin {
-                path: "initial-node",
-                nested: false,
+                path: "first",
                 increment: 100,
                 fault: provider::Fault::None,
             },
         ),
         (
-            "module-provider",
+            "second-provider",
             provider::Plugin {
-                path: "initial-module",
-                nested: true,
+                path: "second",
                 increment: 200,
                 fault: provider::Fault::None,
             },
         ),
     ]);
     let observed = Observed::default();
-    for (owner, expected) in [("node-provider", 123), ("module-provider", 223)] {
+    for (owner, expected) in [("first-provider", 123), ("second-provider", 223)] {
         let kernel = build(owner, &providers, &observed).unwrap();
         execute(&kernel, 2, 3);
         assert_eq!(observed.lock().unwrap().pop(), Some(expected));

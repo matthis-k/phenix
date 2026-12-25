@@ -174,7 +174,7 @@ fn compose(advanced: bool) -> Kernel {
         ));
     }
     let snapshots = plugins.candidate_snapshots(&stages).unwrap();
-    Kernel::build_with_options("tool-extension", snapshots, options).unwrap()
+    Kernel::build_with_options(snapshots, options).unwrap()
 }
 
 fn turn(kernel: &Kernel, prompt: &str) -> Vec<AgentEvent> {

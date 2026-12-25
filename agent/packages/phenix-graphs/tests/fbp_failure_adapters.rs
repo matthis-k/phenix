@@ -1,6 +1,6 @@
 //! Adapter definition ownership and contained final snapshot/typed-owner cleanup.
 use phenix_graph::{
-    CallbackPhase, Failure, FailureKind, GraphOrigin, InputKey, ProcessContext, Value, ValueError,
+    CallbackPhase, Failure, FailureKind, GraphOrigin, Value,
     connection::{
         AdapterRef, ConnectionError, ConnectionQueue, ConnectionSet, EdgeAdapter, FanoutTarget,
         Packet, PacketDestructorPanicked,
@@ -431,71 +431,6 @@ fn wrong_type_and_partial_fanout_contain_every_final_snapshot_lease_release() {
             assert!(definition.upgrade().is_none());
             assert!(owners.iter().all(|owner| owner.upgrade().is_none()));
         }
-    }
-}
-
-#[test]
-fn failed_source_cleanup_contains_final_leases_of_invalidated_successful_value() {
-    struct Source {
-        original: bool,
-        witness: Option<Witness>,
-    }
-    impl Clone for Source {
-        fn clone(&self) -> Self {
-            Self {
-                original: false,
-                witness: None,
-            }
-        }
-    }
-    impl Drop for Source {
-        fn drop(&mut self) {
-            if self.original {
-                std::panic::panic_any(self.witness.take().unwrap());
-            }
-        }
-    }
-    for count in [1, 3] {
-        let code = Arc::new(());
-        let owners = vec![Arc::downgrade(&code)];
-        let events = Events::default();
-        let source = Value::local(Source {
-            original: true,
-            witness: Some(Witness {
-                owners: owners.clone(),
-                events: events.clone(),
-                event: 50,
-            }),
-        })
-        .with_lease(code);
-        let mut context = ProcessContext::new([("in".into(), source)].into(), vec![]);
-        let (output, leases) = leased_output(count, &owners, &events);
-        let failure = InputKey::<Source>::new("in")
-            .map_shared_input(&mut context, "", |_, _| Ok(output))
-            .unwrap_err();
-        assert!(context.input("in").is_none());
-        assert!(matches!(
-            failure.source().unwrap().downcast_ref::<ValueError>(),
-            Some(ValueError::DestructorPanicked { .. })
-        ));
-        assert_eq!(failure.cleanup().len(), count);
-        for cleanup in failure.cleanup() {
-            assert_eq!(cleanup.kind(), FailureKind::Cleanup);
-            assert!(matches!(
-                cleanup.source().unwrap().downcast_ref::<ValueError>(),
-                Some(ValueError::DestructorPanicked { .. })
-            ));
-        }
-        let mut expected = vec![50, 100];
-        for index in (0..count).rev() {
-            expected.extend([200 + index, 300 + index]);
-        }
-        assert_eq!(*events.lock().unwrap(), expected);
-        assert!(leases.iter().all(|lease| lease.upgrade().is_none()));
-        drop(context);
-        assert!(owners[0].upgrade().is_some());
-        drop(failure);
-        assert!(owners[0].upgrade().is_none());
     }
 }
 

@@ -8,7 +8,7 @@ Read the [glossary](../GLOSSARY.md) for domain terms. The sections below specify
 
 | Library | Responsibility |
 | --- | --- |
-| `phenix-graph` | Author, compose, compile, execute, and inspect bounded networks. |
+| `phenix-graph` | Author, compose, compile and execute bounded networks. |
 | `phenix-plugin` | Register contributions and retain plugin revisions and code. |
 | `phenix-kernel` | Build host-approved contributions into one running network and give it exclusive session access. |
 | `phenix-schema` | Identify portable schemas shared by Graph and Storage. |
@@ -26,10 +26,10 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 
 ## Network semantics
 
-- Primitives and composites expose the same interface. The compiler flattens composites. One runtime executes the resulting processes.
+- A network is flat: component instances and the connections between them. One runtime executes them.
 - Typed and dynamic authoring share one declaration model. Local type, portable schema, contract, provenance, and authority remain distinct. Validate dynamic lookups.
-- Processes run cooperatively and hold state within a session. Factories create fresh process state. Support bounded FIFO connections, branches, joins, feedback, and explicit sources and closure. Permit network cycles and reject recursive definitions.
-- Compile deterministically under finite limits. Authenticate each bound handle against its exact declaration and compiled network. Authenticate each request against its network session.
+- Processes run cooperatively and hold state within a session. Factories create fresh process state. Support bounded FIFO connections, branches, joins, feedback, and explicit sources and closure. Permit network cycles.
+- Compile deterministically. Every change compiles the whole network again and issues new handles. Authenticate each bound handle against its exact declaration and compiled network. Authenticate each request against its network session.
 - Inspection is passive. Process readiness callbacks run through the runtime, not through inspection. A process instance runs one activation at a time.
 - Keep the common component library small. Express application-specific behavior through composition.
 
@@ -38,10 +38,9 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 - The host selects plugin revisions and assigns origins. Selecting a plugin approves its changes to the network; there is no separate permission for a graph edit. Grants cover resources such as files, commands, credentials and storage. Contributions declare patches, dependencies, offers, and imports. Shape equality does not establish a contract claim.
 - The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no resources. Every enabled contribution applies, or the build fails.
 - The host may place a single offered component definition at a chosen path. Imports, resources and origin checks use that path. Prepared patches and contributions offering multiple units keep their declared paths.
-- Compose from a frozen base. Dependencies are the only order between writes; there is no numeric priority. Reject missing dependencies, unordered conflicts and invalid origins. Replay without executing process factories.
-- Treat private replacement and additive extension as separate author choices. Require author opt-in at each applicable boundary for nested additions, connections, and exports. Preserve existing claims and inherited obligations.
-- Replace a component only through its exact public interface. A different provider may use an explicit composite with the old interface. The composite handles conversions, supplies additional inputs, and consumes additional outputs. Implicit width subtyping is out of scope.
-- Bound logical planning work across the entire Kernel build, including self-import previews. The limit covers neither total build work nor wall-clock time or allocated bytes. Incremental compilation must match full compilation, retain projections, and produce fresh compiled authority. Fall back to full compilation for unsupported edits.
+- Dependencies are the only order between patches; there is no numeric priority. Every patch must leave the network valid. Reject missing dependencies and invalid origins. Compose without executing process factories.
+- Two contributions may write the same component, connection or public port only if one depends on the other. A splice inserts a component into a connection, and dependent splices of one connection form a chain.
+- There is no edit that replaces a component. Offer another component for the same contract, or disconnect the old one and connect a new one.
 - A kernel runs one fixed set of plugins from its build until it is dropped. A failed build runs nothing. To change the plugins, build another kernel; the agent does so by restarting. Preview bindings cannot authorize final execution. Hold code and resource leases through the destruction of every independently retained executable value, job, and failure. Release inventory and ownership locks before invoking plugin code. Candidate rejection does not undo external effects.
 
 ## Execution and lifecycle
@@ -67,7 +66,7 @@ Issue stable logical identities independent of physical paths. Resolve them to a
 
 ## Agent composition
 
-Start with executable mocks. Exercise real contribution selection, nested extension, replacement, event attachment, cancellation, failure, feedback, and lease ownership before integrating production tools or models.
+Start with executable mocks. Exercise real contribution selection, extension, event attachment, cancellation, failure, feedback, and lease ownership before integrating production tools or models.
 
 - Basic harness: accept requests, invoke a model, stream output, dispatch tools, return tool results to the model, and observe completion. Compose the agent loop as a network rather than an opaque process.
 - A prompt carries the turn's model context through the graph. The loop starts it with the selected tools and skills. Other plugins add to it or trim it before it reaches the model, so a provider needs no context source of its own.
@@ -103,10 +102,7 @@ These requirements retain the scope of the original acceptance findings. Track i
 | H5 | Measure repeated upstream closure proofs and global EOS. Preserve exact closure results and witnesses. |
 | H6 | Establish representative latency, throughput, allocation, live-memory, and concurrency budgets. Local measurements alone do not establish a portable service-level objective. |
 | H7 | Define supported independent progress, state and effect continuity, capture backpressure, and resource bounds before choosing shared state, independent sessions, or request-local process instances. |
-| Q2 | Measure dependency-aware recompilation and recomposition. Preserve canonical fallback and fresh authority. |
-| Q3 | Verify planning limits and Kernel prefixes and previews. Measure dense conflicts, skew, diamonds, hierarchical edits, and ordered splices. |
-| Q4 | Define a structural subset and sound reject, unknown, and progress outcomes under explicit environment assumptions. Arbitrary native callbacks and cycles have no universal static liveness guarantee. |
 
 ## Acceptance
 
-Use tests for public contracts, actual mock networks, negative paths, stale authority, backpressure, cancellation, cleanup, and retained leases. Use oracles for compiler and selector equivalence, bounded interleaving models for concurrency, and paired benchmarks for performance claims. Test open extension contracts with independently authored implementations using only public APIs. Compare equivalent default, preset, and explicit configurations, including resolution, authorization, failure, and cleanup. Exercise default and no-default feature builds. Do not claim more than the tests and exact-head CI establish.
+Use tests for public contracts, actual mock networks, negative paths, stale authority, backpressure, cancellation, cleanup, and retained leases. Use oracles for selector equivalence, bounded interleaving models for concurrency, and paired benchmarks for performance claims. Test open extension contracts with independently authored implementations using only public APIs. Compare equivalent default, preset, and explicit configurations, including resolution, authorization, failure, and cleanup. Exercise default and no-default feature builds. Do not claim more than the tests and exact-head CI establish.

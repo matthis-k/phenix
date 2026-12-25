@@ -8,7 +8,7 @@ use phenix_graph::{
     process::LocalProcessDispatcher,
     runtime::{RequestError, RequestFailurePolicy, RequestQueuePolicy},
 };
-use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Kernel, Key};
+use phenix_kernel::{BuildOptions, Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{Arc, Mutex};
 
@@ -55,10 +55,6 @@ struct Handles {
 fn bind(kernel: &Kernel) -> Handles {
     let binding = kernel.compiled();
     let declaration = binding.declaration("worker").unwrap();
-    let key = declaration.definition_key().unwrap();
-    assert_eq!(binding.bind_definition(key).unwrap().path(), "worker");
-    assert_eq!(binding.declarations(key).len(), 1);
-    assert!(binding.declaration("").unwrap().definition_key().is_none());
     let ingress = binding
         .bind_ingress("input", InputKey::new("selector"))
         .unwrap();
@@ -97,7 +93,6 @@ fn handles_belong_to_one_kernel_and_one_exported_name() {
             let snapshot = support::snapshot("fixture", Fixture);
             let build = || {
                 Kernel::build_with_options(
-                    "fixture",
                     [snapshot.clone()],
                     options(queue, failure).with_dispatcher(Arc::new(LocalProcessDispatcher)),
                 )
@@ -249,37 +244,30 @@ fn preview_endpoints_never_become_final_authority() {
                 contract: support::contract("preview@1"),
             })?;
             let escaped = self.0.clone();
-            Contribution::new(
-                "main",
-                support::patch("provider", false, true, 1, "preview@1"),
-            )
-            .offer("offer", "provider", Key::new("preview", "contract"))
-            .import("self", Key::new("preview", "contract"))
-            .prepare(move |context| {
-                let endpoint = context.bind_import("self")?.input::<i64>("run")?;
-                let patch = context.expose_bound_input(
-                    "input",
-                    std::slice::from_ref(&endpoint),
-                    support::capacity(),
-                )?;
-                *escaped.lock().unwrap() = Some(endpoint);
-                Ok(CandidateArtifacts {
-                    patch: Some(NetworkPatch::new([
+            Contribution::new("main", support::patch("provider", true, 1, "preview@1"))
+                .offer("offer", "provider", Key::new("preview", "contract"))
+                .import("self", Key::new("preview", "contract"))
+                .prepare(move |context| {
+                    let endpoint = context.bind_import("self")?.input::<i64>("run")?;
+                    let patch = context.expose_bound_input(
+                        "input",
+                        std::slice::from_ref(&endpoint),
+                        support::capacity(),
+                    )?;
+                    *escaped.lock().unwrap() = Some(endpoint);
+                    Ok(NetworkPatch::new([
                         Edit::Add {
                             path: "provider".into(),
-                            definition: support::definition(false, true, 1, "preview@1"),
+                            definition: support::definition(true, 1, "preview@1"),
                         },
                         patch,
-                    ])),
-                    ..Default::default()
+                    ]))
                 })
-            })
-            .register(into)
+                .register(into)
         }
     }
     let options = BuildOptions::default();
     let kernel = Kernel::build_with_options(
-        "preview",
         [support::snapshot("preview", Preview(escaped.clone()))],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -356,7 +344,6 @@ fn final_bound_source_and_wakes_keep_actual_session_request_authority() {
             options.execution.request_queue_policy = queue;
             options.execution.request_failure_policy = failure;
             let kernel = Kernel::build_with_options(
-                "source",
                 [support::snapshot("source", SourcePlugin)],
                 options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
             )
@@ -443,7 +430,7 @@ fn final_bound_source_and_wakes_keep_actual_session_request_authority() {
                     .unwrap()
                     .is_some()
             );
-            let foreign = Kernel::build("foreign", [], Arc::new(LocalProcessDispatcher)).unwrap();
+            let foreign = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
             assert_eq!(
                 foreign
                     .start_bound_request_source(request, &source)

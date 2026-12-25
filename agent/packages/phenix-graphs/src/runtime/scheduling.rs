@@ -3,7 +3,7 @@ use super::*;
 
 impl NetworkSession {
     pub fn wake_handle(&self, path: &str) -> Option<WakeHandle> {
-        let index = self.compiled.physical_process_index(path)?;
+        let index = self.compiled.process_index(path)?;
         (!self.processes[index].done && self.terminal.is_none()).then(|| WakeHandle {
             slot: self.processes[index].wake.clone(),
             signal: self.signal.clone(),
@@ -15,7 +15,7 @@ impl NetworkSession {
     /// External notification-driven Custom policies should retain this handle
     /// and call notify() after a change affecting their selection.
     pub fn process_notifier(&self, path: &str) -> Option<ProcessNotifier> {
-        let index = self.compiled.physical_process_index(path)?;
+        let index = self.compiled.process_index(path)?;
         (!self.processes[index].done && self.terminal.is_none()).then(|| ProcessNotifier {
             slot: self.processes[index].wake.clone(),
             signal: self.signal.clone(),
@@ -345,12 +345,12 @@ mod indexed_process_paths_tests {
         let compiled = builder.build().unwrap().compile().unwrap();
         let session = compiled.start();
         for (index, process) in compiled.processes().iter().enumerate() {
-            assert_eq!(compiled.physical_process_index(process.path()), Some(index));
+            assert_eq!(compiled.process_index(process.path()), Some(index));
             assert!(session.wake_handle(process.path()).is_some());
             assert!(session.process_notifier(process.path()).is_some());
         }
-        assert_eq!(compiled.physical_process_index(""), None);
-        assert_eq!(compiled.physical_process_index("missing"), None);
+        assert_eq!(compiled.process_index(""), None);
+        assert_eq!(compiled.process_index("missing"), None);
         assert!(session.wake_handle("").is_none());
         assert!(session.process_notifier("missing").is_none());
     }

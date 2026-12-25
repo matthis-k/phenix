@@ -1,6 +1,6 @@
 use phenix_graph::{
     ContractValue, Failure, Interface, PortDef, Schema, Value,
-    component::{Body, ComponentDef},
+    component::ComponentDef,
     connection::ConnectionError,
     contract::Contract,
     interface::{InterfaceReason, PortableSchemaField},
@@ -60,10 +60,10 @@ fn adapter() -> ComponentDef {
     ComponentDef::adapt_wire::<Revision1, Revision2, _>(|old| Ok(Revision2(old.0 + 1))).unwrap()
 }
 fn spawn(definition: &ComponentDef) -> Box<dyn Process> {
-    let Body::Primitive(factory) = definition.body() else {
-        panic!("expected primitive")
-    };
-    factory.spawn()
+    let mut builder = NetworkBuilder::new();
+    builder.add("only", Arc::new(definition.clone())).unwrap();
+    let compiled = builder.build().unwrap().compile().unwrap();
+    compiled.processes()[0].factory().spawn()
 }
 
 #[test]

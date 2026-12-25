@@ -109,7 +109,6 @@ impl PluginInstance for Fixture {
 }
 fn kernel(fixture: Fixture) -> Kernel {
     Kernel::build_with_options(
-        "typed",
         [support::snapshot("fixture", fixture)],
         BuildOptions::default().with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
@@ -427,7 +426,6 @@ fn bound_full_retry_preserves_constructed_bytes_without_reencoding() {
             options.execution.request_queue_policy = queue;
             options.execution.request_failure_policy = failure;
             let built = Kernel::build_with_options(
-                "full",
                 [support::snapshot("fixture", Fixture::wire())],
                 options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
             )
@@ -489,7 +487,6 @@ fn repeated_bound_raw_refusals_retain_stable_owners_without_reencoding() {
             let mut options = BuildOptions::default();
             options.execution.request_queue_policy = queue;
             let built = Kernel::build_with_options(
-                "repeated-raw-retry",
                 [support::snapshot("fixture", fixture)],
                 options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
             )

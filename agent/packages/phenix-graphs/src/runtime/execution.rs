@@ -213,28 +213,25 @@ impl NetworkSession {
                     .collect();
                 let mut selected = BTreeSet::new();
                 for (position, path) in destinations.iter().enumerate() {
-                    let resolved = self
+                    let target = self
                         .compiled
                         .resolve_input(path)
                         .ok_or_else(|| RuntimeError::UnknownSelection { position }.failure())?;
-                    if resolved.is_empty() {
-                        return Err(RuntimeError::EmptySelection { position }.failure());
-                    }
-                    for (target, input) in resolved {
-                        let queue = connected.get(&(*target, input.as_str())).ok_or_else(|| {
+                    let queue = connected
+                        .get(&(target, path.port.as_str()))
+                        .ok_or_else(|| {
                             RuntimeError::UnconnectedSelection {
-                                path: self.compiled.processes()[*target].path().into(),
-                                input: input.clone(),
+                                path: path.process.clone(),
+                                input: path.port.clone(),
                             }
                             .failure()
                         })?;
-                        if !selected.insert(*queue) {
-                            return Err(RuntimeError::DuplicateSelection {
-                                path: self.compiled.processes()[*target].path().into(),
-                                input: input.clone(),
-                            }
-                            .failure());
+                    if !selected.insert(*queue) {
+                        return Err(RuntimeError::DuplicateSelection {
+                            path: path.process.clone(),
+                            input: path.port.clone(),
                         }
+                        .failure());
                     }
                 }
                 Ok(outgoing

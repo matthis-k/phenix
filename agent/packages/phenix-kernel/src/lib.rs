@@ -1,146 +1,74 @@
 //! Build a set of plugins into one running network.
 //!
-//! The kernel resolves plugin contributions, builds the network from their
-//! patches, and leases a persistent `NetworkSession` without holding the ownership
-//! mutex through plugin callbacks. Contending session access fails fast.
-//! A built kernel is running, and its plugins stay the same until it is dropped.
-//! To change them, build another kernel. The kernel adds no scheduler. Native Rust
-//! plugins are not a sandbox or a dynamic ABI.
+//! Each plugin registers [`Contribution`]s: a patch to the network, the components
+//! it offers to others, and the contracts it imports. The kernel matches imports
+//! to offers, applies the patches in dependency order and starts one persistent
+//! session. A built kernel is running, and its plugins stay the same until it is
+//! dropped. To change them, build another kernel. Native Rust plugins are not a
+//! sandbox or a dynamic ABI.
 //!
-//! ## Composer Registration
-//!
-//! One authoring object registers its composer and offer/import metadata atomically.
-//! The destination registrar supplies the owner; authors never repeat producer or
-//! consumer keys. The private registered payload is not another public authoring API.
+//! ## Contributions
 //!
 //! ```rust,ignore
 //! Contribution::new("service", static_patch)
 //!     .after([Key::new("dependency-plugin", "main")])
-//!     .prepare(|candidate| Ok(CandidateArtifacts::default()))
-//!     .offer("service-offer", "actual-service-path", definition_key)
-//!     .import("dependency", dependency_definition_key)
+//!     .prepare(|context| patch_for(context.bind_import("dependency")?))
+//!     .offer("service-offer", "actual-component-path", contract_key)
+//!     .import("dependency", dependency_contract_key)
 //!     .register(registrar)?;
 //! ```
 //!
-//! Repeated `after` calls append. Offers/imports accumulate; duplicate IDs reject the
-//! entire bundle without installing a composer, metadata or reserved names. A repeated
-//! `prepare` replaces the authoring callback. Offer/import IDs retain owner-wide,
-//! per-kind namespaces, so host `ImportPolicy` keys do not change. Distinct offer IDs
-//! remain distinct providers even if one composer creates both. No public standalone
-//! offer/requirement records or `Registrar::add(kernel::Contribution)` route remain.
+//! Registration is atomic: a duplicate ID rejects the whole contribution. The
+//! registrar supplies the owner, so authors never repeat producer or consumer keys.
 //!
-//! ## Candidate Artifacts
+//! `prepare` builds the patch from the components that the declared imports select.
+//! It sees only those components, through [`CandidateContext`], and its patch
+//! replaces the static one. A contribution may import its own offer; that import
+//! is bound against the static patch.
 //!
-//! ```rust,ignore
-//! pub type Prepare = dyn Fn(&CandidateContext<'_>)
-//!     -> Result<CandidateArtifacts, CallbackError> + Send + Sync;
-//! pub struct CandidateArtifacts {
-//!     pub patch: Option<NetworkPatch>, // Replaces the static patch for this candidate.
-//!     pub export: Option<Box<dyn Any + Send + Sync>>,
-//! }
-//! ```
+//! The network must be valid after every contribution; a later one cannot repair
+//! an earlier one. The build fails without a session, but effects of the callbacks
+//! outside the kernel are not undone.
 //!
-//! `CandidateArtifacts::default()` and `export(value)` provide
-//! single-slot registration with duplicate detection. The prepare callback receives
-//! read-only `CandidateContext` with `import(id)` metadata and
-//! `bind_import(id)` scoped projection, never a raw compiled topology or mutable
-//! candidate/builder. It may construct its own definitions or an owned patch. Replay
-//! is exclusively native `Composer` work. Self-imports are checked against a compiled,
-//! preview of the static patch; they cannot certify fabricated shapes.
-//!
-//! Host `BuildOptions` contains `imports: ImportPolicy` and
-//! `execution: SessionOptions`. Enabling a contribution approves its writes.
-//! Host `inspect_network: BTreeSet<Key>` is a separate default-deny read grant.
-//! A preparation callback may call `inspect_network()` only with an exact host
-//! grant; this preserves trusted compiled exports without exposing all topology
-//! to ordinary declared-import consumers.
-//! Every registered prefix must be valid on its own. Limits do not preempt all
-//! callbacks: ordinary preparation runs before main registration; self-import preview
-//! failure runs before that contribution's preparation. External callback effects are
-//! not rolled back.
-//! Host `planning_limits: phenix_graph::compose::PlanningLimits` defaults to
-//! `max_units: 1_000_000`. Its consumed counter is shared across
-//! all main prefix admissions and self-import previews in one build. A larger
-//! finite allowance may be required; consult `phenix_graph::compose::PlanningLimits`.
-//! Logical units include composition registry/text/dependency/footprint/index,
-//! ancestry and manifest construction, with charges before growth. They
-//! exclude incoming registration construction, catalog/import matching, callback and
-//! artifact/lease bookkeeping, final offer validation, replay, base/network copying
-//! and compiler work. This is not a total build-work, byte or wall-clock cap.
-//! `PlanningBudgetExceeded` is preserved as a typed composition error. Planning
-//! exhaustion fails the build and disposes of prepared artifacts. Retry is an
-//! explicit new build scope, not an
-//! internal counter reset. Prefix validation and callback observations remain intact;
-//! later contributions cannot repair an invalid prefix by batching the build.
-//! The dispatcher is selected in `execution.dispatcher`; a snapshot code
-//! lease is added without discarding an application-provided lease.
-//!
-//! Side-effect-only processes declare no outputs. Intentionally unconnected emissions
-//! require explicit `execution.discard_outputs` entries naming the physical process
-//! path and output; the kernel does not silently grant discard permission.
+//! Emissions that nothing receives need an `execution.discard_outputs` entry with
+//! the component path and output.
 //!
 //! ## Contracts
 //!
-//! - `ContractDefinition { id, contract: phenix_graph::contract::Contract }`.
-//! - `.offer(id, unit, definition_key)` advertises an actual component path owned by
-//!   this composer; the internal producer key is derived during registration.
-//! - `.import(id, definition_key)` declares a local requirement for this composer.
-//! - `ImportPolicy { selections, allow, deny }` is host-owned; denial wins and unknown policy keys reject.
+//! A [`ContractDefinition`] names an exact interface. An offer names a component
+//! that its own contribution adds and that claims the contract. [`ImportPolicy`]
+//! is the host's: it can select, allow and deny offers, and denial wins. An import
+//! with no eligible offer or with several fails the build, and every definition and
+//! offer is checked, also unused ones.
 //!
-//! Missing, ambiguous, incompatible, foreign-owner and sibling-producer offers fail
-//! closed. All definitions and all offers, including unused entries, are checked.
-//! Each producing contribution receives an exact child `GraphOrigin` within its
-//! leased plugin revision. Final validation uses `compiled.inspect(path).origin`,
-//! `compiled.check_implementation(path, &contract)` and the native contract catalog.
-//! An origin is provenance, not a code lease.
-//!
-//! `ResolvedImport::bind(&CompiledNetwork) -> Result<BoundComponent<'_>, NetworkError>`
-//! uses the actual native path/checker and returns only contract-visible ports.
-//! Local ports require Rust type identity. Wire ports require complete matching
-//! schema identities, allowing independent Rust implementations and codecs. Matching
-//! shape alone is not semantic membership, nor does schema equality prove codec honesty.
+//! Local ports require the same Rust type. Wire ports require the same schema, so
+//! independent Rust implementations can meet there. A matching shape alone does not
+//! implement a contract.
 //!
 //! ## Sessions
 //!
-//! - `inject(&self, input: &str, value: Value) -> Result<(), InjectionError>` admits exactly one value and returns its ownership on failure.
-//! - `inject_key(&self, InputKey<T>, T)` pairs a public input name with its payload;
-//!   local and encoded keys preserve their modes. Conversion precedes session access,
-//!   and failure returns the constructed Value.
-//! - `with_session<R>(&self, impl FnOnce(&mut NetworkSession) -> R) -> Result<R, SessionAccessError>` permits native requests, captures, completions and wakes.
-//! - `run_steps(&self, budget: usize) -> Result<RunReport, SessionAccessError>` executes bounded native steps through the actual dispatcher and worker execution guards.
-//! - `compiled()` exposes immutable native declarations; `export::<T>(&Key)` retrieves a candidate-owned artifact.
+//! Calls into a running session never wait: a second caller gets
+//! [`SessionAccessError`] or its value back. A component without inputs needs an
+//! `Edit::AddSource` to start.
 //!
-//! Portless processes need an explicit
-//! `Edit::AddSource` or `NetworkBuilder::start`, never an implicit trigger.
+//! ## Leases
 //!
-//! The kernel combines exact snapshot leases with any application-provided lease,
-//! then applies the same lease to native compiled declarations and the session.
-//! Candidate-context compiled views are leased before callbacks can export or clone
-//! them. Detached `compiled()` clones, exported compiled views, extracted factories,
-//! spawned processes and independently started sessions retain those leases after
-//! kernel teardown. Native queued packets, captured/cloned values, owned jobs and
-//! completions retain their leases through payload/process destruction as well.
-//!
-//! Escaping preparation errors own their code/application lease, not merely their
-//! containing build error.
-//! Moving a cause out of an error preserves the lease. The private wrapper delegates
-//! formatting and exposes the original concrete cause through `Error::source`; walk
-//! the source chain to downcast rather than assuming a fixed depth. The original
-//! cause drops before its lease. Retaining an error intentionally delays plugin code
-//! teardown even after its failed build has been released.
+//! Everything a plugin's code can be reached from retains the plugin: compiled
+//! networks, factories, processes, queued packets, values, jobs and errors, also
+//! after the kernel is dropped. An error from a failed build therefore keeps the
+//! code that made it loaded; its original cause is in the `Error::source` chain.
 mod bound;
 mod build;
 mod config_error;
 mod exclusive;
-pub mod plugin_binding;
 pub use config_error::{CandidateError, ConfigurationError, DefinitionRole};
 
 use exclusive::{ExclusiveLease, ExclusiveSlot};
 use phenix_graph::{
     Value,
-    compose::{Composer, Footprint, NetworkPatch, PlanningLimits, Registration},
+    compose::{Composer, Footprint, NetworkPatch, Registration},
     contract::Contract,
-    network::{BoundComponent, CompiledNetwork, NetworkBuilder, NetworkError},
+    network::{BoundComponent, CompiledNetwork, NetworkError},
     process::{ProcessDispatcher, ProcessExecutionGuard},
     runtime::{InjectionError, NetworkSession, RunReport, SessionOptions},
 };
@@ -185,28 +113,18 @@ impl Key {
 }
 
 pub type Prepare =
-    dyn Fn(&CandidateContext<'_>) -> Result<CandidateArtifacts, CallbackError> + Send + Sync;
+    dyn Fn(&CandidateContext<'_>) -> Result<NetworkPatch, CallbackError> + Send + Sync;
 
-/// Owned selection metadata. Projection uses the graph's authoritative contract checker.
+/// The offered component that an import selected.
 #[derive(Clone, Debug)]
-pub struct ResolvedImport {
-    pub offer: Key,
-    pub producer: Key,
+struct ResolvedImport {
+    producer: Key,
     unit: String,
     contract: Contract,
 }
 
-impl ResolvedImport {
-    pub fn bind<'g>(
-        &self,
-        network: &'g CompiledNetwork,
-    ) -> Result<BoundComponent<'g>, NetworkError> {
-        network.bind(&self.unit, &self.contract)
-    }
-}
-
-/// Declared-import-scoped view provided to a plugin's preparation callback.
-/// The complete compiled topology is hidden unless the host explicitly grants inspection.
+/// What a contribution sees while it prepares its patch: the components that its
+/// declared imports select, not the whole network.
 ///
 /// ```compile_fail
 /// use phenix_kernel::CandidateContext;
@@ -217,31 +135,10 @@ impl ResolvedImport {
 pub struct CandidateContext<'a> {
     compiled: &'a CompiledNetwork,
     imports: &'a BTreeMap<String, ResolvedImport>,
-    can_inspect_network: bool,
-}
-
-#[derive(Default)]
-pub struct CandidateArtifacts {
-    /// Optional candidate-specific replacement for the contribution's patch.
-    pub patch: Option<NetworkPatch>,
-    pub export: Option<Box<dyn Any + Send + Sync>>,
-}
-
-impl CandidateArtifacts {
-    /// Export one typed value owned by this candidate and scoped to its contribution key.
-    /// Bundle multiple values in a struct; retrieve it through Kernel::export.
-    pub fn export<T: Send + Sync + 'static>(&mut self, value: T) -> Result<(), CallbackError> {
-        if self.export.is_some() {
-            return Err(CandidateError::ExportAlreadyRegistered.into());
-        }
-        self.export = Some(Box::new(value));
-        Ok(())
-    }
 }
 
 impl CandidateContext<'_> {
-    /// Lower an authenticated preview endpoint into symbolic composition data.
-    /// The resulting compilation must issue fresh execution handles.
+    /// Expose imported components' inputs as one input of the network.
     pub fn expose_bound_input<T>(
         &self,
         name: impl Into<String>,
@@ -251,6 +148,7 @@ impl CandidateContext<'_> {
         phenix_graph::compose::Edit::expose_bound_input(self.compiled, name, targets, capacity)
     }
 
+    /// Expose an imported component's output on the outside of the network.
     pub fn expose_bound_output<T>(
         &self,
         name: impl Into<String>,
@@ -259,34 +157,7 @@ impl CandidateContext<'_> {
         phenix_graph::compose::Edit::expose_bound_output(self.compiled, name, from)
     }
 
-    /// Lower imported immediate-child boundaries into an existing nested export edit.
-    pub fn expose_nested_bound_input<T>(
-        &self,
-        parent: impl Into<String>,
-        name: impl Into<String>,
-        targets: &[phenix_graph::BoundInput<T>],
-        capacity: std::num::NonZeroUsize,
-    ) -> Result<phenix_graph::compose::Edit, NetworkError> {
-        phenix_graph::compose::Edit::expose_nested_bound_input(
-            self.compiled,
-            parent,
-            name,
-            targets,
-            capacity,
-        )
-    }
-
-    pub fn expose_nested_bound_output<T>(
-        &self,
-        parent: impl Into<String>,
-        name: impl Into<String>,
-        from: &phenix_graph::BoundOutput<T>,
-    ) -> Result<phenix_graph::compose::Edit, NetworkError> {
-        phenix_graph::compose::Edit::expose_nested_bound_output(self.compiled, parent, name, from)
-    }
-
-    /// Connect an imported preview output to a newly authored symbolic input.
-    /// The composer validates the destination.
+    /// Connect an imported component's output to an input that this patch adds.
     pub fn connect_bound_output<T>(
         &self,
         from: &phenix_graph::BoundOutput<T>,
@@ -300,65 +171,13 @@ impl CandidateContext<'_> {
         ))
     }
 
-    /// Connect a newly authored symbolic output to an authenticated import.
-    /// Replay still checks the source and the exact host write grant.
-    pub fn connect_bound_input<T>(
-        &self,
-        from: impl Into<phenix_graph::network::PortPath>,
-        to: &phenix_graph::BoundInput<T>,
-        capacity: std::num::NonZeroUsize,
-    ) -> Result<phenix_graph::compose::Edit, NetworkError> {
-        Ok(phenix_graph::compose::Edit::connect(
-            from,
-            to.symbolic_path(self.compiled)?.clone(),
-            capacity,
-        ))
-    }
-
-    /// Bind a typed port directly through a declared import.
-    pub fn import_input<T: 'static>(
-        &self,
-        id: &str,
-        key: phenix_graph::InputKey<T>,
-    ) -> Result<phenix_graph::BoundInput<T>, CallbackError> {
-        Ok(self.bind_import(id)?.input_key(key)?)
-    }
-
-    pub fn import_output<T: 'static>(
-        &self,
-        id: &str,
-        key: phenix_graph::OutputKey<T>,
-    ) -> Result<phenix_graph::BoundOutput<T>, CallbackError> {
-        Ok(self.bind_import(id)?.output_key(key)?)
-    }
-
-    /// Look up only this contribution's declared imports. The result owns its
-    /// metadata so callers can retain provider and offer identities.
-    pub fn import(&self, id: &str) -> Result<ResolvedImport, CallbackError> {
-        self.imports
-            .get(id)
-            .cloned()
-            .ok_or_else(|| CandidateError::UndeclaredImport { id: id.into() }.into())
-    }
-
-    /// Project only a declared import using the graph's authoritative contract
-    /// and type checks. Unrelated compiled topology is not available here.
+    /// The component that a declared import selected, checked against its contract.
     pub fn bind_import(&self, id: &str) -> Result<BoundComponent<'_>, CallbackError> {
         let imported = self
             .imports
             .get(id)
             .ok_or_else(|| CandidateError::UndeclaredImport { id: id.into() })?;
-        imported.bind(self.compiled).map_err(Into::into)
-    }
-
-    /// Full immutable topology inspection requires an explicit, exact
-    /// contribution grant in the host's BuildOptions. Not a sandbox boundary.
-    pub fn inspect_network(&self) -> Result<&CompiledNetwork, CallbackError> {
-        if self.can_inspect_network {
-            Ok(self.compiled)
-        } else {
-            Err(CandidateError::InspectionNotGranted.into())
-        }
+        Ok(self.compiled.bind(&imported.unit, &imported.contract)?)
     }
 }
 
@@ -451,7 +270,7 @@ impl Contribution {
         + Sync
         + 'static,
     ) -> Self {
-        Self::new(id, NetworkPatch::new([])).prepare_patch(prepare)
+        Self::new(id, NetworkPatch::new([])).prepare(prepare)
     }
 
     /// Declare an import using its reusable descriptor.
@@ -488,33 +307,16 @@ impl Contribution {
         Ok(contribution.offer(offer, path, contract_key))
     }
 
-    /// Prepare only a candidate patch, without manually constructing empty
-    /// activation and export slots. The canonical prepare path is unchanged.
-    pub fn prepare_patch(
-        self,
-        prepare: impl Fn(&CandidateContext<'_>) -> Result<NetworkPatch, CallbackError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        self.prepare(move |context| {
-            Ok(CandidateArtifacts {
-                patch: Some(prepare(context)?),
-                ..Default::default()
-            })
-        })
-    }
-
     /// Append explicit composer dependencies.
     pub fn after(mut self, dependencies: impl IntoIterator<Item = Key>) -> Self {
         self.inner.requires.extend(dependencies);
         self
     }
 
-    /// Set candidate preparation, replacing any previously authored callback.
+    /// Build the patch from the resolved imports; it replaces the static one.
     pub fn prepare(
         mut self,
-        prepare: impl Fn(&CandidateContext<'_>) -> Result<CandidateArtifacts, CallbackError>
+        prepare: impl Fn(&CandidateContext<'_>) -> Result<NetworkPatch, CallbackError>
         + Send
         + Sync
         + 'static,
@@ -668,7 +470,7 @@ pub struct ImportPolicy {
     pub deny: BTreeSet<(Key, Key)>,
 }
 
-/// Trusted import selection, composition limits and native session options.
+/// Trusted import selection and native session options.
 #[derive(Default)]
 pub struct BuildOptions {
     pub imports: ImportPolicy,
@@ -681,14 +483,8 @@ pub struct BuildOptions {
     /// Offers and requirements of inactive contributions are unavailable.
     /// A selected contribution is never skipped: a conflict fails the build.
     pub enabled_contributions: Option<BTreeSet<Key>>,
-    /// Cumulative logical composition planning policy for this entire build,
-    /// including every prefix and self-import preview. Not a total work/time cap.
-    pub planning_limits: PlanningLimits,
     /// Native session options. The kernel adds its mandatory guards and snapshot leases.
     pub execution: SessionOptions,
-    /// Exact contributions allowed to inspect the entire compiled candidate
-    /// during preparation. Empty by default.
-    pub inspect_network: BTreeSet<Key>,
 }
 
 /// Registered composer identities in this leased revision, without executing
@@ -730,7 +526,6 @@ impl std::fmt::Display for IneligibleReason {
 #[derive(Debug)]
 pub enum ResolutionError {
     Session(phenix_graph::Failure),
-    CompositionSetup(Box<phenix_graph::ComposeError>),
     DuplicateOwner(String),
     Invalid(Box<ConfigurationError>),
     ConflictingDefinition {
@@ -788,7 +583,6 @@ impl std::fmt::Display for ResolutionError {
             Self::Session(failure) => write!(f, "native session startup: {failure}"),
             Self::DuplicateOwner(owner) => write!(f, "duplicate snapshot owner: {owner}"),
             Self::Invalid(error) => error.fmt(f),
-            Self::CompositionSetup(error) => error.fmt(f),
             Self::ConflictingDefinition {
                 definition,
                 contract,
@@ -852,7 +646,6 @@ impl std::error::Error for ResolutionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Session(failure) => Some(failure),
-            Self::CompositionSetup(error) => Some(error.as_ref()),
             Self::Invalid(error) => Some(error.as_ref()),
             Self::Compilation { cause } => Some(cause),
             Self::Interface { cause, .. } => Some(cause.as_ref()),
@@ -1003,7 +796,6 @@ pub struct Kernel {
     session: ExclusiveSlot<NetworkSession>,
     session_identity: usize,
     compiled: CompiledNetwork,
-    artifacts: BTreeMap<Key, CandidateArtifacts>,
     _leases: Vec<ContributionHandle<RegisteredContribution>>,
     // Keep definition/offer/consumer code alive after session and factory teardown.
     plugins: Vec<PluginSnapshot>,
@@ -1026,12 +818,6 @@ impl Kernel {
     /// any handle that will escape this Kernel; earlier clones are not enriched.
     pub fn lease_failure(&self, failure: phenix_graph::Failure) -> phenix_graph::Failure {
         failure.with_lease(self.code_lease.clone())
-    }
-
-    /// Retrieve this candidate's composed export, never a shared snapshot slot.
-    /// Missing keys and mismatched types return None.
-    pub fn export<T: Send + Sync + 'static>(&self, key: &Key) -> Option<&T> {
-        self.artifacts.get(key)?.export.as_ref()?.downcast_ref()
     }
 
     fn lease_session(&self) -> Option<SessionLease<'_>> {
@@ -1112,10 +898,8 @@ mod tests {
 
     #[test]
     fn recursive_session_calls_fail_fast_without_discarding_input_ownership() {
-        let kernel =
-            Kernel::build("session-reentrancy", [], Arc::new(LocalProcessDispatcher)).unwrap();
-        let independent =
-            Kernel::build("independent-session", [], Arc::new(LocalProcessDispatcher)).unwrap();
+        let kernel = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
+        let independent = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
 
         kernel
             .with_session(|_| {
@@ -1152,7 +936,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let kernel = Kernel::build("session-lease", [], Arc::new(LocalProcessDispatcher)).unwrap();
+        let kernel = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
         let kernel = Arc::new(kernel);
         let external = Arc::new(Mutex::new(()));
         let callback_kernel = kernel.clone();
@@ -1187,12 +971,7 @@ mod tests {
 
     #[test]
     fn panicking_session_callback_restores_lease_and_reentrancy_scope() {
-        let kernel = Kernel::build(
-            "session-callback-panic",
-            [],
-            Arc::new(LocalProcessDispatcher),
-        )
-        .unwrap();
+        let kernel = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
 
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             kernel
@@ -1206,12 +985,8 @@ mod tests {
 
     #[test]
     fn same_thread_session_reentry_fails_fast_and_preserves_rejected_input() {
-        let kernel = Kernel::build(
-            "session-reentry",
-            [],
-            Arc::new(phenix_graph::process::LocalProcessDispatcher),
-        )
-        .unwrap();
+        let kernel =
+            Kernel::build([], Arc::new(phenix_graph::process::LocalProcessDispatcher)).unwrap();
         let kernel = Arc::new(kernel);
 
         let nested = kernel
@@ -1235,12 +1010,8 @@ mod tests {
 
     #[test]
     fn panicking_session_callback_restores_exclusive_ownership() {
-        let kernel = Kernel::build(
-            "session-panic",
-            [],
-            Arc::new(phenix_graph::process::LocalProcessDispatcher),
-        )
-        .unwrap();
+        let kernel =
+            Kernel::build([], Arc::new(phenix_graph::process::LocalProcessDispatcher)).unwrap();
 
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             kernel
@@ -1254,10 +1025,9 @@ mod tests {
 
     #[test]
     fn session_release_notifies_after_restore_on_success_and_unwind() {
-        let mut kernel =
-            Kernel::build("session-notify", [], Arc::new(LocalProcessDispatcher)).unwrap();
+        let mut kernel = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
         // An empty network has completed, so nothing would wake its listener.
-        let mut builder = NetworkBuilder::new();
+        let mut builder = phenix_graph::NetworkBuilder::new();
         let sink = builder
             .add(
                 "sink",

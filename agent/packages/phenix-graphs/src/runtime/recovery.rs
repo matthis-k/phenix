@@ -77,6 +77,49 @@ impl NetworkSession {
         }
     }
 
+    pub(super) fn fail_input(&mut self, index: usize, reason: InputFailureReason) {
+        self.input_failure = self.processes[index]
+            .inputs
+            .iter()
+            .flat_map(|port| &port.queues)
+            .map(|q| {
+                let queue = &self.transport.queues()[*q];
+                QueueWait {
+                    queue: *q,
+                    producer: self.endpoints[*q].0.clone(),
+                    consumer: self.endpoints[*q].1.clone(),
+                    occupancy: queue.len(),
+                    capacity: queue.capacity(),
+                }
+            })
+            .collect();
+        let packets: usize = self.input_failure.iter().map(|queue| queue.occupancy).sum();
+        let ports: Vec<_> = self.processes[index]
+            .inputs
+            .iter()
+            .map(|port| {
+                (
+                    port.name.clone(),
+                    port.queues
+                        .iter()
+                        .map(|q| self.transport.queues()[*q].len())
+                        .sum::<usize>(),
+                )
+            })
+            .collect();
+        self.fail_process(
+            index,
+            RuntimeError::Input {
+                process: index,
+                path: self.compiled.processes()[index].path().into(),
+                reason,
+                packets,
+                ports,
+            }
+            .failure(),
+        );
+    }
+
     pub(super) fn append_failure_cleanup(
         &mut self,
         request: Option<RequestId>,

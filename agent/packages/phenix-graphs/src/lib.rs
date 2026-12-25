@@ -2,9 +2,8 @@
 //! Components declare immutable interfaces; composition, compilation, and runtime
 //! preserve explicit type, contract, resource, and provenance boundaries.
 //!
-//! Components expose named typed streams. Primitive and composite definitions use
-//! the same `ComponentRef`; compilation flattens modules, and a persistent session
-//! owns bounded FIFO connections and one mutable process per physical instance.
+//! Components expose named typed streams. A persistent session owns bounded FIFO
+//! connections and one mutable process per component.
 //!
 //! ## Closure Components
 //!
@@ -33,17 +32,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//!
-//! See [network] for replacement and authoring, [resource] for capabilities,
-//! [runtime] for request queues, and [compose] for composition limits.
+//! See [network] for authoring, [compose] for patches from several authors,
+//! [resource] for capabilities and [runtime] for request queues.
 //!
 //! ## Runnable examples
 //!
 //! - `cargo run -p phenix-graph --example basic_fbp --locked`: source, map, sink.
 //! - `cargo run -p phenix-graph --example streaming_fbp --locked`: capacity-one
 //!   split, stateful join, finite feedback, repeated injection and shutdown.
-//! - `cargo run -p phenix-graph --example plugin_composition --locked`: owned edits,
-//!   primitive/composite replacement, dependency-ordered splices, conflicts and revocation.
 //! - `cargo run -p phenix-graph --example owned_dispatch --locked`: bounded worker
 //!   handoff, delayed completion and publication gating.
 //! - `cargo run -p phenix-graph --example resource_capabilities --locked`: private
@@ -62,9 +58,7 @@ pub mod component;
 pub mod compose;
 pub mod connection;
 pub mod contract;
-pub mod correlation;
 mod failure;
-mod graph_analysis;
 pub mod interface;
 mod limits;
 pub mod network;
@@ -76,23 +70,22 @@ pub mod runtime;
 pub mod testing;
 mod value;
 
-pub use component::{Body, ComponentDef};
+pub use component::ComponentDef;
 pub use compose::{
-    ComposeError, Composer, Composition, Edit, Footprint, InvalidEditReason, NetworkPatch,
-    Registration,
+    ComposeError, Composer, Edit, Footprint, InvalidEditReason, NetworkPatch, Registration,
 };
 pub use connection::{EdgeAdapter, IdentityEdgeAdapter};
 pub use contract::Contract;
 pub use failure::{CallbackPhase, Failure, FailureContext, FailureKind, WrongFailureValue};
 pub use interface::{Interface, InterfaceError, InterfacePhase, PortDef};
-pub use limits::{CompileLimit, CompileLimits, LimitKind, MAX_IDENTIFIER_BYTES};
+pub use limits::MAX_IDENTIFIER_BYTES;
 pub use network::{
     BoundComponent, BoundDeclaration, BoundInput, BoundOutput, CaptureHandle, CompiledNetwork,
-    ComponentRef, IngressHandle, InputEndpoint, InputRef, NetworkBuilder, NetworkDef, NetworkError,
-    OutputEndpoint, OutputRef, PortPath, SourceHandle,
+    ComponentRef, IngressHandle, InputRef, NetworkBuilder, NetworkDef, NetworkError, OutputRef,
+    PortPath, SourceHandle,
 };
 pub use phenix_schema::Schema;
-pub use port_keys::{InputError, InputGroup, InputKey, InputRecord, OutputKey};
+pub use port_keys::{InputKey, OutputKey};
 pub use process::{Process, ProcessContext, ProcessEmission, ProcessFactory, Step};
 pub use provenance::GraphOrigin;
 pub use resource::{ResourceError, ResourceGrant, ValidatedResourceSet};
@@ -100,4 +93,4 @@ pub use runtime::{NetworkSession, SessionOptions};
 pub use value::{CodecError, ContractValue, Leased, TypeIdentity, Value, ValueError};
 
 #[cfg(feature = "derive")]
-pub use phenix_port_args_derive::{ContractValue, Ports};
+pub use phenix_port_args_derive::ContractValue;

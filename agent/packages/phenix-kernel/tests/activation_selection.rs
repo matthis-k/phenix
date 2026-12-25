@@ -55,7 +55,7 @@ fn build(
         ),
         ..Default::default()
     };
-    Kernel::build_with_options("selection", [snapshot], options)
+    Kernel::build_with_options([snapshot], options)
 }
 
 #[test]
@@ -90,10 +90,8 @@ fn an_inactive_import_does_not_resolve_or_run_its_callback() {
         enabled_contributions: Some(Default::default()),
         ..Default::default()
     };
-    Kernel::build_with_options("empty", [snapshot.clone()], options).unwrap();
-    assert!(
-        Kernel::build_with_options("default-all", [snapshot], BuildOptions::default()).is_err()
-    );
+    Kernel::build_with_options([snapshot.clone()], options).unwrap();
+    assert!(Kernel::build_with_options([snapshot], BuildOptions::default()).is_err());
 }
 
 /// Independent plugins that both provide the component `shared`.
@@ -114,7 +112,7 @@ fn competing() -> Result<Kernel, ResolutionError> {
         ..Default::default()
     };
     let snapshots = ["a", "b"].map(|owner| support::snapshot(owner, Shared));
-    Kernel::build_with_options("competing", snapshots, options)
+    Kernel::build_with_options(snapshots, options)
 }
 
 #[test]

@@ -3,7 +3,7 @@ use phenix_graph::{
     compose::{Edit, NetworkPatch},
     process::{LocalProcessDispatcher, ProcessDispatcher},
 };
-use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Kernel, Key};
+use phenix_kernel::{BuildOptions, Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::sync::{Arc, Mutex};
 
@@ -36,13 +36,12 @@ impl PluginInstance for Plugin {
         Contribution::new("main", NetworkPatch::new([]))
             .after(self.requires.clone())
             .prepare(move |_| {
-                let mut context = CandidateArtifacts::default();
                 log.lock().unwrap().push(format!("compose:{name}"));
                 let mark = Mark(format!("engine:{name}"), log.clone());
                 let n = support::sink(move |_: i64| {
                     mark.1.lock().unwrap().push(format!("execute:{}", mark.0));
                 });
-                context.patch = Some(NetworkPatch::new([
+                Ok(NetworkPatch::new([
                     Edit::Add {
                         path: name.clone(),
                         definition: n,
@@ -55,18 +54,16 @@ impl PluginInstance for Plugin {
                         )],
                         capacity: support::capacity(),
                     },
-                ]));
-                Ok(context)
+                ]))
             })
             .register(r)
     }
 }
 fn build(
-    name: &str,
     (snapshots, options): (Vec<phenix_plugin::PluginSnapshot>, BuildOptions),
     dispatcher: Arc<dyn ProcessDispatcher>,
 ) -> Result<Kernel, phenix_kernel::ResolutionError> {
-    Kernel::build_with_options(name, snapshots, options.with_dispatcher(dispatcher))
+    Kernel::build_with_options(snapshots, options.with_dispatcher(dispatcher))
 }
 fn snapshots(
     a: Vec<Key>,
@@ -107,7 +104,6 @@ fn snapshots(
 fn loader_order_execution_and_lifetimes() {
     let log = Log::default();
     let kernel = build(
-        "test",
         snapshots(vec![Key::new("beta", "main")], vec![], false, &log),
         Arc::new(LocalProcessDispatcher),
     )
@@ -142,7 +138,6 @@ fn dependencies_fail_before_composition() {
     ] {
         let log = Log::default();
         let error = build(
-            "test",
             snapshots(a, b, false, &log),
             Arc::new(LocalProcessDispatcher),
         )
@@ -160,15 +155,11 @@ fn dependencies_fail_before_composition() {
     let (mut selected, options) = snapshots(vec![], vec![], false, &log);
     selected.push(selected[0].clone());
     assert!(
-        build(
-            "test",
-            (selected, options),
-            Arc::new(LocalProcessDispatcher)
-        )
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("duplicate snapshot owner")
+        build((selected, options), Arc::new(LocalProcessDispatcher))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("duplicate snapshot owner")
     );
 }
 #[test]
@@ -176,7 +167,6 @@ fn compile_failure_releases_every_plugin() {
     let log = Log::default();
     assert!(
         build(
-            "test",
             snapshots(vec![], vec![], true, &log),
             Arc::new(LocalProcessDispatcher)
         )

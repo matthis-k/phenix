@@ -1,7 +1,8 @@
 use phenix_graph::{
-    ContractValue, InputKey, Interface, Schema, Value,
+    ComponentDef, ContractValue, GraphOrigin, InputKey, Interface, Schema, Value,
+    compose::{Composer, Edit, NetworkPatch, Registration},
     connection::ConnectionError,
-    network::{CompiledNetwork, NetworkBuilder},
+    network::CompiledNetwork,
     process::{Process, ProcessContext, ProcessEmission, Step},
     runtime::{RequestError, RequestQueuePolicy, RequestStatus, SessionOptions},
 };
@@ -36,25 +37,17 @@ fn network<T: 'static>(key: InputKey<T>) -> CompiledNetwork {
     input.name = "in".into();
     let mut output = input.clone();
     output.name = "out".into();
-    let mut builder = NetworkBuilder::new();
-    let node = builder
-        .node(
-            "private",
-            Arc::new(Interface::new([input], [output]).unwrap()),
-            Arc::new(|| Echo(false)),
-        )
-        .unwrap();
-    builder
-        .expose_input_dynamic(
-            "public",
-            &node.input_endpoint("in").unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-        )
-        .unwrap();
-    builder
-        .expose_output_dynamic("result", &node.output_endpoint("out").unwrap())
-        .unwrap();
-    builder.build().unwrap().compile().unwrap()
+    let interface = Arc::new(Interface::new([input], [output]).unwrap());
+    let echo = ComponentDef::primitive(interface, Arc::new(|| Echo(false)));
+    let one = NonZeroUsize::new(1).unwrap();
+    let patch = NetworkPatch::new([
+        Edit::add("private", echo),
+        Edit::expose_input("public", [("private", "in")], one),
+        Edit::expose_output("result", ("private", "out")),
+    ]);
+    let mut composer = Composer::default();
+    let echo = Registration::new("echo", [], GraphOrigin::default(), patch);
+    composer.register(echo).unwrap().clone()
 }
 
 // 0 and 1 intentionally have the same complete schema but different Rust types.
