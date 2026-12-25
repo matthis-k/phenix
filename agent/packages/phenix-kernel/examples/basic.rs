@@ -30,14 +30,12 @@ fn main() -> Result<(), phenix_kernel::CallbackError> {
     let mut plugins = catalog.instance();
     plugins.load(&key, ())?;
     let options = BuildOptions::default();
-    let mut kernel = Kernel::build_with_options(
+    let kernel = Kernel::build_with_options(
         "example",
         plugins.snapshots(),
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )?;
     drop(plugins);
-    kernel.start()?;
-    assert!(kernel.start().is_err());
     kernel.inject("request", Value::local(41_i64))?;
     kernel.run_steps(16)?;
     assert_eq!(

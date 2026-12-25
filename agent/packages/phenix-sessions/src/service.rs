@@ -10,7 +10,7 @@ use phenix_agent::{
     model::Need,
 };
 use phenix_graph::network::CompiledNetwork;
-use phenix_kernel::{CallbackError, host::Generation};
+use phenix_kernel::{CallbackError, Kernel};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
@@ -407,7 +407,7 @@ struct Entry {
     history: Conversation,
     agent: Arc<Mutex<Agent>>,
     /// Beside the agent, which a running turn keeps locked.
-    generation: Weak<Generation>,
+    kernel: Weak<Kernel>,
     feed: Arc<Feed>,
 }
 
@@ -543,7 +543,7 @@ impl Reservation {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
             entry.history = agent.history().clone();
-            entry.generation = agent.generation();
+            entry.kernel = Arc::downgrade(agent.kernel());
             *lock(&entry.agent) = agent;
             if model.is_some() {
                 entry.info.model = model;
@@ -695,8 +695,8 @@ impl Service {
     /// Look at the network that the turns of a session run on. A running turn
     /// does not delay it.
     pub fn inspect<T>(&self, id: &str, look: impl FnOnce(&CompiledNetwork) -> T) -> Option<T> {
-        let generation = lock(&self.0.table).sessions.get(id)?.generation.upgrade()?;
-        Some(look(generation.compiled()))
+        let kernel = lock(&self.0.table).sessions.get(id)?.kernel.upgrade()?;
+        Some(look(kernel.compiled()))
     }
 
     /// The sessions that `parent` started, oldest first.
@@ -806,7 +806,7 @@ impl Service {
                 stops: 0,
                 turns: 0,
                 history: agent.history().clone(),
-                generation: agent.generation(),
+                kernel: Arc::downgrade(agent.kernel()),
                 agent: Arc::new(Mutex::new(agent)),
                 feed,
             };

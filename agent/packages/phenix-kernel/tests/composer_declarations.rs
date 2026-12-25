@@ -1,21 +1,17 @@
 mod support;
 
 use phenix_graph::{
-    Value,
     compose::{Edit, NetworkPatch},
     process::LocalProcessDispatcher,
 };
 use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, ContractDefinition, Contribution, InputEvent,
-    Kernel, Key, Producer, ResolutionError,
+    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, Kernel, Key,
+    ResolutionError,
 };
 use phenix_plugin::{CallbackPhase, Code, Failure, PluginCatalog, PluginInstance, Registrar};
-use std::{
-    collections::VecDeque,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 
 struct Declarations<F>(F);
@@ -225,7 +221,7 @@ fn multiple_offers_and_self_imports_derive_the_actual_composer_identity() {
         matches!(ambiguous, ResolutionError::Ambiguous { offers, .. }
         if offers == [Key::new("actual-owner", "secondary"), Key::new("actual-owner", "service")])
     );
-    let mut kernel = Kernel::build_with_options(
+    let kernel = Kernel::build_with_options(
         "self-imports",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
@@ -238,7 +234,6 @@ fn multiple_offers_and_self_imports_derive_the_actual_composer_identity() {
             Key::new("actual-owner", "secondary")
         )),
     );
-    kernel.start().unwrap();
     for (id, expected) in [("service", 8), ("second", 17)] {
         support::run(&kernel, id, 7);
         let actual = kernel
@@ -329,16 +324,7 @@ fn reserved_kind_spoofs_collide_atomically_and_noncolliding_spoofs_fail_before_p
 }
 
 #[test]
-fn repeated_after_and_route_append_and_prepare_replaces() {
-    struct Source(VecDeque<String>);
-    impl Producer for Source {
-        fn poll(&mut self) -> Result<Option<InputEvent>, CallbackError> {
-            Ok(self.0.pop_front().map(|input| InputEvent {
-                input,
-                value: Value::local(1_i64),
-            }))
-        }
-    }
+fn repeated_after_appends_and_prepare_replaces() {
     struct Replaced(Arc<AtomicBool>);
     impl Drop for Replaced {
         fn drop(&mut self) {
@@ -346,27 +332,6 @@ fn repeated_after_and_route_append_and_prepare_replaces() {
         }
     }
 
-    let patch = NetworkPatch::new([
-        Edit::Add {
-            path: "left".into(),
-            definition: support::sink(|_| {}),
-        },
-        Edit::Add {
-            path: "right".into(),
-            definition: support::sink(|_| {}),
-        },
-        Edit::ExposeInput {
-            name: "first".into(),
-            targets: vec![support::path("left", "run")],
-            capacity: support::capacity(),
-        },
-        Edit::ExposeInput {
-            name: "second".into(),
-            targets: vec![support::path("right", "run")],
-            capacity: support::capacity(),
-        },
-    ]);
-    let authored = patch.clone();
     let options = BuildOptions::default();
     let log = Arc::new(Mutex::new(Vec::new()));
     let recorded = log.clone();
@@ -377,25 +342,16 @@ fn repeated_after_and_route_append_and_prepare_replaces() {
         Declarations(move |r: &mut Registrar| {
             let old = Replaced(observed.clone());
             let prepared = recorded.clone();
-            let main = Contribution::new("a", authored.clone())
+            let main = Contribution::new("a", NetworkPatch::new([]))
                 .after([Key::new(r.owner(), "z")])
                 .after([Key::new(r.owner(), "b")])
-                .route(["first".into()])
-                .route(["second".into()])
                 .prepare(move |_| {
                     let _ = &old;
                     panic!("replaced callback must never execute")
                 })
                 .prepare(move |_| {
                     prepared.lock().unwrap().push("a");
-                    let mut artifacts = CandidateArtifacts::default();
-                    artifacts.activate(|| {
-                        Ok(Box::new(Source(VecDeque::from([
-                            "first".into(),
-                            "second".into(),
-                        ]))))
-                    })?;
-                    Ok(artifacts)
+                    Ok(CandidateArtifacts::default())
                 });
             assert!(observed.load(Ordering::SeqCst));
             main.register(r)?;
@@ -412,17 +368,13 @@ fn repeated_after_and_route_append_and_prepare_replaces() {
         }),
     );
     assert!(replaced.load(Ordering::SeqCst));
-    let mut kernel = Kernel::build_with_options(
+    Kernel::build_with_options(
         "append-and-replace",
         [snapshot],
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
     .unwrap();
     assert_eq!(*log.lock().unwrap(), ["b", "z", "a"]);
-    kernel.start().unwrap();
-    let events = kernel.drain(2).unwrap();
-    assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|event| event.result.is_ok()));
 }
 
 #[test]

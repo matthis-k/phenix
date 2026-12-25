@@ -22,7 +22,7 @@ impl Kernel {
         ingress: &IngressHandle<T>,
         value: Value,
     ) -> Result<(), InjectionError> {
-        // Retain owners even on foreign, unstarted, busy and reentrant refusals.
+        // Retain owners even on foreign, busy and reentrant refusals.
         let value = ingress.retain_value(value);
         if ingress.validate(&self.compiled).is_err() {
             return Err(InjectionError {
@@ -52,12 +52,6 @@ impl Kernel {
         if ingress.validate(&self.compiled).is_err() {
             return Err(RequestInjectionError {
                 reason: RequestError::Foreign,
-                value,
-            });
-        }
-        if !self.started {
-            return Err(RequestInjectionError {
-                reason: RequestError::Transport(ConnectionError::Cancelled),
                 value,
             });
         }

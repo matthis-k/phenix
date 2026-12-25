@@ -11,7 +11,7 @@ use phenix_graph::{
     compose::{Edit, NetworkPatch},
     runtime::RequestStatus,
 };
-use phenix_kernel::{Contribution, Key, host::Generation};
+use phenix_kernel::{Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{Arc, Mutex};
 
@@ -111,16 +111,16 @@ impl PluginInstance for EffectTool {
     }
 }
 
-fn drive(generation: &Generation, prompt: &str, cancel: bool) -> Vec<AgentEvent> {
-    let ingress = generation
+fn drive(kernel: &Kernel, prompt: &str, cancel: bool) -> Vec<AgentEvent> {
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
@@ -170,25 +170,24 @@ fn result_outcome_and_authoritative_effect_evidence_are_independent() {
         ValidatedResourceSet::try_new(vec![ResourceGrant::new(EFFECT, Writer(state.clone()))])
             .unwrap(),
     );
-    let host = mock::host_with_options(MockModel::default(), EffectTool, options).unwrap();
-    let generation = host.active().unwrap();
+    let kernel = mock::kernel_with_options(MockModel::default(), EffectTool, options).unwrap();
 
-    let events = drive(&generation, "no-effect", false);
+    let events = drive(&kernel, "no-effect", false);
     assert!(events.contains(&AgentEvent::Delta("no write".into())));
     assert_eq!(state.lock().unwrap().value, 0);
 
-    let events = drive(&generation, "fail", false);
+    let events = drive(&kernel, "fail", false);
     assert!(events.contains(&AgentEvent::Delta(
         "tool failed: later failure: write committed".into()
     )));
     assert_eq!(state.lock().unwrap().value, 1);
 
-    let events = drive(&generation, "suspend", true);
+    let events = drive(&kernel, "suspend", true);
     assert!(!events.contains(&AgentEvent::Completed));
     assert_eq!(state.lock().unwrap().value, 2);
 
     for _ in 0..2 {
-        let events = drive(&generation, "write", false);
+        let events = drive(&kernel, "write", false);
         assert!(events.contains(&AgentEvent::Completed));
     }
     {
@@ -205,8 +204,8 @@ fn result_outcome_and_authoritative_effect_evidence_are_independent() {
     }
 
     let denied =
-        mock::host_with_options(MockModel::default(), EffectTool, mock::options()).unwrap();
-    let events = drive(&denied.active().unwrap(), "write", false);
+        mock::kernel_with_options(MockModel::default(), EffectTool, mock::options()).unwrap();
+    let events = drive(&denied, "write", false);
     assert!(events.contains(&AgentEvent::Delta(
         "tool failed: effect not granted: ".into()
     )));

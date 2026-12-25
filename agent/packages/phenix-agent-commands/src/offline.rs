@@ -13,10 +13,10 @@ use phenix_agent::{
     model::fake::{self, FakeArguments},
     tools::Tool,
 };
-use phenix_kernel::host::KernelHost;
+use phenix_kernel::Kernel;
 use phenix_plugin::PluginSet;
 use phenix_sessions::{Agent, Context, Grants, Info, Parts, Service, Source};
-use std::{collections::BTreeMap, fs::File, path::Path};
+use std::{collections::BTreeMap, fs::File, path::Path, sync::Arc};
 
 pub fn model() -> super::binding::Model {
     super::binding::Model {
@@ -28,7 +28,7 @@ pub fn model() -> super::binding::Model {
 }
 
 /// A chat without files. Every prompt runs the tool `repeat` once.
-pub fn compose(conversation: &Conversation) -> Result<KernelHost, CallbackError> {
+pub fn compose(conversation: &Conversation) -> Result<Arc<Kernel>, CallbackError> {
     let repeat = Tool::new("repeat", |args: FakeArguments| {
         if !(0..=16).contains(&args.count) {
             return Err("invalid repeat count".into());
@@ -69,8 +69,8 @@ pub fn host(
                     }
                     None => open_history(":memory:")?.1,
                 };
-                let host = compose(&conversation)?;
-                Ok(Agent::new(host, conversation, limits))
+                let kernel = compose(&conversation)?;
+                Ok(Agent::new(kernel, conversation, limits))
             },
         },
     )
@@ -99,8 +99,8 @@ pub fn host_files(
                 match &directory {
                     Some(root) => project_chat(&service, plugins, root, id, conversation, limits),
                     None => {
-                        let host = files_chat(&grants, &conversation)?;
-                        Ok(Agent::new(host, conversation, limits))
+                        let kernel = files_chat(&grants, &conversation)?;
+                        Ok(Agent::new(kernel, conversation, limits))
                     }
                 }
             },
@@ -153,12 +153,12 @@ fn project_chat(
         ..Default::default()
     };
     let additional = BTreeMap::from([(project::PROJECT.into(), files)]);
-    let host = harness::compose(|_| model, local, additional, composition)?;
-    Ok(Agent::new(host, conversation, limits).with_read_only_approval(approval))
+    let kernel = harness::compose(|_| model, local, additional, composition)?;
+    Ok(Agent::new(kernel, conversation, limits).with_read_only_approval(approval))
 }
 
 /// A prompt is the alias of a file and reads it.
-fn files_chat(grants: &Grants, conversation: &Conversation) -> Result<KernelHost, CallbackError> {
+fn files_chat(grants: &Grants, conversation: &Conversation) -> Result<Arc<Kernel>, CallbackError> {
     let identity = grants.identity();
     let files = identity["files"]["files"].as_object();
     let aliases = files

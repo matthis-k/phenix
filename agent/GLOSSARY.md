@@ -28,7 +28,7 @@ _Avoid_: Wave graph, engine
 
 **Compiled network**:
 An immutable executable interpretation of a network definition.
-_Avoid_: Host generation, deployment
+_Avoid_: Kernel, deployment
 
 **Process**:
 A stateful executable instance of a primitive in a network session.
@@ -40,7 +40,7 @@ _Avoid_: Wave, step (when referring to the entire activation)
 
 **Source**:
 A graph process that starts without an incoming packet.
-_Avoid_: Host producer
+_Avoid_: Producer
 
 **Capture**:
 An observation of an exported graph output.
@@ -48,7 +48,7 @@ _Avoid_: Tool result, callback (unless that is the application meaning)
 
 **Network session**:
 One execution of a compiled network with its own process state and transport.
-_Avoid_: Agent conversation, host generation
+_Avoid_: Agent conversation, kernel
 
 **Request scope**:
 The identity and lifetime of one admitted unit of demand within a network session.
@@ -95,12 +95,8 @@ A contribution's declaration of a component available for a contract.
 A contribution's declared need for a component satisfying a contract.
 _Avoid_: Connection, automatic wiring
 
-**Host producer**:
-An application-owned source of events for admission to a network session.
-_Avoid_: Graph source, process
-
-**Host generation**:
-A published kernel and its selected plugin revisions.
+**Kernel**:
+A fixed set of plugins, built into one compiled network with its running session.
 _Avoid_: Compiled network, network session
 
 **Lease**:

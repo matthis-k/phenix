@@ -7,13 +7,10 @@ use phenix_agent::{
     model::{ModelProblem, Need, status::ProviderReport},
 };
 use phenix_graph::{Failure, FailureKind};
-use phenix_kernel::{
-    CallbackError,
-    host::{Generation, KernelHost},
-};
+use phenix_kernel::{CallbackError, Kernel};
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -164,7 +161,7 @@ impl Feed {
 
 /// A composed model with its tools and its conversation.
 pub struct Agent {
-    host: KernelHost,
+    kernel: Arc<Kernel>,
     history: Conversation,
     limits: TurnLimits,
     approval: Option<ToolApproval>,
@@ -179,9 +176,9 @@ const INTERRUPTED: &str = "The turn was interrupted. A tool call without an outc
 not have run. Check the current state before repeating it.";
 
 impl Agent {
-    pub fn new(host: KernelHost, history: Conversation, limits: TurnLimits) -> Self {
+    pub fn new(kernel: Arc<Kernel>, history: Conversation, limits: TurnLimits) -> Self {
         Self {
-            host,
+            kernel,
             history,
             limits,
             approval: None,
@@ -195,15 +192,6 @@ impl Agent {
     pub fn with_read_only_approval(mut self, approval: ToolApproval) -> Self {
         self.approval = Some(approval);
         self
-    }
-
-    /// The composition, which stays the same as long as the agent lives.
-    pub(crate) fn generation(&self) -> Weak<Generation> {
-        self.host
-            .active()
-            .as_ref()
-            .map(Arc::downgrade)
-            .unwrap_or_default()
     }
 
     /// Let the host recognize transient upstream failures.
@@ -236,8 +224,9 @@ impl Agent {
         recovered.err().map(|error| error.to_string())
     }
 
-    pub fn host(&self) -> &KernelHost {
-        &self.host
+    /// The composition, which stays the same as long as the agent lives.
+    pub fn kernel(&self) -> &Arc<Kernel> {
+        &self.kernel
     }
 
     /// Run one turn. Failures are part of the result, never retried.
@@ -305,13 +294,10 @@ impl Agent {
         let number = TURNS.fetch_add(1, Ordering::Relaxed) + 1;
         let guard = approval::TurnGuard(self.approval.clone());
         let internal = Problem::internal;
-        let generation = self
-            .host
-            .active()
-            .ok_or_else(|| internal("no active composition"))?;
+        let kernel = self.kernel.clone();
         // Register before admission and polling; Graph latches wakes that race
         // with Waiting.
-        let mut wake = generation
+        let mut wake = kernel
             .with_session(|session| session.wake_listener())
             .map_err(|_| internal("could not subscribe to agent progress"))?;
         let prompt = Message::join(&messages);
@@ -320,7 +306,7 @@ impl Agent {
             let mut live = feed.lock();
             let turn = self
                 .history
-                .begin(&generation, prompt, self.limits)
+                .begin(&kernel, prompt, self.limits)
                 .map_err(|_| internal("could not admit prompt"))?;
             if !parts.is_empty() {
                 turn.record_parts(parts)

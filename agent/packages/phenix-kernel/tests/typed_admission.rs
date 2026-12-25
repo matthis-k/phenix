@@ -6,11 +6,8 @@ use phenix_graph::{
     connection::ConnectionError,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
 };
-use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Producer,
-    ProducerError, host::KernelHost,
-};
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
+use phenix_kernel::{BuildOptions, Contribution, Kernel};
+use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -67,24 +64,8 @@ fn definition(input: PortDef, output: PortDef) -> Arc<ComponentDef> {
         Arc::new(|| Echo(false)),
     ))
 }
-struct Source {
-    polls: Arc<AtomicUsize>,
-    encodes: Arc<AtomicUsize>,
-}
-impl Producer for Source {
-    fn poll(&mut self) -> Result<Option<InputEvent>, CallbackError> {
-        let number = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(Some(InputEvent::new(
-            INPUT,
-            Payload::new(number as i64, &self.encodes),
-        )))
-    }
-}
 struct Fixture {
     definition: Arc<ComponentDef>,
-    declared: bool,
-    polls: Arc<AtomicUsize>,
-    encodes: Arc<AtomicUsize>,
     drops: Arc<AtomicUsize>,
 }
 impl Fixture {
@@ -94,9 +75,6 @@ impl Fixture {
                 PortDef::wire::<i64>("run").unwrap(),
                 PortDef::wire::<i64>("value").unwrap(),
             ),
-            declared: true,
-            polls: Arc::default(),
-            encodes: Arc::default(),
             drops: Arc::default(),
         }
     }
@@ -108,8 +86,6 @@ impl Drop for Fixture {
 }
 impl PluginInstance for Fixture {
     fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-        let polls = self.polls.clone();
-        let encodes = self.encodes.clone();
         Contribution::new(
             "main",
             NetworkPatch::new([
@@ -128,23 +104,6 @@ impl PluginInstance for Fixture {
                 },
             ]),
         )
-        .route(if self.declared {
-            vec!["public".into()]
-        } else {
-            vec![]
-        })
-        .prepare(move |_| {
-            let polls = polls.clone();
-            let encodes = encodes.clone();
-            let mut artifacts = CandidateArtifacts::default();
-            artifacts.activate(move || {
-                Ok(Box::new(Source {
-                    polls: polls.clone(),
-                    encodes: encodes.clone(),
-                }))
-            })?;
-            Ok(artifacts)
-        })
         .register(into)
     }
 }
@@ -158,131 +117,9 @@ fn kernel(fixture: Fixture) -> Kernel {
 }
 
 #[test]
-fn real_generation_and_typed_producer_keep_one_encoded_event_across_full_retry() {
-    let fixture = Fixture::wire();
-    let polls = fixture.polls.clone();
-    let encodes = fixture.encodes.clone();
-    let drops = fixture.drops.clone();
-    let mut catalog = PluginCatalog::new();
-    let key = catalog
-        .register("fixture", |plugin: Fixture| Ok(plugin))
-        .unwrap();
-    let mut host = KernelHost::new(catalog.instance());
-    let stage = host.plugins().prepare_load(&key, fixture).unwrap();
-    let candidate = host
-        .prepare(
-            vec![stage],
-            BuildOptions::default().with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "typed-host",
-            |_| Ok(()),
-        )
-        .unwrap();
-    let generation = host.publish(candidate).unwrap();
-    assert_eq!(polls.load(Ordering::SeqCst), 0);
-    // Generation forwarding converts a distinct Rust type with the same schema.
-    let direct_encodes = Arc::new(AtomicUsize::new(0));
-    generation
-        .inject_key(INPUT, Payload::new(99, &direct_encodes))
-        .unwrap();
-    assert_eq!(direct_encodes.load(Ordering::SeqCst), 1);
-    generation.run_steps(32).unwrap();
-    let direct = generation
-        .with_session(|session| session.take_output("result").unwrap().unwrap())
-        .unwrap();
-    assert_eq!(direct.value().bytes(), 99_i64.to_le_bytes());
-    drop(direct);
-
-    let events = generation.drain(10).unwrap();
-    assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|event| event.result.is_ok()));
-    assert_eq!(polls.load(Ordering::SeqCst), 3);
-    assert_eq!(encodes.load(Ordering::SeqCst), 3);
-    assert!(generation.drain(100).unwrap().is_empty());
-    assert_eq!(polls.load(Ordering::SeqCst), 3);
-    assert_eq!(encodes.load(Ordering::SeqCst), 3);
-    generation.run_steps(32).unwrap();
-    for expected in [1_i64, 2] {
-        let packet = generation
-            .with_session(|session| session.take_output("result").unwrap().unwrap())
-            .unwrap();
-        assert_eq!(packet.value().bytes(), expected.to_le_bytes());
-        assert_eq!(packet.metadata().unwrap().request(), None);
-    }
-    assert!(generation.drain(1).unwrap().pop().unwrap().result.is_ok());
-    assert_eq!(polls.load(Ordering::SeqCst), 3);
-    assert_eq!(encodes.load(Ordering::SeqCst), 3);
-    generation.run_steps(32).unwrap();
-    let packet = generation
-        .with_session(|session| session.take_output("result").unwrap().unwrap())
-        .unwrap();
-    assert_eq!(packet.value().schema(), &i64::schema().identity());
-    assert_eq!(packet.value().bytes(), 3_i64.to_le_bytes());
-    drop(host);
-    drop(generation);
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-    drop(packet);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn producer_keys_do_not_grant_routes_and_admission_errors_retain_code() {
-    let mut fixture = Fixture::wire();
-    fixture.declared = false;
-    let encodes = fixture.encodes.clone();
-    let mut built = kernel(fixture);
-    built.start().unwrap();
-    let error = built.drain(1).unwrap().pop().unwrap().result.unwrap_err();
-    assert!(matches!(error, ProducerError::UndeclaredRoute(ref name) if name == "public"));
-    assert_eq!(encodes.load(Ordering::SeqCst), 1);
-    assert_eq!(built.run_steps(32).unwrap().publications, 0);
-    drop(built);
-
-    for wrong_type in [false, true] {
-        let mut fixture = Fixture::wire();
-        if wrong_type {
-            fixture.definition = support::function(|value| value);
-        }
-        let encodes = fixture.encodes.clone();
-        let drops = fixture.drops.clone();
-        let mut built = kernel(fixture);
-        built.start().unwrap();
-        if !wrong_type {
-            built
-                .with_session(|session| session.close_input("public").unwrap())
-                .unwrap();
-        }
-        let error = built.drain(1).unwrap().pop().unwrap().result.unwrap_err();
-        let ProducerError::Admission(error) = error else {
-            panic!("expected admission failure")
-        };
-        assert_eq!(
-            error.reason,
-            if wrong_type {
-                ConnectionError::WrongType
-            } else {
-                ConnectionError::WriterClosed
-            }
-        );
-        assert_eq!(error.value.bytes(), 1_i64.to_le_bytes());
-        assert_eq!(error.value.schema(), &i64::schema().identity());
-        assert_eq!(encodes.load(Ordering::SeqCst), 1);
-        drop(built);
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(error);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
-}
-
-#[test]
 fn kernel_codec_precedes_ownership_checks_and_can_reenter_the_same_kernel() {
     let encodes = Arc::new(AtomicUsize::new(0));
-    let mut built = kernel(Fixture::wire());
-    let error = built
-        .inject_key(INPUT, Payload::new(1, &encodes))
-        .unwrap_err();
-    assert_eq!(error.reason, ConnectionError::Cancelled);
-    assert_eq!(error.value.bytes(), 1_i64.to_le_bytes());
-    built.start().unwrap();
+    let built = kernel(Fixture::wire());
     let built = Arc::new(built);
     let owner = built.clone();
     let (entered, ready) = std::sync::mpsc::channel();
@@ -304,7 +141,7 @@ fn kernel_codec_precedes_ownership_checks_and_can_reenter_the_same_kernel() {
     holder.join().unwrap();
     assert_eq!(error.reason, ConnectionError::WouldBlock);
     assert_eq!(error.value.bytes(), 2_i64.to_le_bytes());
-    assert_eq!(encodes.load(Ordering::SeqCst), 2);
+    assert_eq!(encodes.load(Ordering::SeqCst), 1);
     built.inject("public", error.value).unwrap();
 
     built
@@ -314,7 +151,7 @@ fn kernel_codec_precedes_ownership_checks_and_can_reenter_the_same_kernel() {
                 .unwrap_err();
             assert_eq!(error.reason, ConnectionError::Reentrant);
             assert_eq!(error.value.bytes(), 3_i64.to_le_bytes());
-            assert_eq!(encodes.load(Ordering::SeqCst), 3);
+            assert_eq!(encodes.load(Ordering::SeqCst), 2);
         })
         .unwrap();
 
@@ -336,7 +173,7 @@ fn kernel_codec_precedes_ownership_checks_and_can_reenter_the_same_kernel() {
         assert_eq!(nested_encodes.load(Ordering::SeqCst), 1);
     }));
     built.inject_key(INPUT, payload).unwrap();
-    assert_eq!(encodes.load(Ordering::SeqCst), 4);
+    assert_eq!(encodes.load(Ordering::SeqCst), 3);
     let error = built
         .inject_key(
             InputKey::<Payload>::encoded("missing"),
@@ -345,7 +182,7 @@ fn kernel_codec_precedes_ownership_checks_and_can_reenter_the_same_kernel() {
         .unwrap_err();
     assert_eq!(error.reason, ConnectionError::InvalidDestination);
     assert_eq!(error.value.bytes(), 5_i64.to_le_bytes());
-    assert_eq!(encodes.load(Ordering::SeqCst), 5);
+    assert_eq!(encodes.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -357,16 +194,14 @@ fn local_move_only_payloads_and_explicit_envelope_leases_need_no_codec() {
         PortDef::local::<MoveOnly>("value"),
     );
     let drops = fixture.drops.clone();
-    let mut built = kernel(fixture);
-    built.start().unwrap();
+    let built = kernel(fixture);
     let key = InputKey::<MoveOnly>::new("public");
     let ingress = built.compiled().bind_ingress("public", key).unwrap();
     built
         .inject_bound(&ingress.clone(), MoveOnly("kernel".into()))
         .unwrap();
     drop(ingress);
-    let event = InputEvent::new(key, MoveOnly("event".into()));
-    built.inject(&event.input, event.value).unwrap();
+    built.inject_key(key, MoveOnly("event".into())).unwrap();
     built.run_steps(32).unwrap();
     let packet = built
         .with_session(|session| {
@@ -399,8 +234,7 @@ fn local_move_only_payloads_and_explicit_envelope_leases_need_no_codec() {
 
 #[test]
 fn panicking_codec_is_not_contained_and_does_not_own_the_session() {
-    let mut built = kernel(Fixture::wire());
-    built.start().unwrap();
+    let built = kernel(Fixture::wire());
     let encodes = Arc::new(AtomicUsize::new(0));
     let mut payload = Payload::new(1, &encodes);
     payload.before = Some(Arc::new(|| panic!("codec side effect")));
@@ -425,8 +259,7 @@ fn panicking_codec_is_not_contained_and_does_not_own_the_session() {
 
 #[test]
 fn blocking_conversion_does_not_acquire_kernel_session_ownership() {
-    let mut built = kernel(Fixture::wire());
-    built.start().unwrap();
+    let built = kernel(Fixture::wire());
     let built = Arc::new(built);
     let encodes = Arc::new(AtomicUsize::new(0));
     let (entered, ready) = std::sync::mpsc::channel();
@@ -451,20 +284,13 @@ fn blocking_conversion_does_not_acquire_kernel_session_ownership() {
 #[test]
 fn bound_conversion_precedes_session_access_and_preserves_refused_value_leases() {
     use phenix_graph::runtime::RequestError;
-    let mut built = kernel(Fixture::wire());
+    let built = kernel(Fixture::wire());
     let ingress = built.compiled().bind_ingress("public", INPUT).unwrap();
     let capture = built.compiled().capture("result").unwrap();
     let encodes = Arc::new(AtomicUsize::new(0));
     let lease = Arc::new(());
     let weak = Arc::downgrade(&lease);
     let ingress = ingress.with_lease(lease);
-    let error = built
-        .inject_bound(&ingress, Payload::new(1, &encodes))
-        .unwrap_err();
-    assert_eq!(error.reason, ConnectionError::Cancelled);
-    assert_eq!(encodes.load(Ordering::SeqCst), 1);
-    drop(error);
-    built.start().unwrap();
     let built = Arc::new(built);
     let request = built.begin_bound_request(&capture).unwrap().unwrap();
     let inner = built.clone();
@@ -535,7 +361,7 @@ fn bound_conversion_precedes_session_access_and_preserves_refused_value_leases()
         .unwrap();
     // Retry the exact constructed bytes through raw bound admission.
     built.inject_bound_value(&ingress, ordinary.value).unwrap();
-    assert_eq!(encodes.load(Ordering::SeqCst), 4);
+    assert_eq!(encodes.load(Ordering::SeqCst), 3);
     built.run_steps(32).unwrap();
     built.take_bound_output(&capture).unwrap().unwrap().unwrap();
     let foreign = kernel(Fixture::wire());
@@ -552,8 +378,7 @@ fn bound_conversion_precedes_session_access_and_preserves_refused_value_leases()
 
 #[test]
 fn bound_blocking_and_panicking_conversion_never_owns_the_kernel_session() {
-    let mut built = kernel(Fixture::wire());
-    built.start().unwrap();
+    let built = kernel(Fixture::wire());
     let built = Arc::new(built);
     let ingress = built.compiled().bind_ingress("public", INPUT).unwrap();
     let encodes = Arc::new(AtomicUsize::new(0));
@@ -601,13 +426,12 @@ fn bound_full_retry_preserves_constructed_bytes_without_reencoding() {
             let mut options = BuildOptions::default();
             options.execution.request_queue_policy = queue;
             options.execution.request_failure_policy = failure;
-            let mut built = Kernel::build_with_options(
+            let built = Kernel::build_with_options(
                 "full",
                 [support::snapshot("fixture", Fixture::wire())],
                 options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
             )
             .unwrap();
-            built.start().unwrap();
             let ingress = built.compiled().bind_ingress("public", INPUT).unwrap();
             let capture = built.compiled().capture("result").unwrap();
             let encodes = Arc::new(AtomicUsize::new(0));
@@ -664,13 +488,12 @@ fn repeated_bound_raw_refusals_retain_stable_owners_without_reencoding() {
             let drops = fixture.drops.clone();
             let mut options = BuildOptions::default();
             options.execution.request_queue_policy = queue;
-            let mut built = Kernel::build_with_options(
+            let built = Kernel::build_with_options(
                 "repeated-raw-retry",
                 [support::snapshot("fixture", fixture)],
                 options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
             )
             .unwrap();
-            built.start().unwrap();
             let codec = Arc::new(());
             let declaration = Arc::new(());
             let payload_owner = Arc::new(());

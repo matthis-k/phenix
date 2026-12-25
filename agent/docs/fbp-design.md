@@ -10,7 +10,7 @@ Read the [glossary](../GLOSSARY.md) for domain terms. The sections below specify
 | --- | --- |
 | `phenix-graph` | Author, compose, compile, execute, and inspect bounded networks. |
 | `phenix-plugin` | Register contributions and retain plugin revisions and code. |
-| `phenix-kernel` | Resolve host-approved contributions, prepare and publish generations, and manage host producers. |
+| `phenix-kernel` | Build host-approved contributions into one running network and give it exclusive session access. |
 | `phenix-schema` | Identify portable schemas shared by Graph and Storage. |
 | `phenix-storage` | Authorize resource access, persist values, and publish invalidations. |
 
@@ -38,11 +38,11 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 - The host selects plugin revisions and assigns origins. Selecting a plugin approves its changes to the network; there is no separate permission for a graph edit. Grants cover resources such as files, commands, credentials and storage. Contributions declare patches, dependencies, offers, and imports. Shape equality does not establish a contract claim.
 - The host can enable an exact set of contributions within a revision. Inactive contributions do not prepare, compose, or activate. Their offers and imports are unavailable. Required dependencies need explicit selection. Enabling a contribution grants no resources. Every enabled contribution applies, or the build fails.
 - The host may place a single offered component definition at a chosen path. Imports, resources and origin checks use that path. Prepared patches and contributions offering multiple units keep their declared paths.
-- Compose from a frozen base. Dependencies are the only order between writes; there is no numeric priority. Reject missing dependencies, unordered conflicts and invalid origins. Replay without executing process factories. Preserve the published composition on failure.
+- Compose from a frozen base. Dependencies are the only order between writes; there is no numeric priority. Reject missing dependencies, unordered conflicts and invalid origins. Replay without executing process factories.
 - Treat private replacement and additive extension as separate author choices. Require author opt-in at each applicable boundary for nested additions, connections, and exports. Preserve existing claims and inherited obligations.
 - Replace a component only through its exact public interface. A different provider may use an explicit composite with the old interface. The composite handles conversions, supplies additional inputs, and consumes additional outputs. Implicit width subtyping is out of scope.
 - Bound logical planning work across the entire Kernel build, including self-import previews. The limit covers neither total build work nor wall-clock time or allocated bytes. Incremental compilation must match full compilation, retain projections, and produce fresh compiled authority. Fall back to full compilation for unsupported edits.
-- Prepare and validate candidates before publishing. Preview bindings cannot authorize final execution. Hold code and resource leases through the destruction of every independently retained executable value, job, and failure. Release inventory and ownership locks before invoking plugin code. Candidate rejection does not undo external effects.
+- A kernel runs one fixed set of plugins from its build until it is dropped. A failed build runs nothing. To change the plugins, build another kernel; the agent does so by restarting. Preview bindings cannot authorize final execution. Hold code and resource leases through the destruction of every independently retained executable value, job, and failure. Release inventory and ownership locks before invoking plugin code. Candidate rejection does not undo external effects.
 
 ## Execution and lifecycle
 
@@ -50,13 +50,13 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 - Authenticate owned work tickets. Return refused jobs and completions intact. Preserve the primary typed failure and ordered cleanup failures. Carry execution context across worker handoff.
 - Admit, close, settle, capture, and release request scopes explicitly. Default to shared FIFO and head-only readiness. Opt-in `CorrelatedAll` matches request packets across foreign heads while preserving their per-request order. Unscoped packets remain head-only. Bounded lanes isolate queue and capture capacity, not process state or effects.
 - Respect queue capacity. Drain accepted packets before end of stream (EOS). Account for disposal separately from success. Prove request-local absence from upstream work rather than from global idleness. Distinguish runnable, waiting, quiescent, and terminal states. Current inspection is not a proof of future progress.
-- Fail fast on session contention and callback or worker reentry. Make whole producer drains and blocking-driver ownership exclusive. Publication coordinates retirement with admitted drains. The host cannot prevent application-owned lock cycles or non-yielding callbacks.
+- Fail fast on session contention and callback or worker reentry. The host cannot prevent application-owned lock cycles or non-yielding callbacks.
 
 ### Lifecycle decisions
 
 | Policy | Requirement |
 | --- | --- |
-| Leased archival | Stop host-owned producer polling at retirement. Retained generation, session, and job capabilities remain valid under their leases. |
+| Leased code | Retained kernel, session and job capabilities keep the code of their plugins alive. |
 | Cooperative supervision | Supervise optional deferred-job deadlines while the session is driven. Do not promise an autonomous watchdog, worker preemption, effect rollback, or forced reclamation. |
 | Restart and persist | Start a successor with fresh process state. Preserve continuity through compatible durable grants. Reject incompatible schemas. Live migration, fencing, and exclusive successor writers are out of scope. |
 | Trusted native code | Run trusted Rust plugins in-process. Neither untrusted-code isolation nor a dynamic-library ABI is in scope. |
@@ -67,7 +67,7 @@ Issue stable logical identities independent of physical paths. Resolve them to a
 
 ## Agent composition
 
-Start with executable mocks. Exercise real contribution selection, nested extension, replacement, event attachment, cancellation, failure, feedback, and generation ownership before integrating production tools or models.
+Start with executable mocks. Exercise real contribution selection, nested extension, replacement, event attachment, cancellation, failure, feedback, and lease ownership before integrating production tools or models.
 
 - Basic harness: accept requests, invoke a model, stream output, dispatch tools, return tool results to the model, and observe completion. Compose the agent loop as a network rather than an opaque process.
 - A prompt carries the turn's model context through the graph. The loop starts it with the selected tools and skills. Other plugins add to it or trim it before it reaches the model, so a provider needs no context source of its own.
@@ -109,4 +109,4 @@ These requirements retain the scope of the original acceptance findings. Track i
 
 ## Acceptance
 
-Use tests for public contracts, actual mock networks, negative paths, stale authority, backpressure, cancellation, cleanup, and retained generations. Use oracles for compiler and selector equivalence, bounded interleaving models for concurrency, and paired benchmarks for performance claims. Test open extension contracts with independently authored implementations using only public APIs. Compare equivalent default, preset, and explicit configurations, including resolution, authorization, failure, and cleanup. Exercise default and no-default feature builds. Do not claim more than the tests and exact-head CI establish.
+Use tests for public contracts, actual mock networks, negative paths, stale authority, backpressure, cancellation, cleanup, and retained leases. Use oracles for compiler and selector equivalence, bounded interleaving models for concurrency, and paired benchmarks for performance claims. Test open extension contracts with independently authored implementations using only public APIs. Compare equivalent default, preset, and explicit configurations, including resolution, authorization, failure, and cleanup. Exercise default and no-default feature builds. Do not claim more than the tests and exact-head CI establish.

@@ -1,6 +1,6 @@
 //! Select model offers without conflating metadata with runtime authority.
 //! Discovery is read-only; the host still approves the chosen revision,
-//! exact import and component writes before publishing a generation.
+//! exact import and component writes before building a kernel.
 
 use super::{ModelProfile, OfferedModelProfile};
 use crate::{CONTRACTS_PLUGIN, MODEL_CONTRACT};

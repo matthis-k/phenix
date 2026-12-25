@@ -51,7 +51,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
         BTreeMap::new()
     };
     let environment = if advanced { "reference" } else { "local" };
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| tool_roundtrip(environment),
         tools(),
         additional,
@@ -61,10 +61,9 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
         },
     )
     .unwrap();
-    let generation = host.active().unwrap();
-    let snapshot = host
+    let snapshot = kernel
         .plugins()
-        .snapshots()
+        .iter()
         .find(|snapshot| snapshot.get::<OfferedModelProfile>("model").is_some())
         .unwrap();
     let advertised = snapshot.get::<OfferedModelProfile>("model").unwrap();
@@ -77,7 +76,7 @@ fn scenario(advanced: bool, logging: bool) -> (Vec<AgentEvent>, Vec<TraceRecord>
 
     let mut events = Vec::new();
     run_turn(
-        &generation,
+        &kernel,
         "secret-test-payload".into(),
         Default::default(),
         |event| events.push(event.clone()),

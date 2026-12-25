@@ -15,7 +15,7 @@ use phenix_graph::{
     compose::{Edit, NetworkPatch},
     connection::Packet,
 };
-use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
+use phenix_kernel::{CallbackError, Contribution, ImportSpec, Kernel, Key};
 use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Session};
 use std::num::NonZeroUsize;
@@ -364,31 +364,31 @@ impl Conversation {
 
     pub fn begin<'a>(
         &'a self,
-        generation: &'a Generation,
+        kernel: &'a Kernel,
         prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
-        let ingress = generation
+        let ingress = kernel
             .compiled()
             .bind_ingress(crate::PROMPT, InputKey::<UserPrompt>::new(crate::PROMPT))?;
-        self.begin_with(generation, &ingress, prompt.clone(), prompt, limits)
+        self.begin_with(kernel, &ingress, prompt.clone(), prompt, limits)
     }
 
     /// The caller owns job execution and cancellation. The intent record is
     /// created before graph admission, so even process exit leaves evidence.
     pub fn begin_with<'a, T: Send + Sync + 'static>(
         &'a self,
-        generation: &'a Generation,
+        kernel: &'a Kernel,
         ingress: &IngressHandle<T>,
         input: T,
         prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<ConversationTurn<'a>, CallbackError> {
-        let capture = generation
+        let capture = kernel
             .compiled()
             .bind_capture(CAPTURE, OutputKey::<ModelInput>::new(CAPTURE))?;
         let active = self.start_attempt(prompt, limits.max_tool_calls)?;
-        let mut turn = match Turn::begin_with(generation, ingress, input, limits) {
+        let mut turn = match Turn::begin_with(kernel, ingress, input, limits) {
             Ok(turn) => turn,
             Err(error) => {
                 active.cancel();
@@ -407,13 +407,13 @@ impl Conversation {
     /// frontends. Streamed output and external effects cannot be rolled back.
     pub fn run_turn(
         &self,
-        generation: &Generation,
+        kernel: &Kernel,
         prompt: UserPrompt,
         limits: TurnLimits,
         mut emit: impl FnMut(&AgentEvent),
     ) -> Result<(), CallbackError> {
-        let mut wake = generation.with_session(|session| session.wake_listener())?;
-        let mut turn = self.begin(generation, prompt, limits)?;
+        let mut wake = kernel.with_session(|session| session.wake_listener())?;
+        let mut turn = self.begin(kernel, prompt, limits)?;
         let result = (|| -> Result<(), CallbackError> {
             loop {
                 match turn.poll()? {

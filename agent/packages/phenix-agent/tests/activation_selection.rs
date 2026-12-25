@@ -52,7 +52,7 @@ fn tool_subset_executes_in_both_profiles_without_spawning_siblings() {
         } else {
             (tools, BTreeMap::new(), "local")
         };
-        let host = harness::compose(
+        let kernel = harness::compose(
             |context| {
                 assert!(!context.tools[environment].contains_key("unused"));
                 MockModel {
@@ -66,10 +66,9 @@ fn tool_subset_executes_in_both_profiles_without_spawning_siblings() {
             Composition::default(),
         )
         .unwrap();
-        let generation = host.active().unwrap();
-        assert!(generation.compiled().inspect("unused").is_err());
+        assert!(kernel.compiled().inspect("unused").is_err());
         let mut answer = String::new();
-        run_turn(&generation, "hello".into(), Default::default(), |event| {
+        run_turn(&kernel, "hello".into(), Default::default(), |event| {
             if let AgentEvent::Delta(text) = event {
                 answer.push_str(text);
             }
@@ -117,7 +116,7 @@ impl PluginInstance for ModelsInOneRevision {
 #[test]
 fn explicit_model_offer_selects_its_producer_without_preparing_siblings() {
     let prepared = Arc::new(AtomicUsize::new(0));
-    let host = harness::compose_selected(
+    let kernel = harness::compose_selected(
         Models::new().with_provider("provider", |_| ModelsInOneRevision(prepared.clone())),
         ModelSelection {
             offer: Some(Key::new("provider", "small")),
@@ -128,9 +127,8 @@ fn explicit_model_offer_selects_its_producer_without_preparing_siblings() {
         Composition::default(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
-    assert!(generation.compiled().inspect("model-small").is_ok());
-    assert!(generation.compiled().inspect("model-large").is_err());
+    assert!(kernel.compiled().inspect("model-small").is_ok());
+    assert!(kernel.compiled().inspect("model-large").is_err());
     assert_eq!(prepared.load(Ordering::SeqCst), 0);
 }
 
@@ -157,7 +155,7 @@ fn location(owner: &str, value: Option<&str>) -> Environment {
 
 #[test]
 fn independent_tool_instances_keep_their_origins_and_exact_environment_resources() {
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| MockModel {
             tool_by_prompt: ["here", "there", "denied"]
                 .map(|p| (p.into(), "label".into()))
@@ -178,20 +176,19 @@ fn independent_tool_instances_keep_their_origins_and_exact_environment_resources
         Composition::default(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
     for (owner, path) in [
         ("workstation", "desk-label"),
         ("server", "tool-6-remote-label"),
         ("empty-server", "tool-5-empty-label"),
     ] {
-        let snapshot = host
+        let snapshot = kernel
             .plugins()
-            .snapshots()
+            .iter()
             .find(|snapshot| snapshot.name() == owner)
             .unwrap();
         let root = phenix_graph::GraphOrigin::from_root(snapshot.revision_identity().clone());
         assert!(
-            generation
+            kernel
                 .compiled()
                 .inspect(path)
                 .unwrap()
@@ -207,7 +204,7 @@ fn independent_tool_instances_keep_their_origins_and_exact_environment_resources
         ("denied", "mock: tool failed:"),
     ] {
         let mut answer = String::new();
-        run_turn(&generation, prompt.into(), Default::default(), |event| {
+        run_turn(&kernel, prompt.into(), Default::default(), |event| {
             if let AgentEvent::Delta(text) = event {
                 answer.push_str(text);
             }

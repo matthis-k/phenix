@@ -11,10 +11,10 @@ use phenix_agent::{
     tools::Tool,
 };
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
-use phenix_kernel::host::KernelHost;
+use phenix_kernel::Kernel;
 use std::{collections::BTreeMap, fs::File, path::PathBuf};
 
-fn fixture(advanced: bool, denied: bool) -> KernelHost {
+fn fixture(advanced: bool, denied: bool) -> std::sync::Arc<Kernel> {
     // Use checked-in source files, opened by the host, not by the tool.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let environment = |path: &str| {
@@ -83,10 +83,9 @@ fn fixture(advanced: bool, denied: bool) -> KernelHost {
     harness::compose(model, local, additional, Composition::default()).unwrap()
 }
 
-fn turn(host: &KernelHost, prompt: &str) -> Vec<AgentEvent> {
-    let generation = host.active().unwrap();
+fn turn(kernel: &Kernel, prompt: &str) -> Vec<AgentEvent> {
     let mut events = Vec::new();
-    run_turn(&generation, prompt.into(), Default::default(), |event| {
+    run_turn(kernel, prompt.into(), Default::default(), |event| {
         events.push(event.clone())
     })
     .unwrap();
@@ -100,14 +99,14 @@ fn same_real_tool_runs_with_distinct_host_grants_in_p1_and_p2() {
     let p2 = fixture(true, false);
     let local = include_str!("../Cargo.toml");
     let reference = include_str!("../src/local.rs");
-    for host in [&p1, &p2] {
-        assert!(turn(host, "source").contains(&AgentEvent::Delta(local.into())));
-        assert!(turn(host, "upper").contains(&AgentEvent::Delta("UPPER".into())));
+    for kernel in [&p1, &p2] {
+        assert!(turn(kernel, "source").contains(&AgentEvent::Delta(local.into())));
+        assert!(turn(kernel, "upper").contains(&AgentEvent::Delta("UPPER".into())));
         assert!(
-            turn(host, "unknown")
+            turn(kernel, "unknown")
                 .contains(&AgentEvent::Delta("tool failed: tool unavailable: ".into()))
         );
-        assert!(turn(host, "missing").contains(&AgentEvent::Delta(
+        assert!(turn(kernel, "missing").contains(&AgentEvent::Delta(
             "tool failed: file alias not granted: ".into()
         )));
     }
@@ -128,11 +127,10 @@ fn missing_capability_is_a_domain_failure_and_budget_cleanup_allows_reuse() {
     assert!(turn(&denied, "source").iter().any(|event| {
         matches!(event, AgentEvent::Delta(text) if text.starts_with("tool failed: "))
     }));
-    let host = fixture(false, false);
-    let generation = host.active().unwrap();
+    let kernel = fixture(false, false);
     assert!(
         run_turn(
-            &generation,
+            &kernel,
             "source".into(),
             phenix_agent::frontend::TurnLimits {
                 max_jobs: Some(0),
@@ -144,7 +142,7 @@ fn missing_capability_is_a_domain_failure_and_budget_cleanup_allows_reuse() {
     );
     assert!(
         run_turn(
-            &generation,
+            &kernel,
             "source".into(),
             phenix_agent::frontend::TurnLimits {
                 max_jobs: Some(1),
@@ -155,14 +153,14 @@ fn missing_capability_is_a_domain_failure_and_budget_cleanup_allows_reuse() {
         .is_err()
     );
     assert!(
-        turn(&host, "source").contains(&AgentEvent::Delta(include_str!("../Cargo.toml").into()))
+        turn(&kernel, "source").contains(&AgentEvent::Delta(include_str!("../Cargo.toml").into()))
     );
 }
 
 /// No default tool is needed to build an environment or loop.
 #[test]
 fn empty_and_duplicate_tool_sets_have_explicit_behavior() {
-    let host = harness::compose(
+    let kernel = harness::compose(
         |context| {
             assert!(context.tools["local"].is_empty());
             MockModel::default()
@@ -173,7 +171,7 @@ fn empty_and_duplicate_tool_sets_have_explicit_behavior() {
     )
     .unwrap();
     assert!(
-        turn(&host, "anything")
+        turn(&kernel, "anything")
             .contains(&AgentEvent::Delta("tool failed: tool unavailable: ".into()))
     );
 

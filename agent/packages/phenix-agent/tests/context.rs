@@ -76,23 +76,14 @@ fn dump(
     expected: ModelContext,
     exercise_plugins: bool,
 ) {
-    let host = harness::compose(|_| provider(), local, additional, composition).unwrap();
+    let kernel = harness::compose(|_| provider(), local, additional, composition).unwrap();
     if exercise_plugins {
-        assert!(
-            host.plugins()
-                .snapshots()
-                .any(|s| s.name() == "search-plugin")
-        );
-        assert!(
-            host.plugins()
-                .snapshots()
-                .any(|s| s.name() == "skills-plugin")
-        );
+        assert!(kernel.plugins().iter().any(|s| s.name() == "search-plugin"));
+        assert!(kernel.plugins().iter().any(|s| s.name() == "skills-plugin"));
     }
-    let generation = host.active().unwrap();
     let mut events = Vec::new();
     run_turn(
-        &generation,
+        &kernel,
         "inspect context".into(),
         Default::default(),
         |event| events.push(event.clone()),

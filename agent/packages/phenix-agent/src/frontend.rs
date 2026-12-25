@@ -9,7 +9,7 @@ use phenix_graph::{
     process::{ActivationJob, CompletedStep},
     runtime::{NetworkSession, RequestId, RequestStatus},
 };
-use phenix_kernel::{CallbackError, host::Generation};
+use phenix_kernel::{CallbackError, Kernel};
 
 mod limits;
 use limits::TurnBudget;
@@ -57,11 +57,11 @@ pub enum TurnPoll {
     Complete,
 }
 
-/// One admitted native request. Use one driver per generation; the graph's
+/// One admitted native request. Use one driver per kernel; the graph's
 /// own session rules still govern ownership of jobs and completions.
 /// The driver cannot preempt running native code or undo external effects.
 pub struct Turn<'a> {
-    generation: &'a Generation,
+    kernel: &'a Kernel,
     request: RequestId,
     capture: CaptureHandle,
     observations: Vec<CaptureHandle>,
@@ -79,37 +79,37 @@ enum TurnState {
 
 impl<'a> Turn<'a> {
     pub fn begin(
-        generation: &'a Generation,
+        kernel: &'a Kernel,
         prompt: UserPrompt,
         limits: TurnLimits,
     ) -> Result<Self, CallbackError> {
-        let ingress = generation
+        let ingress = kernel
             .compiled()
             .bind_ingress(PROMPT, InputKey::<UserPrompt>::new(PROMPT))?;
-        Self::begin_with(generation, &ingress, prompt, limits)
+        Self::begin_with(kernel, &ingress, prompt, limits)
     }
 
     /// Admit through an independently selected frontend's typed ingress.
     /// The same model-event capture and request ownership rules apply.
     pub fn begin_with<T: Send + Sync + 'static>(
-        generation: &'a Generation,
+        kernel: &'a Kernel,
         ingress: &IngressHandle<T>,
         input: T,
         limits: TurnLimits,
     ) -> Result<Self, CallbackError> {
-        let capture = generation
+        let capture = kernel
             .compiled()
             .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))?;
-        let request = generation.with_session(|session| session.begin_bound_request(None))??;
+        let request = kernel.with_session(|session| session.begin_bound_request(None))??;
         let mut turn = Self {
-            generation,
+            kernel,
             request,
             capture,
             observations: Vec::new(),
             state: TurnState::Running,
             budget: TurnBudget::new(limits),
         };
-        let result = generation.with_session(|session| -> Result<(), CallbackError> {
+        let result = kernel.with_session(|session| -> Result<(), CallbackError> {
             session.inject_bound_request(request, ingress, input)?;
             session.close_request(request)?;
             Ok(())
@@ -123,7 +123,7 @@ impl<'a> Turn<'a> {
         Ok(turn)
     }
 
-    /// Register a generation-bound auxiliary capture before driving work.
+    /// Register a kernel-bound auxiliary capture before driving work.
     /// The index is stable for this turn; capture validation remains in Graph.
     pub fn observe(&mut self, capture: CaptureHandle) {
         self.observations.push(capture);
@@ -143,7 +143,7 @@ impl<'a> Turn<'a> {
             _ => {}
         }
         let poll = self
-            .generation
+            .kernel
             .with_session(|session| -> Result<_, CallbackError> {
                 let ready = |session: &mut NetworkSession| {
                     ready_poll(session, self.request, &self.capture, &self.observations)
@@ -201,7 +201,7 @@ impl<'a> Turn<'a> {
             ));
         }
         let mut completion = Some(completion);
-        match self.generation.with_session(|session| {
+        match self.kernel.with_session(|session| {
             session.complete_job(completion.take().expect("owned completion"))
         }) {
             Ok(Ok(())) => Ok(()),
@@ -220,7 +220,7 @@ impl<'a> Turn<'a> {
             return Ok(());
         }
         self.state = TurnState::Retiring;
-        self.generation
+        self.kernel
             .with_session(|session| -> Result<(), CallbackError> {
                 if !matches!(
                     session.request_status(self.request)?,
@@ -297,26 +297,26 @@ impl Drop for Turn<'_> {
 /// the same owned handoff as an external worker or reactor. Interactive hosts
 /// drive Turn directly to service cancellation while waiting or executing.
 pub fn run_turn(
-    generation: &Generation,
+    kernel: &Kernel,
     prompt: UserPrompt,
     limits: TurnLimits,
     emit: impl FnMut(&AgentEvent),
 ) -> Result<(), CallbackError> {
-    run_turn_observed(generation, prompt, limits, Vec::new(), emit, |_, _| Ok(()))
+    run_turn_observed(kernel, prompt, limits, Vec::new(), emit, |_, _| Ok(()))
 }
 
 /// Drive the same lifecycle while delivering additional authorized captures.
 /// Both callbacks run outside the session lease.
 pub fn run_turn_observed(
-    generation: &Generation,
+    kernel: &Kernel,
     prompt: UserPrompt,
     limits: TurnLimits,
     observations: Vec<CaptureHandle>,
     mut emit: impl FnMut(&AgentEvent),
     mut observe: impl FnMut(usize, Packet) -> Result<(), CallbackError>,
 ) -> Result<(), CallbackError> {
-    let mut wake = generation.with_session(|session| session.wake_listener())?;
-    let mut turn = Turn::begin(generation, prompt, limits)?;
+    let mut wake = kernel.with_session(|session| session.wake_listener())?;
+    let mut turn = Turn::begin(kernel, prompt, limits)?;
     for capture in observations {
         turn.observe(capture);
     }
