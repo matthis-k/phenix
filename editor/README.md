@@ -260,8 +260,7 @@ chat. It receives the latest 12 completed turns and reviewed interruptions.
 Advanced allows up to eight tool calls per turn and grants no writes or
 shell commands.
 
-Use `:Phenix capabilities` to check the harness and `:Phenix usage` to
-see tool counts and the last token report. A question mark means the
+Use `:Phenix usage` to see tool counts and the last token report. A question mark means the
 provider omitted a count. Managed and Advanced use separate Neovim app
 names and session lists. Close one before starting the other because they
 share the account store and launcher lock.

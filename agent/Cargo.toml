@@ -13,6 +13,7 @@ members = [
   "packages/phenix-orchestrator",
   "packages/phenix-frontend-acp",
   "packages/phenix-frontend-terminal",
+  "packages/phenix-history",
   "packages/phenix-tools-local",
   "packages/phenix-sessions",
   "packages/phenix-credentials",

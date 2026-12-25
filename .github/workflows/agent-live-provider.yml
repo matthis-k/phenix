@@ -49,7 +49,7 @@ jobs:
           fi
           set +e
           printf 'Reply with a short greeting.\n' | ./result/bin/phenix-agent run \
-            --frontend terminal --profile local --provider openrouter \
+            --frontend terminal --provider openrouter \
             --connection api --protocol chat-completions --model openrouter/free \
             --credential env:OPENROUTER_API_KEY --database :memory: \
             --provider-timeout-seconds=60 --provider-response-bytes=1048576 \

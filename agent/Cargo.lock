@@ -1922,6 +1922,7 @@ dependencies = [
  "phenix-agent-commands",
  "phenix-frontend-acp",
  "phenix-frontend-terminal",
+ "phenix-history",
  "phenix-launcher",
  "phenix-orchestrator",
  "phenix-provider",
@@ -2021,6 +2022,20 @@ version = "0.1.0"
 dependencies = [
  "phenix-schema",
  "phenix_port_args_derive",
+]
+
+[[package]]
+name = "phenix-history"
+version = "0.1.0"
+dependencies = [
+ "phenix-agent",
+ "phenix-kernel",
+ "phenix-launcher",
+ "phenix-plugin",
+ "phenix-sessions",
+ "phenix-storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

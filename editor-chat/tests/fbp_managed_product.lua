@@ -40,13 +40,7 @@ local profile = method.profile_id
 local caps, caperr = await(runtime.capabilities)
 assert(caps and not caperr and caps.management.managed_session_selection == true)
 assert(caps.session_operations.list and caps.session_operations.load)
-if advanced then
-  assert(caps.harness == "advanced" and caps.management.advanced.approval == "once")
-  assert(caps.management.advanced.context_turns == 12)
-  assert(vim.deep_equal(caps.management.advanced.tools, { "history-search", "workspace-list", "workspace-read" }))
-else
-  assert(not caps.management.advanced and not caps.harness)
-end
+assert(caps.management.project_reads_ask == advanced)
 assert(not caps.last_turn)
 local anonymous = caps.management.anonymous_models
 assert(#anonymous == 4 and anonymous[1].provider_id == "ovhcloud-anonymous")

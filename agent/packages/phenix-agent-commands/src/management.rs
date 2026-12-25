@@ -1,9 +1,9 @@
 //! Native account grants for the management host. A selector supplied
 //! by the peer never creates a grant or chooses a secret storage path.
 use crate::{
-    ChatModel, ChatTools, advanced,
-    binding::{self, Access, Binding, Model, Started, StartedFiles},
-    chat_host, credentials, open_history, providers, session_database,
+    ChatModel,
+    binding::{self, Access, Binding, Model, ProjectAccess, Started, StartedFiles},
+    chat_host, credentials, open_history, project, providers, session_database,
 };
 use credentials::AccountStore;
 use phenix_agent::{
@@ -18,9 +18,8 @@ use phenix_provider::{
     sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
 };
 use phenix_sessions::{
-    AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Grants, Info, Management,
-    ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions,
-    UsageQuery,
+    AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Info, Management, ModelInfo,
+    NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions, UsageQuery,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -492,7 +491,7 @@ impl Host {
         })
     }
 
-    /// `project` selects the Advanced preset.
+    /// The user's chats can ask to read `project`.
     pub fn enable_sessions(&mut self, sessions: Sessions, project: Option<std::fs::File>) {
         self.project = project;
         self.sessions = Some(sessions);
@@ -502,10 +501,8 @@ impl Host {
         self.sessions.as_ref().ok_or_else(denied)
     }
 
-    fn preset(&self) -> Option<binding::Preset> {
-        self.project
-            .as_ref()
-            .map(|_| binding::Preset::AdvancedProjectV1)
+    fn project_access(&self) -> Option<ProjectAccess> {
+        self.project.as_ref().map(|_| ProjectAccess::ApprovedReads)
     }
 
     fn take_attempt(&mut self, provider: &str, connection: &str, id: &str) -> Granted<Attempt> {
@@ -718,18 +715,16 @@ impl Host {
         let model = &binding.model;
         let info = describe(id, binding);
         let failed = |_| unavailable();
-        let mut tools = ChatTools::basic(&Grants::default()).map_err(failed)?;
-        let files = || FileTools::find(self.plugins).map_err(|_| unavailable());
+        let mut local = Environment::new();
+        let mut additional = BTreeMap::new();
         let mut approval = None;
         if let Some(started) = &binding.started {
-            tools.local = agent_files(tools.local, self.plugins, sessions, id, &started.files)
-                .map_err(failed)?;
-        } else if let Some(project) = &self.project {
+            local =
+                agent_files(local, self.plugins, sessions, id, &started.files).map_err(failed)?;
+        } else if let Some(root) = &self.project {
             let destination = format!("{} / {}", model.provider_id, model.model_id);
-            let (extended, gate) =
-                advanced::extend(tools, files()?, project, &conversation, destination)
-                    .map_err(failed)?;
-            tools = extended;
+            let (tools, gate) = project::tools(self.plugins, root, &destination).map_err(failed)?;
+            additional.insert(project::PROJECT.into(), tools);
             approval = Some(gate);
         }
         let mut composition = Composition {
@@ -737,12 +732,15 @@ impl Host {
             ..Default::default()
         };
         let parts = Parts {
-            tools: tools.local,
+            tools: local,
             ..Default::default()
         };
-        let parts = sessions.service.extend(&info, parts).map_err(failed)?;
+        let parts = sessions
+            .service
+            .extend(&info, &conversation, parts)
+            .map_err(failed)?;
         let confined = !parts.outside_effects;
-        tools.local = parts.compose(&mut composition);
+        let local = parts.compose(&mut composition);
         // An agent works without the user, so its own limits apply instead.
         let limits = if binding.started.is_some() {
             TurnLimits::default()
@@ -756,7 +754,8 @@ impl Host {
                 model,
                 limits: self.limits,
             },
-            tools,
+            local,
+            additional,
             composition,
         )
         .map_err(failed)?;
@@ -790,7 +789,7 @@ impl Host {
         let path = session_database(root, SessionAction::Load, id).ok()?;
         let (registry, conversation) = open_history(&path).ok()?;
         let binding = binding::read(&registry).ok()??;
-        if !binding.matches(id, cwd, self.preset()) {
+        if !binding.matches(id, cwd, self.project_access()) {
             return None;
         }
         let model = &binding.model;
@@ -921,7 +920,7 @@ impl Host {
                 (stored.model, stored.access, instance)
             }
         };
-        let mut binding = Binding::new(id, Path::new("."), model, access, self.preset())
+        let mut binding = Binding::new(id, Path::new("."), model, access, self.project_access())
             .map_err(|error| error.to_string())?;
         binding.started = Some(Started {
             parent: session.parent.clone(),
@@ -1303,8 +1302,8 @@ impl Management for Host {
         }
     }
 
-    fn advanced(&self) -> Option<Value> {
-        self.project.as_ref().map(|_| advanced::capabilities())
+    fn asks_for_project(&self) -> bool {
+        self.project.is_some()
     }
 
     fn anonymous_models(&self) -> Vec<Value> {
@@ -1313,7 +1312,8 @@ impl Management for Host {
 
     fn create_session(&mut self, id: &str, cwd: &Path, selection: Value) -> Granted<Composed> {
         let (model, access, instance) = self.select(selection)?;
-        let binding = Binding::new(id, cwd, model, access, self.preset()).map_err(|_| denied())?;
+        let binding =
+            Binding::new(id, cwd, model, access, self.project_access()).map_err(|_| denied())?;
         self.create(id, &binding, instance)
     }
 
@@ -1360,7 +1360,7 @@ impl Management for Host {
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let binding = binding::read(&registry)
             .map_err(|_| denied())?
-            .filter(|value| value.matches(id, cwd, self.preset()))
+            .filter(|value| value.matches(id, cwd, self.project_access()))
             .ok_or_else(denied)?;
         let instance = self.bound_instance(&binding)?;
         self.compose(id, conversation, &binding, instance)
@@ -1391,7 +1391,7 @@ impl Management for Host {
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let stored = binding::edit(&registry)
             .map_err(|_| denied())?
-            .filter(|stored| stored.binding().matches(id, cwd, self.preset()))
+            .filter(|stored| stored.binding().matches(id, cwd, self.project_access()))
             .ok_or_else(denied)?;
         let (model, access, instance) = self.select(selection)?;
         let binding = stored.rebound(model, access);
@@ -1487,7 +1487,7 @@ mod tests {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn both_presets_keep_granted_authentication_and_reject_key_import_for_browser_login() {
+fn project_access_keeps_granted_authentication_and_rejects_key_import_for_browser_login() {
     let accounts: Vec<_> = ["openai/api", "openai/chatgpt", "openrouter/api"]
         .iter()
         .map(|pair| format!("{pair}/{}", Uuid::new_v4()))

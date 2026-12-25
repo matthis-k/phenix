@@ -18,6 +18,7 @@ use phenix_graph::{
 use phenix_kernel::{CallbackError, Contribution, ImportSpec, Key, host::Generation};
 use phenix_plugin::{PluginInstance, Registrar};
 use phenix_storage::{Address, Session};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 mod journal;
 pub use journal::{
@@ -143,12 +144,16 @@ fn context_step(
     })
 }
 
-struct RecentTurns(usize);
+struct RecentTurns {
+    history: Conversation,
+    keep: NonZeroUsize,
+}
 impl PluginInstance for RecentTurns {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
-        let keep = self.0;
+        let (history, keep) = (self.history.clone(), self.keep);
         Contribution::dynamic("main", move |context| {
-            Ok(recent_patch(MODEL.bind(context)?.path(), keep))
+            let model = MODEL.bind(context)?;
+            Ok(recent_patch(model.path(), history.clone(), keep))
         })
         .require(&MODEL)
         .after([Key::new(OWNER, "main")])
@@ -156,10 +161,12 @@ impl PluginInstance for RecentTurns {
     }
 }
 
-fn recent_patch(model: &str, keep: usize) -> NetworkPatch {
+fn recent_patch(model: &str, history: Conversation, keep: NonZeroUsize) -> NetworkPatch {
     let trim = context_step(move |context| {
-        let skip = context.history.len().saturating_sub(keep);
-        context.history.drain(..skip);
+        let skip = history
+            .before_recent(keep)
+            .map_err(|error| Failure::external("history load failed", error))?;
+        context.history.drain(..skip.min(context.history.len()));
         Ok(())
     });
     NetworkPatch::new([
@@ -171,22 +178,6 @@ fn recent_patch(model: &str, keep: usize) -> NetworkPatch {
             (RECENT, "output"),
         ),
     ])
-}
-
-/// Show the model only the newest `keep` completed turns. Requires
-/// [`Conversation::extension`]; the stored history stays complete.
-pub fn recent_turns(keep: usize) -> Extension {
-    Extension::new(RECENT_OWNER, RecentTurns(keep), move |options, model| {
-        let import = Key::new(RECENT_OWNER, "model");
-        if let Some(allow) = &mut options.imports.allow {
-            allow.insert((import.clone(), model.offer.clone()));
-        }
-        options
-            .imports
-            .selections
-            .insert(import, model.offer.clone());
-        Ok(())
-    })
 }
 
 fn journal_patch(prompt: &str, feedback: &str, model: &str, history: Conversation) -> NetworkPatch {
@@ -313,6 +304,46 @@ impl Conversation {
             }
             Ok(())
         })
+    }
+
+    /// Show the model only the newest `keep` completed turns that the user took
+    /// part in, and the turns between and after them. So reports of other
+    /// sessions never push the user's messages out. Requires
+    /// [`Conversation::extension`]; the stored history stays complete.
+    pub fn recent_turns(&self, keep: NonZeroUsize) -> Extension {
+        let plugin = RecentTurns {
+            history: self.clone(),
+            keep,
+        };
+        Extension::new(RECENT_OWNER, plugin, move |options, model| {
+            let import = Key::new(RECENT_OWNER, "model");
+            if let Some(allow) = &mut options.imports.allow {
+                allow.insert((import.clone(), model.offer.clone()));
+            }
+            options
+                .imports
+                .selections
+                .insert(import, model.offer.clone());
+            Ok(())
+        })
+    }
+
+    /// How many completed turns precede the newest `keep` ones of the user.
+    fn before_recent(&self, keep: NonZeroUsize) -> phenix_storage::Result<usize> {
+        // A prompt without recorded parts is entirely the user's.
+        let by_user = |parts: &Vec<PromptPart>| {
+            parts.is_empty() || parts.iter().any(|part| part.sender.is_none())
+        };
+        let parts = self.read_history()?.parts;
+        let by_user = parts
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, parts)| by_user(parts));
+        Ok(by_user
+            .map(|(index, _)| index)
+            .nth(keep.get() - 1)
+            .unwrap_or(0))
     }
 
     /// Freeze completed history and explicitly reviewed interruption context

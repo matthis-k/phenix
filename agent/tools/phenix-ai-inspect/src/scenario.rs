@@ -112,7 +112,7 @@ mod tests {
     use serde_json::json;
 
     fn scenario(steps: serde_json::Value) -> Result<Scenario, String> {
-        let value = json!({"version": 1, "name": "a", "description": "x \"y\"\n", "start": {"profile": "advanced", "files": {"a": "b"}}, "steps": steps});
+        let value = json!({"version": 1, "name": "a", "description": "x \"y\"\n", "start": {"files": {"a": "b"}}, "steps": steps});
         let scenario: Scenario = serde_json::from_value(value).map_err(|error| error.to_string())?;
         scenario.check().map(|()| scenario)
     }

@@ -129,7 +129,7 @@ pub enum FileAccess {
 type AddFiles = fn(Environment, &File, FileAccess) -> Result<Environment, CallbackError>;
 
 /// The tools for files in a directory. `run` uses them for sessions that work
-/// on their own and for the Advanced profile.
+/// on their own and for chats that ask before each read.
 #[derive(Clone, Copy)]
 pub struct FileTools {
     add: AddFiles,

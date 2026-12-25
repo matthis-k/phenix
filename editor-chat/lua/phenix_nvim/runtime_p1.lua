@@ -334,7 +334,7 @@ local function choose_managed(client, session_id, callback)
   local management = client:capabilities().management
   local model = session_id and state.models[session_id] or nil
   require("phenix_nvim.managed_selection").choose(client, {
-    anonymous = management.anonymous_models, advanced = management.advanced,
+    anonymous = management.anonymous_models, project_reads_ask = management.project_reads_ask,
     continues = session_id ~= nil, current = model and model.selection,
     authenticate = function(method, done)
       require("phenix_nvim.actions").authenticate_method(method, done)
@@ -743,7 +743,6 @@ function M.capabilities(callback)
     local view = {
       backend = "p1",
       transport = "acp-v1",
-      harness = (offered.management or {}).advanced and "advanced" or nil,
       last_turn = vim.deepcopy(state.turns[state.active]),
       session_id = state.active,
       session_operations = vim.deepcopy(offered.session_operations or {}),

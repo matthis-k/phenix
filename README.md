@@ -15,11 +15,11 @@ install them are in [phenix-hosts](https://github.com/matthis-k/phenix-hosts).
 | [`plugin-lib/`](plugin-lib/README.md) | Rust plugin library | |
 | [`ci/`](ci/README.md) | Test and CI helpers | |
 
-The agent needs a frontend, a profile and a provider. This runs it without an
+The agent needs a frontend. This runs it with the offline provider, without an
 account:
 
 ```sh
-echo hello | nix run .#phenix -- run --frontend terminal --profile local --provider fake --database :memory:
+echo hello | nix run .#phenix -- run --frontend terminal --provider fake --database :memory:
 ```
 
 The default editor still runs the agent from before the graph rewrite, the

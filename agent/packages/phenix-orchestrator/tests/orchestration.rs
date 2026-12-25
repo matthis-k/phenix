@@ -197,7 +197,7 @@ impl Host {
             tools,
             ..Default::default()
         };
-        let parts = service.extend(info, parts).unwrap();
+        let parts = service.extend(info, &conversation, parts).unwrap();
         let mut composition = Composition {
             extensions: vec![conversation.extension()],
             ..Default::default()

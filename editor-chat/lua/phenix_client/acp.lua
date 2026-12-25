@@ -17,18 +17,6 @@ end
 
 -- Only project known facts. A provider can omit either count, especially
 -- on tool continuations. Never synthesize zero usage from an absent report.
--- Future extensions may contribute more tools. A capability description
--- never grants permission to run one.
-local function advanced_tools(tools)
-  if type(tools) ~= "table" or not vim.islist(tools) then return false end
-  local seen = {}
-  for _, name in ipairs(tools) do
-    if type(name) ~= "string" or not name:match("^[%w_%.%-]+$") or seen[name] then return false end
-    seen[name] = true
-  end
-  return seen["history-search"] and seen["workspace-list"] and seen["workspace-read"]
-end
-
 local function count(value)
   if type(value) == "number" and value >= 0 and value <= 9007199254740991
     and value % 1 == 0 then return value end
@@ -423,15 +411,6 @@ function Backend:start(callback)
     local meta = type(caps._meta) == "table" and caps._meta or {}
     local managed = meta["io.github.matthis-k.phenix-ai/modelSelection"] == true
     local switchable = managed and meta["io.github.matthis-k.phenix-ai/modelSwitch"] == true
-    local advanced = meta["io.github.matthis-k.phenix-ai/advanced"]
-    if advanced ~= nil and (not managed or type(advanced) ~= "table"
-      or advanced.environment ~= "project" or advanced.approval ~= "once"
-      or not count(advanced.contextTurns) or advanced.contextTurns < 1
-      or not advanced_tools(advanced.tools))
-    then
-      self:_fail(error_value("Unsupported Advanced profile", "protocol"))
-      return
-    end
     local anonymous = managed and meta["io.github.matthis-k.phenix-ai/anonymousModels"] or {}
     if type(anonymous) ~= "table" or not vim.islist(anonymous) then
       self:_fail(error_value("Invalid anonymous model offers", "protocol"))
@@ -465,8 +444,8 @@ function Backend:start(callback)
         managed_session_selection = managed, session_model_switch = switchable,
         usage_reports = managed and meta["io.github.matthis-k.phenix-ai/usageReports"] == true,
         anonymous_models = vim.deepcopy(anonymous),
-        advanced = advanced and { environment = advanced.environment, approval = advanced.approval,
-          context_turns = advanced.contextTurns, tools = vim.deepcopy(advanced.tools) } or nil },
+        -- Chats can read the project, and each read asks the user.
+        project_reads_ask = managed and meta["io.github.matthis-k.phenix-ai/projectReads"] == "ask" },
     }
     self.state = "ready"
     local waiting = self.waiting

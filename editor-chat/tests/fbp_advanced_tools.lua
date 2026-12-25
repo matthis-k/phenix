@@ -11,7 +11,7 @@ local function await(invoke)
   return result
 end
 frontend.setup({ command = assert(arg[1]), args = {
-  "run", "--frontend", "acp", "--profile", "advanced", "--provider", "fake", "--ephemeral",
+  "run", "--frontend", "acp", "--provider", "fake", "--ephemeral",
   "--workspace", vim.fn.getcwd(),
 } })
 local id = await(runtime.new_session).session_id
