@@ -208,7 +208,12 @@ pub fn offer_checks(context: &Context, parts: Parts) -> Result<Parts, CallbackEr
             let tree = Worktree::open(&project.path, &path)?;
             let checks = run(&project, &tree, &[arguments.name], cancelled);
             let check = checks.first().ok_or("stopped")?;
-            Ok(check.describe().into())
+            let mut text = check.describe();
+            // Reports leave this out, but whoever ran the check wants to read it.
+            if check.passed {
+                text = format!("{text}\n{}", check.output);
+            }
+            Ok(text.into())
         },
     )
 }

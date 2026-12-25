@@ -244,10 +244,6 @@ local function transcript_value(surface, width)
   end
 end
 
-local function counted(count, word)
-  return { string.format("%d %s%s", count, word, count == 1 and "" or "s"), "WinBar" }
-end
-
 ---@return phenix.BarPart[] meter with `cells` cells, or nothing if the share is unknown
 local function meter(limit, cells)
   if limit.share == nil or cells == 0 then return {} end
@@ -288,17 +284,8 @@ local function model_row(status, limit, width)
   return row(choices, width)
 end
 
-local function next_message_row(surface, status, limit, width)
-  local references, images = 0, 0
-  for _, item in pairs(surface.compose and surface.compose.items or {}) do
-    if item.kind == "image" then images = images + 1 else references = references + 1 end
-  end
-  local queued = (status.queued or 0) > 0 and { status.queued .. " queued", "DiagnosticWarn" } or nil
-  local goes_along = {}
-  if references > 0 then table.insert(goes_along, counted(references, "reference")) end
-  if images > 0 then table.insert(goes_along, counted(images, "image")) end
-  if queued then table.insert(goes_along, queued) end
-  local along = joined(goes_along)
+local function next_message_row(status, limit, width)
+  local along = (status.queued or 0) > 0 and { { status.queued .. " queued", "DiagnosticWarn" } } or {}
   if limit ~= nil and limit.level == "reached" then
     local group = LEVELS.reached
     local what = (limit.label and limit.label .. " limit" or "Usage limit") .. " reached"
@@ -313,15 +300,14 @@ local function next_message_row(surface, status, limit, width)
   local reset = limit and limit.reset
     and { { "resets " .. limit.reset, limit.level == "low" and LEVELS.low or "Comment" } } or {}
   if #along == 0 and #reset == 0 then return nil end
-  return row({ { along, reset }, { queued and { queued } or {}, reset }, { {}, reset }, { along, {} } },
-    width)
+  return row({ { along, reset }, { {}, reset }, { along, {} } }, width)
 end
 
 ---@return phenix.BarPart[][] rows one or two
 local function prompt_rows(surface, width)
   local status = status_of(surface)
   local limit = usage.summary(status.usage, status.model_name, os.time())
-  return { model_row(status, limit, width), next_message_row(surface, status, limit, width) }
+  return { model_row(status, limit, width), next_message_row(status, limit, width) }
 end
 
 ---The row above the prompt's window bar, if there is enough for two.
@@ -372,9 +358,13 @@ function M.refresh()
   maybe_stop_listener()
 end
 
----After a change of what the draft in this window has attached.
-function M.refresh_prompt(win)
-  if attached[win] ~= nil then refresh_window(win, attached[win]) end
+---The bar of the window with what is attached to the prompt.
+function M.attachments(count, width)
+  local title = { { " Attached", "WinBar" }, { " " .. count, "Comment" } }
+  local keys = { { "dd removes ", "Comment" } }
+  local gap = width - width_of(title) - width_of(keys)
+  if gap < 1 then return format(title) end
+  return format(title) .. (" "):rep(gap) .. format(keys)
 end
 
 ---@param place fun() puts the prompt's window where it belongs, with `M.prompt_title`

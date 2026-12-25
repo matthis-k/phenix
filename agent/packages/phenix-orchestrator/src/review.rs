@@ -371,11 +371,10 @@ impl Run {
         Ok(())
     }
 
-    /// Findings and failed checks, as both models see them.
-    fn open_points(&self) -> String {
+    fn findings(&self, open: bool) -> String {
         let progress = self.progress();
         let mut text = String::new();
-        for finding in progress.open_findings() {
+        for finding in progress.findings.iter().filter(|f| f.open == open) {
             let _ = write!(
                 text,
                 "\n- {} by {}: {}",
@@ -385,9 +384,16 @@ impl Run {
                 let _ = write!(text, " (reopened {} times)", finding.reopened);
             }
         }
+        text
+    }
+
+    /// Findings and failed checks, as both models see them.
+    fn open_points(&self) -> String {
+        let mut text = self.findings(true);
         if text.is_empty() {
             text.push_str(" none");
         }
+        let progress = self.progress();
         let checks: Vec<_> = progress.checks.iter().map(Check::describe).collect();
         if checks.is_empty() {
             format!("Open findings:{text}")
@@ -657,6 +663,11 @@ impl Run {
             );
         }
         let _ = write!(text, "\n\n{}", self.open_points());
+        // Otherwise the reader would think that nobody found anything.
+        let closed = self.findings(false);
+        if !closed.is_empty() {
+            let _ = write!(text, "\n\nClosed findings:{closed}");
+        }
         text
     }
 

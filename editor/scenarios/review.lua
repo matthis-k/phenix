@@ -4,7 +4,7 @@ local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"
 
 return scenario("review what an agent changed", {
   chat.start,
-  chat.ask("Fix the greeting without a name"),
+  chat.ask("Repair the greeting without a name"),
   wait_for("The change is ready for you."),
   wait_for("◆ 1 needs you"),
   keys("<Esc><Space>pq"),

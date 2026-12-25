@@ -3,6 +3,7 @@ local auth_ui = require("phenix_nvim.ui.auth")
 local state = require("phenix_nvim.state")
 local runtime = require("phenix_nvim.runtime")
 local session_title = require("phenix_nvim.session_title")
+local attachments = require("phenix_nvim.compose.attachments")
 local compose = require("phenix_nvim.compose.buffer")
 local transcript = require("phenix_nvim.transcript.buffer")
 local transcript_controller = require("phenix_nvim.transcript.controller")
@@ -17,6 +18,10 @@ local next_surface_id = 0
 local reconciling = false
 local primary_decks = {}
 local primary_compose_claimed = false
+-- What the prompt leaves of the transcript in a low window.
+local MIN_TRANSCRIPT = 3
+-- The most that the text of a prompt takes of its window before it scrolls.
+local MAX_TEXT = 1 / 3
 
 local function valid_window(win)
   return win ~= nil and vim.api.nvim_win_is_valid(win)
@@ -203,6 +208,18 @@ local function restore_host(surface)
   return true
 end
 
+local function close_attachments(surface)
+  local win = surface.attachments_win
+  surface.attachments_win = nil
+  untrack_child(win)
+  if valid_window(win) then
+    if vim.api.nvim_get_current_win() == win and valid_window(surface.compose_win) then
+      vim.api.nvim_set_current_win(surface.compose_win)
+    end
+    vim.api.nvim_win_call(win, function() vim.cmd("noautocmd close!") end)
+  end
+end
+
 local function release_surface(surface)
   if surface == nil or surface.closing then
     return
@@ -210,6 +227,7 @@ local function release_surface(surface)
   surface.closing = true
   remember_cursor(surface)
   detach_children(surface)
+  close_attachments(surface)
   close_window(surface.compose_win)
   close_window(surface.transcript_win)
   unregister(surface)
@@ -232,6 +250,13 @@ local function geometry(surface)
   local width = math.max(1, vim.api.nvim_win_get_width(surface.host_win))
   local height = math.max(2, vim.api.nvim_win_get_height(surface.host_win))
   local requested_compose = math.max(1, math.floor(config.get().compose_height))
+  local win = surface.compose_win
+  if valid_window(win) then
+    -- The prompt grows with its text. Its bar has up to two rows.
+    local text = vim.api.nvim_win_text_height(win, {}).all
+    local most = math.min(math.floor(height * MAX_TEXT), height - MIN_TRANSCRIPT - 2)
+    requested_compose = math.max(requested_compose, math.min(text, most) + 2)
+  end
   local compose_height = math.min(requested_compose, height - 1)
   local transcript_height = math.max(1, height - compose_height)
   return {
@@ -241,25 +266,43 @@ local function geometry(surface)
   }
 end
 
+-- Rows for what is attached to the prompt, with their bar. The transcript gives
+-- them up, so that there is as much room to write as before.
+---@return integer rows
+---@return boolean previews
+local function attachment_rows(surface, size)
+  local rows, previews = attachments.rows(surface.compose, size.transcript_height - MIN_TRANSCRIPT - 1)
+  return rows > 0 and rows + 1 or 0, previews
+end
+
+-- From top to bottom: the transcript, what is attached to the prompt if there is
+-- anything, and the prompt.
 local function float_config(surface, role)
   local size = geometry(surface)
-  local is_compose = role == "compose"
+  local attached = attachment_rows(surface, size)
   -- The prompt's bar has two rows if there is enough to say. Neovim gives a
   -- window bar one, so the first is the title of a border without sides.
-  local title = is_compose and size.compose_height > 3 and winbar.prompt_title(surface, size.width) or nil
+  local title = role == "compose" and size.compose_height > 3
+    and winbar.prompt_title(surface, size.width) or nil
+  local row, height = 0, size.transcript_height - attached
+  if role == "attachments" then
+    row, height = height, attached
+  elseif role == "compose" then
+    row, height = size.transcript_height, size.compose_height - (title and 1 or 0)
+  end
   return {
     relative = "win",
     win = surface.host_win,
     anchor = "NW",
-    row = is_compose and size.transcript_height or 0,
+    row = row,
     col = 0,
     width = size.width,
-    height = is_compose and size.compose_height - (title and 1 or 0) or size.transcript_height,
+    height = height,
     style = "minimal",
     border = title and { "", { " ", "WinBar" }, "", "", "", "", "", "" } or "none",
     title = title,
     focusable = true,
-    zindex = is_compose and 61 or 60,
+    zindex = role == "transcript" and 60 or 61,
   }
 end
 
@@ -289,9 +332,49 @@ local function ensure_float(surface, role, target)
   return win
 end
 
+-- Open, move or close the window with the attachments of the prompt.
+local function place_attachments(surface)
+  local size = geometry(surface)
+  local rows, previews = attachment_rows(surface, size)
+  if rows == 0 then
+    close_attachments(surface)
+    attachments.clear(surface.compose)
+    return
+  end
+  local win = ensure_float(surface, "attachments", compose.attachments(surface.compose))
+  attachments.render(surface.compose, size.width, previews)
+  vim.wo[win].wrap = false
+  vim.wo[win].winbar = winbar.attachments(attachments.count(surface.compose), size.width)
+end
+
+-- After a change of the text, the attachments or the bar's height.
+local function place_prompt(surface)
+  local transcript_win, compose_win = surface.transcript_win, surface.compose_win
+  if surface.closing or not valid_window(transcript_win) or not valid_window(compose_win) then
+    return
+  end
+  local follow = transcript.is_following_tail(transcript_win, surface.transcript_key)
+  place_attachments(surface)
+  vim.api.nvim_win_set_config(compose_win, float_config(surface, "compose"))
+  if vim.api.nvim_win_text_height(compose_win, {}).all <= vim.api.nvim_win_get_height(compose_win) then
+    -- It scrolled for the new line before it grew.
+    vim.api.nvim_win_call(compose_win, function() vim.fn.winrestview({ topline = 1, skipcol = 0 }) end)
+  end
+  local options = float_config(surface, "transcript")
+  if options.height ~= vim.api.nvim_win_get_height(transcript_win) then
+    vim.api.nvim_win_set_config(transcript_win, options)
+    if follow then
+      transcript.set_follow_tail(true, transcript_win, surface.transcript_key)
+    end
+  end
+end
+
 local function focus_child(surface, role)
   if surface == nil or not valid_tab(surface.tab) or vim.api.nvim_get_current_tabpage() ~= surface.tab then
     return
+  end
+  if role == "attachments" and not valid_window(surface.attachments_win) then
+    role = "compose"
   end
   local win = surface[role .. "_win"]
   if valid_window(win) then
@@ -311,15 +394,26 @@ local function sync_surface(surface)
   local compose_win = ensure_float(surface, "compose", compose.ensure(surface.compose))
   transcript.attach_window(surface.transcript_key, transcript_win)
   compose.attach_window(surface.compose, compose_win)
-  local transcript_key = surface.transcript_key
-  compose.on_references(surface.compose, function(references)
+  local transcript_key, document = surface.transcript_key, surface.compose
+  -- The windows may have moved with their host.
+  surface.layout = nil
+  compose.on_references(document, function(references)
     transcript.set_draft_references(transcript_key, references)
-    winbar.refresh_prompt(compose_win)
+    if surface.compose ~= document or surface.closing then return end
+    -- This comes with every typed character.
+    local numbers = vim.tbl_map(function(item) return item.number or 0 end, document.items)
+    local layout = { compose_win, geometry(surface), numbers }
+    if not vim.deep_equal(layout, surface.layout) then
+      surface.layout = layout
+      place_prompt(surface)
+    end
   end)
-  winbar.attach(transcript_win, compose_win, surface, function()
-    vim.api.nvim_win_set_config(compose_win, float_config(surface, "compose"))
+  winbar.attach(transcript_win, compose_win, surface, function() place_prompt(surface) end)
+  compose.on_point(document, function(target)
+    transcript.point_at(transcript_key, target)
   end)
   local transcript_buffer = vim.api.nvim_win_get_buf(transcript_win)
+  local attachments_buffer = compose.attachments(document)
   local function prompt_insert()
     if M.focus_compose(M.current_surface() or surface) ~= nil then
       vim.cmd.startinsert()
@@ -343,16 +437,18 @@ local function sync_surface(surface)
     "gR",
     "<Insert>",
   }) do
-    vim.keymap.set("n", key, prompt_insert, {
-      buf = transcript_buffer,
-      silent = true,
-      desc = "Type in the Phenix prompt",
-    })
+    for _, buffer in ipairs({ transcript_buffer, attachments_buffer }) do
+      vim.keymap.set("n", key, prompt_insert, {
+        buf = buffer,
+        silent = true,
+        desc = "Type in the Phenix prompt",
+      })
+    end
   end
   local function map_children(key, callback, description)
-    for _, win in ipairs({ transcript_win, compose_win }) do
+    for _, buffer in ipairs({ transcript_buffer, attachments_buffer, compose.ensure(document) }) do
       vim.keymap.set("n", key, callback, {
-        buf = vim.api.nvim_win_get_buf(win),
+        buf = buffer,
         silent = true,
         desc = description,
       })
@@ -367,17 +463,21 @@ local function sync_surface(surface)
     end, offset > 0 and "Next chat in this window" or "Previous chat in this window")
   end
   -- Neovim looks for a neighbour among the windows below the floats, so the
-  -- two parts of one chat would not find each other.
-  for key, role in pairs({ ["<C-w>k"] = "transcript", ["<C-w>j"] = "compose" }) do
-    for _, lhs in ipairs({ key, key:gsub("(.)$", function(last) return "<C-" .. last .. ">" end) .. "" }) do
+  -- parts of one chat would not find each other.
+  for key, down in pairs({ k = false, j = true }) do
+    for _, lhs in ipairs({ "<C-w>" .. key, "<C-w><C-" .. key .. ">" }) do
       map_children(lhs, function()
-        if vim.api.nvim_get_current_win() == surface[role .. "_win"] then
+        local roles = { "transcript", "compose" }
+        if valid_window(surface.attachments_win) then table.insert(roles, 2, "attachments") end
+        local index = vim.fn.index(roles, vim.w.phenix_sidebar_role) + 1
+        local role = roles[index + (down and 1 or -1)]
+        if role == nil then
           vim.api.nvim_set_current_win(surface.host_win)
-          vim.cmd.wincmd(role == "transcript" and "k" or "j")
+          vim.cmd.wincmd(key)
         else
           focus_child(surface, role)
         end
-      end, "Go to the Phenix " .. (role == "compose" and "prompt" or "transcript"))
+      end, "Go to the part of the Phenix chat " .. (down and "below" or "above"))
     end
   end
   map_children("<C-w>n", function()
@@ -672,13 +772,26 @@ function M.host_command(command, surface)
   if surface == nil or type(command) ~= "string" or command == "" then
     return nil
   end
-  vim.api.nvim_win_call(surface.host_win, function()
+  local moved = surface.host_win
+  surface.moving = true
+  vim.api.nvim_win_call(moved, function()
     vim.cmd(command)
   end)
+  surface.moving = nil
+  if not valid_window(moved) then
+    -- A window that goes to another tab page becomes a new one.
+    surface.host_win = vim.fn.win_findbuf(surface.host_buffer)[1]
+    untrack_host(moved)
+    if surface.host_win ~= nil then hosts[surface.host_win] = surface end
+  end
   if valid_window(surface.host_win) then
     surface.tab = vim.api.nvim_win_get_tabpage(surface.host_win)
   end
   sync_surface(surface)
+  if surface.host_win ~= moved and valid_tab(surface.tab) then
+    vim.api.nvim_set_current_tabpage(surface.tab)
+    focus_child(surface, surface.selected_role or "compose")
+  end
   M.reconcile()
   return true
 end
@@ -961,7 +1074,14 @@ vim.api.nvim_create_autocmd("WinClosed", {
       return
     end
     local surface = surface_for_window(closed)
-    if surface == nil or surface.closing then
+    if surface == nil or surface.closing or surface.moving then
+      return
+    end
+    if closed == surface.attachments_win then
+      -- It stays while something is attached. Closing it only leaves it.
+      vim.schedule(function()
+        if surfaces[surface.id] == surface then M.focus_compose(surface) end
+      end)
       return
     end
     vim.schedule(function()
@@ -1014,6 +1134,8 @@ vim.api.nvim_create_autocmd("WinEnter", {
     if win == surface.transcript_win then
       surface.selected_role = "transcript"
       runtime.activate_session(surface.session_id)
+    elseif win == surface.attachments_win then
+      surface.selected_role = "attachments"
     elseif win == surface.compose_win then
       surface.selected_role = "compose"
       runtime.activate_session(surface.session_id)

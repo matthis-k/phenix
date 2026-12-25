@@ -1,4 +1,7 @@
 local M = {}
+-- Larger files and binary ones are only named. Prompts have a limit of 128 KB.
+local MAX_FILE = 32 * 1024
+local MAX_FILES = 64 * 1024
 
 local function uri(buffer)
   local name = vim.api.nvim_buf_get_name(buffer)
@@ -93,6 +96,27 @@ function M.typed_reference(value)
     kind = "resource",
     source = { uri = resolved },
   }
+end
+
+---Put the text of referenced files into the parts of a prompt.
+---@param segments table[]
+function M.read_files(segments)
+  local room = MAX_FILES
+  for _, segment in ipairs(segments) do
+    local uri = segment.kind == "resource" and segment.source.uri or ""
+    local path = uri:sub(1, 7) == "file://" and vim.uri_to_fname(uri) or nil
+    local stat = path ~= nil and vim.uv.fs_stat(path) or nil
+    if stat ~= nil and stat.type == "file" and stat.size <= math.min(MAX_FILE, room) then
+      local file = io.open(path, "rb")
+      local text = file ~= nil and file:read("*a") or ""
+      if file ~= nil then file:close() end
+      if not text:find("\0", 1, true) then
+        segment.snapshot = text:gsub("\n$", "")
+        room = room - #text
+      end
+    end
+  end
+  return segments
 end
 
 function M.pick_reference(callback)

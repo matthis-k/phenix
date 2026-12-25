@@ -262,6 +262,65 @@ fn replay_validates_late_records_before_exposing_any_history() {
     assert!(notices.is_empty());
 }
 
+#[test]
+fn replay_keeps_text_and_tools_in_the_order_they_happened() {
+    use phenix_agent::{
+        ToolCall, ToolOutcome, ToolValue,
+        conversation::{ToolAttempt, TurnAttempt},
+    };
+    let registry = Registry::new();
+    registry.mount_memory("journal").unwrap();
+    let address = Address::parse("store://journal/turns").unwrap();
+    registry
+        .register(&address, ConversationCodec.schema())
+        .unwrap();
+    let store = registry.session([Grant::new(
+        Scope::Dataset(address.clone()),
+        [Operation::Read, Operation::Write],
+    )]);
+    let tool = |position: usize| ToolAttempt {
+        position: position as u64,
+        call: ToolCall {
+            name: format!("at-{position}"),
+            environment: "local".into(),
+            arguments: "".into(),
+        },
+        outcome: Some(ToolOutcome::Succeeded {
+            output: ToolValue::new(&1_i64),
+        }),
+    };
+    let record = TurnAttempt {
+        prompt: "fix it".into(),
+        assistant: "Reading.Solved.".into(),
+        tools: vec![tool(8), tool(8)],
+        complete: true,
+        review: None,
+    };
+    store
+        .put(&address, "0", &record, &ConversationCodec)
+        .unwrap();
+    let mut seen = Vec::new();
+    replay(&Conversation::new(store, address, None, None), |notice| {
+        let update = serde_json::to_value(notice).unwrap()["update"].clone();
+        let shown = [&update["title"], &update["content"]["text"]]
+            .into_iter()
+            .find_map(|value| value.as_str().map(str::to_owned));
+        seen.extend(shown);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        seen,
+        [
+            "fix it",
+            "Reading.",
+            "at-8 (local)",
+            "at-8 (local)",
+            "Solved."
+        ]
+    );
+}
+
 fn replay(
     conversation: &Conversation,
     mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,

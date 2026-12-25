@@ -48,6 +48,17 @@ local function update(session, kind, content, origin)
   end
 end
 
+local function call(session, tool)
+  for _, value in ipairs({
+    { sessionUpdate = "tool_call", toolCallId = tool, title = tool .. " (local)", status = "pending" },
+    { sessionUpdate = "tool_call_update", toolCallId = tool, status = "completed", content = {
+      { type = "content", content = { type = "text", text = "ok" } } } },
+  }) do
+    table.insert(session.log, value)
+    send({ method = "session/update", params = { sessionId = session.id, update = value } })
+  end
+end
+
 -- How much of the month is left in the first session, the second one, and so on.
 local LEFT = { 89, 12 }
 local refused = false
@@ -134,16 +145,28 @@ local function turn(session, prompt, answer, origin)
   end
   if answer == nil then
     answer = ANSWER
-    if #prompt > 1 then answer = "I see " .. (#prompt - 1) .. " picture." end
+    if #prompt > 1 then answer = "I see " .. (#prompt - 1) .. " pictures." end
     if words:find("split", 1, true) then answer = "I started two sessions." end
   end
-  if words:find("greeting", 1, true) then answer = work(session) end
-  for word in answer:gmatch("%S*%s*") do
-    if word ~= "" then
-      vim.uv.sleep(5)
-      update(session, "agent_message_chunk", { type = "text", text = word })
+  local function say(text)
+    for word in text:gmatch("%S*%s*") do
+      if word ~= "" then
+        vim.uv.sleep(5)
+        update(session, "agent_message_chunk", { type = "text", text = word })
+      end
     end
   end
+  if words:find("greeting", 1, true) then
+    answer = work(session)
+  elseif words:find("Fix", 1, true) then
+    for _, step in ipairs({ { "I read the test first.\n\n", "workspace-read" },
+      { "\n\nNow I edit the parser.\n\n", "workspace-edit" } }) do
+      say(step[1])
+      call(session, step[2])
+    end
+    answer = "\n\nThe test passes."
+  end
+  say(answer)
   session.last = "complete"
   changed(session, "idle")
   if session.parent == nil and words:find("split", 1, true) then
