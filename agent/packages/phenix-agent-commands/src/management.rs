@@ -19,7 +19,7 @@ use phenix_provider::{
 };
 use phenix_sessions::{
     AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Grants, Info, Management,
-    ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, State, StoredSessions,
+    ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions,
     UsageQuery,
 };
 use serde_json::{Value, json};
@@ -529,14 +529,16 @@ impl Host {
         }
 
         self.catalogs.remove(profile);
-        self.instances.retain(|_, instance| {
-            if instance.account().id.as_uuid().to_string() == profile {
-                instance.revoke();
-                false
-            } else {
-                true
+        let used =
+            |instance: &ProviderInstance| instance.account().id.as_uuid().to_string() == profile;
+        for (id, instance) in self.instances.extract_if(.., |_, instance| used(instance)) {
+            instance.revoke();
+            if let Some(sessions) = &self.sessions {
+                sessions
+                    .service
+                    .sign_out(&id, phenix_provider::REVOKED.message());
             }
-        });
+        }
     }
 
     fn grant(&self, selector: &AccountSelector) -> Granted<&Grant> {
@@ -952,7 +954,6 @@ fn describe(id: &str, binding: &Binding) -> Info {
         info.name = Some(started.name.clone());
         info.kind = started.kind.clone();
         info.files = (&started.files).into();
-        info.state = State::Stopped;
     }
     info
 }

@@ -536,6 +536,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                         }
                         return replay();
                     };
+                    let switched = selection.is_some();
                     let (session, info) = match selection {
                         Some(selection) => host
                             .switch_session(&id, &request.cwd, selection)
@@ -544,7 +545,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                     };
                     // The old composition has no authority any more, so replace it
                     // even if the replay fails.
-                    reservation.replace(session, info.model);
+                    reservation.replace(session, info.model, switched);
                     replay()
                 })();
                 let _ = reply.respond_with_result(result.map(|()| LoadSessionResponse::new()));

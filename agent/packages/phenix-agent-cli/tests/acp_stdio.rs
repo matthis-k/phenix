@@ -31,9 +31,15 @@ impl Client {
     }
 
     fn in_dir(args: &[&str], cwd: &std::path::Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
-            .current_dir(cwd)
-            .args(args)
+        Self::start(
+            Command::new(env!("CARGO_BIN_EXE_phenix-agent"))
+                .current_dir(cwd)
+                .args(args),
+        )
+    }
+
+    fn start(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -92,7 +98,11 @@ impl Client {
             if message["method"] == "$/cancel_request" {
                 continue;
             }
-            assert_eq!(message["method"], "session/update");
+            let method = message["method"].as_str().unwrap();
+            assert!(
+                ["session/update", "_phenix/session/changed"].contains(&method),
+                "{message}"
+            );
             notifications.push(message["params"].clone());
         }
         panic!("ACP response exceeded notification bound");
@@ -640,6 +650,120 @@ fn a_managed_session_continues_with_another_granted_model() {
     let (loaded, _) = current.request(2, "session/load", load);
     assert!(loaded.get("result").is_some(), "{loaded}");
     drop(current);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_client_sees_why_a_session_is_blocked_until_the_user_solves_it() {
+    use std::os::unix::fs::DirBuilderExt;
+    const META: &str = "io.github.matthis-k.phenix-ai";
+    // Stands in for `claude` and answers with the lines in the file `answer`.
+    const CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && echo '{"loggedIn":true,"authMethod":"claude.ai"}' && exit
+cat >/dev/null
+cat "$(dirname "$0")/answer"
+"#;
+    let root = std::env::temp_dir().join(format!("phenix-blocked-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let (program, answer) = (root.join("claude"), root.join("answer"));
+    // Another process writes it, so that no process of a parallel test can
+    // still have it open for writing.
+    let written = Command::new("sh")
+        .args(["-c", r#"printf %s "$1" > "$0" && chmod 700 "$0""#])
+        .arg(&program)
+        .arg(CLAUDE)
+        .status();
+    assert!(written.unwrap().success());
+    let fails_with = |category: &str| {
+        let problem = json!({"type": "assistant", "message": {}, "error": category});
+        let end = json!({"type": "result", "subtype": "success", "is_error": true, "result": ""});
+        std::fs::write(&answer, format!("{problem}\n{end}\n")).unwrap();
+    };
+    let cwd = std::env::current_dir().unwrap();
+    let mut path = root.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let sessions = root.join("sessions");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sessions)
+        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_phenix-agent"));
+    command.env("PATH", path).args([
+        "run",
+        "--frontend",
+        "acp",
+        "--profile",
+        "managed",
+        "--session-root",
+        sessions.to_str().unwrap(),
+        "--grant-anonymous-model",
+        "claude-code/local/claude-code/sonnet",
+        "--grant-anonymous-model",
+        "claude-code/local/claude-code/opus",
+    ]);
+    let mut client = Client::start(&mut command);
+    let managed = json!({"_meta": {(format!("{META}/managedSessions")): true}});
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": managed}),
+    );
+    let offers = &init["result"]["agentCapabilities"]["_meta"][format!("{META}/anonymousModels")];
+    let with = |mut request: Value, offer: usize| {
+        request["_meta"] = json!({(format!("{META}/modelSelection")): offers[offer]});
+        request
+    };
+    let new = json!({"cwd": cwd, "mcpServers": []});
+    let (created, _) = client.request(2, "session/new", with(new, 0));
+    let id = created["result"]["sessionId"].as_str().expect("session");
+    let states = |events: &[Value]| {
+        let changes = events.iter().filter(|event| event["state"].is_string());
+        changes
+            .map(|event| json!([event["state"], event["blocked"], event["last"]]))
+            .collect::<Vec<_>>()
+    };
+    let prompt = json!({"sessionId": id, "prompt": [{"type": "text", "text": "hi"}]});
+
+    fails_with("authentication_failed");
+    let (failed, events) = client.request(3, "session/prompt", prompt.clone());
+    assert!(failed.get("error").is_some(), "{failed}");
+    let states_seen = states(&events);
+    assert!(states_seen.contains(&json!(["running", null, null])));
+    let blocked = json!(["blocked", "sign-in", "failed"]);
+    assert_eq!(states_seen.last(), Some(&blocked), "{events:?}");
+
+    // The user tries again after signing in, and the account has a limit.
+    fails_with("rate_limit");
+    let (_, events) = client.request(4, "session/prompt", prompt.clone());
+    let blocked = json!(["blocked", "usage-limit", "failed"]);
+    assert_eq!(states(&events).last(), Some(&blocked), "{events:?}");
+    let problem = events.last().unwrap()["problem"].as_str().unwrap();
+    assert!(problem.contains("usage or rate limit"), "{problem}");
+
+    fails_with("model_not_found");
+    let (_, events) = client.request(8, "session/prompt", prompt.clone());
+    let blocked = json!(["blocked", "model", "failed"]);
+    assert_eq!(states(&events).last(), Some(&blocked), "{events:?}");
+
+    let load = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+    let (_, events) = client.request(5, "session/load", load.clone());
+    assert_eq!(states(&events).last(), Some(&blocked), "{events:?}");
+    let (_, events) = client.request(6, "session/load", with(load, 1));
+    let idle = json!(["idle", null, "failed"]);
+    assert_eq!(states(&events).last(), Some(&idle), "{events:?}");
+
+    let done = json!({"type": "result", "subtype": "success", "is_error": false, "result": "ok"});
+    std::fs::write(&answer, format!("{done}\n")).unwrap();
+    let (answered, events) = client.request(7, "session/prompt", prompt);
+    assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
+    let idle = json!(["idle", null, "complete"]);
+    assert_eq!(states(&events).last(), Some(&idle), "{events:?}");
+    drop(client);
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -4,7 +4,7 @@ use phenix_agent::{
     AgentEvent, ToolCall, ToolOutcome,
     conversation::{Conversation, ConversationPoll},
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
-    model::{ModelProblem, status::ProviderReport},
+    model::{ModelProblem, Need, status::ProviderReport},
 };
 use phenix_graph::{Failure, FailureKind};
 use phenix_kernel::{
@@ -56,9 +56,7 @@ pub enum ProblemKind {
     /// An interrupted turn needs a review first.
     Recovery,
     /// The model or its account cannot answer. The message is for the user.
-    Model {
-        usage_limit: bool,
-    },
+    Model(Option<Need>),
     /// A limit of this program ended the turn.
     Limit,
     /// The provider is temporarily unavailable.
@@ -227,6 +225,15 @@ impl Agent {
 
     pub fn history(&self) -> &Conversation {
         &self.history
+    }
+
+    /// Why the user must review an interrupted turn before the next one.
+    pub(crate) fn needs_review(&self) -> Option<String> {
+        if self.confined {
+            return None;
+        }
+        let recovered = self.history.require_recovered();
+        recovered.err().map(|error| error.to_string())
     }
 
     pub fn host(&self) -> &KernelHost {
@@ -454,8 +461,7 @@ fn classify(
 ) -> Problem {
     let error = error.as_ref();
     if let Some(problem) = ModelProblem::from_error(error) {
-        let usage_limit = problem.is_usage_limit();
-        return Problem::new(ProblemKind::Model { usage_limit }, problem.message());
+        return Problem::new(ProblemKind::Model(problem.needs()), problem.message());
     }
     if let Some(limit) = TurnLimitExceeded::from_error(error) {
         return Problem::new(ProblemKind::Limit, limit.to_string());

@@ -3,7 +3,7 @@ use crate::{Projection, approval, internal, invalid, key, single};
 use acp::schema::v1::SessionNotification;
 use agent_client_protocol::{self as acp, Client as ClientRole, ConnectionTo};
 use phenix_agent::conversation::Conversation;
-use phenix_sessions::{Event, Info, Listener};
+use phenix_sessions::{Block, Event, Info, Last, Listener};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -35,7 +35,10 @@ pub(crate) fn describe(info: &Info) -> Value {
         "name": info.name,
         "kind": info.kind,
         "state": info.state.as_str(),
+        "blocked": info.state.block().map(Block::as_str),
         "problem": info.problem,
+        "last": info.last.map(Last::as_str),
+        "asking": info.asking,
         "model": info.model,
         "queued": info.queued,
         "tokens": info.tokens,
