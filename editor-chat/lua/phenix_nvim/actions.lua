@@ -261,6 +261,16 @@ function M.attach_image(source, options)
   return attach_image_file(source, false, options)
 end
 
+---Attach a file: a picture as such, any other one with its content at the time
+---the prompt is sent.
+---@param path string
+function M.attach_file(path, options)
+  if image.mime_type(path) ~= nil then
+    return attach_image_file(path, false, options)
+  end
+  return insert(context.typed_reference(path), options)
+end
+
 -- Attachment changes update document.revision; normal typing changes only
 -- Neovim's buffer changedtick. A submitted prompt owns exactly this snapshot.
 local function compose_snapshot(document)
@@ -283,7 +293,7 @@ local function submit(pending)
     submissions[pending.document] = nil
     saved = compose.take(pending.document)
   end
-  runtime.prompt(pending.session_id, reference.compile(pending.content), function(_, error)
+  runtime.prompt(pending.session_id, reference.compile(context.read_files(pending.content)), function(_, error)
     if saved ~= nil then
       if error == nil then
         return

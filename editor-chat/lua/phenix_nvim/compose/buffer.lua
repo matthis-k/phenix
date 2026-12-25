@@ -1,4 +1,5 @@
 local attachments = require("phenix_nvim.compose.attachments")
+local files = require("phenix_nvim.compose.files")
 local clipboard = require("phenix_nvim.clipboard")
 local model = require("phenix_nvim.compose.model")
 local reference = require("phenix_nvim.reference")
@@ -183,6 +184,7 @@ function M.ensure(document)
   view.name = view.name or buffer_name()
   vim.api.nvim_buf_set_name(target, view.name)
 
+  files.setup(document, target)
   vim.keymap.set("n", "<CR>", function()
     require("phenix_nvim.actions").send({ document = document })
   end, {

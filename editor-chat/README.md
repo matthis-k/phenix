@@ -52,6 +52,12 @@ In the prompt and in a sent message, what the markers mean stands above the text
 
 The agent gets the marker where you put it and the quoted text or code below your prompt. `gd` on a marker goes to its source, in the prompt and in the transcript, where Enter does the same. Delete the marker to drop the reference; undo brings it back.
 
+## Files
+
+Type `@` and part of a name to pick a file of the project. A path such as `src/` or `./` completes without it. The accepted path becomes `[file 1]`, or `[image 1]` for a picture. Accepting a file from another path completion does the same, with Neovim's own menu or blink.cmp.
+
+The agent gets the path and the text of the file as it is when you send the prompt. Files over 32 KB, 64 KB in one prompt, and binary files are only named, so the agent needs access to the workspace to read them.
+
 ## Images
 
 `:Phenix image [path]` attaches a PNG, JPEG, GIF or WebP file, or the picture in the clipboard. In the prompt, `p` pastes a copied picture. Small previews with their names stand side by side above the text, which only holds `[image 1]`. A picture is sent with the prompt, saved with the session and shown in both windows.
