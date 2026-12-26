@@ -19,6 +19,7 @@ def run(args):
         tmp = Path(directory)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
+        base["keep_feature_plugins"](config)
         app_bin = base["add_preview_data"](config, tmp)
         base["add_preview_audio"](config)
         if args.icon_root:
@@ -33,7 +34,7 @@ def run(args):
         text = replace(widget.read_text(), "HyprlandService.workspacesForScreen(screen, HyprlandService.revision)",
             "HyprlandService.workspacesForScreen(null, HyprlandService.revision)")
         widget.write_text(replace(text, "property bool onlyForScreen: true", "property bool onlyForScreen: false"))
-        bluetooth = config / "services/BluetoothService.qml"
+        bluetooth = config / "plugins/bluetooth/BluetoothService.qml"
         bluetooth.write_text(replace(bluetooth.read_text(), "readonly property var adapter: Bluetooth.defaultAdapter",
             """readonly property var adapter: QtObject {
         property bool enabled: false
@@ -48,7 +49,7 @@ def run(args):
         network = config / "services/NetworkService.qml"
         network.write_text(replace(network.read_text(), "        monitor.start();",
             "        // Fixture drives connection observations."))
-        battery = config / "services/PowerService.qml"
+        battery = config / "plugins/power/PowerService.qml"
         battery.write_text(replace(battery.read_text(), "readonly property var battery: ({ isLaptopBattery: true, percentage: 0.76, timeToEmpty: 16920, iconName: 'battery-level-80-symbolic' })",
             """readonly property var battery: QtObject {
         readonly property bool isLaptopBattery: true

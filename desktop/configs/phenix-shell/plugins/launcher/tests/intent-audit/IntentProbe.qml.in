@@ -5,7 +5,12 @@ import "../backends" as B
 import "../logic" as L
 import "../policies" as P
 import "../" as Launcher
+import "../../network" as Network
 import "../../vpn" as Vpn
+import "../../bluetooth" as Bluetooth
+import "../../audio" as Audio
+import "../../notifications" as Notifications
+import "../../power" as Power
 import "../../../services/domains" as Model
 import "../logic/RoutingTree.js" as Routes
 
@@ -20,25 +25,36 @@ TestCase {
     QtObject {
         id: screen
         property int vpnSettingsOpened: 0
-        function openNetworkLink(role) { if (role === "vpn") vpnSettingsOpened++; }
         property var openedDashboardTabs: []
-        function openDashboard(tab) { openedDashboardTabs = openedDashboardTabs.concat([tab]); }
+        function openDashboard(tab, target) { if (target?.link === "vpn") vpnSettingsOpened++; openedDashboardTabs = openedDashboardTabs.concat([tab]); }
     }
     B.DesktopActionsBackend {
         controller: session; id: actions; features: mockFeatures
         dashboardNavigation: mockNavigation
         shellScreenState: screen
-        extensions: [vpnActions]
+        extensions: [networkActions, vpnActions, bluetoothActions, audioActions, notificationActions, brightnessActions, powerActions]
+    }
+    Network.NetworkActions {
+        id: networkActions
+        allowScans: false
+        network: QtObject {
+            readonly property QtObject wifi: fixtureWifi
+            readonly property QtObject wired: QtObject { property bool connected: false }
+        }
     }
     Vpn.VpnActions { id: vpnActions; vpn: mockFeatures.network.vpn }
+    Bluetooth.BluetoothActions { id: bluetoothActions; bluetooth: mockFeatures.bluetooth }
+    Audio.AudioActions { id: audioActions; audio: mockFeatures.audio }
+    Notifications.NotificationActions { id: notificationActions; notifications: mockFeatures.notifications }
+    Power.BrightnessActions { id: brightnessActions; brightness: mockFeatures.energy.brightness }
+    Power.PowerActions { id: powerActions; energy: mockFeatures.energy }
     B.DesktopAppsBackend { controller: session; id: apps; applicationEntries: DesktopApplications.entries }
-    B.WifiConnectBackend { controller: session; id: wifi; allowNetworkAccess: false; network: fixtureWifi }
     B.CalculatorBackend { controller: session; id: calc }
     B.WebSearchBackend { controller: session; id: web }
     B.WorkerTestBackend { controller: session; id: worker }
     B.FilesBackend { controller: session; id: files; searchRoot: "/tmp/intent-fixture"; applicationEntries: apps.applicationEntries }
     B.BackendsBackend { controller: session; id: help; describedBackends: test.backends }
-    readonly property var backends: [actions, apps, wifi, calc, web, worker, files, help]
+    readonly property var backends: [actions, apps, calc, web, worker, files, help]
     QtObject { id: session; property var routingTree: Routes.makeTree(); function searchOptions(){return {};} }
     QtObject {
         id: fixtureWifi
@@ -75,9 +91,9 @@ TestCase {
         }
         controlPort: null
         serviceCommands: L.LauncherServiceCommands {
-            extensions: [{ service: "vpn", execute: payload => vpnCalls.executePayload(payload) }]
-            brightness: null; audio: null; power: null; network: null
-            bluetooth: bluetoothCalls; notifications: null; session: null
+            extensions: [{ service: "vpn", execute: payload => vpnCalls.executePayload(payload) },
+                { service: "bluetooth", execute: payload => bluetoothCalls.executePayload(payload) }]
+            session: null
             dashboard: screen
         }
     }
@@ -151,9 +167,10 @@ TestCase {
         controlPort: null
         serviceCommands: L.LauncherServiceCommands {
             runScreenshot: command => commandRecorder.calls = commandRecorder.calls.concat([{ screenshot: command }])
-            brightness: commandRecorder; audio: commandRecorder; session: commandRecorder
+            session: commandRecorder
+            extensions: ["audio", "brightness"].map(service => ({ service,
+                execute: payload => commandRecorder.available && commandRecorder.executePayload(payload) }))
             dashboard: commandRecorder
-            power: null; network: null; bluetooth: null; notifications: null
         }
     }
 
@@ -447,7 +464,7 @@ TestCase {
         compare(rowDto(search("wifi ").rows[0]).recipe, ["edit-query"]);
         compare(search("wifi off").rows.map(x => x.title), ["Turn Wi-Fi off"]);
         verify(search("wifi connect off").rows[0].children.some(x => x.title === "off"));
-        verify(search("wifi connect off").rows.every(x => x.source === "wifi-connect"));
+        verify(search("wifi connect off").rows.every(x => x.nodeId.startsWith("wifi-connect:")));
         verify(search("wifi office").rows[0].score < search("wifi connect office").rows[0].score);
         compare(search("wifi missing").rows[0].children[0].selectable, false);
         compare(search("? calc").rows[0].source, "backends");

@@ -21,12 +21,22 @@ TreeBackendBase {
     property var shellScreenState: null
     // What plugins put in the slot "launcher.actions". Each has:
     //   service       the name in its actions' payloads, which execute(payload) runs
-    //   route         the queries it answers alone
-    //   scopeRoot(query, context, host), networkNode(host)   its results
     //   changed()     a signal that its results are out of date
-    // `host` is this backend, for its *Dto functions and `profiles`.
+    // and may have:
+    //   scopeRoot(query, context, host)   its answer to a query, or null
+    //   route         the queries it answers alone, or a list of them
+    //   help          its entry in the list of sources: `backendId`, `enabled`, `helpTitle`,
+    //                 `helpDescription`, `helpIcon`, `helpPrefixes`
+    //   roots(host)   its groups in the tree, networkNode(host) its entry under
+    //                 Networking, which the network plugin adds
+    //   controls      the `control.target` names of its sliders and switches, with
+    //                 readControl(control) for the state and writeControl(control, value).
+    //                 The state has `value`, `enabled`, `sliderTint`, and may have
+    //                 `icon`, `tint`, `muted`, `nodeId`. It is null for a missing device.
+    // `host` is this backend, for its *Dto functions, `profiles` and the
+    // functions from queryText() to intentRoot().
     property var extensions: []
-    readonly property var profiles: ({ leaf: EvalProfiles.leafProfile, switcher: EvalProfiles.switchProfile })
+    readonly property var profiles: ({ leaf: EvalProfiles.leafProfile, group: EvalProfiles.groupProfile, switcher: EvalProfiles.switchProfile })
     category: qsTr("Desktop Actions")
     backendId: "desktop-actions"
     name: qsTr("Desktop Actions")
@@ -37,26 +47,16 @@ TreeBackendBase {
     maxResults: 8
     dynamicCompositeRoot: false
     scopedRootProvider: scopeRoot
-    routes: extensions.map(extension => extension.route).concat([
+    routes: [].concat(...extensions.map(extension => extension.route ?? []), [
         { prefix: ":", priority: 120, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
     ])
 
     property QtObject phenixActions: Actions.PhenixActions {}
     property QtObject sessionActions: Actions.SessionActions {}
-    property Providers.SystemActionsProvider systemActions: Providers.SystemActionsProvider {
-        availableTabs: root.dashboardNavigation.tabOrder
-        brightnessAvailable: root.features.energy.brightness.available
-        audioApplications: root.features.audio.revision >= 0
-            ? root.features.audio.applicationStreamGroups?.() ?? [] : []
-    }
+    property Providers.SystemActionsProvider systemActions: Providers.SystemActionsProvider {}
     property QtObject screenshotActions: Actions.ScreenshotActions { choices: root.systemActions.screenshotChoices }
     property QtObject dashboardActions: Actions.DashboardActions { navigation: root.dashboardNavigation }
-    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; extensions: root.extensions; host: root; bluetooth: root.features.bluetooth }
-    property QtObject bluetoothDevices: Actions.BluetoothDeviceResults { host: root; bluetooth: root.features.bluetooth }
-    property QtObject audioActions: Actions.AudioActions { audio: root.features.audio; energy: root.features.energy }
-    property QtObject powerActions: Actions.PowerActions { energy: root.features.energy }
-    property QtObject notificationActions: Actions.NotificationActions { notifications: root.features.notifications }
 
     property Timer refreshTimer: Timer {
         interval: 40
@@ -77,65 +77,58 @@ TreeBackendBase {
             root.refreshTimer.restart();
     }
 
-    Connections { target: root.features.audio; function onRevisionChanged() { root.refreshActive(); } }
+    Instantiator {
+        model: root.features.added
+        Connections { required property var modelData; target: modelData.domain; function onPageGlyphChanged() { root.refreshActive(); } }
+    }
     Instantiator {
         model: root.extensions
         Connections { required property var modelData; target: modelData; function onChanged() { root.refreshActive(); } }
     }
-    Connections { target: root.features.bluetooth; function onRevisionChanged() { root.refreshActive(); } }
-
-    function refreshBluetoothResults() {
-        const session = root.controller;
-        if (!session?.acceptsActions || !(session.backends || []).includes(root)
-                || !bluetoothDevices.isDeviceQuery(session.query))
-            return;
-        root.refreshActive();
-    }
-    Connections { target: root.features.energy; function onProfileChanged() { root.refreshActive(); } function onGlyphChanged() { root.refreshActive(); } }
-    Connections { target: root.features.stats; function onGlyphChanged() { root.refreshActive(); } }
-    Connections { target: root.features.notifications; function onCheckedChanged() { root.refreshActive(); } function onHasCriticalChanged() { root.refreshActive(); } }
-    Connections { target: root.features.network.wifi; function onCheckedChanged() { root.refreshActive(); } function onWifiHardwareEnabledChanged() { root.refreshActive(); } function onConnectedSsidChanged() { root.refreshActive(); } function onConnectedNetworkChanged() { root.refreshActive(); } }
-
-    Connections { target: root.features.network.wired; function onConnectedChanged() { root.refreshActive(); } }
 
     function scopeRoot(query, context) {
         for (const extension of root.extensions) {
-            const result = extension.scopeRoot(query, context, root);
+            const result = extension.scopeRoot?.(query, context, root);
             if (result) return result;
         }
         const candidates = query && systemActions.interpret({
             text: query.raw, browse: query.lastTokenEmpty,
             tokens: (query.tokens || []).map(token => token.normalized)
         });
-        if (candidates) {
-            const request = context?.directive?.raw ?? query.raw;
-            return root.backendRootDto(candidates.map(candidate => legacySystemCandidate(candidate, request)),
-                { behavior: { providerDiscovery: true } });
-        }
-        const setting = root.shellScreenState ? dashboardActions.directSettingsMatch(query?.raw) : null;
-        if (!setting) return bluetoothDevices.rootNode(query, context);
-        const action = root.actionDto("open-settings", qsTr("Open settings"), setting.payload);
-        action.default = true;
-        const raw = context?.directive?.raw ?? query.raw;
-        return root.backendRootDto([root.nodeDto({
-            id: "desktop-actions:dashboard:settings:" + setting.tab,
-            label: setting.label,
-            subtitle: qsTr("Quick Settings"),
-            icon: setting.icon,
-            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
-            actionList: [action],
-            meta: { exactNavigation: true, discovery: { request: raw, score: 0.99 } }
-        })], { behavior: { providerDiscovery: true } });
+        return candidates ? root.intentRoot(candidates, query, context) : null;
     }
 
-    function legacySystemCandidate(candidate, request, explicitSelection = false, score = 0.99) {
+    function queryText(query) { return systemActions.normalize(query?.raw); }
+
+    // Whether there is a dashboard with this page.
+    function hasPage(tab) { return !!root.shellScreenState && root.dashboardNavigation.tabOrder.includes(tab); }
+
+    // The key that opens a result's page of the dashboard, if there is one.
+    function pageInteractions(label, payload) {
+        return root.hasPage(payload.tab) ? { settings: { label, recipe: [["run-service", payload]], dismiss: "dismiss" } } : {};
+    }
+
+    function pageIntent(tab, title, icon, accent) {
+        return root.hasPage(tab) ? { id: "dashboard." + tab, title, subtitle: qsTr("Quick Settings"), icon, accent,
+            navigation: true, actionLabel: qsTr("Open settings"), payload: { service: "dashboard", tab } } : null;
+    }
+
+    // An answer to exactly this query. An intent has `id`, `title`, `subtitle`,
+    // `icon`, `accent`, `payload`, `actionLabel`; see intentNode for the rest.
+    function intentRoot(intents, query, context) {
+        const request = context?.directive?.raw ?? query.raw;
+        const nodes = intents.filter(Boolean).map(intent => intentNode(intent, request));
+        return nodes.length ? root.backendRootDto(nodes, { behavior: { providerDiscovery: true } }) : null;
+    }
+
+    function intentNode(candidate, request, explicitSelection = false, score = 0.99) {
         const id = "desktop-actions:" + candidate.id.replace(/\./g, ":");
         const meta = { explicitSelection: explicitSelection || candidate.explicitSelection === true,
             exactNavigation: candidate.navigation === true, exactSystemIntent: candidate.exactSystemIntent === true,
             showSubtitle: !!candidate.subtitle, discovery: { request, score } };
         if (candidate.kind === "heading") {
             const children = candidate.children.map((child, index) =>
-                legacySystemCandidate(child, request, true, 0.96 - 0.04 * index));
+                intentNode(child, request, true, 0.96 - 0.04 * index));
             const group = root.discoveryGroupDto(request, id, candidate.title, children, score, null, candidate.icon, {
                 maxChildren: children.length, meta
             });
@@ -144,9 +137,9 @@ TreeBackendBase {
             return group;
         }
 
-        const command = SystemCommands.payload(candidate.action);
+        const command = candidate.payload ?? SystemCommands.payload(candidate.action);
         const action = command ? root.actionDto(candidate.navigation ? "open-settings" : "run",
-            candidate.action.label, command) : null;
+            candidate.actionLabel ?? candidate.action.label, command) : null;
         if (action) action.default = true;
         return root.nodeDto({
             id, label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
@@ -310,10 +303,7 @@ TreeBackendBase {
             sessionActions.roots({}),
             screenshotActions.roots({}),
             root.shellScreenState ? dashboardActions.roots() : [],
-            networkActions.roots({}),
-            audioActions.roots({}),
-            powerActions.roots({}),
-            notificationActions.roots({})
+            ...extensions.map(extension => extension.roots?.(root) ?? [])
         ).filter(Boolean);
     }
 

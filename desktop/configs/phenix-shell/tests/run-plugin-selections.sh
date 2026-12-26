@@ -50,23 +50,34 @@ while (( $# )); do
         done
         # The entries that open a dashboard page need the dashboard.
         call query pipeline "bluetooth settings" >"$XDG_RUNTIME_DIR/pipeline"
-        if listed dashboard; then
+        if listed bluetooth && listed dashboard; then
             grep -q desktop-actions:dashboard "$XDG_RUNTIME_DIR/pipeline"
         else
             ! grep -q desktop-actions:dashboard "$XDG_RUNTIME_DIR/pipeline" || exit 1
         fi
         call query pipeline "vpn settings" >"$XDG_RUNTIME_DIR/pipeline"
-        if listed vpn && listed dashboard; then
+        if listed vpn && listed network && listed dashboard; then
             grep -q desktop-actions:vpn-picker "$XDG_RUNTIME_DIR/pipeline"
         else
             ! grep -q desktop-actions:vpn-picker "$XDG_RUNTIME_DIR/pipeline" || exit 1
         fi
+        call query pipeline "wifi settings" >"$XDG_RUNTIME_DIR/pipeline"
+        if listed network && listed dashboard; then
+            grep -q wifi-connect:settings "$XDG_RUNTIME_DIR/pipeline"
+        else
+            ! grep -q wifi-connect:settings "$XDG_RUNTIME_DIR/pipeline" || exit 1
+        fi
         call launcher close
     fi
     if listed dashboard; then
-        call dashboard open wifi
-        call dashboard open audio
-        call dashboard layout | jq -e '.[0].activeTab == "audio"' >/dev/null
+        # Each feature brings its page. Without it, the overview opens.
+        for page in network:wifi bluetooth audio notifications power:energy stats; do
+            tab="${page#*:}"
+            call dashboard open "$tab"
+            listed "${page%:*}" || tab=overview
+            call dashboard layout | jq -e --arg tab "$tab" \
+                '.[0] | .activeTab == $tab and (.panel.pages | any(.tab == $tab and .loaded))' >/dev/null
+        done
         call dashboard close
     fi
     if listed sample; then

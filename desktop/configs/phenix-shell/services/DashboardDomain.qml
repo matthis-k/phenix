@@ -6,10 +6,16 @@ QtObject {
     required property string label
     property string page: role
     property string pageTitle: label
+    // The page in the launcher.
+    property string pageGlyph: glyph
+    property string searchLabel: page
     property string pageSubtitle: ""
     property string status: ""
     property string glyph: ""
     property string fallbackGlyph: "dialog-warning-symbolic"
     property color accent
     property bool marquee: false
+    // How much it needs attention: 1 for a warning, 2 if critical. Colours the
+    // overview and its icon in the bar.
+    property int alert: 0
 }

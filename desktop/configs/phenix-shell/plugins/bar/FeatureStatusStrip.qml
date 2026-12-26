@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Layouts
 import qs.services
 import "../../services/domains" as Model
 
@@ -11,23 +12,31 @@ StatusStrip {
     required property DashboardDomain summary
     property var screenState
 
-    NetworkIcon {
-        networkState: strip.features.network
-        screenState: strip.screenState
-        leadingEdge: !strip.joinsLeft
-        stripRadius: strip.radius
-        indicatorStyle: strip.effectiveStyle
-    }
+    readonly property var icons: features.added.filter(feature => feature.barIcon)
+    readonly property var firstIcon: icons.find(feature => feature.barIconShown) ?? null
 
-    BluetoothIcon    { domain: strip.features.bluetooth; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    AudioIcon        { domain: strip.features.audio; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    NotificationIcon { domain: strip.features.notifications; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    EnergyIcon       { domain: strip.features.energy; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    StatsIcon        { domain: strip.features.stats; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
+    Repeater {
+        model: strip.icons
+        Loader {
+            required property Model.Feature modelData
+            active: modelData.barIconShown
+            visible: active
+            sourceComponent: modelData.barIcon
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            onLoaded: {
+                item.screenState = Qt.binding(() => strip.screenState);
+                item.indicatorStyle = Qt.binding(() => strip.effectiveStyle);
+                item.leadingEdge = Qt.binding(() => !strip.joinsLeft && modelData === strip.firstIcon);
+                item.stripRadius = Qt.binding(() => strip.radius);
+            }
+        }
+    }
 
     OverviewIcon {
         iconColor: strip.summary.accent
         screenState: strip.screenState
+        leadingEdge: !strip.joinsLeft && !strip.firstIcon
         trailingEdge: true
         stripRadius: strip.radius
         indicatorStyle: strip.effectiveStyle

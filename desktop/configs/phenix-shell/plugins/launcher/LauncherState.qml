@@ -27,11 +27,13 @@ Item {
 
     property string backendSet: "all"
     property var backendSets: ({
-        "all": [backendsBackend, desktopActionsBackend, wifiConnectBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend],
+        "all": [backendsBackend, desktopActionsBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend],
         "desktop": [desktopBackend],
         "dmenu": [desktopBackend, calculatorBackend, filesBackend]
     })
-    readonly property var allBackends: [backendsBackend, desktopActionsBackend, wifiConnectBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend]
+    readonly property var allBackends: [backendsBackend, desktopActionsBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend]
+    // For the list of sources, with the ones in plugins.
+    readonly property var describedSources: allBackends.concat(actionExtensions.map(extension => extension.help).filter(Boolean))
     property var backends: root.backendSets[root.backendSet] || root.backendSets.all
 
     function useBackends(selection) {
@@ -67,7 +69,7 @@ Item {
     Backends.BackendsBackend {
         id: backendsBackend
         backendId: "backends"
-        describedBackends: root.allBackends
+        describedBackends: root.describedSources
         controller: root.controller
     }
 
@@ -78,14 +80,6 @@ Item {
         dashboardNavigation: root.dashboardNavigation
         launchApplication: root.requestLaunch
         shellScreenState: root.shellScreenState
-        controller: root.controller
-    }
-
-    Backends.WifiConnectBackend {
-        id: wifiConnectBackend
-        network: root.features.network.wifi
-        shellScreenState: root.shellScreenState
-        launcherOpen: root.presented
         controller: root.controller
     }
 
@@ -118,14 +112,13 @@ Item {
 
     LauncherController {
         id: engine
-        features: root.features
         actionExtensions: root.actionExtensions
         sessionCommands: root.sessionCommands
         dashboardCommands: root.shellScreenState
         runScreenshot: root.runScreenshot
         backends: root.backends
         providerExtensions: root.providerExtensions
-        reservedProviderScopes: root.allBackends.reduce((scopes, backend) => scopes.concat(backend.helpPrefixes || []), [])
+        reservedProviderScopes: root.describedSources.reduce((scopes, backend) => scopes.concat(backend.helpPrefixes || []), [])
         maxResults: root.maxResults
         acceptsActions: root.presented
     }

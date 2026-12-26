@@ -7,14 +7,8 @@ import "SystemActionCommands.js" as SystemCommands
 QtObject {
     id: root
 
-    required property var brightness
-    required property var audio
-    required property var power
-    required property var network
     // Services that plugins add: DesktopActionsBackend.extensions.
     property var extensions: []
-    required property var bluetooth
-    required property var notifications
     required property var session
     property var dashboard: null
     property var runScreenshot: null
@@ -31,30 +25,12 @@ QtObject {
             Quickshell.execDetached({ command: command });
             return true;
         }
-        case "brightness":
-            if (brightness?.available === false) return false;
-            return brightness.executePayload ? brightness.executePayload(payload) : false;
-        case "audio":
-            return audio.executePayload(payload);
-        case "power":
-            return power.executePayload(payload);
-        case "network":
-            return network.executePayload(payload);
-        case "bluetooth":
-            return bluetooth.executePayload(payload);
-        case "notifications":
-            return notifications.executePayload ? notifications.executePayload(payload) : false;
         case "session":
             return session.executePayload(payload);
         case "dashboard":
             if (!dashboard?.openDashboard)
                 return false;
-            if (payload.link && dashboard.openNetworkLink)
-                dashboard.openNetworkLink(payload.link);
-            else if (payload.tab === "wifi" && dashboard.openWifiNetwork)
-                dashboard.openWifiNetwork("");
-            else
-                dashboard.openDashboard(payload.tab || "overview");
+            dashboard.openDashboard(payload.tab || "overview", payload);
             return true;
         default: {
             const extension = extensions.find(entry => entry.service === payload.service);

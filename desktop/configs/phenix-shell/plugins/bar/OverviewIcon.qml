@@ -1,3 +1,4 @@
+import qs.components
 import qs.services
 
 StatusIcon {

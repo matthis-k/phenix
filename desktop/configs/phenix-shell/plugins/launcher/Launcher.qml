@@ -982,8 +982,7 @@ PanelWindow {
         id: defaultResultDelegate
         Delegates.DefaultResultDelegate {
             cornerOf: card
-            audioDomain: root.features.audio
-            energyDomain: root.features.energy
+            extensions: root.actionExtensions
         }
     }
 }

@@ -2,14 +2,12 @@ import QtQuick
 import QtQml
 import qs.services
 import "../logic/"
-import "../../../services/domains" as Model
 
 Item {
     readonly property var tracer: Logger.scope("launcher.actions", { category: "launcher" })
     readonly property var prof: Profiler.scope("launcher.actions", { category: "launcher" })
     id: root
 
-    required property Model.FeatureSet features
     property var actionExtensions: []
     required property QtObject sessionCommands
     property var dashboardCommands: null
@@ -79,20 +77,12 @@ Item {
 
     LauncherControlPort {
         id: controlPort
-        brightness: root.features.energy.brightness
-        audio: root.features.audio
-        power: root.features.energy
+        extensions: root.actionExtensions
     }
 
     LauncherServiceCommands {
         id: serviceCommands
-        brightness: root.features.energy.brightness
-        audio: root.features.audio
-        power: root.features.energy
-        network: root.features.network
         extensions: root.actionExtensions
-        bluetooth: root.features.bluetooth
-        notifications: root.features.notifications
         session: root.sessionCommands
         dashboard: root.dashboardCommands
         runScreenshot: root.runScreenshot

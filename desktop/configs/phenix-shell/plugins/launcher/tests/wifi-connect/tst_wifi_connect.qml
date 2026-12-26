@@ -1,13 +1,13 @@
 import QtQuick
 import QtTest
 import "../backends" as Backend
-import "../backends/actions" as Actions
 import "../logic" as Logic
 import "../policies" as Policies
-import "../network" as NetworkView
+import "../../network" as Network
 import "../" as Launcher
-import "../logic/WifiConnectQuery.js" as Query
+import "../../network/WifiConnectQuery.js" as Query
 import "../logic/RoutingTree.js" as Routes
+import "../logic/EvaluationProfiles.js" as Profiles
 
 TestCase {
     id: test
@@ -35,20 +35,12 @@ TestCase {
         id: session
         property string query: ""
         property int generation: 1
-        property var backends: [picker]
+        property var backends: [desktopActions]
         property var routingTree: Routes.makeTree()
         property int refreshes: 0
-        signal searchRequested(string query, int generation)
-        onSearchRequested: function(text, revision) { refreshes++; }
-    }
-    QtObject {
-        id: screen
-        property string pending: ""
-        property int opened: 0
-        function openWifiNetwork(id) { pending = id; opened += 1; }
     }
 
-    NetworkView.NetworkInteractionState {
+    Network.NetworkInteractionState {
         id: dashboardInteraction
         networks: service.networks
         networkKeyFn: function(item) { return item.id; }
@@ -68,25 +60,33 @@ TestCase {
         compare(dashboardInteraction.displayedNetworks(service.networks)[0].id, previous.id);
     }
 
-    Backend.WifiConnectBackend {
+    Network.NetworkActions {
         id: picker
-        controller: session
-        network: service
-        shellScreenState: screen
-        // Explicitly test the guard/timer against a fixture port, not nmcli.
-        allowNetworkAccess: true
+        // Test the guard and the timer with a fixture, not nmcli.
+        allowScans: true
+        network: QtObject {
+            readonly property QtObject wifi: service
+            readonly property QtObject wired: QtObject { property bool connected: false }
+        }
+        // The launcher searches again if it is open.
+        onChanged: if (desktopActions.open) { session.refreshes++; desktopActions.look(session.query); }
     }
 
-    Actions.NetworkActions {
-        id: networkActions
-        wifi: service
-        bluetooth: QtObject { property bool checked: false }
-    }
     Backend.TreeBackendBase {
         id: desktopActions
+        property bool open: false
+        property bool dashboard: true
+        readonly property var extensions: [picker]
+        readonly property var profiles: ({ leaf: Profiles.leafProfile, group: Profiles.groupProfile, switcher: Profiles.switchProfile })
+        function hasPage(tab) { return dashboard; }
+        function pageInteractions(label, payload) { return {}; }
+        function look(query) { return rootNode({raw:query}, {directive:{raw:query}}); }
         backendId: "desktop-actions"
+        controller: session
         prewarmCompositeRootCache: false
-        treeRoots: [networkActions.wifiNode()]
+        scopedRootProvider: (query, context) => picker.scopeRoot(query, context, desktopActions)
+        routes: picker.route
+        treeRoots: [picker.wifiNode(desktopActions)]
     }
 
     Policies.TokenFlowPolicies {}
@@ -99,22 +99,17 @@ TestCase {
     Logic.PolicyResolver { id: resolver; catalog: Launcher.PolicyRegistry.catalog }
 
     function search(query) {
-        return Logic.Engine.search(Logic.BackendContract.adaptAll([picker]), query, {expandedNodeIds: {}},
-            { routingTree: session.routingTree, policyResolver: resolver });
-    }
-
-    function searchWithDesktop(query) {
-        return Logic.Engine.search(Logic.BackendContract.adaptAll([desktopActions, picker]), query,
+        return Logic.Engine.search(Logic.BackendContract.adaptAll([desktopActions]), query,
             { expandedNodeIds: {} }, { routingTree: session.routingTree, policyResolver: resolver });
     }
 
     function test_bare_wifi_toggles_and_space_lists_actions() {
-        const bare = searchWithDesktop("wifi");
+        const bare = search("wifi");
         compare(bare.rows.map(row => row.title), ["Wi-Fi"]);
         const radio = bare.rows[0];
         compare(radio.switchActions.toggle.payload.op, "toggleWifi");
         compare(radio.actions.find(action => action.default).payload.op, "toggleWifi");
-        const actions = searchWithDesktop("wifi ");
+        const actions = search("wifi ");
         compare(actions.rows.map(row => row.title), ["Connect to Wi-Fi","Wi-Fi Settings","Toggle Wi-Fi","Turn Wi-Fi on","Turn Wi-Fi off"]);
         const child = actions.rows.find(row => row.title === "Connect to Wi-Fi");
         compare(child.metadata.replaceQuery, "wifi connect ");
@@ -123,8 +118,7 @@ TestCase {
 
     function test_connect_group_opens_quick_settings_without_joining() {
         session.query = "wifi con";
-        picker.launcherOpen = true;
-        const before = screen.opened;
+        desktopActions.open = true;
         const parent = search(session.query).rows[0];
         verify(parent.metadata.explicitSelection);
         verify(parent.children.length > 1);
@@ -135,7 +129,6 @@ TestCase {
         compare(settings[0].actions[0].payload, parent.actions[0].payload);
         compare(settings[0].children.length, 0);
         verify(!settings[0].switchActions);
-        compare(screen.opened, before);
         compare(service.connectedId, "");
     }
 
@@ -145,18 +138,18 @@ TestCase {
             {id:"office-wifi",ssid:"office",security:"WPA2"},
             {id:"bus",ssid:"On the bus",security:"Open"}
         ]);
-        const on = searchWithDesktop("wifi on");
+        const on = search("wifi on");
         compare(on.rows.map(row => row.title), ["Turn Wi-Fi on"]);
         compare(on.rows[0].actions[0].payload.enabled, true);
-        compare(searchWithDesktop("wifi dis").rows.map(row => row.title), ["Turn Wi-Fi off"]);
-        compare(searchWithDesktop("wifi off").rows.map(row => row.title), ["Turn Wi-Fi off"]);
-        compare(searchWithDesktop("wifi turn on").rows.map(row => row.title), ["Turn Wi-Fi on"]);
-        const early = searchWithDesktop("wifi con").rows[0];
+        compare(search("wifi dis").rows.map(row => row.title), ["Turn Wi-Fi off"]);
+        compare(search("wifi off").rows.map(row => row.title), ["Turn Wi-Fi off"]);
+        compare(search("wifi turn on").rows.map(row => row.title), ["Turn Wi-Fi on"]);
+        const early = search("wifi con").rows[0];
         compare(early.nodeId, "wifi-connect:networks");
         compare(early.children.map(row => row.nodeId),
-            searchWithDesktop("wifi con ").rows[0].children.map(row => row.nodeId));
-        const implicit = searchWithDesktop("wifi office");
-        const explicit = searchWithDesktop("wifi connect office");
+            search("wifi con ").rows[0].children.map(row => row.nodeId));
+        const implicit = search("wifi office");
+        const explicit = search("wifi connect office");
         compare(implicit.rows.map(row => row.title), ["Connect to Wi-Fi"]);
         compare(explicit.rows.map(row => row.title), ["Connect to Wi-Fi"]);
         compare(implicit.rows[0].id, explicit.rows[0].id);
@@ -164,8 +157,8 @@ TestCase {
         compare(explicit.rows[0].children.map(row => row.title), ["office"]);
         compare(implicit.rows[0].children[0].id, explicit.rows[0].children[0].id);
         verify(implicit.rows[0].children[0].score < explicit.rows[0].children[0].score);
-        compare(searchWithDesktop("wifi connect off").rows[0].children.map(row => row.title), ["off", "office"]);
-        compare(searchWithDesktop("wifi on the bus").rows[0].children.map(row => row.title), ["On the bus"]);
+        compare(search("wifi connect off").rows[0].children.map(row => row.title), ["off", "office"]);
+        compare(search("wifi on the bus").rows[0].children.map(row => row.title), ["On the bus"]);
         compare(service.scans, 0);
     }
 
@@ -174,13 +167,13 @@ TestCase {
             {id:"studio",ssid:"Studio",security:"Open"},
             {id:"literal-settings",ssid:"Settings",security:"Open"}
         ]);
-        const complete = searchWithDesktop("wifi connect studio").rows[0];
+        const complete = search("wifi connect studio").rows[0];
         compare(complete.children.map(row => row.title), ["Studio"]);
-        const abbreviated = searchWithDesktop("wifi con studio ").rows[0];
+        const abbreviated = search("wifi con studio ").rows[0];
         compare(abbreviated.id, complete.id);
         compare(abbreviated.children.map(row => row.nodeId), complete.children.map(row => row.nodeId));
-        compare(searchWithDesktop("wifi settings ").rows[0].title, "Wi-Fi Settings");
-        compare(searchWithDesktop("wifi connect settings").rows[0].children.map(row => row.title), ["Settings"]);
+        compare(search("wifi settings ").rows[0].title, "Wi-Fi Settings");
+        compare(search("wifi connect settings").rows[0].children.map(row => row.title), ["Settings"]);
     }
 
     function test_connect_step_wins_without_hiding_precise_shortcut() {
@@ -188,7 +181,7 @@ TestCase {
             {id:"literal",ssid:"Con Studio",security:"Open", signalStrength:1},
             {id:"studio",ssid:"Studio",security:"WPA2", signalStrength:0.1}
         ]);
-        const grouped = searchWithDesktop("wifi con studio").rows[0];
+        const grouped = search("wifi con studio").rows[0];
         compare(grouped.nodeId, "wifi-connect:networks");
         verify(grouped.metadata.explicitSelection);
         compare(grouped.children.map(row => row.title), ["Studio", "Con Studio"]);
@@ -216,17 +209,17 @@ TestCase {
 
     function test_radio_state_updates_without_a_scan() {
         session.query = "wifi";
-        picker.launcherOpen = true;
+        desktopActions.open = true;
         service.wifiEnabled = false;
         tryCompare(session, "refreshes", 1);
-        compare(searchWithDesktop("wifi").rows[0].switchState, false);
+        compare(search("wifi").rows[0].switchState, false);
         compare(service.scans, 0);
         service.wifiEnabled = true;
     }
 
     function test_connect_has_one_expandable_section_with_four_networks() {
         service.networks = service.networks.concat({id:"workshop", ssid:"Workshop", security:"WPA2"});
-        const result = searchWithDesktop("wifi connect");
+        const result = search("wifi connect");
         compare(result.rows.map(row => row.title), ["Connect to Wi-Fi"]);
         const group = result.rows[0];
         verify(group.alwaysExpanded);
@@ -264,7 +257,7 @@ TestCase {
     }
 
     function init() {
-        picker.launcherOpen = false;
+        desktopActions.open = false;
         session.query = "";
         session.refreshes = 0;
         picker.lastScanAt = -1;
@@ -273,7 +266,9 @@ TestCase {
         service.busy = false;
         service.scans = 0;
         service.connectedId = "";
-        screen.pending = "";
+        desktopActions.dashboard = true;
+        picker.viewed = "";
+        picker.scanTimer.stop();
         service.networks = [
             {id:"weak", ssid:"Wi-Fi SSID 1", security:"Open", signalStrength:0.1},
             {id:"open-1", ssid:"Wi-Fi SSID 1", security:"Open", signalStrength:0.7},
@@ -284,7 +279,7 @@ TestCase {
     }
 
     function rootFor(query) {
-        return picker.rootNode({raw:query}, {directive:{raw:query}});
+        return desktopActions.look(query);
     }
 
     function test_strict_scope_and_route() {
@@ -298,7 +293,7 @@ TestCase {
             compare(Query.parse(raw), null, raw);
         const route = Routes.routeQuery(session.routingTree, "Wi-Fi connect SSID 1");
         compare(route.endpoints.length, 1);
-        compare(route.endpoints[0].node, picker);
+        compare(route.endpoints[0].node, desktopActions);
         compare(route.strippedQuery, "SSID 1");
         compare(Routes.routeQuery(session.routingTree, "Wi-Fi connect").strippedQuery, "");
         compare(Routes.routeQuery(session.routingTree, "Wi-Fi SSID 1").strippedQuery, "SSID 1");
@@ -321,61 +316,82 @@ TestCase {
         compare(networksFor("wifi connect ssid 1")[0].id, rows[0].id);
     }
 
+    function type(query) {
+        session.query = query;
+        return desktopActions.look(query);
+    }
+
     function test_no_scans_on_typing_and_close_stops_polling() {
-        session.query = "wifi";
-        picker.launcherOpen = true;
-        wait(20);
-        compare(service.scans, 0);
-        session.query = "wifi ";
-        wait(20);
-        compare(service.scans, 0);
-        session.query = "wifi on";
-        wait(20);
-        compare(service.scans, 0);
-        session.query = "wifi SSID 1";
+        desktopActions.open = true;
+        for (const query of ["wifi", "wifi ", "wifi on"]) {
+            type(query);
+            wait(20);
+            compare(service.scans, 0);
+        }
+        type("wifi SSID 1");
         tryCompare(service, "scans", 1);
-        session.query = "wifi connect";
-        session.query = "wifi connect ssid";
-        session.query = "wifi connect ssid 2";
-        compare(picker.scanIfDue(picker.lastScanAt + picker.refreshInterval - 1), false);
+        for (const query of ["wifi connect", "wifi connect ssid", "wifi connect ssid 2"])
+            type(query);
+        wait(20);
         compare(service.scans, 1);
+        verify(picker.scanTimer.running);
+        compare(picker.scanIfDue(picker.lastScanAt + picker.scanInterval - 1), false);
         service.busy = true;
-        compare(picker.scanIfDue(picker.lastScanAt + picker.refreshInterval), false);
+        compare(picker.scanIfDue(picker.lastScanAt + picker.scanInterval), false);
         service.busy = false;
-        compare(picker.scanIfDue(picker.lastScanAt + picker.refreshInterval), true);
+        compare(picker.scanIfDue(picker.lastScanAt + picker.scanInterval), true);
         compare(service.scans, 2);
-        picker.launcherOpen = false;
+
+        // The timer asks the launcher, which goes on only while it shows networks.
+        picker.scanTimer.stop();
+        picker.lastScanAt = 0;
+        picker.scanTimer.triggered();
+        tryCompare(service, "scans", 3);
+        verify(picker.scanTimer.running);
+        desktopActions.open = false;
+        picker.scanTimer.stop();
+        picker.lastScanAt = 0;
         const previousRefreshes = session.refreshes;
-        compare(picker.scanIfDue(picker.lastScanAt + picker.refreshInterval), false);
+        picker.scanTimer.triggered();
         service.networks = [];
-        wait(70);
+        wait(20);
         compare(session.refreshes, previousRefreshes);
+        compare(service.scans, 3);
+        verify(!picker.scanTimer.running);
     }
 
     function test_streaming_updates_keep_current_query() {
-        session.query = "wifi connect ssid 3";
-        picker.launcherOpen = true;
+        desktopActions.open = true;
+        type("wifi connect ssid 3");
         compare(networksFor(session.query)[0].actionList.length, 0);
+        const before = session.refreshes;
         service.networks = service.networks.concat({id:"later", ssid:"Wi-Fi SSID 3", security:"Open"});
-        tryCompare(session, "refreshes", 1);
+        verify(session.refreshes > before);
         compare(networksFor(session.query)[0].actionList[0].payload.networkId, "later");
         compare(service.connectedId, "");
     }
 
     function test_explicit_selection_open_vs_secure_and_stale() {
-        session.query = "wifi connect";
-        picker.launcherOpen = true;
-        const open = networksFor("wifi connect ssid 1")[0];
-        const secured = networksFor("wifi connect ssid 2")[0];
+        const open = networksFor("wifi connect ssid 1")[0].actionList[0].payload;
+        const secured = networksFor("wifi connect ssid 2")[0].actionList[0].payload;
         compare(service.connectedId, "");
-        verify(picker.activate(open, open.actionList[0]));
+        verify(picker.execute(open));
         compare(service.connectedId, "open-1");
-        verify(picker.activate(secured, secured.actionList[0]));
-        compare(screen.pending, "office");
-        compare(service.connectedId, "open-1");
+        compare(secured, {service:"dashboard", tab:"wifi", network:"office"});
         service.connectedId = "";
+        verify(!picker.execute({service:"network", op:"join", networkId:"office"}));
         service.networks = [];
-        verify(!picker.activate(open, open.actionList[0]));
+        verify(!picker.execute(open));
         compare(service.connectedId, "");
+    }
+
+    function test_without_the_network_page_only_open_networks_can_be_chosen() {
+        desktopActions.dashboard = false;
+        compare(networksFor("wifi connect ssid 1")[0].actionList.length, 1);
+        const secured = networksFor("wifi connect ssid 2")[0];
+        compare(secured.actionList.length, 0);
+        compare(secured.meta.statusHint, "Needs a password");
+        compare(rootFor("wifi connect").children[0].actionList.length, 0);
+        compare(rootFor("wifi settings").children.length, 0);
     }
 }

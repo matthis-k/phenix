@@ -2,6 +2,9 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtTest
+import "qs/plugins/audio" as Audio
+import "qs/plugins/network" as Network
+import "qs/plugins/power" as Power
 import qs.services
 import "qs/plugins/launcher" as Launcher
 import "qs/plugins/launcher/logic" as State
@@ -11,6 +14,7 @@ import "qs/plugins/launcher/backends" as Backends
 import "qs/plugins/launcher/providers/examples" as Examples
 import "qs/plugins/launcher/providers" as Providers
 import "qs/plugins/launcher/backends/actions" as DesktopActions
+import "qs/plugins/launcher/logic/EvaluationProfiles.js" as Profiles
 import "qs/plugins/launcher/logic/DebugLogger.js" as DebugLogger
 
 Item {
@@ -23,11 +27,11 @@ Item {
     property bool includeInvalid: false
     Launcher.LauncherController {
         id: controller
-        features: fixtureFeatures
+        actionExtensions: [audioActions, brightnessActions, powerActions]
         sessionCommands: SessionController
         dashboardCommands: fakeDashboard
         backends: {
-            const sources = [desktop, calculator, wifiPicker, networking, deferred];
+            const sources = [desktop, calculator, networking, deferred];
             if (root.includeBroken)
                 sources.push(brokenBackend);
             if (root.includeBrokenAsync)
@@ -95,8 +99,7 @@ Item {
         id: fakeDashboard
         property var opened: []
         property string requestedNetwork: ""
-        function openDashboard(tab) { opened = opened.concat([tab]); }
-        function openWifiNetwork(network) { requestedNetwork = network; openDashboard("wifi"); }
+        function openDashboard(tab, target) { opened = opened.concat([tab]); requestedNetwork = target?.network ?? ""; }
     }
     Model.DashboardNavigation { id: fixtureDashboardNavigation }
     DesktopActions.DashboardActions { id: dashboardActions; navigation: fixtureDashboardNavigation }
@@ -138,26 +141,9 @@ Item {
         copyText: text => calculator.clipboardWrites = calculator.clipboardWrites.concat([text])
     }
     Backends.WebSearchBackend { id: web; controller: controller }
-    Model.FeatureSet {
-        id: fixtureFeatures
-        network: QtObject {}
-        bluetooth: BluetoothService
-        notifications: NotificationCenter
-        audio: AudioService
-        energy: QtObject {
-            readonly property var brightness: Brightness
-            readonly property int profile: PowerService.profile
-            readonly property string glyph: "power-profile-balanced-symbolic"
-            function profileLabel(value) { return PowerService.profileLabel(value); }
-            function profileIconName(value) { return PowerService.profileIconName(value); }
-            function profileColor(value) { return PowerService.profileColor(value); }
-            function profileIndex(value) { return PowerService.profileIndex(value); }
-            function profileFromIndex(index) { return PowerService.profileFromIndex(index); }
-            function setProfile(value) { return PowerService.setProfile(value); }
-            function executePayload(payload) { return PowerService.executePayload(payload); }
-        }
-        stats: QtObject {}
-    }
+    Audio.AudioActions { id: audioActions; audio: AudioService }
+    Power.BrightnessActions { id: brightnessActions; brightness: Brightness }
+    Power.PowerActions { id: powerActions; energy: PowerService }
     Backends.TreeBackendBase {
         id: controlBackend
         controller: controlController
@@ -220,7 +206,7 @@ Item {
     }
     Launcher.LauncherController {
         id: controlController
-        features: fixtureFeatures
+        actionExtensions: [audioActions, brightnessActions, powerActions]
         sessionCommands: SessionController
         dashboardCommands: fakeDashboard
         backends: [controlBackend]
@@ -243,14 +229,14 @@ Item {
         readonly property string wifiStatusIconName: "network-wireless-symbolic"
         readonly property color accent: Config.styling.primaryAccent
     }
-    Backends.WifiConnectBackend {
-        id: wifiPicker
-        controller: controller
-        network: wifiModel
-        launcherOpen: true
-        allowNetworkAccess: false
+    Network.NetworkActions {
+        id: networkActions
+        allowScans: false
+        network: QtObject {
+            readonly property QtObject wifi: wifiModel
+            readonly property QtObject wired: QtObject { property bool connected: false }
+        }
     }
-    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; bluetooth: BluetoothService }
     Backends.TreeBackendBase {
         id: networking
         controller: controller
@@ -258,8 +244,12 @@ Item {
         name: "Desktop Actions"
         priority: 120
         treeRoots: [{id:"network", title:"Networking", template:"flat-action-group",
-                     behavior:{filterChildren:true}, children:[networkActions.wifiNode()]}].concat(dashboardActions.roots())
-        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+                     behavior:{filterChildren:true}, children:[networkActions.wifiNode(networking)]}].concat(dashboardActions.roots())
+        routes: networkActions.route.concat([{ priority: 0, combine: "shared", afterEmpty: "stop" }])
+        scopedRootProvider: (query, context) => networkActions.scopeRoot(query, context, networking)
+        readonly property var profiles: ({ leaf: Profiles.leafProfile, group: Profiles.groupProfile, switcher: Profiles.switchProfile })
+        function hasPage(tab) { return true; }
+        function pageInteractions(label, payload) { return { settings: { label, recipe: [["run-service", payload]], dismiss: "dismiss" } }; }
     }
     Timer {
         id: slowTimer

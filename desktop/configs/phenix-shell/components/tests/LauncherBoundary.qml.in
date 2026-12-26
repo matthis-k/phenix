@@ -27,6 +27,7 @@ ShellRoot {
     Launcher.Launcher {
         id: launcher
         features: features
+        actionExtensions: features.actions
         dashboardNavigation: routes
         sessionCommands: session
         applicationEntries: root.catalog
@@ -38,6 +39,7 @@ ShellRoot {
     Launcher.LauncherState {
         id: second
         features: features
+        actionExtensions: features.actions
         dashboardNavigation: routes
         sessionCommands: session
         applicationEntries: root.catalog

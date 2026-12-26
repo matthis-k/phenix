@@ -23,7 +23,7 @@ def seed_atlas(config, tmp):
         path = config / relative
         path.write_text(replace(path.read_text(), old, new))
 
-    edit("services/NotificationCenter.qml", "readonly property var notifications:", "property var notifications:")
+    edit("plugins/notifications/NotificationCenter.qml", "readonly property var notifications:", "property var notifications:")
     edit("services/NetworkService.qml", "        monitor.start();", "        // Atlas drives network observations.")
     stats = config / "services/Stats.qml"
     qml = stats.read_text()
@@ -130,7 +130,7 @@ esac
 
 def seed_busy_devices(config):
     """Populate real dashboard delegates without requesting Bluetooth or PipeWire access."""
-    bluetooth = config / "services/BluetoothService.qml"
+    bluetooth = config / "plugins/bluetooth/BluetoothService.qml"
     qml = replace(bluetooth.read_text(), "readonly property var adapter: Bluetooth.defaultAdapter",
                   """readonly property var adapter: QtObject {
         property bool enabled: true
@@ -154,7 +154,7 @@ def seed_busy_devices(config):
         }
     }""")
     bluetooth.write_text(qml)
-    audio = config / "services/AudioService.qml"
+    audio = config / "plugins/audio/AudioService.qml"
     qml = replace(audio.read_text(), "    readonly property var allNodes: [root.defaultSink]",
                   """    component FixtureAudioNode: QtObject {
         required property int fixtureId
@@ -228,6 +228,7 @@ def run(args):
         tmp = Path(workdir)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
+        base["keep_feature_plugins"](config)
         # Override the same Config inputs as the Nix profile, in this copy only.
         if args.density is not None or args.radius is not None:
             prefs = config / "services/Config.qml"

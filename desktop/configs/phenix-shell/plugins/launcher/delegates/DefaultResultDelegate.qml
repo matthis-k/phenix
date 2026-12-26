@@ -14,8 +14,8 @@ import Phenix.Style as UI
 UI.Surface {
     id: root
 
-    required property Model.AudioDomain audioDomain
-    required property Model.EnergyDomain energyDomain
+    // DesktopActionsBackend.extensions, the owners of inline controls.
+    required property var extensions
 
     property var result: ({ actions: [], children: [] })
     property bool selected: false
@@ -30,18 +30,16 @@ UI.Surface {
     property int treeRowHeight: 44
     State.LauncherControlPresentation {
         id: inlineControl
-        audio: root.audioDomain
-        energy: root.energyDomain
+        extensions: root.extensions
         control: root.result?.control
         fallbackChecked: root.result?.switchState === true
-        acceptsLegacyMute: false
         fallbackIcon: root.liveIcon
         fallbackTint: root.liveIconColor
     }
 
     readonly property bool hasSlider: inlineControl.isSlider
     readonly property real sliderValue: inlineControl.value
-    readonly property var controlNodeId: inlineControl.audioNode?.id
+    readonly property var controlNodeId: inlineControl.state?.nodeId
     readonly property bool liveSwitchState: inlineControl.checked
     readonly property string effectiveIconName: inlineControl.icon
     readonly property var effectiveIconColor: inlineControl.tint
@@ -441,7 +439,7 @@ UI.Surface {
                     value: root.sliderValue
                     valueText: Math.round(root.sliderValue) + "%"
                     showIcon: false
-                    muted: !!inlineControl.audioNode?.audio?.muted
+                    muted: inlineControl.muted
                     accentColor: inlineControl.sliderTint
                     valueTextWidth: 34
                     iconSize: 18
@@ -547,8 +545,7 @@ UI.Surface {
                     }
 
                     delegate: TreeRowDelegate {
-                        audioDomain: root.audioDomain
-                        energyDomain: root.energyDomain
+                        extensions: root.extensions
                         controller: root.controller
                         animateEntry: root.treeAnimationSettled
                         rowHeight: root.treeRowHeight

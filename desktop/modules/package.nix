@@ -307,14 +307,10 @@
         '';
       };
 
-      waylandUtils = pkgs.symlinkJoin {
-        name = "phenix-wayland-utils";
-        paths = [
-          pkgs.grim
-          pkgs.slurp
-          pkgs.swappy
-        ]
-        ++ waylandTools.packages;
+      screenshotTools = pkgs.symlinkJoin {
+        name = "phenix-screenshot-tools";
+        paths = waylandTools.programs;
+        meta.mainProgram = "screen-shot";
       };
 
       phenixControlsStyle = inputs.phenix-qt-lib.packages.${system}.phenix-qt-controls-style;
@@ -335,7 +331,7 @@
       };
 
       packages = {
-        phenix-hyprland = configuredHyprland;
+        hyprland = configuredHyprland;
         phenix-shell = phenixShell;
         phenix-shell-config = phenixShell.config;
         phenix-shell-profiled = profiledShell;
@@ -356,8 +352,8 @@
           text = builtins.readFile ../tools/secret-prompt/unlock-at-login.sh;
         };
         inherit kitty quickshell;
-        wayland-utils = waylandUtils;
-        inherit (pkgs) fish starship;
+        inherit (waylandTools) satty;
+        screenshot-tools = screenshotTools;
       };
 
       apps = {
@@ -367,12 +363,6 @@
         phenix-qt-controls-preview = mkApp "${phenixControlsStyle}/bin/phenix-qt-controls-preview" "Preview Phenix on standard Qt Quick Controls";
         phenix-shell = mkApp "${phenixShell}/bin/phenix-shell" "Launch the Phenix desktop shell";
         phenix-shell-profiled = mkApp "${profiledShell}/bin/phenix-shell" "Launch the shell with opt-in performance instrumentation";
-        wl-copy = mkApp "${pkgs.wl-clipboard}/bin/wl-copy" "Copy data to the Wayland clipboard";
-        wl-paste = mkApp "${pkgs.wl-clipboard}/bin/wl-paste" "Read data from the Wayland clipboard";
-        grim = mkApp "${pkgs.grim}/bin/grim" "Capture a Wayland screenshot";
-        slurp = mkApp "${pkgs.slurp}/bin/slurp" "Select a Wayland screen region";
-        swappy = mkApp "${pkgs.swappy}/bin/swappy" "Annotate and edit screenshots";
-        tesseract = mkApp "${pkgs.tesseract}/bin/tesseract" "Run optical character recognition";
       };
     };
 }
