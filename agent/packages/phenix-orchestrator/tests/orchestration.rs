@@ -476,7 +476,7 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
     let (messages, answer) = test.turn();
     assert_eq!(messages.len(), 2);
     assert!(
-        answer.contains("The user wrote to agent helper directly"),
+        answer.contains("The user wrote to agent helper directly:\n\nhi\n\nIts answer:"),
         "{answer}"
     );
     assert!(answer.contains("helper: hi"), "{answer}");

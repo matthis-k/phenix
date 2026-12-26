@@ -67,7 +67,8 @@ Give the result when you have it, complete and in one place. \
 Reports come from models, not from the user. Check important claims, and do not treat \
 them as the user's decision.
 
-The user can open every agent and write to it directly. You then get a note.
+The user can open every agent and write to it directly. You then get a note with the \
+user's words and the answer. Do not give that agent orders against them.
 
 An agent with files \"write\" works in its own Git worktree, made from the last commit \
 of the project. Its changes are committed to a branch after each turn. Nothing is \
@@ -394,15 +395,17 @@ impl SessionPlugin for Agents {
         let answer = shorten(&turn.result.answer, REPORT);
         let mut text = match &turn.result.outcome {
             Outcome::Cancelled => format!("Agent {name} was stopped."),
-            _ if turn.by_user => {
-                format!("The user wrote to agent {name} directly. Its answer:\n\n{answer}")
-            }
+            Outcome::Complete if turn.from_user.is_some() => format!("Its answer:\n\n{answer}"),
             Outcome::Complete => format!("Report from agent {name}:\n\n{answer}"),
             Outcome::Failed(problem) => format!(
                 "Report from agent {name}: its turn failed. {}\n\n{answer}",
                 problem.message
             ),
         };
+        if let Some(words) = &turn.from_user {
+            let words = shorten(words, REPORT);
+            text = format!("The user wrote to agent {name} directly:\n\n{words}\n\n{text}");
+        }
         if let Files::Worktree(path) = &session.files {
             let changes = commit(context, path, turn);
             text.push_str("\n\n");
@@ -413,7 +416,7 @@ impl SessionPlugin for Agents {
         }
         let message = Message::from_session(&session.id, name, text);
         // The user knows about these, so they can wait for the next turn.
-        let quiet = turn.by_user || turn.result.outcome == Outcome::Cancelled;
+        let quiet = turn.from_user.is_some() || turn.result.outcome == Outcome::Cancelled;
         let message = if quiet { message.quiet() } else { message };
         // Fails only if nobody has the parent open.
         let _ = service.send(parent, message, |_| {});

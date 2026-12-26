@@ -1251,8 +1251,13 @@ impl Service {
             session: &session,
             history: &history,
         };
+        let from_user: Vec<_> = batch
+            .iter()
+            .filter(|queued| queued.message.origin == Origin::User)
+            .map(|queued| &*queued.message.prompt.text)
+            .collect();
         let turn = Finished {
-            by_user: batch.iter().any(|q| q.message.origin == Origin::User),
+            from_user: (!from_user.is_empty()).then(|| from_user.join(SEPARATOR)),
             result,
             cancelled,
         };
