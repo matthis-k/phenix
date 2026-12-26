@@ -75,7 +75,8 @@ function M.compose(review, width)
   end
   local function paragraph(id, indent, text, group, fields)
     for index, line in ipairs(wrap(text, prose - #indent)) do
-      add(id .. index, { { indent .. line, group } }, fields)
+      -- Spaces at the end would show as dots.
+      add(id .. index, { { line == "" and "" or indent .. line, group } }, fields)
     end
   end
 

@@ -156,7 +156,7 @@ local function turn(session, prompt, answer, origin)
   if diff ~= nil then
     call(session, "diff-explain")
     session.published = { explained = { diff = diff, overview = "One line changes, says " .. session.id .. ".",
-      segments = { { title = "What it returns", text = "Callers get a second value.", hunks = { 1 } } } } }
+      segments = { { title = "What it returns", text = "Callers get a second value.\n\nNothing else uses it.", hunks = { 1 } } } } }
     answer = "I explained it."
   elseif words:find("greeting", 1, true) then
     answer = work(session)
@@ -186,7 +186,18 @@ local questions = {}
 -- Prompts with these words end in a state that needs the user.
 local function needs_user(session, prompt, id)
   local words = prompt[1].text or ""
-  if words:find("Deploy", 1, true) then
+  if words:find("do not share", 1, true) then
+    questions["q-" .. id] = function(answer)
+      assert(answer.outcome.optionId == "deny")
+      turn(session, prompt)
+      send({ id = id, result = { stopReason = "end_turn" } })
+    end
+    send({ id = "q-" .. id, method = "session/request_permission", params = { sessionId = session.id,
+      toolCall = { toolCallId = "read", title = 'Share with scripted · project / workspace-read · "./secret.txt"' },
+      options = { { optionId = "deny", name = "Deny", kind = "reject_once" },
+        { optionId = "allow", name = "Allow once", kind = "allow_once" } } } })
+    return true
+  elseif words:find("Deploy", 1, true) then
     session.asking = true
     changed(session, "running")
     update(session, "user_message_chunk", prompt[1])
@@ -267,7 +278,7 @@ for line in io.lines() do
   local message = vim.json.decode(line)
   local method = methods[message.method]
   if questions[message.id] ~= nil then
-    questions[message.id]()
+    questions[message.id](message.result)
     questions[message.id] = nil
   elseif message.method == "session/prompt"
     and needs_user(sessions[message.params.sessionId], message.params.prompt, message.id) then

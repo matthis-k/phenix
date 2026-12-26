@@ -248,7 +248,7 @@ equal(state(), held)
 local prompt = explain.prompt(found, found.hunks or hunks(found.base, found.commit), {})
 assert(prompt:find(explain.id(found), 1, true) and prompt:find("[1] a new, new file\n```diff\n", 1, true), prompt)
 local secret = explain.prompt(found, hunks(found.base, found.commit), { "a new" })
-assert(secret:find("does not share", 1, true) and prompt:find("+x", 1, true) and not secret:find("+x", 1, true), secret)
+assert(secret:find("do not share these files with you", 1, true) and secret:find("[not shared]", 1, true) and prompt:find("+x", 1, true) and not secret:find("+x", 1, true), secret)
 local answer = { diff = explain.id(found), segments = { { title = "One", text = "Text", hunks = { 7, 1 } } } }
 local told = explain.guide(found, hunks(found.base, found.commit), answer)
 equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 } } })

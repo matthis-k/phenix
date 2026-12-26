@@ -281,7 +281,10 @@ fn segments() -> Value {
                 "title": text("What this segment does, in a few words"),
                 "text": text(
                     "Why it is needed, what to look at closely, and which other segments it \
-                     works with and how. Say what you are unsure about. Do not praise"
+                     works with and how. The user sees the code beside it, so do not retell \
+                     it: one or two sentences for a few lines, a short paragraph for much \
+                     code. Say what it does to other code only if you looked at that code, \
+                     else say that you did not. Do not praise or suggest more changes"
                 ),
                 "hunks": {
                     "type": "array", "items": {"type": "integer"},
@@ -295,7 +298,10 @@ fn segments() -> Value {
 }
 
 fn overview() -> Value {
-    text("What the whole change does and how its segments fit together, in a few sentences")
+    text(
+        "What the whole change does and how its segments fit together: one sentence for a \
+          small change, a few for a large one",
+    )
 }
 
 /// Offer the tool in a session that works on a change.

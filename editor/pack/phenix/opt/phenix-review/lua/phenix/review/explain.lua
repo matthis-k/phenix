@@ -15,12 +15,16 @@ function M.id(change) return vim.fn.sha256(change.base .. "\0" .. change.commit)
 function M.prompt(change, hunks, left_out)
   local texts, total = {}, 0
   for index, hunk in ipairs(hunks) do
-    texts[index] = vim.list_contains(left_out, hunk.path) and "[a new file that the user does not share]" or hunk.text
+    texts[index] = vim.list_contains(left_out, hunk.path) and "[not shared]" or hunk.text
     total = total + #texts[index]
   end
   local most = total > LIMIT and math.max(200, math.floor(LIMIT / #hunks)) or total
   local parts = { ("Explain %s to me, so that I can review it. Call diff-explain with the name %s. Its %d hunks:")
     :format(change.title or change.name, M.id(change), #hunks) }
+  if #left_out > 0 then
+    parts[#parts + 1] = ("I do not share these files with you, so do not read them, and leave their hunks out: %s")
+      :format(table.concat(left_out, ", "))
+  end
   if change.context == false then
     parts[#parts + 1] = "The code of this diff is not here. Do not look for it, and say what you cannot know."
   end

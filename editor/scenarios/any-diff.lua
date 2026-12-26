@@ -81,7 +81,8 @@ return scenario("review any diff", {
   wait_for("About the patch fits.patch, which is not applied"),
   look(),
 
-  -- A file that Git does not know stays here unless the user shares it.
+  -- A file that Git does not know stays here unless the user shares it. The agent
+  -- asks for it all the same, and the user has already answered.
   lua([[vim.fn.writefile({ "key = 1" }, "secret.txt")]]),
   keys("<Esc>:PhenixReview --uncommitted<CR>"),
   wait_for("Not in Git: "),
@@ -89,6 +90,8 @@ return scenario("review any diff", {
   keys("<CR>"),
   wait_for("The agent did not get"),
   expect("What it returns"),
+  expect("Nothing else uses it"),
+  expect_no("···"),
   look(),
   keys("q"),
   lua([[vim.fn.delete("secret.txt")]]),

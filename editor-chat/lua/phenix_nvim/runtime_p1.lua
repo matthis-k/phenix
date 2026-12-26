@@ -38,6 +38,8 @@ local state = {
   refused = {},
   -- Sessions that work for another plugin and were not opened as a chat.
   background = {},
+  -- Per session, the files that the user already refused to share with it.
+  withheld = {},
   listeners = {},
   projection = Transcript.new(),
   pending = {},
@@ -89,6 +91,18 @@ local function retired_reply(client, callback)
     callback(nil, { kind = "disconnected", message = "Phenix connection changed before the operation completed" })
   end
   return true
+end
+
+-- Whether the user already refused what the agent asks for. The question ends with
+-- the path as the agent wrote it. Other files with the same name count, too; a name
+-- that is not found, such as that of a link, leaves the question to the user.
+local function withheld(event)
+  local title = event.tool_call.title or ""
+  local asked = title:match(".* · (.*)$") or title
+  for _, path in ipairs(state.withheld[event.session_id] or {}) do
+    if asked:find(vim.fs.basename(path), 1, true) then return true end
+  end
+  return false
 end
 
 local function connected(callback)
@@ -186,6 +200,14 @@ function M.connect(callback)
   end)
   client:on("permission.requested", function(event)
     if state.client ~= client then return end
+    if withheld(event) then
+      local refusal
+      for _, option in ipairs(event.options) do
+        if option.kind == "reject_once" then refusal = option.optionId end
+      end
+      client:respond_permission(event.request_id, refusal)
+      return
+    end
     -- Neovim owns the dialog; the ACP response is restricted to the
     -- request and choices supplied by Phenix.
     local entry = { session = event.session_id }
@@ -282,6 +304,7 @@ function M.disconnect()
   state.usage = {}
   state.refused = {}
   state.background = {}
+  state.withheld = {}
   dismiss_session()
   state.replay_revision = {}
   state.projection = Transcript.new()
@@ -504,8 +527,8 @@ end
 -- if this host creates sessions without a choice.
 ---Start a session for another plugin. The open chats stay as they are, and so
 ---does the model that new chats start with.
----@param options { model?: string, ask?: boolean } like for a new chat, by name such as "ChatGPT/gpt6.3-sol",
----or always choose from the list
+---@param options { model?: string, ask?: boolean, withheld?: string[] } like for a new chat, by name such as
+---"ChatGPT/gpt6.3-sol", or always choose from the list; questions about `withheld` files are answered with no
 ---@param callback fun(session_id: string?, problem: table?, label: string?)
 function M.start_background(options, callback)
   connected(function(client, err)
@@ -514,7 +537,7 @@ function M.start_background(options, callback)
       if retired_reply(client, function(_, failure) callback(nil, failure) end) then return end
       if not result then callback(nil, problem); return end
       local id = result.session_id
-      state.known[id], state.background[id] = true, true
+      state.known[id], state.background[id], state.withheld[id] = true, true, options.withheld
       emit("status", M.status())
       callback(id, nil, (state.models[id] or {}).label)
     end
@@ -537,6 +560,7 @@ end
 
 ---Close such a session once its work is done. It stays in the list of sessions.
 function M.end_background(session_id)
+  state.withheld[session_id] = nil
   local client = state.client
   if not client or not state.background[session_id] or state.active == session_id
     or (client:capabilities().session_operations or {}).close ~= true then return end

@@ -553,7 +553,7 @@ local function explain(review, options, left_out)
     end
   end
   show_state("Starting an agent that explains this …")
-  runtime.start_background(options, function(session, problem, label)
+  runtime.start_background(vim.tbl_extend("force", options, { withheld = left_out }), function(session, problem, label)
     if session == nil then
       pending[id] = nil
       show_state(nil)

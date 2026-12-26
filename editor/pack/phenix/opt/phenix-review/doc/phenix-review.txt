@@ -57,7 +57,8 @@ whether an agent explains it:
 The agent gets the diff, in a session of its own, so your open chat stays as it is.
 Of `--uncommitted` it does not get files that Git does not know, because they may
 hold secrets. The question names them and lets you share them, too. The page says
-what the agent did not get. Without the code of a patch it sees only the patch.
+what the agent did not get. If the agent asks to read one of them, the answer is no.
+Without the code of a patch it sees only the patch.
 
 A patch can come from anywhere. If it applies to your files, or already is in
 them, the page shows it like any other change, and `<CR>` opens whole files. This
