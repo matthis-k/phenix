@@ -56,20 +56,18 @@ pub unsafe extern "C" fn canvas_page_output_related(root:*const CanvasPageOutput
     })
 }
 
-// Only used by optional compositors and only after the committed scene loads.
+/// Placements that show another place in this notebook, by object ID: those
+/// whose payload has a `target` with a `page_id`.
 /// # Safety
-/// Keep the loaded page snapshot live and immutable for the call. `kind` must point to a
-/// readable NUL-terminated UTF-8 string that stays unchanged for the call. Release a non-null
-/// result once with `canvas_free_string`.
+/// The snapshot stays live, loaded and unchanged for the call. Release a non-null result once
+/// with `canvas_free_string`.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_page_output_placements(snapshot:*const CanvasPageOutput,kind:*const c_char)->*mut c_char{
+pub unsafe extern "C" fn canvas_page_output_cameras(snapshot:*const CanvasPageOutput)->*mut c_char{
     result_string(||{
         // SAFETY: The page stays live and cannot be reloaded while these placements borrow its
         // document.
         let doc=unsafe{snapshot.as_ref()}.and_then(|s|s.loaded.as_ref()).ok_or("missing loaded scene")?;
-        // SAFETY: The placement type stays NUL-terminated and readable until copied.
-        let kind=unsafe{string(kind)}?;
-        Ok(json!(doc.objects().iter().filter(|o|o.type_id==kind&&doc.layer_access(o.layer,false))
+        Ok(json!(doc.objects().iter().filter(|o|o.payload["target"]["page_id"].is_string()&&doc.layer_access(o.layer,false))
             .map(|o|(o.id.to_string(),o.payload.as_ref())).collect::<BTreeMap<_,_>>()))
     })
 }

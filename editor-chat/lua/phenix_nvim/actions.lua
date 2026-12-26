@@ -504,7 +504,8 @@ function M.open_session(session_id, surface)
 end
 
 ---Open a session that may not be loaded yet, such as one that another started.
-function M.load_session(session_id)
+---@param opened? fun()
+function M.load_session(session_id, opened)
   local surface = target_surface()
   local open = runtime.is_open(session_id)
   local load = open and runtime.activate_session or runtime.resume_session
@@ -513,6 +514,7 @@ function M.load_session(session_id)
       util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
     else
       M.open_session(session_id, surface)
+      if opened ~= nil then opened() end
     end
   end)
 end

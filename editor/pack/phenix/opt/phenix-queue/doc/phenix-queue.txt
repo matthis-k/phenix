@@ -1,0 +1,46 @@
+*phenix-queue.txt*  The places where you are needed, most urgent first
+
+===============================================================================
+CONTENTS                                                        *phenix-queue*
+
+The queue lists only what waits for you. Working sessions are not in it.
+
+  1. ◆ a session waits for your approval of a tool
+  2. × a session is blocked: sign-in, usage limit, model, interrupted tool
+  3. × the last turn of a session failed
+  4. ● a session finished and you have not looked at it
+
+Among equals, the one that waits longest comes first. A session that another
+one started appears only for the first two, because its result goes to the
+session that started it.
+
+A finished or failed session leaves the queue as soon as its chat is on the
+screen while the editor has the focus. The other entries stay until they are
+solved.
+
+:PhenixQueue            Open or close the list.           *:PhenixQueue*
+:PhenixQueue next       Go to the most urgent entry that you have not been
+                        to. After the last one it begins again.
+
+In the list, <CR> or a click goes to the entry and `q` closes the list.
+
+===============================================================================
+OTHER SOURCES                                           *phenix-queue-sources*
+
+A plugin adds entries with a function that returns them:
+
+>lua
+  require("phenix.queue").register("builds", function()
+    return { {
+      key = "build/42", rank = 30, since = os.time(),
+      title = "nightly build", reason = "failed",
+      glyph = "×", highlight = "DiagnosticError",
+      open = function() vim.cmd.edit("build.log") end,
+    } }
+  end)
+<
+The ranks above are 10, 20, 40 and 50. A change to review has 30
+(|phenix-review|). Call `require("phenix.queue").changed()`
+when the entries change. `on_change()` and `items()` serve other views.
+
+vim:tw=78:ts=8:noet:ft=help:norl:

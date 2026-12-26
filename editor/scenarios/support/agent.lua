@@ -21,7 +21,9 @@ end
 
 local function describe(session)
   return { parent = session.parent or vim.NIL, name = session.name or vim.NIL,
-    state = session.state, model = "scripted", queued = 0 }
+    state = session.state, blocked = session.blocked, last = session.last, asking = session.asking,
+    published = session.published,
+    model = "scripted", queued = 0 }
 end
 
 local function changed(session, state)
@@ -68,7 +70,74 @@ local function usage()
   } }
 end
 
+local function git(...)
+  local result = vim.system({ "git", "-C", "project", "-c", "user.name=agent",
+    "-c", "user.email=agent@localhost", "-c", "commit.gpgsign=false", ... }):wait()
+  assert(result.code == 0, result.stderr)
+  return vim.trim(result.stdout)
+end
+
+local function write(path, ...)
+  local file = assert(io.open("project/" .. path, "w"))
+  file:write(table.concat({ ... }, "\n"), "\n")
+  file:close()
+end
+
+-- A change for the user to judge, as an agent with a worktree publishes it. The
+-- user's remarks lead to a second commit.
+local function work(session)
+  if session.published == nil then
+    vim.fn.mkdir("project/src", "p")
+    git("init", "--quiet", "--initial-branch=main")
+    write("src/greet.lua", "local M = {}", "", "function M.greet(name)", '  print("Hello " .. name)', "end",
+      "", "return M")
+    write("src/main.lua", 'local greet = require("greet")', "", "greet.greet(arg[1])")
+    local words = "-- " .. ("the same words "):rep(5)
+    write("settings.lua", "return { color = true }", words .. "before")
+    git("add", "."); git("commit", "--quiet", "-m", "start")
+    local base = git("rev-parse", "HEAD")
+    git("checkout", "--quiet", "-b", "phenix/greeting-1")
+    write("src/greet.lua", "local M = {}", "", "---@return string", "function M.greeting(name)",
+      '  if name == nil then return "Hello" end', '  return "Hello " .. name', "end", "", "return M")
+    write("src/main.lua", 'local greet = require("greet")', "", "print(greet.greeting(arg[1]))")
+    write("settings.lua", "return { color = false }", words .. "after")
+    git("commit", "--quiet", "-am", "greet nobody")
+    local commit = git("rev-parse", "HEAD")
+    git("checkout", "--quiet", "main")
+    git("worktree", "add", "--quiet", "--detach", "../tree", commit)
+    session.published = { change = { name = "greeting", project = vim.fn.getcwd() .. "/project",
+      directory = vim.fn.getcwd() .. "/tree", branch = "phenix/greeting-1", base = base, commit = commit, running = false,
+      outcome = "agreed", checks = { { name = "test", passed = true } },
+      findings = { { id = "F1", by = "greeting-2-glm", open = false, commit = commit,
+        text = "src/greet.lua:5 fails without a name" } },
+      reply = { session = session.id, intro = "I reviewed the change of review greeting. Please continue it:" }, } }
+    return "The change is ready for you."
+  end
+  local change = session.published.change
+  git("checkout", "--quiet", change.branch)
+  git("checkout", "--quiet", change.base, "--", "settings.lua")
+  git("commit", "--quiet", "-am", "keep the color")
+  change.commit = git("rev-parse", "HEAD")
+  git("checkout", "--quiet", "main")
+  return "I took the color setting out of the change."
+end
+
+-- Only a part of it, and one hunk in two parts.
+local function explain_greeting(diff)
+  return { diff = diff,
+    overview = "The greeting no longer fails without a name. The function returns the text now, and the "
+      .. "program prints it.",
+    segments = {
+      { title = "Build the greeting", text = "Returning the text makes it testable.", hunks = {},
+        parts = { { hunk = 2, from = 1, to = 6 } } },
+      { title = "Greet nobody", text = "Look at the case without a name.", hunks = {},
+        parts = { { hunk = 2, from = 7, to = 9 } } },
+      { title = "Print it", text = "The caller of segment 1 now does the output.", hunks = { 3 } },
+    } }
+end
+
 local function turn(session, prompt, answer, origin)
+  session.blocked = nil
   changed(session, "running")
   local words = ""
   for _, block in ipairs(prompt) do
@@ -88,7 +157,15 @@ local function turn(session, prompt, answer, origin)
       end
     end
   end
-  if words:find("Fix", 1, true) then
+  local diff = words:match("Call diff%-explain with the name (%x+)")
+  if diff ~= nil then
+    call(session, "diff-explain")
+    session.published = { explained = words:find("greeting", 1, true) and explain_greeting(diff) or { diff = diff, overview = "One line changes, says " .. session.id .. ".",
+      segments = { { title = "What it returns", text = "Callers get a second value.\n\nNothing else uses it.", hunks = { 1 } } } } }
+    answer = "I explained it."
+  elseif words:find("greeting", 1, true) then
+    answer = work(session)
+  elseif words:find("Fix", 1, true) then
     for _, step in ipairs({ { "I read the test first.\n\n", "workspace-read" },
       { "\n\nNow I edit the parser.\n\n", "workspace-edit" } }) do
       say(step[1])
@@ -97,6 +174,7 @@ local function turn(session, prompt, answer, origin)
     answer = "\n\nThe test passes."
   end
   say(answer)
+  session.last = "complete"
   changed(session, "idle")
   if session.parent == nil and words:find("split", 1, true) then
     for _, name in ipairs({ "review the parser", "write the tests" }) do
@@ -105,6 +183,49 @@ local function turn(session, prompt, answer, origin)
         { kind = "agent", session = session.id, name = "orchestrator" })
     end
   end
+end
+
+-- Prompts whose tool waits for the user, by the ID of the question.
+local questions = {}
+
+-- Prompts with these words end in a state that needs the user.
+local function needs_user(session, prompt, id)
+  local words = prompt[1].text or ""
+  if words:find("do not share", 1, true) then
+    questions["q-" .. id] = function(answer)
+      assert(answer.outcome.optionId == "deny")
+      turn(session, prompt)
+      send({ id = id, result = { stopReason = "end_turn" } })
+    end
+    send({ id = "q-" .. id, method = "session/request_permission", params = { sessionId = session.id,
+      toolCall = { toolCallId = "read", title = 'Share with scripted · project / workspace-read · "./secret.txt"' },
+      options = { { optionId = "deny", name = "Deny", kind = "reject_once" },
+        { optionId = "allow", name = "Allow once", kind = "allow_once" } } } })
+    return true
+  elseif words:find("Deploy", 1, true) then
+    session.asking = true
+    changed(session, "running")
+    update(session, "user_message_chunk", prompt[1])
+    questions["q-" .. id] = function()
+      session.asking = false
+      turn(session, {}, "Deployed.")
+      send({ id = id, result = { stopReason = "end_turn" } })
+    end
+    send({ id = "q-" .. id, method = "session/request_permission", params = { sessionId = session.id,
+      toolCall = { toolCallId = "deploy", title = "deploy (production)" },
+      options = { { optionId = "allow", name = "Allow once", kind = "allow_once" },
+        { optionId = "deny", name = "Deny", kind = "reject_once" } } } })
+    return true
+  elseif words:find("everything", 1, true) then
+    session.blocked, session.last = "sign-in", "failed"
+    changed(session, "running")
+    update(session, "user_message_chunk", prompt[1])
+    changed(session, "blocked")
+    send({ id = id, error = { code = -32603, message = "Internal error", data = {
+      format = "phenix.basic.error.v1", code = "ModelFailed", message = "Sign in again." } } })
+    return true
+  end
+  return false
 end
 
 local methods = {
@@ -161,7 +282,13 @@ local methods = {
 for line in io.lines() do
   local message = vim.json.decode(line)
   local method = methods[message.method]
-  if message.id ~= nil and method ~= nil then
+  if questions[message.id] ~= nil then
+    questions[message.id](message.result)
+    questions[message.id] = nil
+  elseif message.method == "session/prompt"
+    and needs_user(sessions[message.params.sessionId], message.params.prompt, message.id) then
+    -- It answers itself, now or after the user.
+  elseif message.id ~= nil and method ~= nil then
     local result, failure = method(message.params)
     send({ id = message.id, result = result, error = failure })
   elseif message.id ~= nil and message.method ~= nil then

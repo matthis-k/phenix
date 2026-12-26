@@ -256,7 +256,13 @@ pub struct Info {
     /// Tokens used in this process, without cached input, as far as the
     /// provider reports them.
     pub tokens: u64,
+    /// What plugins tell clients about this session; see [`Service::publish`].
+    pub published: Published,
 }
+
+/// Values by key. Only the plugin that publishes one and the clients that look
+/// for its key know what it means.
+pub type Published = BTreeMap<String, serde_json::Value>;
 
 impl Info {
     pub fn new(id: impl Into<String>) -> Self {
@@ -274,6 +280,7 @@ impl Info {
             asking: false,
             queued: 0,
             tokens: 0,
+            published: Published::new(),
         }
     }
 
@@ -468,9 +475,17 @@ struct Table {
     /// Children of a session that are being created.
     starting: BTreeMap<String, usize>,
     writers: BTreeSet<String>,
+    /// By session, which need not be open.
+    published: BTreeMap<String, Published>,
 }
 
 impl Table {
+    fn info(&self, id: &str) -> Option<Info> {
+        let mut info = self.sessions.get(id)?.info();
+        info.published = self.published.get(id).cloned().unwrap_or_default();
+        Some(info)
+    }
+
     fn children<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a Entry> {
         self.sessions
             .values()
@@ -695,7 +710,23 @@ impl Service {
     }
 
     pub fn info(&self, id: &str) -> Option<Info> {
-        lock(&self.0.table).sessions.get(id).map(Entry::info)
+        lock(&self.0.table).info(id)
+    }
+
+    /// Tell clients something about a session, open or not. It replaces what
+    /// was published under this key.
+    pub fn publish(&self, id: &str, key: &str, value: serde_json::Value) {
+        lock(&self.0.table)
+            .published
+            .entry(id.into())
+            .or_default()
+            .insert(key.into(), value);
+        self.announce(id);
+    }
+
+    pub fn published(&self, id: &str) -> Published {
+        let table = lock(&self.0.table);
+        table.published.get(id).cloned().unwrap_or_default()
     }
 
     /// Look at the network that the turns of a session run on. A running turn
@@ -708,7 +739,10 @@ impl Service {
     /// The sessions that `parent` started, oldest first.
     pub fn children(&self, parent: &str) -> Vec<Info> {
         let table = lock(&self.0.table);
-        let mut children: Vec<_> = table.children(parent).map(Entry::info).collect();
+        let mut children: Vec<_> = table
+            .children(parent)
+            .filter_map(|entry| table.info(&entry.info.id))
+            .collect();
         children.sort_by_key(|info| {
             let mut parts = info
                 .id

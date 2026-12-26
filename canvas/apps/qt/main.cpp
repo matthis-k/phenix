@@ -1,6 +1,6 @@
 #include <QScopeGuard>
 #include "canvas_item.h"
-#include "frontend_startup.h"
+#include "plugin_hooks.h"
 #include "textured_mesh_item.h"
 #include "construction_icon_provider.h"
 #include "system_appearance.h"
@@ -25,9 +25,6 @@ Q_IMPORT_QML_PLUGIN(Phenix_UiPlugin)
 #include <qpa/qwindowsysteminterface.h>
 #include <initializer_list>
 #include "canvas_shell.h"
-#if defined(CANVAS_BUILD_VERIFICATION)
-#include "canvas_control.h"
-#endif
 #ifdef Q_OS_ANDROID
 #include <QJniEnvironment>
 namespace {
@@ -80,35 +77,17 @@ void installAndroidBridges(CanvasItem *canvas){
 #endif
 
 bool loadShell(QQmlApplicationEngine &engine, SystemAppearance &appearance,
-                      std::optional<QByteArray> explicitProfile) {
-    QByteArray manifest;
-    if(explicitProfile) manifest=*explicitProfile;
+                      const std::optional<QVariantMap> &replacedSlots) {
+    QVariantMap filled;
+    if(replacedSlots)filled=*replacedSlots;
     else {
-        const auto args=QCoreApplication::arguments();
-        const int overrideIndex=args.indexOf("--frontend-presenters");
-        if(overrideIndex>=0&&overrideIndex+1>=args.size()){
-            std::fprintf(stderr,"--frontend-presenters needs a trusted local manifest path\n");return false;
-        }
-        QFile profile(overrideIndex<0?":/qt/qml/Phenix/Canvas/presenters.json":args.at(overrideIndex+1));
-        if(!profile.open(QIODevice::ReadOnly)){
-            std::fprintf(stderr,"Cannot open frontend presenter profile: %s\n",qPrintable(profile.fileName()));return false;
-        }
-        manifest=profile.read(65537);
+        // Written by the build from the plugin list.
+        QFile built(QStringLiteral(":/canvas/slots.json"));
+        if(!built.open(QIODevice::ReadOnly)){std::fprintf(stderr,"The plugin slots are missing\n");return false;}
+        filled=QJsonDocument::fromJson(built.readAll()).object().toVariantMap();
     }
-    if(manifest.isEmpty()||manifest.size()>65536||manifest.contains('\0')){
-        std::fprintf(stderr,"Invalid frontend presenter profile size or encoding\n");return false;
-    }
-    auto *registered=canvas_frontend_presenters(manifest.constData());
-    if(!registered){
-        auto *reason=canvas_take_error();
-        std::fprintf(stderr,"Invalid frontend presenter profile: %s\n",reason?reason:"invalid registry");
-        if(reason)canvas_free_string(reason);
-        return false;
-    }
-    const auto presentations=QJsonDocument::fromJson(registered).object().toVariantMap();
-    canvas_free_string(registered);
     engine.setInitialProperties({{QStringLiteral("systemAppearance"), QVariant::fromValue(&appearance)},
-                                 {QStringLiteral("frontendPresenters"), presentations}});
+                                 {QStringLiteral("pluginSlots"), filled}});
     auto *icons=new ConstructionIconProvider;
     engine.addImageProvider("construction-icons",icons);
 #if defined(CANVAS_BUILD_VERIFICATION)
@@ -138,7 +117,7 @@ int main(int argc,char **argv) {
     // Use Qt's normal synthesized pointer stream for controls that do not
     // consume raw tablet events. Ink accepts its native pressure/tilt stream.
     QCoreApplication::setAttribute(Qt::AA_SynthesizeMouseForUnhandledTabletEvents,true);
-    initializeFrontendAddons();
+    startPlugins();
     QGuiApplication app(argc,argv);
 #ifndef Q_OS_ANDROID
     app.setWindowIcon(QIcon(QStringLiteral(":/canvas/brand/phenix-canvas.png")));
@@ -158,8 +137,8 @@ int main(int argc,char **argv) {
         QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
         qWarning("Canvas diagnostic: software scenegraph requested");
     }
+    if(const auto status=runPlugins(args,appearance))return *status;
 #if defined(CANVAS_BUILD_VERIFICATION)
-    if(const auto status=runCanvasControl(args,appearance))return *status;
     if(const auto status=runCanvasVerification(args,appearance))return *status;
 #endif
     const auto artifacts=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");

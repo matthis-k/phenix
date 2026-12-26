@@ -10,6 +10,7 @@
 //! Each is one entry in the program's plugin list and works without the others.
 //! Sessions never talk to each other directly: this program passes messages on.
 mod agents;
+mod changes;
 mod checks;
 mod git;
 mod log;

@@ -23,8 +23,8 @@ revision="${PHENIX_CANVAS_REVISION:-${GITHUB_SHA:-$(git rev-parse HEAD)}}"
 version_code="${PHENIX_ANDROID_VERSION_CODE:-${GITHUB_RUN_NUMBER:-1}}"
 [[ "$version_code" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid Android versionCode" >&2; exit 2; }
 # Use the exact Nix Cargo closure, including git dependencies, without
+# network access: a crate it lacks fails the locked build. Do so without
 # editing the checkout or the user's Cargo configuration.
-cmp Cargo.lock "$PHENIX_CARGO_VENDOR/Cargo.lock"
 export CARGO_HOME="$(mktemp -d)"
 trap 'rm -rf "$CARGO_HOME"' EXIT
 sed "s|directory = \"cargo-vendor-dir\"|directory = \"$PHENIX_CARGO_VENDOR\"|" \

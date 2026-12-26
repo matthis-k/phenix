@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "triangle-stamp",
+  "description": "A plugin from outside, in an application without any drawing tool of ours.",
+  "steps": [
+    {"do": "click", "control": "pickUpStamp"},
+    {"do": "mouse", "points": [[600, 300]]},
+    {"do": "expect", "note": "a click stamps a triangle", "state": {"tool": "external.test.stamp", "objects.count": 1, "objects.painted": 1, "error": ""}}
+  ]
+}

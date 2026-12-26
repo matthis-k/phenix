@@ -17,7 +17,6 @@ bool canvas_notebook_check_open(const char *path);
 // Negotiate an alternate contact mesh in typed scene and preview packets.
 bool canvas_contact_rendering(bool enabled);
 char *canvas_tools(void);
-char *canvas_frontend_presenters(const char *manifest);
 char *canvas_scene(const char *tool);
 char *canvas_scene_update(const char *tool, bool reset);
 // On an unchanged revision, order and live_ids are omitted.
@@ -108,7 +107,7 @@ char *canvas_notebook_pages(void);
 typedef struct CanvasPageOutput CanvasPageOutput;
 CanvasPageOutput *canvas_page_output(const char *id);
 CanvasPageOutput *canvas_page_output_related(const CanvasPageOutput *root,const char *id);
-char *canvas_page_output_placements(const CanvasPageOutput *snapshot,const char *kind);
+char *canvas_page_output_cameras(const CanvasPageOutput *snapshot);
 CanvasGeometryPacket *canvas_page_output_scene(CanvasPageOutput *snapshot);
 size_t canvas_page_output_asset_len(const CanvasPageOutput *snapshot,uint64_t id);
 bool canvas_page_output_asset_copy(const CanvasPageOutput *snapshot,uint64_t id,uint8_t *out,size_t len);
