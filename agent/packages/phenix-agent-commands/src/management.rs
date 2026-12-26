@@ -327,6 +327,17 @@ fn credential_problem(error: SecretError) -> Refusal {
     }
 }
 
+/// What the user can do about a sign-in that did not end with a saved account.
+fn sign_in_failure(label: &str, problem: &Value) -> String {
+    if problem["reason"] == "CredentialStore" {
+        return format!(
+            "You signed in to {label}, but the sign-in could not be saved. \
+             Unlock your keyring, then sign in again."
+        );
+    }
+    format!("{label} did not complete the sign-in. Sign in again.")
+}
+
 /// Explain a failed account request to the provider, or a failed key import.
 fn provider_problem(mut error: &(dyn Error + 'static)) -> Refusal {
     use phenix_provider_sse::Error as Transport;
@@ -1253,7 +1264,7 @@ impl Management for Host {
         let Some(pending) = &mut attempt.pending else {
             return Ok(json!("Cancelled"));
         };
-        let saved = match pending.poll() {
+        let failure = match pending.poll() {
             Ok(Progress::Waiting) => {
                 self.attempts.push(attempt);
                 return Ok(json!("Pending"));
@@ -1261,19 +1272,22 @@ impl Management for Host {
             Ok(Progress::Expired) => return Ok(json!("Expired")),
             Ok(Progress::Complete) => {
                 self.invalidate(&attempt.selector.profile_id);
-                true
+                None
             }
-            Ok(Progress::Key(key)) => self.import(attempt.selector.clone(), key).is_ok(),
-            Err(_) => false,
+            Ok(Progress::Key(key)) => self
+                .import(attempt.selector.clone(), key)
+                .err()
+                .map(|refusal| refusal.data),
+            Err(SecretError::OAuthExchangeFailed | SecretError::InvalidOAuthCallback) => {
+                Some(Value::Null)
+            }
+            Err(error) => Some(credential_problem(error).data),
         };
         let grant = self.grant(&attempt.selector)?;
-        if !saved {
-            let message = format!(
-                "{} sign-in failed. Check the account and credential storage, then sign in again.",
-                grant.factory.label()
-            );
+        if let Some(failure) = failure {
             return Ok(json!({"Failed": {"reason": {
-                "code": "AuthenticationRequired", "message": message,
+                "code": "AuthenticationRequired",
+                "message": sign_in_failure(&grant.factory.label(), &failure),
             }}}));
         }
         Ok(json!({"Completed": {"profile": {
@@ -1521,6 +1535,13 @@ mod tests {
         assert_eq!(title(" fix\n\tit\u{1b} \n").as_deref(), Some("fix it"));
         assert_eq!(title(&"ä".repeat(99)).unwrap().chars().count(), 80);
         assert_eq!(title(" \n"), None);
+    }
+
+    #[test]
+    fn a_sign_in_that_was_not_saved_does_not_blame_the_provider() {
+        let problem = |error| sign_in_failure("ChatGPT plan", &credential_problem(error).data);
+        assert!(problem(SecretError::Unavailable).contains("Unlock your keyring"));
+        assert!(problem(SecretError::OAuthExchangeFailed).contains("did not complete"));
     }
 
     #[test]

@@ -635,8 +635,9 @@ provider routing or account pool is involved.
 | `auto` | The keyring where one exists, otherwise files |
 
 Files are **not encrypted**: anyone who can read your files, or a backup of them,
-can use the account. `auto` never writes a file because a keyring is locked; unlock
-it instead. After you add a keyring, `auto` moves each secret there when it next
+can use the account. Saving to a locked keyring asks for its password. If you
+cancel, `auto` saves no new sign-in, and it updates one that is already in a file
+there. After you add a keyring, `auto` moves each secret there when it next
 changes, for example when you sign in again. To check that nothing is left in a
 file, list `.credentials/`.
 

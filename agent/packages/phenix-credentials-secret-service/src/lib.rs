@@ -12,7 +12,8 @@ use zeroize::Zeroizing;
 
 /// A host-selected item in the default desktop keyring. Attribute values
 /// identify the slot, not the secret; do not put sensitive information there.
-/// Access uses an encrypted D-Bus session. A locked keyring fails closed.
+/// Access uses an encrypted D-Bus session. Reading never asks for the keyring's
+/// password. Writing needs an open keyring, so it asks and waits for the answer.
 /// Without a Secret Service or a default keyring, operations return `NoBackend`.
 /// The host owns the slot exclusively across processes.
 pub struct KeyringSecret {
@@ -71,17 +72,24 @@ fn connect() -> Result<SecretService<'static>, SecretError> {
     })
 }
 
-fn unlocked<'a>(service: &'a SecretService<'a>) -> Result<Collection<'a>, SecretError> {
-    let collection = service
+fn collection<'a>(service: &'a SecretService<'a>) -> Result<Collection<'a>, SecretError> {
+    service
         .get_default_collection()
         .map_err(|error| match error {
             Error::NoResult => SecretError::NoBackend,
             _ => SecretError::Unavailable,
-        })?;
-    match collection.is_locked() {
-        Ok(false) => Ok(collection),
-        _ => Err(SecretError::Unavailable),
+        })
+}
+
+/// Let the desktop ask for the password if the keyring is locked.
+fn unlocked<'a>(service: &'a SecretService<'a>) -> Result<Collection<'a>, SecretError> {
+    let fail = SecretError::Unavailable;
+    let collection = collection(service)?;
+    if collection.is_locked().map_err(|_| fail)? {
+        collection.unlock().map_err(|_| fail)?;
+        collection.ensure_unlocked().map_err(|_| fail)?;
     }
+    Ok(collection)
 }
 
 impl SecretSource for KeyringSecret {
@@ -95,7 +103,17 @@ impl SecretStore for KeyringSecret {
         let fail = SecretError::Unavailable;
         let _operation = self.operation.lock().map_err(|_| fail)?;
         let service = connect()?;
-        let collection = unlocked(&service)?;
+        let collection = collection(&service)?;
+        if collection.is_locked().map_err(|_| fail)? {
+            // A keyring stays locked after an automatic login. If nothing was
+            // ever stored in it, there is nothing to unlock it for.
+            let items = collection.get_all_items().map_err(|_| fail)?;
+            return if items.is_empty() {
+                Ok(None)
+            } else {
+                Err(fail)
+            };
+        }
         let items = collection
             .search_items(self.attributes())
             .map_err(|_| fail)?;

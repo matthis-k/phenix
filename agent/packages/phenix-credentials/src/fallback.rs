@@ -8,7 +8,8 @@ use zeroize::Zeroizing;
 ///
 /// A value in `fallback` is newer than one in `preferred`, because every
 /// successful write to `preferred` clears `fallback`. A secret therefore moves
-/// to `preferred` with the first write after that backend appears.
+/// to `preferred` with the first write after that backend appears. Until then it
+/// is updated where it is: a renewed token must not get lost.
 pub struct FallbackSecret<P, F> {
     preferred: P,
     fallback: F,
@@ -44,6 +45,9 @@ impl<P: SecretStore, F: SecretStore> SecretStore for FallbackSecret<P, F> {
         match self.preferred.save(secret.clone()) {
             Ok(()) => self.fallback.clear(),
             Err(SecretError::NoBackend) => self.fallback.save(secret),
+            Err(SecretError::Unavailable) if self.fallback.lookup()?.is_some() => {
+                self.fallback.save(secret)
+            }
             Err(error) => Err(error),
         }
     }
@@ -143,6 +147,21 @@ mod tests {
         assert_eq!(slot.lookup().err(), Some(SecretError::Unavailable));
         assert!(slot.save(secret("key")).is_err());
         assert!(slot.clear().is_err());
+        assert_eq!(file.value(), None);
+    }
+
+    #[test]
+    fn a_locked_backend_does_not_lose_the_update_of_a_secret_that_is_not_in_it() {
+        let (keyring, file) = (Store::default(), Store::default());
+        let slot = FallbackSecret::new(keyring.clone(), file.clone());
+        file.save(secret("old token")).unwrap();
+        keyring.fail(SecretError::Unavailable);
+        slot.save(secret("new token")).unwrap();
+        assert_eq!(slot.load().unwrap().as_str(), "new token");
+
+        keyring.fail(None);
+        slot.save(secret("newer token")).unwrap();
+        assert_eq!(keyring.value().as_deref(), Some("newer token"));
         assert_eq!(file.value(), None);
     }
 }
