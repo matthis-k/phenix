@@ -8,6 +8,8 @@ local transcript = require("phenix_nvim.transcript.model")
 local function wait(label, predicate)
   assert(vim.wait(15000, predicate, 15), label .. ": " .. vim.inspect(runtime.status()))
 end
+-- A complete editor has already started its own agent.
+frontend.disconnect()
 local state_root = assert(vim.env.PHENIX_TEST_STATE)
 local expected_argv = { assert(vim.env.PHENIX_TEST_AGENT), "run", "--frontend", "acp",
   "--provider", "fake", "--session-root", state_root }
