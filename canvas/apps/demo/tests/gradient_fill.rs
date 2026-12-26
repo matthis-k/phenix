@@ -1,3 +1,4 @@
+use canvas_core::notebook::Notebook;
 use canvas_core::{Document, Editor, PathPaint, Point, Primitive, Result, scenario_samples};
 use canvas_geometry::FILL_TOOL as FILL;
 use serde_json::json;
@@ -74,8 +75,8 @@ fn ray_ramp_handles_and_independent_band_width_round_trip()->Result<()>{
     assert!(matches!(expected,PathPaint::Band{a,b,width,..} if a==Point::new(0.15,0.5)&&b==Point::new(0.85,0.5)&&width>0.20));
     let path=std::env::temp_dir().join(format!("canvas-gradient-reopen-{}.canvas",std::process::id()));
     let _=std::fs::remove_file(&path);
-    canvas_core::save(&path,e.document())?;
-    let reopened=Editor::new(canvas_core::load(&path)?,canvas_standard::contributions()?)?;
+    Notebook::create_with_document(&path,Default::default(),e.document())?;
+    let reopened=Editor::new(Notebook::open(&path)?.active_page()?.document,canvas_standard::contributions()?)?;
     std::fs::remove_file(path)?;
     assert_eq!(paint(&reopened,id),expected);
     Ok(())

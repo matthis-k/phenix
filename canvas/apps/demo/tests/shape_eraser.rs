@@ -1,3 +1,4 @@
+use canvas_core::notebook::Notebook;
 use canvas_core::{Document,Editor,Point,PointerSample,PathCommand,Primitive,Result};
 use serde_json::json;
 
@@ -115,8 +116,8 @@ fn partial_circle_preserves_vector_curves_and_round_trips()->Result<()>{
     assert!(scene.groups.iter().any(|(_,paths,id)|*id==Some(paint)&&paths.iter().any(|p|
         matches!(p,Primitive::Path{commands,..} if commands.iter().any(|c|matches!(c,PathCommand::Cubic(..)))&&commands.iter().filter(|c|matches!(c,PathCommand::Move(..))).count()>1))));
     let path=std::env::temp_dir().join(format!("canvas-shape-erase-{}.sqlite",std::process::id()));
-    canvas_core::save(&path,e.document())?;
-    let restored=canvas_core::load(&path)?;
+    Notebook::create_with_document(&path,Default::default(),e.document())?;
+    let restored=Notebook::open(&path)?.active_page()?.document;
     std::fs::remove_file(path)?;
     assert_eq!(restored,*e.document());
     let reopened=Editor::new(restored,canvas_standard::development_contributions()?)?;

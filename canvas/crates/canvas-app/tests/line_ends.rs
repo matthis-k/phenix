@@ -1,4 +1,5 @@
 //! Exercise the actual tool settings and gesture/scene ABI used by Qt.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use serde_json::{json, Value};
 use std::ffi::{c_char,CStr,CString};
@@ -76,7 +77,7 @@ fn start_and_end_arrowheads_preview_commit_and_follow_semantic_line()->canvas_co
     assert_eq!(heads(&scene(line)),heads(&preview));
     assert!(canvas_save());
 
-    let saved=canvas_core::load(&path)?;
+    let saved=Notebook::open(&path)?.active_page()?.document;
     let painted=saved.objects().iter().find(|o|o.type_id=="phenix.geometry.line").unwrap();
     assert_eq!(painted.payload["arrowheads"],"both");
     let source=painted.path_source.unwrap();

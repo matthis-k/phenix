@@ -96,7 +96,7 @@ Model identity is read from ACP session configuration; `:Phenix model` selects f
 Above the prompt stands what your next message uses:
 
 ```text
- sonnet · Claude plan                      ▰▰▰▰▱▱▱▱▱▱ week 40% left
+ sonnet · Claude plan                      ▆▆▆▆▆▆▆▆▆▆ week 40% left
  2 queued                                          resets Sat 05:00
 ```
 
@@ -105,7 +105,8 @@ The meter shows the limit that this model reaches first. It turns to a warning a
 window drops the less important parts first. `:Phenix usage` lists every limit.
 The limits belong to the account, so every chat that uses it shows the same
 numbers, also before its first prompt. `:Phenix auth` shows them beside each
-account, with every limit inside its folder.
+account, with every limit at the top of its folder. `:Phenix usage` also says when
+they reset.
 
 Only providers that report their usage appear here: Claude Code (plan limits),
 OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT
@@ -247,12 +248,15 @@ with `x`, and choose a model in either.
 
 The picker works like a file browser. Each folder is one way to pay, with its
 own sign-in and models. Phenix never replaces one with another.
-Providers that you can use come first, then those that need a sign-in:
+"Authenticated" lists what you can use now, with what is left of its
+limits. "Supported" has a row for every way to sign in to another provider. If an
+account does not work, its row says why. The colors repeat what the text says.
 
 | Key | Action |
 | --- | --- |
 | `j` `k` | Move |
-| `Enter` `l` | Open a folder, choose a model |
+| `Enter` | Open a folder, choose a model, start a sign-in, or unlock the keyring |
+| `l` | Open a folder |
 | `h` `Backspace` | Go back |
 | `/` | Filter; at the top this searches all folders |
 | `r` | Load again |
@@ -264,8 +268,12 @@ Providers that you can use come first, then those that need a sign-in:
   launcher supports one ChatGPT registration per account directory.
 - **Claude plan** uses your installed Claude Code. Run `claude auth login` in a
   terminal first. Phenix does not see that sign-in; it asks Claude Code whether
-  there is one. If `ANTHROPIC_API_KEY` is set where Neovim starts, Claude Code
-  bills that key instead, and the folder says **Claude Code with API key**. In the Advanced package
+  there is one, and for the models that your plan offers. `opus` always means the
+  newest Opus; the list shows which version that is now. For an older version,
+  choose **Another version…** and type its name, such as `Opus 5.5`. Claude Code
+  checks it, and it stays in the list. If `ANTHROPIC_API_KEY` is set where Neovim
+  starts, Claude Code bills that key instead, and the folder says
+  **Claude Code with API key**. In the Advanced package
   Claude can ask to read project files; you approve each call.
 - **OpenCode Go**: open the folder and enter a key from the OpenCode Console. It
   uses your Go subscription. After a limit, OpenCode charges your balance only if
@@ -278,7 +286,8 @@ Providers that you can use come first, then those that need a sign-in:
 - **OVHcloud** offers the remote Olala model without a key.
   The provider receives your prompt and chat history. Use non-sensitive text.
 
-Phenix stores sign-ins and keys in your desktop keyring. Unlock it first. Without
+Phenix stores sign-ins and keys in your desktop keyring. If it is locked, your
+desktop asks for its password when you sign in or choose a locked account. Without
 a keyring, it stores them in private files that are not encrypted, under
 `~/.local/state/phenix/fbp-managed/.credentials/`. A keyring is recommended.
 

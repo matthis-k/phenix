@@ -1,4 +1,5 @@
 //! Exercise the same native pen preview and commit entry points used by Qt.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use serde_json::{json,Value};
 use std::ffi::{CStr,CString};
@@ -53,7 +54,7 @@ fn construction_adjustment_consumes_one_gesture_unless_quick_draw()->canvas_core
         // SAFETY: Live tool id and a pointer and length from the same `samples` slice.
         canvas_preview_samples(tool.as_ptr(),samples.as_ptr(),samples.len(),epoch,0)
     });
-    let save_lines=||{assert!(canvas_save());lines(&canvas_core::load(&path).unwrap())};
+    let save_lines=||{assert!(canvas_save());lines(&Notebook::open(&path).unwrap().active_page().unwrap().document)};
     let patch=|p:Value|{let v=CString::new(json!({"settings":p}).to_string()).unwrap();assert!(unsafe {
         // SAFETY: The tool id and action stay NUL-terminated during dispatch.
         canvas_action(tool.as_ptr(),v.as_ptr())

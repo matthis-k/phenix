@@ -110,25 +110,6 @@ The first invocation creates a local development key under `$XDG_DATA_HOME/pheni
 
 MVP resource bounds: 64 undo snapshots, 128 MiB per asset and 256 MiB total embedded assets; PDF backgrounds start locked. Live previews are coalesced to the display frame; committed strokes still retain all accepted input samples. Incremental transactions and GPU profiling are later work.
 
-### Recovering a legacy notebook with an oversized page
-
-Older builds could save a single-page notebook whose document exceeded the
-interactive open limit. Keep the original file (it also contains any embedded
-assets). With Canvas closed for that notebook, run:
-
-```sh
-cargo run --locked -p canvas-demo --bin recover-legacy-page -- old.canvas recovered-page.json
-```
-
-This extracts the exact v1/v2 page JSON into a new file without changing the
-notebook or raising the interactive limit. It does not directly reimport the
-page, export embedded assets, or overwrite an existing destination.
-
-For a flat notebook made only of independent ink without attachments or assets,
-`--split-flat-ink old.canvas new.canvas` instead writes a separate readable
-notebook. It retains stroke coordinates, IDs, layers and order, but strokes
-split across pages no longer overlay. Keep the original in either case.
-
 Qt verification and benchmark commands are built in by default for desktop
 development and CI. Configure CMake with `-DCANVAS_BUILD_VERIFICATION=OFF` for
 a desktop distribution without the test runner. Android builds omit the runner

@@ -1,4 +1,4 @@
-//! ChatGPT supports stateless streaming Responses. Reuse the host-selected
+//! Stateless streaming Responses, for ChatGPT accounts and other providers. Reuse the host-selected
 //! bindings, typed feedback and bounded SSE transport from Chat Completions.
 //! <https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference>
 use super::{
@@ -12,7 +12,12 @@ use serde_json::{Value, json};
 
 const NAMESPACE: &str = "phenix";
 
-pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+pub(super) fn request(
+    model: &str,
+    turn: &Turn,
+    limits: Limits,
+    plan: bool,
+) -> Result<Vec<u8>, Failure> {
     let mut input = Vec::new();
     for message in &turn.messages {
         let content = &message["content"];
@@ -26,8 +31,12 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
                 if let Some(calls) = message["tool_calls"].as_array() {
                     for call in calls {
                         let function = &call["function"];
-                        input.push(json!({"type":"function_call","namespace":NAMESPACE,"call_id":call["id"],
-                            "name":function["name"],"arguments":function["arguments"]}));
+                        let mut item = json!({"type":"function_call","call_id":call["id"],
+                            "name":function["name"],"arguments":function["arguments"]});
+                        if plan {
+                            item["namespace"] = json!(NAMESPACE);
+                        }
+                        input.push(item);
                     }
                 }
             }
@@ -37,6 +46,9 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
         }
     }
     let mut body = json!({"model":model,"store":false,"stream":true,"input":input});
+    if let Some(tokens) = limits.completion_tokens {
+        body["max_output_tokens"] = json!(tokens);
+    }
     let declarations: Vec<_> = turn
         .declarations()
         .into_iter()
@@ -48,8 +60,13 @@ pub(super) fn request(model: &str, turn: &Turn, limits: Limits) -> Result<Vec<u8
         })
         .collect();
     if !declarations.is_empty() {
-        body["tools"] = json!([{"type":"namespace","name":NAMESPACE,
-            "description":"Tools selected by the Phenix host","tools":declarations}]);
+        // Only OpenAI's own models know namespaces.
+        body["tools"] = if plan {
+            json!([{"type":"namespace","name":NAMESPACE,
+                "description":"Tools selected by the Phenix host","tools":declarations}])
+        } else {
+            json!(declarations)
+        };
         body["parallel_tool_calls"] = json!(false);
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
@@ -94,7 +111,7 @@ pub(super) enum Event {
 /// Plan inference may complete without repeating its output, so `items` holds
 /// what the stream finished before. Partial arguments, failures and
 /// unsupported tools cannot.
-pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Failure> {
+pub(super) fn event(data: &str, text: &str, items: &[Value], plan: bool) -> Result<Event, Failure> {
     let unreadable = |what: &str| Failure::from(problem::unreadable(what));
     let frame: Value = serde_json::from_str(data).map_err(|_| unreadable("event"))?;
     let kind = frame["type"]
@@ -131,6 +148,7 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
     if response["status"] != "completed" || !response["error"].is_null() {
         return Err(unreadable("response status"));
     }
+    let namespace = if plan { NAMESPACE } else { "" };
     let mut calls = vec![];
     let mut reasoning = vec![];
     let mut final_text = String::new();
@@ -141,7 +159,9 @@ pub(super) fn event(data: &str, text: &str, items: &[Value]) -> Result<Event, Fa
     };
     for item in output {
         match item["type"].as_str() {
-            Some("function_call") if item["namespace"] == NAMESPACE => {
+            Some("function_call")
+                if item["namespace"].as_str().unwrap_or_default() == namespace =>
+            {
                 let field = |key: &str| {
                     item[key]
                         .as_str()
@@ -213,22 +233,27 @@ mod tests {
                 .to_string()
         };
         assert!(matches!(
-            event(&terminal(json!([call])), "", &[]).unwrap(),
+            event(&terminal(json!([call])), "", &[], true).unwrap(),
             Event::Complete { calls, .. } if calls.len() == 1
         ));
         assert!(matches!(
-            event(&terminal(json!([call, call])), "", &[]).unwrap(),
+            event(&terminal(json!([call, call])), "", &[], true).unwrap(),
             Event::Complete { calls, .. } if calls.len() == 2
         ));
-        assert!(event(&terminal(json!([call])), "omitted text", &[]).is_err());
+        assert!(event(&terminal(json!([call])), "omitted text", &[], true).is_err());
+        // Other providers get plain tools, and must answer with them.
+        let mut plain = call.clone();
+        plain.as_object_mut().unwrap().remove("namespace");
+        assert!(event(&terminal(json!([plain])), "", &[], false).is_ok());
+        assert!(event(&terminal(json!([call])), "", &[], false).is_err());
         let mut forged = call;
         forged["namespace"] = json!("other");
-        assert!(event(&terminal(json!([forged])), "", &[]).is_err());
+        assert!(event(&terminal(json!([forged])), "", &[], true).is_err());
         for kind in ["response.failed", "response.incomplete", "error"] {
-            assert!(event(&json!({"type":kind}).to_string(), "", &[]).is_err());
+            assert!(event(&json!({"type":kind}).to_string(), "", &[], true).is_err());
         }
         assert!(matches!(
-            event(r#"{"type":"keepalive"}"#, "", &[]),
+            event(r#"{"type":"keepalive"}"#, "", &[], true),
             Ok(Event::Ignore)
         ));
     }
@@ -242,11 +267,11 @@ mod tests {
             json!({"type":"error","error":limit}),
             json!({"type":"error","code":limit["code"]}),
         ] {
-            let error = event(&frame.to_string(), "", &[]).err().unwrap();
+            let error = event(&frame.to_string(), "", &[], true).err().unwrap();
             assert_eq!(ModelProblem::from_error(&error), Some(&problem::PLAN_LIMIT));
         }
         let unknown = json!({"type":"response.failed","response":{"error":{"code":"odd_code","message":"secret prose"}}});
-        let error = event(&unknown.to_string(), "", &[]).err().unwrap();
+        let error = event(&unknown.to_string(), "", &[], true).err().unwrap();
         let shown = ModelProblem::from_error(&error).unwrap().message();
         assert!(shown.contains("response.failed, odd_code"), "{shown}");
         assert!(!shown.contains("secret"));
@@ -257,7 +282,7 @@ mod tests {
         let message = json!({"type":"message","role":"assistant",
             "content":[{"type":"output_text","text":"ok"}]});
         let done = json!({"type":"response.output_item.done","item":message}).to_string();
-        let Ok(Event::Item(item)) = event(&done, "ok", &[]) else {
+        let Ok(Event::Item(item)) = event(&done, "ok", &[], true) else {
             panic!("missing item")
         };
         for response in [
@@ -266,11 +291,11 @@ mod tests {
         ] {
             let end = json!({"type":"response.completed","response":response}).to_string();
             assert!(matches!(
-                event(&end, "ok", std::slice::from_ref(&item)),
+                event(&end, "ok", std::slice::from_ref(&item), true),
                 Ok(Event::Complete { calls, .. }) if calls.is_empty()
             ));
-            assert!(event(&end, "other", std::slice::from_ref(&item)).is_err());
-            assert!(event(&end, "ok", &[]).is_err());
+            assert!(event(&end, "other", std::slice::from_ref(&item), true).is_err());
+            assert!(event(&end, "ok", &[], true).is_err());
         }
     }
 }

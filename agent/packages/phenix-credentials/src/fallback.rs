@@ -45,11 +45,21 @@ impl<P: SecretStore, F: SecretStore> SecretStore for FallbackSecret<P, F> {
         match self.preferred.save(secret.clone()) {
             Ok(()) => self.fallback.clear(),
             Err(SecretError::NoBackend) => self.fallback.save(secret),
-            Err(SecretError::Unavailable) if self.fallback.lookup()?.is_some() => {
+            Err(SecretError::Unavailable | SecretError::Locked)
+                if self.fallback.lookup()?.is_some() =>
+            {
                 self.fallback.save(secret)
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// A secret in `fallback` is read there, so nothing has to be opened for it.
+    fn unlock(&self) -> Result<(), SecretError> {
+        if self.fallback.lookup()?.is_some() {
+            return Ok(());
+        }
+        self.preferred.unlock()
     }
 
     /// Clears both. A copy in a backend that is not present now stays there.

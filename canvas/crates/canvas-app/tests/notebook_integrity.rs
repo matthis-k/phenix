@@ -80,7 +80,7 @@ fn rejected_page_transitions_preserve_live_edits_and_backup_copies_every_page() 
         assert!(book.load_page(first)?.document.objects().is_empty(), "rejection committed the dirty outgoing page");
     }
     let staged = dir.0.join("staged.canvas");
-    canvas_core::save(&staged, &book.load_page(bad)?.document)?;
+    Notebook::create_with_document(&staged,Default::default(), &book.load_page(bad)?.document)?;
     assert!(!page_action(json!({
         "action":"import_staged", "notebook":live_path, "id":first.get().to_string(), "staged":staged
     })));

@@ -3,7 +3,7 @@ use serde_json::json;
 
 #[test]
 fn editor_converts_links_edits_and_undoes_bezier_chain() -> Result<()> {
-    let fit = "phenix.paths.fit-bezier";
+    let fit = "phenix.geometry.fit-bezier";
     let select = "phenix.selection.select";
     let mut doc = Document::default();
     let ink = doc.insert(0, "phenix.ink.stroke", 1, json!({
@@ -23,7 +23,7 @@ fn editor_converts_links_edits_and_undoes_bezier_chain() -> Result<()> {
     assert!(editor.apply(fit, 0, convert.input.clone())?);
     let c = editor.document().object(ink).ok_or("lost original ID")?;
     assert_eq!(c.transform, placement);
-    assert_eq!(c.type_id, "phenix.paths.bezier-chain");
+    assert_eq!(c.type_id, "phenix.geometry.bezier-chain");
     let menu = editor.touch_context_menu(select,location)?.1.ok_or("missing Bézier context menu")?
         .sections.into_iter().find(|s|s.tool==fit).ok_or("missing Bézier section")?.menu;
     let add_point = menu.choices.iter().find(|c| c.label == "Add linked point").ok_or("missing point option")?;
@@ -53,7 +53,7 @@ fn editor_converts_links_edits_and_undoes_bezier_chain() -> Result<()> {
 
 #[test]
 fn editor_span_count_changes_are_local_and_respect_linked_and_protected_knots() -> Result<()> {
-    let fit = "phenix.paths.fit-bezier";
+    let fit = "phenix.geometry.fit-bezier";
     let select = "phenix.selection.select";
     let mut doc = Document::default();
     let ink = doc.insert(0, "phenix.ink.stroke", 1, json!({
@@ -112,7 +112,7 @@ fn editor_span_count_changes_are_local_and_respect_linked_and_protected_knots() 
 
 #[test]
 fn editor_can_pull_an_arbitrary_curve_location_without_moving_knots() -> Result<()> {
-    let fit = "phenix.paths.fit-bezier";
+    let fit = "phenix.geometry.fit-bezier";
     let select = "phenix.selection.select";
     let mut doc = Document::default();
     let ink = doc.insert(0, "phenix.ink.stroke", 1, json!({

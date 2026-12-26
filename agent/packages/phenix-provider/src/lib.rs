@@ -19,10 +19,12 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 mod declared;
+mod listing;
 pub mod response;
 pub mod sign_in;
 mod usage;
 pub use declared::declared;
+pub use listing::parse_models;
 pub use usage::{UsageReporter, units_left, unix_time};
 
 fn fail(message: &str) -> Failure {
@@ -401,6 +403,22 @@ pub trait ModelDiscovery: Send + Sync {
             .map(ModelListing::from)
             .collect())
     }
+
+    /// The name of a model that `confirm` could accept, if the provider also
+    /// runs models that it does not list.
+    fn unlisted_example(&self) -> Option<&str> {
+        None
+    }
+
+    /// Ask the provider about a model that it does not list. `name` is what the
+    /// user typed; the listing has the ID to use.
+    fn confirm(
+        &self,
+        _name: &str,
+        _context: ObservationContext<'_>,
+    ) -> Result<ModelListing, Failure> {
+        Err(fail("the provider lists all of its models"))
+    }
 }
 
 pub struct ModelCatalog {
@@ -413,6 +431,8 @@ pub struct ModelCatalog {
     pub account: AccountIdentity,
     pub instance: InstanceId,
     pub models: Vec<String>,
+    /// See [`ModelDiscovery::unlisted_example`].
+    pub unlisted_example: Option<String>,
     pub labels: BTreeMap<String, String>,
     /// See [`ModelListing::images`]. Absent models did not say.
     pub images: BTreeMap<String, bool>,
@@ -1180,7 +1200,34 @@ impl ProviderInstance {
             account: self.account.clone(),
             instance: self.id,
             models,
+            unlisted_example: discovery.unlisted_example().map(str::to_owned),
         })
+    }
+
+    /// See [`ModelDiscovery::confirm`].
+    pub fn confirm(
+        &self,
+        plugins: &PluginSet,
+        protocol: &str,
+        name: &str,
+        limits: Limits,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<ModelListing, Failure> {
+        let protocol = self.protocol(plugins, protocol)?;
+        let discovery = protocol
+            .discovery
+            .as_ref()
+            .ok_or_else(|| fail("provider has no declared model catalog"))?;
+        let context = ObservationContext {
+            authority: &self.authority,
+            limits,
+            cancelled: &cancelled,
+        };
+        let listing = discovery
+            .confirm(name, context)
+            .map_err(|error| error.with_lease(self.factory.lease.clone()))?;
+        require_active(&self.authority.active)?;
+        Ok(listing)
     }
 }
 

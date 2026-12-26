@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Exercise the platform's document picker and compare every table in the published backup."""
-import json
 import re
 import sqlite3
 import subprocess
@@ -121,10 +120,10 @@ def verify(package, notebook, page_size, editor_pid):
         source, copy = (Path(tmp) / s for s in ("source.canvas", "copy.canvas"))
         source.write_bytes(adb("exec-out", "run-as", package, "cat", notebook))
         expected = rows(source)
-        assert len(expected["notebook_page"]) >= 2, "Fixture must include an inactive page"
-        active = expected["notebook"][0][1]
-        assert any(page_id != active and len(json.loads(payload)["objects"]) >= 2
-                   for page_id, _, payload in expected["notebook_page"]), "Missing inactive ink and graphite"
+        assert len(expected["page"]) >= 2, "Fixture must include an inactive page"
+        _, identity, title, active = expected["notebook"][0]
+        inactive = [page for page, *_ in expected["object"] if page != active]
+        assert len(inactive) >= 2, "Missing inactive ink and graphite"
         if page_size == "16384":
             stop_background_editor(package, editor_pid)
             # A fresh default on restart detects an export of the wrong notebook.
@@ -143,13 +142,17 @@ def verify(package, notebook, page_size, editor_pid):
                         problem += f", SQLite validation failed: {error!r}"
                         time.sleep(0.5)
                         continue
+                    # A copy is a notebook of its own.
+                    copied = actual["notebook"][0][1]
+                    assert copied != identity, "The copy has the ID of its original"
+                    expected["notebook"] = [(1, copied, title, active)]
                     assert actual == expected, "The provider copy differs from the pre-picker notebook"
                     if page_size == "16384":
                         new_pid = adb("shell", "pidof", "-s", package).decode().strip()
                         assert new_pid and new_pid != editor_pid, "Editor process was not recreated"
                         print(f"Result delivered to restarted editor {new_pid}")
                     print(f"Android {page_size}-byte pages: reopened editable backup, "
-                          f"{len(actual['notebook_page'])} pages, {len(actual)} tables identical")
+                          f"{len(actual['page'])} pages, {len(actual)} tables identical")
                     return
             time.sleep(0.5)
     listing = adb("shell", "ls", "-l", "/sdcard/Download/").decode()

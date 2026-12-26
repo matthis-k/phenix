@@ -53,7 +53,7 @@ local function choose(drive)
   return await(function(cb) runtime.new_session(cb) drive() end)
 end
 local cancelled, cancel_problem = choose(function()
-  tree.enter("ChatGPT plan/")
+  tree.enter("ChatGPT plan", "l")
   assert(vim.wait(5000, function()
     return table.concat(tree.lines(), "\n"):find("Sign in with ChatGPT", 1, true)
   end, 10), table.concat(tree.lines(), "\n"))
@@ -67,15 +67,15 @@ assert(not empty.partial and #empty.sessions == 0)
 vim.cmd("Phenix auth")
 assert(vim.wait(5000, tree.open, 10))
 local offered = table.concat(tree.lines(), "\n")
-for _, folder in ipairs({ "Anthropic API/", "ChatGPT plan/", "Claude ", "OpenAI API/", "OpenCode Go/",
-  "OpenRouter/", "OVHcloud/" }) do
+for _, folder in ipairs({ "Anthropic API", "ChatGPT plan", "Claude ", "OpenAI API", "OpenCode Go",
+  "OpenRouter", "OVHcloud" }) do
   assert(offered:find(folder, 1, true), folder .. " is not in " .. offered)
 end
 -- The account accepts only a typed key, so the next step asks for it.
 local util = require("phenix_nvim.util")
 local input_secret, asked = util.input_secret, nil
 util.input_secret = function(prompt, cb) asked = prompt cb(nil) end
-tree.enter("Anthropic API/")
+tree.enter("Anthropic API", "l")
 tree.enter("Enter an API key")
 assert(vim.wait(5000, function() return asked end, 10) and asked:find("API key", 1, true))
 util.input_secret = input_secret

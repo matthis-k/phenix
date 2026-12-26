@@ -90,7 +90,8 @@ struct Decoder {
     indices: Vec<u64>,
     done: bool,
     usage: Option<Usage>,
-    responses: bool,
+    /// Whether the answer is in the Responses format, and then of a plan.
+    responses: Option<bool>,
     items: Vec<Value>,
 }
 
@@ -104,7 +105,7 @@ impl Decoder {
             indices: vec![],
             done: false,
             usage: None,
-            responses: false,
+            responses: None,
             items: vec![],
         }
     }
@@ -141,11 +142,11 @@ impl Decoder {
         if self.done {
             return Ok(None);
         }
-        if self.responses {
+        if let Some(plan) = self.responses {
             return if data == "[DONE]" {
                 Ok(None)
             } else {
-                self.response_frame(data)
+                self.response_frame(data, plan)
             };
         }
         if data == "[DONE]" {
@@ -257,9 +258,9 @@ impl Decoder {
         Ok(())
     }
 
-    fn response_frame(&mut self, data: &str) -> Result<Option<String>, Failure> {
+    fn response_frame(&mut self, data: &str, plan: bool) -> Result<Option<String>, Failure> {
         use super::responses::{Event, event};
-        match event(data, &self.answer.text, &self.items)? {
+        match event(data, &self.answer.text, &self.items, plan)? {
             Event::Ignore => Ok(None),
             Event::Delta(text) => Ok(Some(text)),
             Event::Item(item) => {
@@ -308,7 +309,11 @@ fn run(
     response: &Response,
 ) -> Result<Completed, Failure> {
     let mut decoder = Decoder::new(1024 * 1024);
-    decoder.responses = matches!(protocol, super::Wire::Responses);
+    decoder.responses = match protocol {
+        super::Wire::Chat(_) => None,
+        super::Wire::Responses { plan } => Some(*plan),
+    };
+    let plan = decoder.responses == Some(true);
     let headers: Vec<_> = authorization.iter().map(|value| value.as_str()).collect();
     let mut refusal = Vec::new();
     let sent = post(
@@ -325,13 +330,11 @@ fn run(
     );
     sent.map_err(|error| match error {
         TransportError::Consumer(failure) => failure,
-        TransportError::Status(status) => {
-            match problem::refused(status, &refusal, decoder.responses) {
-                Some(problem) => problem.into(),
-                None => Failure::external(format!("OpenAI {error}"), error),
-            }
-        }
-        TransportError::Transfer if decoder.responses => problem::BROKEN.into(),
+        TransportError::Status(status) => match problem::refused(status, &refusal, plan) {
+            Some(problem) => problem.into(),
+            None => Failure::external(format!("OpenAI {error}"), error),
+        },
+        TransportError::Transfer if plan => problem::BROKEN.into(),
         TransportError::ContentType(received) => {
             problem::unreadable(received.as_deref().unwrap_or("no content type")).into()
         }
@@ -580,7 +583,7 @@ mod tests {
             )
             .unwrap();
         });
-        let mut stream = ask(endpoint, &[], crate::Wire::Responses);
+        let mut stream = ask(endpoint, &[], crate::Wire::Responses { plan: true });
         assert!(matches!(stream.next(), Some(Ok(ModelOutput::Info))));
         let error = stream.next().unwrap().err().unwrap();
         server.join().unwrap();

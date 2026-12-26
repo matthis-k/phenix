@@ -29,6 +29,7 @@ local palette                = {
 
 local semantic               = {
     diag = {
+        ok      = palette.green,
         error   = palette.red,
         warning = palette.peach,
         info    = palette.yellow,
@@ -52,6 +53,13 @@ local semantic               = {
 hl.PMenuSel                  = { guibg = palette.base }
 
 hl["@variable"]             = { guifg = palette.yellow }
+
+-- base16 leaves out Ok, so Neovim's own green would show, and warns in mauve.
+hl.DiagnosticOk              = { guifg = semantic.diag.ok }
+for _, place in ipairs({ "", "Floating", "Sign", "VirtualText" }) do
+    hl["Diagnostic" .. place .. "Warn"] = { guifg = semantic.diag.warning }
+end
+hl.DiagnosticUnderlineWarn   = { gui = "undercurl", guisp = semantic.diag.warning }
 
 hl.TblSectionA               = { guifg = palette.mantle, guibg = palette.blue, gui = "reverse" }
 hl.TblSectionB               = { guifg = palette.text, guibg = palette.base }

@@ -31,7 +31,7 @@ return scenario("choose the model that explains a diff", {
   keys("gg<CR>"),
   wait_for({ type = "window", title = "Choose a model / OpenCode Go" }),
   -- The limits of the account are above the models.
-  wait_for({ type = "text", text = "month: ", window = 0 }),
+  wait_for({ type = "text", text = "month 12% · 5h", window = 0 }),
   look({ window = 0 }),
   keys("G<CR>"),
   wait_for("says s-2"),

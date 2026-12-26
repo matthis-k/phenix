@@ -1,6 +1,7 @@
 //! Exercise the same numeric preview, commit, save, and undo entry points as Qt.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
-use canvas_core::{load, Result};
+use canvas_core::Result;
 use serde_json::Value;
 use std::ffi::{CStr, CString};
 
@@ -98,7 +99,7 @@ fn long_brush_preview_commit_and_undo_through_numeric_abi() -> Result<()> {
                 assert!(scene["groups"].as_array().unwrap().iter().any(|g| g.get("contacts").is_some()));
             }
             assert!(canvas_save(), "{}", error());
-            let document = load(&path)?;
+            let document = Notebook::open(&path)?.active_page()?.document;
             let ink: canvas_ink::Ink = serde_json::from_value(document.objects()[0].payload.as_ref().clone())?;
             assert_eq!(ink.samples.len(), len, "commit must not trim incoming samples");
             let last = &ink.samples[len - 1];

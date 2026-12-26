@@ -1,4 +1,5 @@
-use canvas_core::{Document,Editor,Point,PointerSample,Result,Transform,load,save};
+use canvas_core::notebook::Notebook;
+use canvas_core::{Document,Editor,Point,PointerSample,Result,Transform};
 use serde_json::json;
 
 const LINE:&str="phenix.geometry.construct.line";
@@ -53,8 +54,8 @@ fn tangent_and_normal_at_circle_follow_resize_live_and_survive_save()->Result<()
     assert!(e.redo());
     assert_eq!(e.document(),&resized);
     let path=std::env::temp_dir().join(format!("canvas-curve-direction-{}.sqlite",std::process::id()));
-    save(&path,e.document())?;
-    let loaded=load(&path)?;
+    Notebook::create_with_document(&path,Default::default(),e.document())?;
+    let loaded=Notebook::open(&path)?.active_page()?.document;
     std::fs::remove_file(path)?;
     assert_eq!(loaded,*e.document());
     Ok(())
@@ -64,7 +65,7 @@ fn tangent_and_normal_at_circle_follow_resize_live_and_survive_save()->Result<()
 fn corner_requires_a_side_and_normal_is_orthogonal_in_document_space()->Result<()>{
     let mut doc=Document::default();
     let rect=doc.insert(0,"phenix.geometry.guide.rectangle",1,json!({"start":{"x":200.,"y":200.},"end":{"x":380.,"y":360.}}))?;
-    let curve=doc.insert(0,"phenix.paths.guide.cubic",1,json!({"points":[
+    let curve=doc.insert(0,"phenix.geometry.guide.cubic",1,json!({"points":[
         {"x":0.,"y":0.},{"x":30.,"y":120.},{"x":90.,"y":-80.},{"x":120.,"y":0.}
     ]}))?;
     let transform=Transform([1.5,0.2,0.6,0.9,520.,270.]);

@@ -71,6 +71,22 @@ mod catalog_tests {
         let order=active.catalog_tools().iter().map(|t|t.id()).collect::<Vec<_>>();
         assert_eq!(order,active.catalogs().flat_map(|c|c.tools.iter().copied()).collect::<Vec<_>>());
     }
+    // A notebook stores objects of a missing plugin with this ID, the only
+    // trace of which plugin they need.
+    #[test]
+    fn object_types_name_their_plugin(){
+        let mut catalog=PluginCatalog::new();
+        let keys=selected::register(&mut catalog).unwrap();
+        let mut set=catalog.instance();
+        let mut known=BTreeSet::new();
+        for key in &keys{set.load(key,()).unwrap();}
+        let full=Contributions::resolve_in_order(&set,&PLUGINS).unwrap();
+        for id in full.object_ids(){
+            assert!(PLUGINS.iter().any(|plugin|id.starts_with(&format!("phenix.{plugin}."))),"{id}");
+            known.insert(id);
+        }
+        assert!(known.len()>10);
+    }
     #[test]
     fn any_plugin_can_be_left_out_with_those_that_require_it(){
         let requires=|id:&str|->Vec<String>{

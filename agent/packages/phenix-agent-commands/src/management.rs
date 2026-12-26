@@ -11,7 +11,7 @@ use phenix_agent::{
     harness::{Composition, Environment},
 };
 use phenix_agent::{local::grant::open_grant, model::status::ProviderStatus};
-use phenix_credentials::{SecretError, SecretSource, SecretStore};
+use phenix_credentials::{IssuerProblem, SecretError, SecretSource, SecretStore};
 use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
@@ -22,6 +22,7 @@ use phenix_sessions::{
     ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions,
     UsageQuery,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
@@ -111,6 +112,8 @@ pub struct Host {
     sessions: Option<Sessions>,
     project: Option<std::fs::File>,
     anonymous: Vec<Model>,
+    /// Anonymous connections of which every model is granted.
+    open: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
     /// The locks of the open sessions. Their compositions own them.
     leases: BTreeMap<String, Weak<fs::File>>,
@@ -185,6 +188,9 @@ fn anonymous_grant(plugins: Plugins, spec: &str) -> Result<Model, LaunchError> {
     })
 }
 
+/// Stands for every model of a connection in a launcher's grant.
+const EVERY_MODEL: &str = "*";
+
 fn anonymous_offer(model: &Model) -> Value {
     json!({
         "anonymous": true, "provider_id": model.provider_id,
@@ -229,8 +235,9 @@ fn account_problems_name_a_category_without_provider_text() {
     let other = data(Failure::application_message("secret detail"));
     assert_eq!(other["reason"], "Response");
     assert!(!other.to_string().contains("secret"));
-    let locked = credential_problem(SecretError::Unavailable);
-    assert_eq!(locked.data["reason"], "CredentialStore");
+    let stored = |error| credential_problem(error).data["reason"].clone();
+    assert_eq!(stored(SecretError::Unavailable), "CredentialStore");
+    assert_eq!(stored(SecretError::Locked), "Locked");
 }
 
 #[test]
@@ -330,19 +337,43 @@ fn unusable(problem: &Value, signing_in: bool) -> Value {
 fn credential_problem(error: SecretError) -> Refusal {
     match error {
         SecretError::OAuthExchangeFailed => unavailable_because("TokenRefresh", None),
+        SecretError::Issuer(IssuerProblem::Unreachable) => unavailable_because("Network", None),
+        SecretError::Issuer(IssuerProblem::Status(status)) => {
+            unavailable_because("HttpStatus", Some(status.into()))
+        }
+        SecretError::Issuer(IssuerProblem::Answer(part)) => {
+            let mut refusal = unavailable_because("Response", None);
+            refusal.data["part"] = json!(part);
+            refusal
+        }
+        SecretError::Locked => unavailable_because("Locked", None),
         _ => unavailable_because("CredentialStore", None),
     }
 }
 
 /// What the user can do about a sign-in that did not end with a saved account.
 fn sign_in_failure(label: &str, problem: &Value) -> String {
-    if problem["reason"] == "CredentialStore" {
+    if problem["reason"] == "CredentialStore" || problem["reason"] == "Locked" {
         return format!(
             "You signed in to {label}, but the sign-in could not be saved. \
              Unlock your keyring, then sign in again."
         );
     }
-    format!("{label} did not complete the sign-in. Sign in again.")
+    match problem["reason"].as_str() {
+        Some("Network") => format!(
+            "Phenix could not reach {label} to complete the sign-in. \
+             Check the connection, then sign in again."
+        ),
+        Some("HttpStatus") => format!(
+            "{label} could not complete the sign-in (HTTP {}). Try again later.",
+            problem["status"]
+        ),
+        Some("Response") => format!(
+            "Phenix could not verify the sign-in to {label}: {}.",
+            problem["part"].as_str().unwrap_or("unknown answer")
+        ),
+        _ => format!("{label} did not complete the sign-in. Sign in again."),
+    }
 }
 
 /// Explain a failed account request to the provider, or a failed key import.
@@ -474,13 +505,18 @@ impl Host {
             )
             .into());
         }
-        let mut anonymous = Vec::new();
+        let (mut anonymous, mut open) = (Vec::new(), Vec::new());
         for spec in anonymous_specs {
             let model = anonymous_grant(plugins, spec)?;
-            if anonymous.contains(&model) {
+            let granted = if model.model_id == EVERY_MODEL {
+                &mut open
+            } else {
+                &mut anonymous
+            };
+            if granted.contains(&model) {
                 return Err(io::Error::other("duplicate anonymous model grant").into());
             }
-            anonymous.push(model);
+            granted.push(model);
         }
         let mut grants = Vec::new();
         let mut seen = HashSet::new();
@@ -555,6 +591,7 @@ impl Host {
             instances: BTreeMap::new(),
             leases: BTreeMap::new(),
             anonymous,
+            open,
         })
     }
 
@@ -681,13 +718,68 @@ impl Host {
     }
 }
 
+/// A model that the user named and its provider confirmed.
+#[derive(Clone, Serialize, Deserialize)]
+struct Unlisted {
+    protocol_id: String,
+    id: String,
+    label: Option<String>,
+}
+
 impl Host {
+    /// Kept beside the accounts, for every chat of this session root.
+    fn unlisted_path(&self, provider: &str, connection: &str) -> Option<PathBuf> {
+        let root = &self.sessions.as_ref()?.root;
+        Some(
+            root.join(".accounts")
+                .join(format!("{provider}.{connection}.models")),
+        )
+    }
+
+    fn unlisted(&self, provider: &str, connection: &str) -> Granted<Vec<Unlisted>> {
+        let Some(path) = self.unlisted_path(provider, connection) else {
+            return Ok(Vec::new());
+        };
+        match fs::read(path) {
+            Ok(stored) => serde_json::from_slice(&stored).map_err(|_| unavailable()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(unavailable()),
+        }
+    }
+
+    fn keep_unlisted(&self, provider: &str, connection: &str, models: &[Unlisted]) -> Granted<()> {
+        let path = self
+            .unlisted_path(provider, connection)
+            .ok_or_else(denied)?;
+        let bytes = serde_json::to_vec(models).map_err(|_| unavailable())?;
+        // Another process must never read half of it.
+        let partial = path.with_extension(format!("{}.partial", std::process::id()));
+        let mut directory = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
+        directory
+            .recursive(true)
+            .create(path.parent().expect("a file in the registry"))
+            .and_then(|()| fs::write(&partial, bytes))
+            .and_then(|()| fs::rename(&partial, &path))
+            .map_err(|_| unavailable())
+    }
+
     pub fn can_resume(&self) -> bool {
         self.sessions.is_some()
     }
 
+    fn allows_anonymous(&self, model: &Model) -> bool {
+        self.anonymous.contains(model)
+            || self.open.iter().any(|open| {
+                open.provider_id == model.provider_id
+                    && open.connection_id == model.connection_id
+                    && open.protocol_id == model.protocol_id
+            })
+    }
+
     fn anonymous_instance(&self, model: &Model) -> Granted<ProviderInstance> {
-        if !self.anonymous.contains(model) {
+        if !self.allows_anonymous(model) {
             return Err(denied());
         }
         let factory = providers::select(self.plugins, &model.provider_id, &model.connection_id)
@@ -700,6 +792,7 @@ impl Host {
         let model = self
             .anonymous
             .iter()
+            .chain(&self.open)
             .find(|model| model.provider_id == provider && model.connection_id == connection)
             .ok_or_else(denied)?;
         self.anonymous_instance(model)
@@ -724,16 +817,16 @@ impl Host {
         if selection.get("anonymous").is_none() {
             return self.select_account(selection);
         }
-        let model = self
-            .anonymous
-            .iter()
-            .find(|model| anonymous_offer(model) == selection)
-            .ok_or_else(denied)?;
-        Ok((
-            model.clone(),
-            Access::Anonymous,
-            self.anonymous_instance(model)?,
-        ))
+        let mut fields = selection.clone();
+        if let Some(fields) = fields.as_object_mut() {
+            fields.remove("anonymous");
+        }
+        let model: Model = serde_json::from_value(fields).map_err(|_| denied())?;
+        if anonymous_offer(&model) != selection {
+            return Err(denied());
+        }
+        let instance = self.anonymous_instance(&model)?;
+        Ok((model, Access::Anonymous, instance))
     }
 
     fn select_account(&self, mut selection: Value) -> Granted<(Model, Access, ProviderInstance)> {
@@ -904,7 +997,7 @@ impl Host {
         }
         let model = &binding.model;
         let visible = match &binding.access {
-            Access::Anonymous => self.anonymous.contains(model),
+            Access::Anonymous => self.allows_anonymous(model),
             Access::Account { profile_id, .. } => self
                 .grant(&AccountSelector {
                     provider_id: model.provider_id.clone(),
@@ -1257,6 +1350,13 @@ impl Management for Host {
         Ok(status)
     }
 
+    fn unlock(&mut self, account: &AccountSelector) -> Granted<()> {
+        self.grant(account)?
+            .slot
+            .unlock()
+            .map_err(credential_problem)
+    }
+
     fn auth_begin(&mut self, provider: &str, connection: &str, method: &str) -> Granted<Value> {
         let grant = self
             .grants
@@ -1270,6 +1370,9 @@ impl Management for Host {
             .filter(|sign_in| sign_in.id() == method)
             .ok_or_else(denied)?
             .clone();
+        // Saving needs an open keyring. Ask before the browser opens, not after
+        // the user has signed in there.
+        grant.slot.unlock().map_err(credential_problem)?;
         let (selector, session) = (grant.selector.clone(), grant.session.clone());
         self.cancel_attempts(&selector.profile_id);
         let (pending, url) = match (&session, sign_in.key()) {
@@ -1277,7 +1380,7 @@ impl Management for Host {
             (None, Some(key)) => key.begin(),
             (None, None) => return Err(denied()),
         }
-        .map_err(|_| unavailable())?;
+        .map_err(credential_problem)?;
         let id = Uuid::new_v4().to_string();
         self.attempts.push(Attempt {
             id: id.clone(),
@@ -1393,6 +1496,91 @@ impl Management for Host {
             "models": &catalog.models[offset..end],
             "next_cursor": next_cursor,
         }))
+    }
+
+    fn anonymous_catalog(
+        &mut self,
+        provider: &str,
+        connection: &str,
+        name: Option<&str>,
+    ) -> Granted<Value> {
+        let granted: Vec<_> = self
+            .open
+            .iter()
+            .filter(|open| open.provider_id == provider && open.connection_id == connection)
+            .cloned()
+            .collect();
+        if granted.is_empty() {
+            return Err(denied());
+        }
+        let mut unlisted = self.unlisted(provider, connection)?;
+        let (mut models, mut example) = (Vec::new(), None);
+        for open in granted {
+            let instance = self.anonymous_instance(&open)?;
+            let confirmed = name.map(|name| {
+                instance.confirm(self.plugins, &open.protocol_id, name, self.limits, || false)
+            });
+            let catalog = instance.discover(self.plugins, &open.protocol_id, self.limits, || false);
+            instance.revoke();
+            let catalog = catalog.map_err(|failure| provider_problem(&failure))?;
+            if let Some(confirmed) = confirmed {
+                let listing = confirmed.map_err(|failure| {
+                    Refusal::invalid(json!({
+                        "format": "phenix.provider.error.v1", "code": "Unavailable",
+                        "reason": "UnlistedModel", "message": failure.to_string(),
+                    }))
+                })?;
+                unlisted.retain(|other| other.id != listing.id);
+                unlisted.push(Unlisted {
+                    protocol_id: open.protocol_id.clone(),
+                    id: listing.id,
+                    label: listing.label,
+                });
+                self.keep_unlisted(provider, connection, &unlisted)?;
+            }
+            example = example.or(catalog.unlisted_example);
+            let listed: Vec<_> = catalog
+                .models
+                .into_iter()
+                .map(|id| {
+                    let label = catalog.labels.get(&id).cloned();
+                    let images = catalog.images.get(&id).copied();
+                    (id, label, images)
+                })
+                .collect();
+            let added = unlisted
+                .iter()
+                .filter(|model| {
+                    model.protocol_id == open.protocol_id
+                        && !listed.iter().any(|(id, ..)| *id == model.id)
+                })
+                .map(|model| (model.id.clone(), model.label.clone(), None))
+                .collect::<Vec<_>>();
+            for (id, label, images) in listed.into_iter().chain(added) {
+                models.push(json!({
+                    "id": id,
+                    "label": label.as_deref().unwrap_or(&id),
+                    "images": images,
+                    "connection_id": connection,
+                    "protocol_id": open.protocol_id,
+                    "endpoint_id": connection,
+                    "selectable": self.sessions.is_some(),
+                    "origin": "Discovered",
+                }));
+                // Agents that a chat starts can use it too.
+                let model = Model {
+                    model_id: id,
+                    ..open.clone()
+                };
+                if !self.anonymous.contains(&model) {
+                    self.anonymous.push(model);
+                }
+            }
+        }
+        Ok(
+            json!({"profile_id": null, "revision": 0, "models": models, "next_cursor": null,
+            "unlisted_example": example}),
+        )
     }
 
     fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>) -> Granted<Value> {
@@ -1576,7 +1764,13 @@ mod tests {
     fn a_sign_in_that_was_not_saved_does_not_blame_the_provider() {
         let problem = |error| sign_in_failure("ChatGPT plan", &credential_problem(error).data);
         assert!(problem(SecretError::Unavailable).contains("Unlock your keyring"));
+        assert!(problem(SecretError::Locked).contains("Unlock your keyring"));
         assert!(problem(SecretError::OAuthExchangeFailed).contains("did not complete"));
+        // What the issuer did not decide is no refusal, and says what went wrong.
+        let issuer = |cause| problem(SecretError::Issuer(cause));
+        assert!(issuer(IssuerProblem::Unreachable).contains("could not reach"));
+        assert!(issuer(IssuerProblem::Status(503)).contains("HTTP 503"));
+        assert!(issuer(IssuerProblem::Answer("identity token")).ends_with(": identity token."));
     }
 
     #[test]
@@ -1739,4 +1933,116 @@ fn a_keyless_connection_reports_readiness_only_if_granted() {
     assert_eq!(status["readiness"]["ready"], true);
     assert_eq!(status["profiles"], json!([]));
     assert!(host.status("claude-code", "local").is_err());
+}
+
+#[test]
+fn a_grant_of_every_model_covers_its_connection_only() {
+    let host = |spec: &str| {
+        let specs = [spec.to_owned()];
+        Host::new(providers::fixture(), None, &[], &specs, Limits::default()).unwrap()
+    };
+    let offer = |provider: &str, id: &str| {
+        json!({"anonymous": true, "provider_id": provider, "connection_id": "api",
+            "protocol_id": "chat-completions", "model_id": id})
+    };
+    let mut open = host("anonymous/api/chat-completions/*");
+    let mut one = host("anonymous/api/chat-completions/model");
+    let new = offer("anonymous", "new");
+    assert!(open.select(new.clone()).is_ok());
+    assert!(one.select(new.clone()).is_err());
+    assert!(one.anonymous_catalog("anonymous", "api", None).is_err());
+    assert!(
+        open.anonymous_catalog("claude-code", "local", None)
+            .is_err()
+    );
+    assert!(open.select(offer("openrouter", "new")).is_err());
+    let mut extra = new;
+    extra["profile_id"] = json!("x");
+    assert!(open.select(extra).is_err());
+    // The pattern itself is not a model that a client could choose.
+    assert!(open.anonymous_models().is_empty());
+}
+
+#[test]
+fn a_confirmed_model_stays_in_the_catalog() {
+    use phenix_provider::{
+        Anonymous, ConnectionDefinition, Endpoint, ModelDiscovery, ModelListing,
+        ObservationContext, ProtocolDefinition, ProviderDefinition,
+    };
+    struct Known;
+    impl ModelDiscovery for Known {
+        fn discover(
+            &self,
+            _: ObservationContext<'_>,
+        ) -> Result<Vec<String>, phenix_graph::Failure> {
+            Ok(vec!["new".into()])
+        }
+        fn unlisted_example(&self) -> Option<&str> {
+            Some("Old")
+        }
+        fn confirm(
+            &self,
+            name: &str,
+            _: ObservationContext<'_>,
+        ) -> Result<ModelListing, phenix_graph::Failure> {
+            match name {
+                "Old" => Ok(ModelListing {
+                    label: Some(name.into()),
+                    ..ModelListing::from("old-1".to_owned())
+                }),
+                _ => Err(phenix_graph::Failure::application_message("unknown")),
+            }
+        }
+    }
+    let plugins = phenix_launcher::load(&[
+        ("protocols", || {
+            Ok(Box::new(phenix_provider_openai::protocols()?))
+        }),
+        ("provider.known", || {
+            let protocol = ProtocolDefinition::named("chat-completions", json!({"route": "chat"}))?
+                .with_discovery(Known);
+            let endpoint = Endpoint::new("https://example.com/v1")?;
+            let connection = ConnectionDefinition::new("api", endpoint, Anonymous, vec![protocol])?;
+            Ok(Box::new(ProviderDefinition::new(
+                "known",
+                vec![connection],
+            )?))
+        }),
+    ])
+    .unwrap();
+    let plugins: Plugins = Box::leak(Box::new(plugins));
+    let root = std::env::temp_dir().join(format!("phenix-unlisted-{}", Uuid::new_v4()));
+    let host = || {
+        let specs = ["known/api/chat-completions/*".to_owned()];
+        let mut host = Host::new(plugins, None, &[], &specs, Limits::default()).unwrap();
+        let sessions = Sessions {
+            root: root.clone(),
+            limits: TurnLimits::default(),
+            service: Service::default(),
+            project: None,
+        };
+        host.enable_sessions(sessions, None);
+        host
+    };
+    let ids = |catalog: Value| -> Vec<Value> {
+        let models = catalog["models"].as_array().unwrap();
+        models.iter().map(|model| model["label"].clone()).collect()
+    };
+    let mut first = host();
+    let catalog = first.anonymous_catalog("known", "api", None).unwrap();
+    assert_eq!(catalog["unlisted_example"], "Old");
+    assert_eq!(ids(catalog), ["new"]);
+    let refused = first.anonymous_catalog("known", "api", Some("Odd"));
+    assert_eq!(refused.unwrap_err().data["reason"], "UnlistedModel");
+    for _ in 0..2 {
+        let catalog = first
+            .anonymous_catalog("known", "api", Some("Old"))
+            .unwrap();
+        assert_eq!(ids(catalog), ["new", "Old"]);
+    }
+    assert_eq!(
+        ids(host().anonymous_catalog("known", "api", None).unwrap()),
+        ["new", "Old"]
+    );
+    fs::remove_dir_all(&root).unwrap();
 }

@@ -19,3 +19,4 @@ canvas-standard.workspace = true
 canvas-ink.workspace = true
 canvas-geometry.workspace = true
 canvas-media.workspace = true
+rusqlite.workspace = true
