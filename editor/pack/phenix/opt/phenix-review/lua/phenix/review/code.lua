@@ -73,7 +73,9 @@ local function put(view, side, buffer)
   local options = { number = true, relativenumber = false, wrap = view.wrap, signcolumn = "yes:1", list = true,
     -- A line that goes on beyond the edge must say so.
     listchars = "tab:  ,extends:›,precedes:‹,nbsp:␣", foldcolumn = "0", spell = false,
-    conceallevel = 0, statuscolumn = "", winhighlight = "NonText:PhenixReviewCut",
+    conceallevel = 0, statuscolumn = "",
+    -- Without a name of its own, the end of the text would get this color, too.
+    winhighlight = "NonText:PhenixReviewCut,EndOfBuffer:Whitespace",
     winbar = ("%%#Title# %s%%#WinBar# · %s"):format(name, (view.paths[side]:gsub("%%", "%%%%"))) }
   for option, value in pairs(options) do vim.wo[win][0][option] = value end
 end
