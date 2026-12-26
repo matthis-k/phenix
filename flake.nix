@@ -73,13 +73,6 @@
       url = "github:scottmckendry/pick-resession.nvim";
       flake = false;
     };
-
-    # The default editor still runs the agent from before the graph rewrite.
-    # Remove this input when the editor moves to ./agent (phenix-ai#1497).
-    phenix-ai-legacy = {
-      url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs =

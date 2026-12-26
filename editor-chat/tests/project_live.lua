@@ -5,7 +5,7 @@ local sidebar = require("phenix_nvim.sidebar")
 local compose = require("phenix_nvim.compose.buffer")
 local transcript = require("phenix_nvim.transcript.model")
 local ui = require("phenix_nvim.ui.auth")
-assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-advanced%-acp$"))
+assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-nvim%-agent$"))
 -- A distribution may already have connected in its initial directory.
 -- Start a fresh launcher only after changing to the synthetic project.
 runtime.disconnect()
@@ -16,7 +16,7 @@ local nonce = "PHX-SYNTHETIC-" .. vim.fn.sha256(tostring(vim.uv.hrtime())):sub(1
 assert(vim.fn.writefile({ nonce }, project .. "/sample.txt", "b") == 0)
 vim.api.nvim_set_current_dir(project)
 local approved, rejected = false, false
-local select_account = dofile(assert(vim.api.nvim_get_runtime_file("share/phenix-ai.nvim/fbp_openrouter.lua", false)[1]))
+local select_account = dofile(assert(vim.api.nvim_get_runtime_file("share/phenix-ai.nvim/live_account.lua", false)[1]))
 local destination = "openrouter / openrouter/free"
 local expected = 'Share with ' .. destination .. ' · root "' .. project .. '" · project / workspace-read · "sample.txt"'
 local original = ui.select

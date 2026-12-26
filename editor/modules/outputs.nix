@@ -19,7 +19,7 @@
       phenix-review = inputs.self.packages.${final.system}.phenix-review-plugin;
     };
     phenix = (prev.phenix or { }) // {
-      nvim-nix = inputs.self.packages.${final.system}.nvim-nix;
+      inherit (inputs.self.packages.${final.system}) nvim;
     };
   };
 }

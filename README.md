@@ -9,7 +9,7 @@ install them are in [phenix-hosts](https://github.com/matthis-k/phenix-hosts).
 | [`agent/`](agent/packages/phenix-agent-cli/README.md) | AI agent and its launcher | `nix run .#phenix-agent` |
 | [`canvas/`](canvas/README.md) | Drawing and notes, for Linux and Android | `nix run .#phenix-canvas` |
 | `desktop/` | Shell, Hyprland session, greeter, lock screen | `nix run .#phenix-shell` |
-| [`editor/`](editor/README.md) | Neovim distribution | `nix run .#phenix-nvim` |
+| [`editor/`](editor/README.md) | Neovim distribution | `nix run .#nvim` |
 | [`editor-chat/`](editor-chat/README.md) | Neovim client for the agent | part of the editor |
 | [`qt/`](qt/README.md) | Qt style and controls | `nix run .#phenix-qt-controls-preview` |
 | [`plugin-lib/`](plugin-lib/README.md) | Rust plugin library | |
@@ -21,9 +21,6 @@ account:
 ```sh
 echo hello | nix run .#phenix-agent -- run --frontend terminal --provider fake --database :memory:
 ```
-
-The default editor still runs the agent from before the graph rewrite, the
-`phenix-ai-legacy` input, until phenix-ai#1497 is accepted.
 
 ## Program names
 
@@ -39,6 +36,7 @@ Programs without Phenix settings are not offered here: use `nixpkgs#<program>`.
 | `git` | Defaults and delta. Your own settings and identity win |
 | `zen` | Policies. Bookmarks, search engines and extensions need the Home Manager module |
 | `satty`, `screenshot-tools` | Annotation settings, and the `screen-*` commands |
+| `nvim` | The [editor](editor/README.md), with the agent's chat |
 | `localsend` | The machine's name and a fixed port |
 
 ## Use it from another flake
