@@ -15,7 +15,7 @@ end
 local binds = {
     bind({ "super" }, "return", hl.dsp.exec_cmd("phenix-graphical-launch xdg-terminal-exec"), "Terminal"),
     bind({ "super" }, "d", hl.dsp.exec_cmd("phenix-shell ipc call launcher toggle"), "App launcher"),
-    bind({ "ctrl", "alt" }, "w", hl.dsp.exec_cmd("zen-beta"), "Browser"),
+    bind({ "ctrl", "alt" }, "w", hl.dsp.exec_cmd("zen"), "Browser"),
     bind({}, "Print", hl.dsp.exec_cmd("screen-shot region"), "Screenshot region"),
     bind({ "super", "shift" }, "s", hl.dsp.exec_cmd("screen-shot region-direct"), "Screenshot region direct"),
     bind({ "super", "shift" }, "e", hl.dsp.exec_cmd("screen-edit-clipboard"), "Edit screenshot clipboard"),

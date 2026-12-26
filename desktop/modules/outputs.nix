@@ -36,20 +36,23 @@ in
       fish = fishHomeModule;
       kitty = kittyHomeModule;
       quickshell = quickshellHomeModule;
-      waylandTools = import ./home/wayland-tools.nix;
+      git = import ./home/git.nix;
       zenBrowser = zenBrowserHomeModule;
     };
 
     overlays.default = final: prev: {
       phenix = (prev.phenix or { }) // {
         inherit (inputs.self.packages.${final.system})
-          hyprland
-          phenix-hyprland
-          phenix-shell
-          kitty
-          wayland-utils
           fish
+          git
+          hyprland
+          kitty
+          localsend
+          phenix-shell
+          satty
+          screenshot-tools
           starship
+          zen
           ;
       };
     };

@@ -68,7 +68,9 @@ in
   perSystem =
     { pkgs, system, ... }:
     {
-      packages = flat "packages" system;
+      packages = flat "packages" system // {
+        phenix = import ./phenix.nix { inherit pkgs; };
+      };
       # Functions that build a program from a list of plugins.
       legacyPackages = flat "legacyPackages" system;
       checks =
@@ -85,7 +87,7 @@ in
       apps =
         flat "apps" system
         // lib.optionalAttrs (system == "x86_64-linux") {
-          phenix = app "${agent.packages.${system}.phenix-agent}/bin/phenix-agent";
+          phenix-agent = app "${agent.packages.${system}.phenix-agent}/bin/phenix-agent";
           phenix-canvas = canvas.apps.${system}.phenix-canvas;
           phenix-nvim = app "${editor.packages.${system}.nvim-nix}/bin/nvim-nix";
         };

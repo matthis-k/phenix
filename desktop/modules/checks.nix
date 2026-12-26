@@ -88,6 +88,13 @@
           bash tools/test-session-tools.sh
         '';
 
+        configured-programs =
+          test "configured-programs"
+            [ pkgs.bash pkgs.gnugrep pkgs.jq packages.fish packages.git packages.starship ]
+            ''
+              bash tools/test-configured-programs.sh
+            '';
+
         zen-extension-defaults = test "zen-extension-defaults" [ pkgs.bash pkgs.jq ] ''
           bash tools/test-zen-extension-defaults.sh
         '';

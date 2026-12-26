@@ -119,7 +119,7 @@ in
     };
 
     programs.fish.interactiveShellInit = lib.mkBefore ''
-      source ~/.config/fish/stylix-theme.auto.fish
+      source ${config.xdg.configFile."fish/stylix-theme.auto.fish".source}
     '';
   };
 }
