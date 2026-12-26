@@ -74,9 +74,12 @@ change, not even in Python, so lines without a mark differ in just that.
 ===============================================================================
 KEYS                                                       *phenix-review-keys*
 
-  <Tab>    the hunk is seen: fold it and go to the next one
+  <Tab>    the hunk is seen: close its fold and go to the next one
   <S-Tab>  go to the previous hunk
-  x        fold the hunk as seen, or show it again
+  x        the hunk is seen, or not
+  za       close or open a hunk, or a part on its title. Every other key for
+           |folds| works, too, such as `zM`, `zR` and `zj`. A part closes by itself
+           once you have seen all of its hunks
   c        comment, see |phenix-review-comments|
   <CR>     on code: the whole file before and after, in another tab
            on a comment or finding: go to its lines

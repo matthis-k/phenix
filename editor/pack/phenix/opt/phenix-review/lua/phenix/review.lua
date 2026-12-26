@@ -24,6 +24,8 @@ local M = {}
 ---@field order integer[] hunks as the page lists them
 ---@field record phenix.review.Record
 ---@field newer? phenix.review.Change what the agent did since
+---@field folds phenix.review.Fold[] where the page has them now
+---@field closed table<string, boolean> which of them are closed, by key; the others are if the user has seen them
 ---@field asked? string who explains it now
 ---@field chat boolean whether the plugin is there that an agent needs
 ---@field stacked? boolean both sides of a hunk below each other, although there is room
@@ -38,9 +40,10 @@ local M = {}
 ---@field comment fun(refs: phenix.review.Ref[])
 
 local HELP = {
-  "<Tab>    the hunk is seen: fold it, go to the next one",
+  "<Tab>    the hunk is seen: close its fold, go to the next one",
   "<S-Tab>  go to the previous hunk",
-  "x        fold the hunk as seen, or show it again",
+  "x        the hunk is seen, or not",
+  "za       close or open a hunk or a part, zM all, zR none",
   "c        comment on the line, the selection or the part; while a",
   "         comment is open, add the lines to it; on a comment, change",
   "         it; an empty one is removed",
@@ -172,8 +175,40 @@ local function line_of(review, id)
   end
 end
 
-local function render(review)
+-- Everything in a part, and every hunk in it, is a fold like in any file.
+local function read_folds(review)
+  -- A closed part hides whether its hunks are closed. They follow it in the list.
+  for _, fold in ipairs(review.folds or {}) do
+    review.closed[fold.key] = vim.fn.foldclosed(fold.first) ~= -1
+    if fold.part and review.closed[fold.key] then vim.cmd.foldopen({ range = { fold.first } }) end
+  end
+end
+
+local function make_folds(review)
+  review.folds = page.folds(review)
+  vim.cmd("normal! zE")
+  -- A new fold is closed and takes in those that are there.
+  for index = #review.folds, 1, -1 do
+    local fold = review.folds[index]
+    vim.cmd.fold({ range = { fold.first, fold.last } })
+    local closed = review.closed[fold.key]
+    if closed == nil then closed = fold.seen end
+    if not closed then vim.cmd.foldopen({ range = { fold.first } }) end
+  end
+end
+
+---@param folds? table<string, boolean> which ones to close or open
+local function render(review, folds)
   local win, old = review.window, review.rows
+  vim.api.nvim_win_call(win, function() read_folds(review) end)
+  if review.loaded then
+    -- What is new must not hide in a part that was closed.
+    for key in pairs(review.closed) do
+      if vim.startswith(key, "part:") then review.closed[key] = nil end
+    end
+    review.loaded = nil
+  end
+  review.closed = vim.tbl_extend("force", review.closed, folds or {})
   local scroll = vim.api.nvim_win_call(win, vim.fn.winsaveview)
   review.stacked = stacked
   review.rows, review.fits = page.compose(review, vim.api.nvim_win_get_width(win))
@@ -181,6 +216,7 @@ local function render(review)
   vim.bo[review.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(review.buffer, 0, -1, false, vim.tbl_map(function(row) return row.text end, review.rows))
   vim.bo[review.buffer].modifiable = false
+  vim.api.nvim_win_call(win, function() make_folds(review) end)
   -- The cursor stays on what it was on.
   local row = old and old[scroll.lnum]
   local line = row and (line_of(review, row.id) or row.hunk and line_of(review, "hunk:" .. row.hunk))
@@ -193,9 +229,9 @@ local function render(review)
   vim.wo[win][0].winbar = page.bar(review)
 end
 
-local function changed(review)
+local function changed(review, folds)
   save(review)
-  render(review)
+  render(review, folds)
   if review.view ~= nil then code.refresh(review.view) end
 end
 
@@ -214,6 +250,18 @@ local function put_cursor(review, line)
   end
 end
 
+---Note whether the user has seen a hunk. Its fold follows, and so does the part once
+---nothing in it is left to see.
+local function set_seen(review, index, seen)
+  local key = review.keys[index]
+  review.record.viewed[key] = seen or nil
+  local folds = { [key] = seen }
+  for _, fold in ipairs(page.folds(review)) do
+    if fold.part and vim.list_contains(fold.hunks, index) then folds[fold.key] = fold.seen end
+  end
+  changed(review, folds)
+end
+
 -- Go to a hunk. Its explanation is on the screen too if it is the first one.
 local function show(review, index)
   local line = line_of(review, "hunk:" .. index)
@@ -224,6 +272,9 @@ local function show(review, index)
     top = top - 1
   end
   vim.api.nvim_win_call(review.window, function()
+    -- The part must be open, but the hunk may stay closed.
+    local closed = vim.fn.foldclosed(line)
+    if closed ~= -1 and closed < line then vim.cmd.foldopen({ range = { line } }) end
     vim.fn.winrestview({ lnum = line, col = 0, topline = top })
     -- A long explanation must not push the hunk off the screen.
     put_cursor(review, line)
@@ -240,8 +291,7 @@ local function step(review, offset)
   local cursor = vim.api.nvim_win_get_cursor(review.window)[1]
   local current = row_here(review).hunk
   if offset > 0 and current ~= nil then
-    review.record.viewed[review.keys[current]] = true
-    changed(review)
+    set_seen(review, current, true)
     cursor = line_of(review, "hunk:" .. current)
   end
   local last = offset > 0 and #review.rows or 1
@@ -261,9 +311,7 @@ end
 local function toggle_seen(review)
   local index = row_here(review).hunk
   if index == nil then return end
-  local key = review.keys[index]
-  review.record.viewed[key] = not review.record.viewed[key] or nil
-  changed(review)
+  set_seen(review, index, not review.record.viewed[review.keys[index]])
 end
 
 local function toggle_sides(review)
@@ -357,14 +405,11 @@ end
 local function go_to(review, path, side, number)
   for index, hunk in ipairs(review.hunks) do
     if comment.covers({ path = path, side = side, first = number }, hunk) then
-      if review.record.viewed[review.keys[index]] then
-        review.record.viewed[review.keys[index]] = nil
-        changed(review)
-      end
       for line, row in ipairs(review.rows) do
         if row.hunk == index and (number == nil and row.head or number ~= nil and row[side] == number) then
           vim.cmd("normal! m'")
-          return vim.api.nvim_win_set_cursor(review.window, { line, side == "new" and row.cells and right(row) or 0 })
+          vim.api.nvim_win_set_cursor(review.window, { line, side == "new" and row.cells and right(row) or 0 })
+          return vim.cmd("normal! zv")
         end
       end
     end
@@ -656,6 +701,7 @@ function load(review, change)
   review.change, review.hunks, review.guide, review.newer = change, hunks, found, nil
   review.asked = (pending[explain_diff.id(change)] or {}).state
   review.record = kept
+  review.loaded = true
   review.segments, review.rest = guide.arrange(hunks, found and found.segments or {}, explained)
   review.keys = vim.tbl_map(function(hunk) return vim.fn.sha256(guide.content(hunk)) end, hunks)
   review.order = {}
@@ -753,11 +799,13 @@ local function create_window(review)
   vim.bo[review.buffer].tabstop = 4
   vim.api.nvim_buf_set_name(review.buffer, "phenix://review/" .. review.tab)
   vim.api.nvim_win_set_buf(review.window, review.buffer)
-  for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no", foldcolumn = "0",
+  for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no",
     statuscolumn = "%!v:lua.require'phenix.review.page'.column()", wrap = true, linebreak = false, breakindent = true,
     -- A change of spaces must be visible.
     cursorline = true, list = true, listchars = "tab:→ ,trail:·,nbsp:␣", conceallevel = 0, spell = false,
-    foldenable = false, fillchars = "eob: ", scrolloff = 3 }) do
+    foldenable = true, foldmethod = "manual", foldminlines = 0, foldcolumn = "0",
+    foldtext = "v:lua.require'phenix.review.page'.foldtext()", winhighlight = "Folded:PhenixReviewHead",
+    fillchars = "eob: ,fold: ", scrolloff = 3 }) do
     vim.wo[review.window][0][name] = value
   end
 end
@@ -775,7 +823,7 @@ function M.open(change)
       return review
     end
   end
-  local review = { colors = {}, chat = has_chat() }
+  local review = { colors = {}, closed = {}, chat = has_chat() }
   local problem = load(review, change)
   if problem ~= nil then return warn(problem) end
   if #review.hunks == 0 then return say(change.name .. " has no changes") end

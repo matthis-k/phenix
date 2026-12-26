@@ -154,11 +154,9 @@ function M.compose(review, width)
     first_shown[index] = part
     if seen then
       table.insert(chunks, 1, { "✓ ", "PhenixReviewSeen" })
-      chunks[#chunks + 1] = { "  seen, x shows it", "PhenixReviewDim" }
     end
     add("hunk:" .. index, chunks, { hunk = index, head = true, about = part,
       column = "%#PhenixReviewHead#" .. (" "):rep(2 * digits + 5) })
-    if seen then return end
     local function mark(side, number)
       return number and marked[("%s:%s:%d"):format(side, side == "old" and hunk.from or hunk.path, number)]
     end
@@ -253,7 +251,8 @@ function M.compose(review, width)
   end
   local function part_rows(title, name, group, text, hunks)
     add("gap:" .. name, {})
-    add("part:" .. name, { { title, group } }, { about = name, part = true })
+    add("part:" .. name, { { title, group } }, { about = name, part = true,
+      closed = "%#PhenixReviewHead#" .. (" "):rep(2 * digits + 5) })
     if text ~= nil then paragraph("text:" .. name .. ":", "   ", text, "PhenixReviewText", { about = name }) end
     for _, index in ipairs(hunks) do
       hunk_rows(name, index)
@@ -362,12 +361,73 @@ function M.source(row, side)
   return row.cells[side].source
 end
 
+---@class phenix.review.Fold
+---@field key string the same one in later versions of the page
+---@field first integer
+---@field last integer
+---@field seen boolean
+---@field part? boolean
+---@field hunks integer[]
+
+---The folds of the page, each part before its hunks.
+---@param review phenix.review.Review
+---@return phenix.review.Fold[]
+function M.folds(review)
+  local folds, part, hunk = {}, nil, nil
+  for line, row in ipairs(review.rows) do
+    if row.part then
+      part = { key = "part:" .. row.about, first = line, last = line, part = true, hunks = {}, seen = false }
+      folds[#folds + 1] = part
+    elseif vim.startswith(row.id, "gap:") then
+      part = nil
+    end
+    if part ~= nil then part.last = line end
+    if row.head then
+      local key = review.keys[row.hunk]
+      hunk = { key = key, first = line, last = line, hunks = { row.hunk }, seen = review.record.viewed[key] == true }
+      folds[#folds + 1] = hunk
+      if part ~= nil then
+        part.seen = hunk.seen and (part.seen or #part.hunks == 0)
+        table.insert(part.hunks, row.hunk)
+      end
+    elseif row.hunk ~= nil then
+      hunk.last = line
+    end
+  end
+  return folds
+end
+
+---For 'foldtext'. The first line tells what is in the fold.
+function M.foldtext()
+  local first, last = vim.v.foldstart, vim.v.foldend
+  local rows = M.rows_of[vim.api.nvim_get_current_buf()]
+  local row = rows and rows[first]
+  if row == nil then return vim.fn.foldtext() end
+  local chunks = {}
+  for _, mark in ipairs(row.marks) do chunks[#chunks + 1] = { row.text:sub(mark[1] + 1, mark[2]), mark[3] } end
+  if row.part then
+    local hunks, notes, known = 0, 0, {}
+    for line = first, last do
+      local inside = rows[line]
+      if inside.head then hunks = hunks + 1 end
+      if inside.note ~= nil and not known[inside.note] then notes, known[inside.note] = notes + 1, true end
+    end
+    chunks[#chunks + 1] = { (" · %d hunk%s"):format(hunks, hunks == 1 and "" or "s"), "PhenixReviewDim" }
+    if notes > 0 then
+      chunks[#chunks + 1] = { (" · %d comment%s"):format(notes, notes == 1 and "" or "s"), "PhenixReviewNote" }
+    end
+  end
+  chunks[#chunks + 1] = { " …", "PhenixReviewDim" }
+  return chunks
+end
+
 ---For 'statuscolumn'.
 function M.column()
   local rows = M.rows_of[vim.api.nvim_win_get_buf(vim.g.statusline_winid)]
   local row = rows and rows[vim.v.lnum]
   if row == nil then return "" end
   if vim.v.virtnum ~= 0 then return row.wrapped or "" end
+  if row.part and vim.fn.foldclosed(vim.v.lnum) ~= -1 then return row.closed end
   -- The background of code covers 'cursorline'.
   return vim.v.relnum == 0 and row.column:gsub("PhenixReviewNumber#", "PhenixReviewNumberCurrent#") or row.column
 end

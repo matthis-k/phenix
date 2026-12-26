@@ -48,6 +48,18 @@ return scenario("review what an agent changed", {
   keys("<Tab><Tab>"),
   wait_for("2/3 seen"),
   expect("color = false"),
+  -- What is seen is closed, and so is a part without anything left. These are folds
+  -- like any other.
+  expect("Print it · 1 hunk"),
+  expect_no("src/main.lua:3"),
+  look(),
+  keys("zR"),
+  wait_for("print(greet.greeting(arg[1]))"),
+  -- The next page keeps what the user opened.
+  keys("s"),
+  wait_for("- return { color = true }"),
+  lua([[assert(vim.fn.foldclosed(5) == -1, "a fold closed by itself")]]),
+  keys("s"),
   -- One comment that names a line and, added from the code, a second one.
   keys("jc"),
   wait_for("settings.lua:1"),
