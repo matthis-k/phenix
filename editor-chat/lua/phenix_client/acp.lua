@@ -278,7 +278,7 @@ function Backend:_response(frame)
       -- Fixed categories that a frontend can explain. Never provider prose.
       local provider_reasons = {
         CredentialStore = true, TokenRefresh = true, HttpStatus = true,
-        Network = true, Response = true,
+        Network = true, Response = true, Rejected = true,
       }
       if type(detail) == "table" and detail.format == "phenix.provider.error.v1"
         and provider_codes[detail.code] == true
@@ -433,6 +433,7 @@ function Backend:start(callback)
         new = true,
         list = type(caps.sessionCapabilities) == "table" and type(caps.sessionCapabilities.list) == "table",
         load = caps.loadSession == true,
+        close = type(caps.sessionCapabilities) == "table" and type(caps.sessionCapabilities.close) == "table",
         send = true,
         cancel = true,
         -- Sessions go on while hidden, prompts queue, and changes are announced.
@@ -616,19 +617,22 @@ function Backend:call(op, args, callback)
       end
       local seen = {}
       for _, profile in ipairs(value.profiles) do
-        -- M1 ProviderAuth::status uses a discriminated enum, never a
-        -- credential-presence `valid` boolean. An unavailable account has a
-        -- reason and cannot be mistaken for an authenticated account.
+        -- One of the account's states, never a credential-presence `valid`
+        -- boolean. An account that could not be checked has a reason and
+        -- counts neither as signed in nor as signed out. The pinned
+        -- phenix-ai runtime reports that as `Unavailable`.
         local status = type(profile) == "table" and profile.status or nil
-        local valid_status = status == "Authenticated"
+        local unchecked = type(status) == "table" and (status.NotChecked or status.Unavailable)
+        local states = { Authenticated = true, SignedOut = true, SigningIn = true, Rejected = true }
+        local valid_status = type(status) == "string" and states[status] == true
           or (type(status) == "table"
-            and type(status.Unavailable) == "table"
-            and type(status.Unavailable.reason) == "string"
-            and #status.Unavailable.reason > 0
-            and #status.Unavailable.reason <= 512
-            and not status.Unavailable.reason:find("[%c]")
+            and type(unchecked) == "table"
+            and type(unchecked.reason) == "string"
+            and #unchecked.reason > 0
+            and #unchecked.reason <= 512
+            and not unchecked.reason:find("[%c]")
             and vim.tbl_count(status) == 1
-            and vim.tbl_count(status.Unavailable) == 1)
+            and vim.tbl_count(unchecked) == 1)
         if type(profile) ~= "table" or type(profile.id) ~= "string"
           or profile.id == "" or seen[profile.id]
           or type(profile.label) ~= "string" or profile.label == ""
@@ -1053,6 +1057,10 @@ function Backend:call(op, args, callback)
       local result = value and { stop_reason = value.stopReason } or nil
       if result and result.stop_reason == "end_turn" then result.turn = turn_report(value) end
       finish(callback, result, err)
+    end)
+  elseif op == "sessions.close" then
+    self:_request("session/close", { sessionId = args.session_id }, function(value, err)
+      finish(callback, value and true or nil, err)
     end)
   elseif op == "sessions.cancel" then
     for id, pending in pairs(self.permission_requests) do

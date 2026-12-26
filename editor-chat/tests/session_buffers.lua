@@ -142,5 +142,22 @@ for _, case in ipairs({
   assert((host.bar("compose"):find("Usage limit reached", 1, true) ~= nil)
     == (case[1].blocked == "usage-limit"), host.bar("compose"))
 end
+
+-- A closed chat keeps its session open, unless many are open. Then it closes
+-- with its workers once nothing runs, and loads when it is needed again.
+local agents = require("phenix_nvim.runtime_p1")
+for index = 1, 40 do host.changed("x-" .. index, "idle") end
+host.changed("w-1", "running", { parent = "s-1" })
+host.eventually(function() return (agents.agent("w-1") or {}).state == "running" end)
+host.eventually(function() return (agents.agent("x-40") or {}).state == "idle" end)
+agents.release_session("s-1")
+agents.release_session("w-1")
+host.changed("w-1", "idle", { parent = "s-1" })
+host.eventually(function() return agents.agent("w-1").state == "idle" end)
+assert(#host.closed == 0, vim.inspect(host.closed))
+vim.cmd("Phenix session close")
+host.eventually(function() return #host.closed == 1 end)
+assert(host.closed[1] == "s-1")
+host.eventually(function() return not agents.is_open("s-1") and not agents.is_open("w-1") end)
 print("Session buffers swap, queue, and open sub-sessions")
 vim.cmd("qa!")

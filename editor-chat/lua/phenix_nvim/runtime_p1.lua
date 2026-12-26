@@ -219,6 +219,8 @@ function M.connect(callback)
   client:on("session.changed", function(event)
     if state.client ~= client then return end
     learn_agent(event.session_id, event.agent)
+    -- A closed session is loaded again when it is needed.
+    if event.agent.state == "stored" then state.known[event.session_id] = nil end
     emit("status", M.status())
   end)
   client:on("session.updated", function(event)
@@ -584,8 +586,40 @@ function M.queued(session_id)
   return state.queued[session_id] or {}
 end
 
-function M.close_session(_, callback)
-  unavailable("session close", callback)
+-- A runtime holds a limited number of open sessions. Up to this many stay open
+-- without a chat, so that they open again at once.
+local KEEP_OPEN = 32
+
+---A session has no chat any more. Close it in the runtime if many are open and
+---nothing of it is still going on.
+function M.release_session(session_id)
+  local client = state.client
+  if not client or not state.known[session_id]
+    or (client:capabilities().session_operations or {}).close ~= true
+  then
+    return
+  end
+  local open = vim.tbl_count(state.known)
+  local own = state.agents[session_id] or {}
+  if own.parent then return end
+  for id, agent in pairs(state.agents) do
+    if not state.known[id] and agent.state ~= "stored" then open = open + 1 end
+  end
+  local family = M.workers(session_id)
+  family[session_id] = own
+  for id, agent in pairs(family) do
+    -- Only some hosts tell the state.
+    local current = agent.state or M.status(id).execution_state
+    if current == "running" or agent.state and current ~= "idle" and current ~= "stored" then
+      return
+    end
+  end
+  if open <= KEEP_OPEN then return end
+  client:close_session(session_id, function(closed)
+    if state.client ~= client or not closed then return end
+    for id in pairs(family) do state.known[id] = nil end
+    emit("status", M.status())
+  end)
 end
 
 function M.active_session()

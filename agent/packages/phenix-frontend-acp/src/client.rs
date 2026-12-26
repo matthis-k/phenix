@@ -64,6 +64,10 @@ impl Client {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn hide(&self, session: &str) {
+        self.open().remove(session);
+    }
+
     pub fn show(&self, session: &str) {
         self.open().insert(session.to_owned());
     }

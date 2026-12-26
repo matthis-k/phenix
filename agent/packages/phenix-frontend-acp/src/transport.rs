@@ -6,10 +6,11 @@ use crate::{
 use acp::schema::{
     ProtocolVersion,
     v1::{
-        AgentCapabilities, CancelNotification, InitializeRequest, InitializeResponse,
-        ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
-        NewSessionRequest, NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse,
-        SessionCapabilities, SessionInfo, SessionListCapabilities,
+        AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse,
+        InitializeRequest, InitializeResponse, ListSessionsRequest, ListSessionsResponse,
+        LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse,
+        PromptCapabilities, PromptRequest, PromptResponse, SessionCapabilities,
+        SessionCloseCapabilities, SessionInfo, SessionListCapabilities,
     },
 };
 use acp::{Agent as AgentRole, Responder};
@@ -46,6 +47,7 @@ enum Command {
     New(NewSessionRequest, Responder<NewSessionResponse>),
     List(ListSessionsRequest, Responder<ListSessionsResponse>),
     Load(LoadSessionRequest, Responder<LoadSessionResponse>),
+    Close(CloseSessionRequest, Responder<CloseSessionResponse>),
     Manage(management::Request, Responder<serde_json::Value>),
     Usage(management::SessionUsage, Responder<serde_json::Value>),
 }
@@ -57,6 +59,7 @@ impl Command {
             Self::New(_, reply) => reply.respond_with_error(error),
             Self::List(_, reply) => reply.respond_with_error(error),
             Self::Load(_, reply) => reply.respond_with_error(error),
+            Self::Close(_, reply) => reply.respond_with_error(error),
             Self::Manage(_, reply) | Self::Usage(_, reply) => reply.respond_with_error(error),
         }
     }
@@ -172,6 +175,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
     let initialize = tx.clone();
     let new = tx.clone();
     let load = tx.clone();
+    let close = tx.clone();
     let list = tx.clone();
     let providers = tx.clone();
     let status = tx.clone();
@@ -212,6 +216,12 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
         .on_receive_request(
             async move |request: LoadSessionRequest, reply, _peer| {
                 submit(&load, Command::Load(request, reply))
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: CloseSessionRequest, reply, _peer| {
+                submit(&close, Command::Close(request, reply))
             },
             acp::on_receive_request!(),
         )
@@ -480,6 +490,9 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                     {
                         return Err(invalid("unsupported session configuration"));
                     }
+                    if service.is_closing(&id) {
+                        return Err(invalid("this session is still closing"));
+                    }
                     let selection = request
                         .meta
                         .as_ref()
@@ -550,6 +563,18 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                 })();
                 let _ = reply.respond_with_result(result.map(|()| LoadSessionResponse::new()));
             }
+            Command::Close(request, reply) => {
+                let closed = service.close_session(&request.session_id.to_string());
+                for id in closed.iter().flatten() {
+                    client.hide(id);
+                    workspaces.remove(id);
+                    if let Some(host) = host.as_deref_mut() {
+                        host.session_closed(id);
+                    }
+                }
+                let result = closed.map(|_| CloseSessionResponse::new());
+                let _ = reply.respond_with_result(result.map_err(|error| invalid(&error)));
+            }
             Command::Usage(request, reply) => {
                 let query = match host.as_ref() {
                     Some(host) => host.session_usage(&request.session_id).map_err(refused),
@@ -594,15 +619,14 @@ fn capabilities(
     let mut capabilities = AgentCapabilities::new()
         .load_session(restorable)
         .prompt_capabilities(PromptCapabilities::new().image(true));
+    let mut sessions = SessionCapabilities::new().close(SessionCloseCapabilities::new());
     let mut meta = serde_json::Map::new();
     if echo_user {
         meta.insert(LIVE_USER_MESSAGE.into(), true.into());
     }
     if let Some(host) = host {
         if host.can_list_sessions() {
-            capabilities = capabilities.session_capabilities(
-                SessionCapabilities::new().list(SessionListCapabilities::new()),
-            );
+            sessions = sessions.list(SessionListCapabilities::new());
         }
         if host.can_create_sessions() {
             meta.insert(MODEL_SELECTION.into(), true.into());
@@ -624,6 +648,7 @@ fn capabilities(
             }
         }
     }
+    capabilities = capabilities.session_capabilities(sessions);
     if !meta.is_empty() {
         capabilities.meta = Some(meta);
     }

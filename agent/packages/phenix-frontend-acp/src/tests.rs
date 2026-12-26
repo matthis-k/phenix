@@ -73,7 +73,9 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
     };
     let reply = |id| answer(id).0;
     send(Some(1), "initialize", json!({"protocolVersion":1}));
-    assert_eq!(reply(1)["result"]["protocolVersion"], 1);
+    let started = reply(1)["result"].clone();
+    assert_eq!(started["protocolVersion"], 1);
+    assert!(started["agentCapabilities"]["sessionCapabilities"]["close"].is_object());
     let mut open = |id| {
         send(Some(id), "session/new", json!({"cwd":"/","mcpServers":[]}));
         reply(id)["result"]["sessionId"]
@@ -127,6 +129,10 @@ fn separate_acp_sessions_execute_and_cancel_while_one_native_job_is_blocked() {
     send(None, "session/cancel", json!({"sessionId":b}));
     send(Some(7), "session/prompt", prompt(&b, "fast"));
     assert_eq!(reply(7)["result"]["stopReason"], "end_turn");
+    send(Some(10), "session/close", json!({"sessionId":b}));
+    assert!(reply(10)["result"].is_object());
+    send(Some(11), "session/prompt", prompt(&b, "fast"));
+    assert!(reply(11)["error"].is_object());
     send(None, "session/cancel", json!({"sessionId":a}));
     // Cancelling drops what waits, too.
     assert_eq!(reply(5)["result"]["stopReason"], "cancelled");

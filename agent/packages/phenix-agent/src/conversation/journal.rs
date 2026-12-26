@@ -20,8 +20,8 @@ pub struct ToolAttempt {
 /// this record completes its identity. Keys are never reused or removed.
 /// `complete` requires native settlement. `review` acknowledges an interrupted
 /// turn without pretending that an unknown tool outcome succeeded or failed.
-/// An attempt with no durable tool intent is automatically reviewed; recording
-/// the first intent clears that review before a tool can be dispatched.
+/// An attempt is automatically reviewed while the outcome of every tool is known.
+/// Recording an intent clears that review before the tool can be dispatched.
 #[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
 #[contract(schema = "agent.conversation.attempt")]
 pub struct TurnAttempt {
@@ -304,7 +304,7 @@ impl Conversation {
         Ok(turns)
     }
 
-    /// All incomplete turns, including explicitly reviewed ones. An absent
+    /// All incomplete turns, including reviewed ones. An absent
     /// outcome stays unknown after review. Callers must never retry it implicitly.
     pub fn recoveries(&self) -> Result<Vec<Recovery>> {
         let mut recoveries = Vec::new();
@@ -565,6 +565,7 @@ impl Active {
             return Err(invalid("journal tool feedback mismatch"));
         }
         tool.outcome = Some(result.outcome().clone());
+        state.record.review = Some("Interrupted with the outcome of every tool known.".into());
         self.save(&mut state)
     }
     pub(super) fn complete(&self) -> Result<()> {

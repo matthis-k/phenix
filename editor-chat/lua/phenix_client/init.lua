@@ -24,6 +24,7 @@ local operations = {
   list_sessions = { permission = { "session_operations", "list" }, name = "sessions.list" },
   load_session = { permission = { "session_operations", "load" }, name = "sessions.load" },
   send = { permission = { "session_operations", "send" }, name = "sessions.send" },
+  close_session = { permission = { "session_operations", "close" }, name = "sessions.close" },
   cancel = { permission = { "session_operations", "cancel" }, name = "sessions.cancel" },
 }
 
@@ -390,6 +391,12 @@ end
 function Client:cancel(session_id, callback)
   assert(type(session_id) == "string" and session_id ~= "")
   self:_call("cancel", { session_id = session_id }, callback)
+end
+
+-- Free what the runtime holds for a session. It stays stored.
+function Client:close_session(session_id, callback)
+  assert(type(session_id) == "string" and session_id ~= "")
+  self:_call("close_session", { session_id = session_id }, callback)
 end
 
 function Client:close()
