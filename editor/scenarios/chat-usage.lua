@@ -18,7 +18,7 @@ return scenario("see how much usage is left", {
   choose_model(),
   wait_for("glm-5.3-flash · OpenCode Go"),
   -- What is left belongs to the account, so it is known before any prompt.
-  wait_for("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
+  wait_for("▆▆▆▆▆▆▆▆▆▆ month 12% left"),
   expect("1 new chat"),
   look(),
 
@@ -57,7 +57,7 @@ return scenario("see how much usage is left", {
   wait_for("2 new chat"),
   expect("glm-5.3-flash · OpenCode Go"),
   -- The popup from before covers this corner for a moment.
-  wait_for("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
+  wait_for("▆▆▆▆▆▆▆▆▆▆ month 12% left"),
   chat.ask("And in short?"),
   expect_no({ type = "window", filetype = "phenix-tree" }),
   look(),
@@ -67,6 +67,6 @@ return scenario("see how much usage is left", {
   wait_for("month limit reached · resets"),
   wait_for("× blocked"),
   -- Popups cover this corner again.
-  wait_for("▱▱▱▱▱▱▱▱▱▱ month 0% left"),
+  wait_for("▆▆▆▆▆▆▆▆▆▆ month 0% left"),
   look(),
 }, chat.open)

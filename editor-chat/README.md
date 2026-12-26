@@ -61,7 +61,7 @@ Neovim draws pictures only in terminals with the Kitty graphics protocol, such a
 Above the prompt stands what your next message uses:
 
 ```text
- sonnet · Claude plan                      ▰▰▰▰▱▱▱▱▱▱ week 40% left
+ sonnet · Claude plan                      ▆▆▆▆▆▆▆▆▆▆ week 40% left
  2 queued                                          resets Sat 05:00
 ```
 

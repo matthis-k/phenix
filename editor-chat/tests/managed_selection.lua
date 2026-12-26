@@ -161,8 +161,8 @@ end
 left = { ["claude-code"] = report(40), openrouter = report(0), openai = report(50) }
 again = {}
 open()
-assert(text():match("Claude plan +2 models +▰▰▰▱▱▱▱▱ week 40%% left"), text())
-assert(text():match("OpenRouter +2 models +▱▱▱▱▱▱▱▱ week limit reached"), text())
+assert(text():match("Claude plan +2 models +▆▆▆▆▆▆▆▆ week 40%% left"), text())
+assert(text():match("OpenRouter +2 models +▆▆▆▆▆▆▆▆ week limit reached"), text())
 hides("50% left")
 assert(#again == 0)
 tree.enter("OpenRouter")
