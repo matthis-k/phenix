@@ -63,7 +63,9 @@ rec {
         pkgs.rustPlatform.cargoSetupHook
       ];
       postUnpack = ''
-        cp ${pkgs.writeText "list.json" (builtins.toJSON (map (plugin: plugin.id) plugins))} "$sourceRoot/plugins/list.json"
+        cp ${
+          pkgs.writeText "list.json" (builtins.toJSON (map (plugin: plugin.id) plugins))
+        } "$sourceRoot/plugins/list.json"
         ${lib.concatMapStrings (plugin: ''
           rm -rf "$sourceRoot/plugins/${plugin.id}"
           cp -r ${plugin.parts.canvas} "$sourceRoot/plugins/${plugin.id}"
