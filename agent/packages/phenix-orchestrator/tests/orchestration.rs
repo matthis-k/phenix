@@ -1070,6 +1070,8 @@ fn a_closed_session_can_be_opened_again() {
     let child = test.child("slow").id;
     // The parent would wait for a report that never comes.
     assert!(test.service.close_session(&child).is_err());
+    // Otherwise the end of the first turn looks like the start of the next one.
+    test.wait(|| test.service.info(MAIN).unwrap().state == State::Idle);
     test.write("hang");
     test.wait(|| test.service.info(MAIN).unwrap().state == State::Running);
 
