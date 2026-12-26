@@ -43,14 +43,16 @@ end
 
 ---All comments as a message to the agent.
 ---@param notes phenix.review.Note[]
-function M.message(intro, notes)
+---@param nameless? boolean what the lines are from is no commit
+function M.message(intro, notes, nameless)
   local parts = { intro }
   for index, note in ipairs(notes) do
     local lines = { ("%d. On \"%s\": %s"):format(index, note.about, note.text) }
     for _, ref in ipairs(note.refs) do
       local fence = "```"
       while table.concat(ref.code, "\n"):find(fence, 1, true) do fence = fence .. "`" end
-      vim.list_extend(lines, { ("%s, commit %s:"):format(M.place(ref), ref.commit:sub(1, 12)), fence })
+      vim.list_extend(lines, { nameless and M.place(ref) .. ":"
+        or ("%s, commit %s:"):format(M.place(ref), ref.commit:sub(1, 12)), fence })
       vim.list_extend(lines, ref.code)
       lines[#lines + 1] = fence
     end

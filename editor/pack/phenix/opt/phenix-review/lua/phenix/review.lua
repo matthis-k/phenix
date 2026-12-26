@@ -9,6 +9,7 @@ local page = require("phenix.review.page")
 local paint = require("phenix.review.paint")
 local record = require("phenix.review.record")
 local sides = require("phenix.review.sides")
+local sources = require("phenix.review.sources")
 
 local M = {}
 
@@ -47,11 +48,11 @@ local HELP = {
   "gl       the same file with language servers",
   "s        before and after side by side, or below each other; side by",
   "         side, c is about the side that has the cursor",
-  "S        send the comments to the agent",
+  "S        send the comments to the agent, or copy them",
   "A        approve: merge this commit into your checkout",
   "X        discard: delete the branch",
   "E        ask the agent to explain the change",
-  "R        load what the agent did since",
+  "R        load what changed since",
   "q        close; comments stay",
 }
 
@@ -203,6 +204,16 @@ local function right(row)
   return row.cells.new and row.cells.new.at or row.middle
 end
 
+local function put_cursor(review, line)
+  vim.api.nvim_win_set_cursor(review.window, { line, 0 })
+  -- The next key down goes to what is there now, and not to what was before.
+  local row = review.rows[line + 1]
+  if row ~= nil and row.cells ~= nil then
+    local column = vim.fn.strdisplaywidth(row.text:sub(1, right(row)))
+    vim.api.nvim_win_call(review.window, function() vim.fn.winrestview({ curswant = column }) end)
+  end
+end
+
 -- Go to a hunk. Its explanation is on the screen too if it is the first one.
 local function show(review, index)
   local line = line_of(review, "hunk:" .. index)
@@ -215,12 +226,7 @@ local function show(review, index)
   vim.api.nvim_win_call(review.window, function()
     vim.fn.winrestview({ lnum = line, col = 0, topline = top })
     -- A long explanation must not push the hunk off the screen.
-    vim.api.nvim_win_set_cursor(0, { line, 0 })
-    -- The next key down goes to what is there now, and not to what was before.
-    local row = review.rows[line + 1]
-    if row ~= nil and row.cells ~= nil then
-      vim.fn.winrestview({ curswant = vim.fn.strdisplaywidth(row.text:sub(1, right(row))) })
-    end
+    put_cursor(review, line)
   end)
 end
 
@@ -373,14 +379,19 @@ local function go(review)
   go_to(review, ref.path, ref.side, ref.first)
 end
 
-local function send(review)
+---@return string? session
+local function current_chat()
+  local found, runtime = pcall(require, "phenix_nvim.runtime")
+  return found and runtime.active_session and runtime.active_session() or nil
+end
+
+local function copy(text)
+  vim.fn.setreg('"', text)
+  say("The comments are in the unnamed register")
+end
+
+local function send_to(review, session, text)
   local change, notes = review.change, review.record.notes
-  if #notes == 0 then return warn("Write a comment with c first") end
-  if change.reply == nil then
-    vim.fn.setreg('"', comment.message(("About branch %s:"):format(change.branch), notes))
-    return say("No agent made this change. The comments are in the unnamed register")
-  end
-  local session, text = change.reply.session, comment.message(change.reply.intro, notes)
   close(review)
   require("phenix_nvim.actions").load_session(session, function()
     record.write(change, { notes = {}, viewed = review.record.viewed, sent = change.commit })
@@ -396,10 +407,32 @@ local function send(review)
   end)
 end
 
+local function send(review)
+  local change, notes = review.change, review.record.notes
+  if #notes == 0 then return warn("Write a comment with c first") end
+  if change.reply ~= nil then
+    return send_to(review, change.reply.session, comment.message(change.reply.intro, notes))
+  end
+  local text = comment.message(("About %s:"):format(change.title or "branch " .. change.branch), notes,
+    change.kind == "uncommitted" or change.kind == "patch")
+  local session = change.ai and current_chat()
+  if not session then return copy(text) end
+  if change.ai ~= "ask" then return send_to(review, session, text) end
+  local actions = { "Send them to the current chat", "Copy them" }
+  vim.ui.select(actions, { prompt = "Your comments" }, function(_, choice)
+    if choice == 1 and reviews[review.tab] == review then
+      send_to(review, session, text)
+    elseif choice == 2 then
+      copy(text)
+    end
+  end)
+end
+
 local function approve(review)
   local change = review.change
+  if change.kind ~= nil then return warn("Only a branch can be merged from here") end
   if change.running then return warn("Somebody still works on this change") end
-  if review.newer then return warn("The agent changed more since. Load it with R first") end
+  if review.newer then return warn("It changed since. Load that with R first") end
   local doubts = {}
   local unseen = 0
   for _, key in ipairs(review.keys) do unseen = unseen + (review.record.viewed[key] and 0 or 1) end
@@ -421,6 +454,7 @@ end
 
 local function discard(review)
   local change = review.change
+  if change.kind ~= nil then return warn("Only the branch of an agent can be deleted from here") end
   if change.reply == nil then return warn("This branch is not from an agent, so it is yours to delete") end
   if change.running then return warn("Somebody still works on this change") end
   if vim.fn.confirm(("Delete branch %s with the work of %s?"):format(change.branch, change.name),
@@ -492,7 +526,8 @@ end
 ---Read everything about the change from Git and arrange it.
 ---@return string? problem
 local function load(review, change)
-  local hunks, problem = git.hunks(change.project, change.base, change.commit)
+  local hunks, problem = change.hunks, nil
+  if hunks == nil then hunks, problem = git.hunks(change.project, change.base, change.commit) end
   if hunks == nil then return problem end
   local explained
   if change.guide ~= nil and change.guide.commit ~= change.commit then
@@ -543,7 +578,7 @@ local function show_first(review)
     if not review.record.viewed[review.keys[index]] then
       -- The first hunk has the summary of the whole change above it.
       if index ~= review.order[1] then return show(review, index) end
-      return vim.api.nvim_win_set_cursor(review.window, { line_of(review, "hunk:" .. index), 0 })
+      return put_cursor(review, line_of(review, "hunk:" .. index))
     end
   end
 end
@@ -553,7 +588,13 @@ function M.reload(review)
     return warn("Finish your comment first. Its lines are of this commit")
   end
   if review.view ~= nil then code.close(review.view) end
-  local problem = load(review, review.newer or review.change)
+  local change, problem = review.newer, nil
+  if change == nil and review.change.again ~= nil then
+    change, problem = review.change.again()
+    if change == nil then return warn(problem) end
+    change.again, change.ai = review.change.again, review.change.ai
+  end
+  problem = load(review, change or review.change)
   if problem ~= nil then return warn(problem) end
   review.asked = nil
   render(review)
@@ -607,6 +648,10 @@ function M.open(change)
   for _, review in pairs(reviews) do
     if review.change.branch == change.branch and review.change.project == change.project then
       vim.api.nvim_set_current_tabpage(review.tab)
+      if change.kind ~= nil and review.change.commit ~= change.commit then
+        review.newer = change
+        render(review)
+      end
       return
     end
   end
@@ -632,19 +677,41 @@ function M.open(change)
   start_paint(review)
 end
 
----@param branch? string else the user chooses among those of the agents
-function M.start(branch)
-  if branch ~= nil then
+---@class phenix.review.Options
+---@field ai? boolean|"ask" whether an agent gets the comments. By default the check
+---decides whether the diff is about code in the current directory. If it proves
+---nothing, the user decides when they send.
+
+local function open_with(change, problem, options)
+  if change == nil then return warn(problem) end
+  change.ai = (options or {}).ai
+  if change.ai == nil then change.ai = change.context end
+  M.open(change)
+end
+
+---Review any diff.
+---@param diffs string|string[] the text of a patch, or a name like for |:PhenixReview|;
+---several patches become one review
+---@param options? phenix.review.Options
+function M.review(diffs, options)
+  local change, problem = sources.any(type(diffs) == "table" and diffs or { diffs })
+  open_with(change, problem, options)
+end
+
+---@param name? string a branch, two commits with dots between, `--uncommitted` or a
+---patch file; else the user chooses among the changes of the agents
+---@param lines? integer[] first and last line of the current buffer that are a patch
+function M.start(name, lines)
+  if lines ~= nil then return open_with(sources.buffer(lines[1], lines[2])) end
+  if name ~= nil then
     for _, change in ipairs(changes.all()) do
-      if change.branch == branch then return M.open(change) end
+      if change.branch == name then return M.open(change) end
     end
-    local change, problem = changes.from_branch(vim.fn.getcwd(), branch)
-    if change == nil then return warn(problem) end
-    return M.open(change)
+    return M.review(name)
   end
   changes.update(true, function()
     local waiting = changes.waiting()
-    if #waiting == 0 then return say("No change waits for you. :PhenixReview BRANCH shows any branch") end
+    if #waiting == 0 then return say("No change of an agent waits for you. :help :PhenixReview has other diffs") end
     if #waiting == 1 then return M.open(waiting[1]) end
     vim.ui.select(waiting, { prompt = "Review", format_item = function(change)
       return table.concat({ change.name, changes.OUTCOMES[change.outcome] }, " · ")

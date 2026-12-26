@@ -13,10 +13,12 @@ local M = {}
 ---@field lines { old: integer[], new: integer[] } the changed lines
 ---@field about? string a change that the lines do not show
 
+---@param environment? table<string, string>
 ---@return string? output, string? problem
-function M.run(project, arguments)
+function M.run(project, arguments, environment)
   local command = vim.list_extend({ "git", "-C", project }, arguments)
-  local result = vim.system(command, { env = { LC_ALL = "C", GIT_TERMINAL_PROMPT = "0" } }):wait()
+  local result = vim.system(command, { env = vim.tbl_extend("force", { LC_ALL = "C", GIT_TERMINAL_PROMPT = "0" },
+    environment or {}) }):wait()
   if result.code ~= 0 then
     local problem = vim.trim(result.stderr ~= "" and result.stderr or result.stdout)
     return nil, problem ~= "" and problem or "git " .. arguments[1] .. " failed"
@@ -26,7 +28,9 @@ end
 
 local HEADER = "^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@"
 
-local function sides(line)
+---@return integer[]? old first line and number of lines
+---@return integer[]? new
+function M.sides(line)
   local old, old_count, new, new_count = line:match(HEADER)
   if old == nil then return nil end
   return { tonumber(old), tonumber(old_count) or 1 }, { tonumber(new), tonumber(new_count) or 1 }
@@ -38,6 +42,10 @@ local HEADERS = {
   { "\nnew file mode 100644\n", "new file" },
   { "\ndeleted file mode ", "deleted file" },
   { "\nBinary files ", "binary file" },
+  -- Only patches from elsewhere have these.
+  { "\nGIT binary patch\n", "binary file" },
+  { "\nrename from ([^\n]*)\n", "renamed from %s" },
+  { "\ncopy from ([^\n]*)\n", "copy of %s" },
 }
 
 -- What changed apart from lines. `ends` has which sides lack the last newline;
@@ -47,14 +55,17 @@ local function about(headers, ends)
   local before, after = headers:match("\nold mode (%d+)\nnew mode (%d+)\n")
   if before ~= nil then found[1] = ("mode %s to %s"):format(before, after) end
   for _, header in ipairs(HEADERS) do
-    if headers:find(header[1]) then found[#found + 1] = header[2] end
+    local value = headers:match(header[1])
+    if value ~= nil then found[#found + 1] = header[2]:format(value) end
   end
   if ends["+"] and not ends["-"] then found[#found + 1] = "no newline at the end" end
   if ends["-"] and not ends["+"] then found[#found + 1] = "newline at the end added" end
   return #found > 0 and table.concat(found, ", ") or nil
 end
 
-local function finish(hunk)
+---Add what follows from the text of a hunk.
+---@return phenix.review.Hunk
+function M.finish(hunk)
   local old, new = hunk.old[1], hunk.new[1]
   hunk.added, hunk.removed, hunk.at, hunk.lines = 0, 0, nil, { old = {}, new = {} }
   local inside, headers, ends, before = false, {}, {}, nil
@@ -84,6 +95,26 @@ local function finish(hunk)
   return hunk
 end
 
+---The code of a hunk, with a line number on each side that has the line.
+---@return { text: string, sign: string, old?: integer, new?: integer }[]
+function M.code(hunk)
+  local lines, old, new, inside = {}, hunk.old[1], hunk.new[1], false
+  for line in hunk.text:gmatch("([^\n]*)\n") do
+    local sign, text = line:sub(1, 1), line:sub(2)
+    if not inside then
+      inside = vim.startswith(line, "@@ ")
+    elseif sign == "+" then
+      lines[#lines + 1], new = { text = text, sign = sign, new = new }, new + 1
+    elseif sign == "-" then
+      lines[#lines + 1], old = { text = text, sign = sign, old = old }, old + 1
+    elseif sign == " " then
+      lines[#lines + 1] = { text = text, sign = sign, old = old, new = new }
+      old, new = old + 1, new + 1
+    end
+  end
+  return lines
+end
+
 ---@param names string output of `git diff --name-status -z`
 ---@param patch string output of `git diff --patch` with the same options
 ---@return phenix.review.Hunk[]? hunks, string? problem
@@ -109,7 +140,7 @@ function M.parse(names, patch)
       start(paths[file], { 0, 0 }, { 0, 0 })
     end
     if texts == nil then return nil, "Git shows a patch that does not begin with a file" end
-    local old, new = sides(line)
+    local old, new = M.sides(line)
     if old ~= nil and open then
       hunks[#hunks].old, hunks[#hunks].new, open = old, new, false
     elseif old ~= nil then
@@ -120,7 +151,7 @@ function M.parse(names, patch)
   if file ~= #paths then return nil, "Git lists other files than it shows" end
   for _, hunk in ipairs(hunks) do
     hunk.text, hunk.texts = table.concat(hunk.texts), nil
-    finish(hunk)
+    M.finish(hunk)
   end
   return hunks
 end

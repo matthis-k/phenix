@@ -4,8 +4,10 @@ local guide = require("phenix.review.guide")
 local comment = require("phenix.review.comment")
 local page = require("phenix.review.page")
 local paint = require("phenix.review.paint")
+local patch = require("phenix.review.patch")
 local record = require("phenix.review.record")
 local sides = require("phenix.review.sides")
+local sources = require("phenix.review.sources")
 
 local project = vim.fn.tempname()
 vim.fn.mkdir(project, "p")
@@ -189,8 +191,72 @@ end
 assert(pairs_of["a = 1"] == "a = 2" and pairs_of["call(old)"] == "call(new)", vim.inspect(pairs_of))
 for _, row in ipairs((composed(150, true))) do assert(row.cells == nil) end
 
+-- A patch says the same as Git, whoever wrote it.
+all = hunks(base, first)
+for _, options in ipairs({ {}, { "--no-prefix" }, { "--src-prefix=i/", "--dst-prefix=w/" } }) do
+  local text = assert(git.run(project, vim.list_extend(vim.list_extend({ "-c", "diff.noprefix=false", "diff", "--no-ext-diff",
+    "--no-renames", "--histogram", "--unified=3", "-O/dev/null" }, options), { base, first })))
+  local parsed, prose = patch.parse("From: me\n\nWhy it is so\n---\n 9 files\n\n" .. text .. "-- \n2.43\n")
+  equal(prose, "From: me\n\nWhy it is so\n---\n 9 files\n\n-- \n2.43")
+  equal(named(parsed), named(all))
+  equal(vim.tbl_map(git.code, parsed), vim.tbl_map(git.code, all))
+end
+local plain = "--- old/x.lua\t2026-01-01\n+++ new/x.lua\t2026-01-02\n@@ -1,3 +1,3 @@\n--- a\n+++ b\n\n same\n"
+equal(vim.tbl_map(function(line) return line.sign .. line.text end, git.code(patch.parse(plain)[1])), { "--- a", "+++ b", " ", " same" })
+for text, wanted_problem in pairs({
+  ["--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a\n+b\n"] = "cut off",
+  ["--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\nb\n"] = "cut off",
+  ["@@ -1 +1 @@\n-a\n+b\n"] = "has no file",
+  ["diff --cc x\n@@@ -1 -1 +1 @@@\n"] = "several parents",
+}) do
+  local parsed, why = patch.parse(text)
+  assert(parsed == nil and why:find(wanted_problem, 1, true), why)
+end
+local moved = patch.parse('diff --git "a/\\303\\274 1" b/two\nsimilarity index 100%\nrename from "\\303\\274 1"\nrename to two\n')
+equal(named(moved), { 'two -0,0 +0,0 renamed from "\\303\\274 1"' })
+
+-- Sources only read: the files, the index and the branches stay as they are.
+vim.cmd.cd(project)
+local function state() return { git.run(project, { "status", "--porcelain=v2", "--branch" }), git.lines(project, ":", "code") } end
+write("code", "staged\n")
+run("add", "code")
+write("code", "x\nnow\n")
+write("fresh file", "new\n")
+local held = state()
+local found = assert(sources.find("--uncommitted"))
+equal(named(hunks(found.base, found.commit)), { "code -1,10 +1,2", "fresh file -0,0 +1,1 new file" })
+equal(git.lines(project, found.commit, "code"), { "x", "now" })
+assert(sources.find("HEAD~..HEAD").base == before and sources.find("HEAD~..").commit == run("rev-parse", "HEAD"))
+assert(sources.find("nothing") == nil and sources.find("no..HEAD") == nil)
+
+local function patch_of(old, new) return ("--- a/%s\n+++ b/%s\n@@ -1,2 +1,2 @@\n x\n-%s\n+%s\n"):format("code", "code", old, new) end
+found = assert(sources.patch(patch_of("now", "then")))
+assert(found.context and found.hunks == nil and found.state:find("^applies"), found.state)
+equal(git.lines(project, found.commit, "code"), { "x", "then" })
+found = assert(sources.patch(patch_of("before", "now")))
+assert(found.context and found.state:find("^already"), found.state)
+equal(git.lines(project, found.base, "code"), { "x", "before" })
+found = assert(sources.patch(patch_of("other", "now?")))
+assert(not found.context and #found.hunks == 1 and found.state:find("^does not"), found.state)
+equal(found.texts.new, { code = { "x", "now?" } })
+found = assert(sources.patch("--- /dev/null\n+++ b/a new\n@@ -0,0 +1 @@\n+x\n"))
+assert(found.context == "ask" and found.state:find("^applies"), "a new file fits anywhere")
+equal(state(), held)
+-- Several patches are one review, and what they do to a line one after the other
+-- is one change.
+found = assert(sources.any({ patch_of("now", "then"), patch_of("then", "later") }))
+equal(git.lines(project, found.commit, "code"), { "x", "later" })
+equal(named(hunks(found.base, found.commit)), { "code -1,2 +1,2" })
+local more = "--- /dev/null\n+++ b/more\n@@ -0,0 +1 @@\n+x\n"
+found = assert(sources.any({ patch_of("now", "then"), more }))
+equal(named(hunks(found.base, found.commit)), { "code -1,2 +1,2", "more -0,0 +1,1 new file" })
+assert(select(2, sources.any({ "main", more })):find("^Only patches"))
+vim.cmd.cd("/")
+found = assert(sources.patch(patch_of("now", "then"), "x.patch"))
+assert(not found.context and #found.hunks == 1, "outside of a repository")
+
 -- Difftastic says nothing about layout, and too much about text.
-local found = paint.parse(vim.json.encode({ language = "Text", chunks = { { {
+found = paint.parse(vim.json.encode({ language = "Text", chunks = { { {
   lhs = { line_number = 0, changes = { { start = 0, ["end"] = 3, content = "one" }, { start = 4, ["end"] = 7, content = "two" } } },
   rhs = { line_number = 1, changes = { { start = 0, ["end"] = 3, content = "one" }, { start = 4, ["end"] = 5, content = "2" } } },
 } } } }), { old = { "one two" }, new = { "", "one 2" } })

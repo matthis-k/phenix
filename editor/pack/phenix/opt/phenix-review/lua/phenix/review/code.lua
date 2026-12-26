@@ -98,7 +98,7 @@ local function put(view, side, buffer)
   vim.api.nvim_win_set_buf(win, buffer)
   vim.api.nvim_win_call(win, function() vim.cmd.diffthis() end)
   local name = side == "old" and "Before" or "After"
-  if vim.bo[buffer].buftype == "" then name = "After, the agent's file" end
+  if vim.bo[buffer].buftype == "" then name = view.review.change.session and "After, the agent's file" or "After, your file" end
   local options = { number = true, relativenumber = false, wrap = view.wrap, signcolumn = "yes:1", list = true,
     -- Text may not hide beyond the edge.
     listchars = "tab:  ,extends:›,precedes:‹,nbsp:␣", foldcolumn = "0", spell = false,
@@ -119,11 +119,11 @@ local function use_servers(view)
   local file = view.files
   if vim.bo[file.new].buftype == "" then return end
   local path = change.directory and vim.fs.joinpath(change.directory, view.path)
-  if path == nil or vim.uv.fs_stat(path) == nil then return warn("The agent's file is no longer there") end
-  if vim.fn.bufloaded(path) == 1 then return warn("You have the agent's file open already") end
+  if path == nil or vim.uv.fs_stat(path) == nil then return warn("The file is not there") end
+  if vim.fn.bufloaded(path) == 1 then return warn("You have the file open already") end
   -- Compare before it becomes a buffer, because that starts the servers.
   if not vim.deep_equal(vim.fn.readfile(path), git.lines(change.project, change.commit, view.path)) then
-    return warn("The agent's file differs from this commit by now")
+    return warn("The file differs from what this review shows")
   end
   local buffer = vim.fn.bufadd(path)
   vim.fn.bufload(buffer)
@@ -155,8 +155,15 @@ local function forget(view)
   if views[view.tab] ~= view then return end
   views[view.tab], view.review.view = nil, nil
   for _, buffer in pairs(view.files) do
-    -- Also the agent's file, which the user must not edit by accident.
-    if vim.api.nvim_buf_is_valid(buffer) then pcall(vim.api.nvim_buf_delete, buffer, { force = true }) end
+    if not vim.api.nvim_buf_is_valid(buffer) then
+      -- Nothing to do.
+    elseif vim.bo[buffer].buftype == "" and (vim.bo[buffer].modified or #vim.fn.win_findbuf(buffer) > 0) then
+      -- The user went on to work with this file.
+      vim.bo[buffer].modifiable = true
+    else
+      -- Also the agent's file, which the user must not edit by accident.
+      pcall(vim.api.nvim_buf_delete, buffer, { force = true })
+    end
   end
 end
 
@@ -185,6 +192,7 @@ end
 ---@param line integer
 ---@param servers? boolean start language servers
 function M.open(review, path, side, line, servers)
+  if review.change.texts ~= nil then return warn("A patch has only the lines on the page") end
   if review.view ~= nil then M.close(review.view) end
   vim.cmd.tabnew()
   local empty = vim.api.nvim_get_current_buf()

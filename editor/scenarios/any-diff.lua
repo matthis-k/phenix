@@ -1,0 +1,82 @@
+-- Show and annotate diffs that no agent made. An agent is only offered if the code
+-- of the diff is here.
+local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
+
+local function patch(old, new)
+  return ("Subject: Return more\n\n--- a/notes.lua\n+++ b/notes.lua\n@@ -1,2 +1,2 @@\n local a = 1\n-return %s\n+return %s\n")
+    :format(old, new)
+end
+
+return scenario("review any diff", {
+  lua([[
+    local function git(...)
+      local result = vim.system({ "git", "-c", "user.name=test", "-c", "user.email=test@localhost", ... }):wait()
+      assert(result.code == 0, result.stderr)
+    end
+    git("init", "--quiet")
+    git("add", "--all")
+    git("commit", "--quiet", "--message", "first")
+  ]]),
+  -- A patch in a buffer, such as from a pipe, about code that is not here.
+  keys(":edit foreign.patch<CR>"),
+  keys(":%PhenixReview<CR>"),
+  wait_for("does not apply here"),
+  expect("Subject: Return more"),
+  look(),
+  keys("<CR>"),
+  wait_for("only the lines on the page"),
+  keys("jjc"),
+  wait_for("notes.lua:2"),
+  input("Why?"),
+  keys("<Esc><CR>S"),
+  wait_for("in the unnamed register"),
+  lua([[assert(vim.fn.getreg('"'):find("notes.lua:2:\n```\nreturn other", 1, true), vim.fn.getreg('"'))]]),
+  keys("A"),
+  wait_for("Only a branch can be merged"),
+  keys("q"),
+
+  -- With a chat, but still without its code.
+  chat.start,
+  chat.ask("Hello"),
+  wait_for("Phenix settled"),
+  keys("<Esc>:PhenixReview foreign.patch<CR>"),
+  wait_for("does not apply here"),
+  keys("S"),
+  wait_for("in the unnamed register"),
+  keys("q"),
+
+  -- Unless the user wants it.
+  lua([[vim.schedule(function() require("phenix.review").review("foreign.patch", { ai = "ask" }) end)]]),
+  wait_for("an agent sees no more than that"),
+  keys("S"),
+  wait_for("Send them to the current chat"),
+  look(),
+  keys("<Down><CR>"),
+  wait_for("in the unnamed register"),
+  keys("q"),
+
+  -- This one fits, so there is the whole file, and the chat gets the comment.
+  keys(":PhenixReview fits.patch<CR>"),
+  wait_for("applies to your files"),
+  keys("<CR>"),
+  wait_for("Before"),
+  keys("q"),
+  wait_for("applies to your files"),
+  keys("jjc"),
+  wait_for("notes.lua:2"),
+  input("Good."),
+  keys("<Esc><CR>S"),
+  wait_for("About the patch fits.patch, which is not applied"),
+  look(),
+
+  -- The files as they are now. R shows what changed after that.
+  lua([[vim.fn.writefile({ "local a = 1", "return a + 1" }, "notes.lua")]]),
+  keys("<Esc>:PhenixReview --uncommitted<CR>"),
+  wait_for("return a + 1"),
+  lua([[vim.fn.writefile({ "local a = 1", "return a + 2" }, "notes.lua")]]),
+  keys("R"),
+  wait_for("return a + 2"),
+}, vim.tbl_deep_extend("force", chat.open, { files = {
+  ["foreign.patch"] = patch("something", "other"),
+  ["fits.patch"] = patch("a", "a, 2"),
+} }))

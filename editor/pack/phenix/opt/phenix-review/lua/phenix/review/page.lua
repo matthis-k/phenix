@@ -2,6 +2,7 @@
 -- user says about it, then the next part. What nobody explained comes last.
 local changes = require("phenix.review.changes")
 local comment = require("phenix.review.comment")
+local git = require("phenix.review.git")
 local sides = require("phenix.review.sides")
 
 local M = {}
@@ -41,26 +42,6 @@ local function wrap(text, width)
       end
     end
     lines[#lines + 1] = line
-  end
-  return lines
-end
-
----The code of a hunk, with a line number on each side that has the line.
----@return { text: string, sign: string, old?: integer, new?: integer }[]
-function M.code(hunk)
-  local lines, old, new, inside = {}, hunk.old[1], hunk.new[1], false
-  for line in hunk.text:gmatch("([^\n]*)\n") do
-    local sign, text = line:sub(1, 1), line:sub(2)
-    if not inside then
-      inside = vim.startswith(line, "@@ ")
-    elseif sign == "+" then
-      lines[#lines + 1], new = { text = text, sign = sign, new = new }, new + 1
-    elseif sign == "-" then
-      lines[#lines + 1], old = { text = text, sign = sign, old = old }, old + 1
-    elseif sign == " " then
-      lines[#lines + 1] = { text = text, sign = sign, old = old, new = new }
-      old, new = old + 1, new + 1
-    end
   end
   return lines
 end
@@ -146,7 +127,7 @@ function M.compose(review, width)
         note or " ", old or "", new or "", SIGNS[sign], sign),
         ("%%#PhenixReviewNumber#%s%%#%s#   "):format((" "):rep(2 * digits + 3), SIGNS[sign])
     end
-    local code = M.code(hunk)
+    local code = git.code(hunk)
     local function stacked_rows()
       for _, line in ipairs(code) do
         local column, wrapped = columns(line.sign, mark("new", line.new) or mark("old", line.old), line.old, line.new)
@@ -200,7 +181,8 @@ function M.compose(review, width)
     -- Nothing is there to compare if a hunk only adds or only removes.
     if split and hunk.added > 0 and hunk.removed > 0 then split_rows() else stacked_rows() end
     if #code == 0 and (hunk.about or ""):find("binary", 1, true) then
-      add("binary:" .. index, { { "Git shows no lines of it. <CR> opens both sides.", "PhenixReviewRest" } },
+      add("binary:" .. index, { { change.texts and "The patch shows no lines of it."
+        or "Git shows no lines of it. <CR> opens both sides.", "PhenixReviewRest" } },
         { hunk = index, about = part })
     end
   end
@@ -244,6 +226,10 @@ function M.compose(review, width)
   local status = { { ("%d file%s "):format(files, files == 1 and "" or "s") }, { "+" .. added .. " ", "Added" },
     { "-" .. removed, "Removed" } }
   local outcome = change.running and "somebody still works on it" or changes.OUTCOMES[change.outcome]
+  if change.state ~= nil then status[#status + 1] = { " · " .. change.state, "PhenixReviewDim" } end
+  if change.texts ~= nil and change.ai then
+    status[#status + 1] = { " · an agent sees no more than that", "DiagnosticWarn" }
+  end
   if outcome ~= nil then
     status[#status + 1] = { " · " .. outcome, change.outcome == "agreed" and "DiagnosticOk" or "DiagnosticWarn" }
   end
@@ -252,8 +238,11 @@ function M.compose(review, width)
       .. (check.passed and " passed" or " failed"), check.passed and "DiagnosticOk" or "DiagnosticError" }
   end
   add("status", status, whole)
+  -- What a patch has besides diffs, such as the message of its commit.
+  if (change.text or "") ~= "" then paragraph("text:", "", change.text, "PhenixReviewText", whole) end
   if review.newer then
-    add("newer", { { "The agent changed more since. R loads it.", "DiagnosticWarn" } })
+    add("newer", { { change.session and "The agent changed more since. R loads it."
+      or "It changed since. R loads it.", "DiagnosticWarn" } })
   end
   if review.guide ~= nil then
     if review.guide.overview ~= "" then

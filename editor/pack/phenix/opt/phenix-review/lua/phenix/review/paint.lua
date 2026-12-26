@@ -157,6 +157,10 @@ function M.start(review, painted)
     -- Keys come first.
     vim.defer_fn(function() next_file(position + 1) end, 5)
   end
+  if change.texts ~= nil then
+    before, after = change.texts.old, change.texts.new
+    return next_file(1)
+  end
   git.texts(change.project, change.base, paths, function(old)
     git.texts(change.project, change.commit, paths, function(new)
       before, after = old, new

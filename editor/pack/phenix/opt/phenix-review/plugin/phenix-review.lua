@@ -4,15 +4,22 @@ end
 vim.g.loaded_phenix_review = true
 
 vim.api.nvim_create_user_command("PhenixReview", function(options)
-  require("phenix.review").start(options.args ~= "" and options.args or nil)
+  if options.range > 0 and options.args ~= "" then
+    return vim.notify("Give lines of this buffer or a name, not both", vim.log.levels.WARN, { title = "Review" })
+  end
+  require("phenix.review").start(options.args ~= "" and options.args or nil,
+    options.range > 0 and { options.line1, options.line2 } or nil)
 end, {
   nargs = "?",
+  range = true,
   complete = function(lead)
     local names = vim.fn.systemlist({ "git", "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/" })
-    if vim.v.shell_error ~= 0 then return {} end
+    if vim.v.shell_error ~= 0 then names = {} end
+    table.insert(names, 1, "--uncommitted")
+    vim.list_extend(names, vim.fn.getcompletion(lead, "file"))
     return vim.tbl_filter(function(name) return vim.startswith(name, lead) end, names)
   end,
-  desc = "Review the change of an agent, or of a branch",
+  desc = "Review the change of an agent, or any diff",
 })
 
 -- `base` with some of `color` in it.

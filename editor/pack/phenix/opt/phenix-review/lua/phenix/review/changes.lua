@@ -10,7 +10,7 @@ local M = {}
 ---@field project string
 ---@field branch string
 ---@field base string
----@field commit string
+---@field commit string or a tree, or the hash of a patch
 ---@field session? string the session that made it
 ---@field directory? string its worktree
 ---@field running boolean
@@ -18,6 +18,15 @@ local M = {}
 ---@field findings { id: string, by: string, text: string, open: boolean, commit: string }[]
 ---@field checks { name: string, passed: boolean }[]
 ---@field reply? { session: string, intro: string }
+---@field kind? "range"|"uncommitted"|"patch" what cannot be merged or deleted here
+---@field title? string for the comments, if no agent made it
+---@field context? boolean|"ask" whether the code is at hand, so an agent can work on it
+---@field ai? boolean|"ask" whether an agent gets the comments, if none made it
+---@field state? string how a patch relates to the files
+---@field again? fun(): phenix.review.Change?, string? find it once more
+---@field hunks? phenix.review.Hunk[] of a patch
+---@field texts? { old: table<string, string[]>, new: table<string, string[]> } the same
+---@field text? string what a patch has besides diffs
 ---@field guide? { commit: string, overview: string, segments: table[] }
 
 -- Why the work on it ended, for the queue.
@@ -59,18 +68,6 @@ function M.all()
   end
   table.sort(changes, function(a, b) return a.branch < b.branch end)
   return changes
-end
-
----The change of a branch that no agent told about.
----@return phenix.review.Change? change, string? problem
-function M.from_branch(project, name)
-  local commit, problem = git.commit(project, name)
-  if commit == nil then return nil, problem end
-  local base
-  base, problem = git.run(project, { "merge-base", "HEAD", commit })
-  if base == nil then return nil, problem end
-  return { name = name, project = project, branch = name, base = vim.trim(base), commit = commit,
-    running = false, findings = {}, checks = {} }
 end
 
 -- By branch: the change and when it came up.

@@ -19,6 +19,16 @@ When an agent or a review of agents ends with a change, it appears in
 :PhenixReview           Review the change that waits, or choose one of them.
                                                                *:PhenixReview*
 :PhenixReview BRANCH    Review what any branch has that HEAD does not.
+:PhenixReview A..B      Compare two commits. With three dots, compare B with where
+                        it left A. Without A or B, that is HEAD.
+:PhenixReview --uncommitted
+                        Review your files as they are, with new ones, against HEAD.
+                        Files that Git ignores are not in it.
+:PhenixReview FILE      Review a patch. `./FILE` if a branch has the same name.
+:[range]PhenixReview    Review a patch in the current buffer. This works without
+                        a file: >
+                                gh pr diff 12 | nvim - '+%PhenixReview'
+<
 
 The agent writes the explanation and chooses the order. It cannot leave anything
 out: the diffs come from Git, and those that the explanation does not name are
@@ -30,6 +40,25 @@ that is too long for its side goes on below. A hunk that only adds or only remov
 has nothing to compare and gets the whole width. In a window with less than about
 120 columns, or after `s`, both sides are below each other. That is also the way to
 yank or search code, because side by side every line of the page has both.
+
+                                                             *phenix.review.review()*
+In Lua, `require("phenix.review").review({diffs}, {options})` takes such a name, the
+text of a patch, or a list of patches that become one review. `options.ai` says
+whether `S` sends your comments to the current chat if no agent made the change:
+
+  nil      yes if the code is in the current directory. A patch that does not apply
+           there is only shown. One that only adds files applies anywhere, so `S`
+           asks with |vim.ui.select()|
+  true     yes; without the code, the agent sees only the patch
+  false    no, `S` copies them
+  "ask"    ask when you press `S`
+
+A patch can come from anywhere. If it applies to your files, or already is in
+them, the page shows it like any other change, and `<CR>` opens whole files. This
+changes neither your files nor what you staged. Several commits in one patch are
+shown as their sum. Otherwise the page has just the lines of the patch, and you can
+still comment on them. Text around the diffs, such as the message of a commit, is at
+the top. A patch that does not add up is refused, because some of it may be missing.
 
 If `difft` (difftastic) is installed, it marks what is different inside of changed
 lines. It only adds color. To difftastic the indentation or a line break is no
@@ -46,11 +75,13 @@ KEYS                                                       *phenix-review-keys*
            on a comment or finding: go to its lines
   gl       the same file with language servers
   s        both sides beside each other, or below each other
-  S        send your comments to the agent, with the code that they name
+  S        send your comments to the agent, with the code that they name. If no
+           agent made the change, send them to the current chat, or copy them if
+           there is none or the code is not here, see |phenix.review.review()|
   A        approve: merge the commit into your checkout, after a question
   X        discard: delete the branch, after a question
   E        ask the agent to explain the change
-  R        load what the agent did since; the code never changes by itself
+  R        load what changed since; the code never changes by itself
   q        close; comments and what you have seen stay
   g?       show the keys
 
