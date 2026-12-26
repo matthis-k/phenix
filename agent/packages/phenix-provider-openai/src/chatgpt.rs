@@ -101,13 +101,22 @@ impl Account {
             serde_json::to_string(record).map_err(|_| InvalidEncoding)?,
         ))
     }
+
+    /// The registration that a new sign-in continues. One that cannot be used,
+    /// for example of another host, must not prevent signing in again.
+    fn registration(&self) -> Result<Option<Record>, SecretError> {
+        match self.read() {
+            Err(InvalidEncoding) => Ok(None),
+            result => result,
+        }
+    }
 }
 
 impl AccountSession for Account {
     /// Keep identity hints and bearer tokens out of the ACP browser URL.
     fn begin(&self) -> Result<Begun, SecretError> {
         let _guard = self.operation.lock().map_err(|_| Unavailable)?;
-        let saved = self.read()?;
+        let saved = self.registration()?;
         let listener = OAuthLoopbackListener::bind(LoopbackHost::Address, Duration::from_secs(300))
             .map_err(|_| Unavailable)?;
         let pending = Pending {
@@ -221,7 +230,7 @@ impl Pending {
             .exchange_form(self.pkce.verifier())
             .map_err(|_| InvalidOAuthCallback)?;
         let _turn = self.account.turn()?;
-        let saved = self.account.read()?;
+        let saved = self.account.registration()?;
         if saved.as_ref().map(|r| &r.client) != self.client.as_ref()
             || saved
                 .as_ref()
@@ -395,7 +404,10 @@ mod tests {
             .unwrap();
         assert_ne!(account.pin().unwrap().unwrap().0, id);
         assert!(source.load().is_err());
-        assert!(Account::new(slot.clone(), Uuid::new_v4()).pin().is_err());
+        // What another host saved is not used, and does not block a sign-in.
+        let other = Account::new(slot.clone(), Uuid::new_v4());
+        assert!(other.pin().is_err());
+        assert!(other.begin().unwrap().1.contains("agent_name_hint"));
         slot.clear().unwrap();
         assert!(account.pin().is_err());
     }

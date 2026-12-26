@@ -40,7 +40,7 @@ local function fallback_select(items, options, callback)
   local win = vim.api.nvim_open_win(buffer, true, {
     relative = "editor",
     style = "minimal",
-    border = "rounded",
+    border = require("phenix_nvim.ui.auth").border(),
     width = width,
     height = height,
     row = row,

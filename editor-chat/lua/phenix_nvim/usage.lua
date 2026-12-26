@@ -2,8 +2,15 @@
 -- the numbers; an unknown one is never estimated.
 local M = {}
 
+---Highlight group of each level.
+M.LEVELS = { ok = "DiagnosticOk", low = "DiagnosticWarn", reached = "DiagnosticError" }
+
 -- Share left below which a limit gets attention.
 local LOW = 0.2
+
+local function level_of(part)
+  return part == 0 and "reached" or part <= LOW and "low" or "ok"
+end
 
 ---@class phenix.UsageWindow
 ---@field label string
@@ -86,7 +93,7 @@ function M.summary(usage, model, now)
   if usage.refused and part ~= 0 then return { level = "reached" } end
   if not window then return nil end
   return {
-    level = part == 0 and "reached" or part <= LOW and "low" or "ok",
+    level = level_of(part),
     label = window.label,
     left = part == 0 and "0% left" or left(window),
     share = part ~= math.huge and math.min(part, 1) or nil,
@@ -102,6 +109,41 @@ function M.short(usage, now)
   if limit.level ~= "reached" then return limit.label .. " " .. limit.left end
   return (limit.label and limit.label .. " limit" or "usage limit") .. " reached"
     .. (limit.reset and " until " .. limit.reset or "")
+end
+
+---@return phenix.BarPart[] `cells` cells, or nothing if the share is unknown
+function M.meter(limit, cells)
+  if limit.share == nil or cells == 0 then return {} end
+  -- Empty and full are exact: any rest shows, and so does any use.
+  local full = math.floor(limit.share * cells + 0.5)
+  if limit.share > 0 then full = math.max(1, full) end
+  if limit.share < 1 then full = math.min(cells - 1, full) end
+  return { { ("▰"):rep(full), M.LEVELS[limit.level] },
+    { ("▱"):rep(cells - full), limit.level == "reached" and M.LEVELS.reached or "Comment" } }
+end
+
+---Every limit of the account in one row: "5h 98% · week 92% left". A reached
+---one also says until when.
+---@return phenix.BarPart[]
+function M.bar(usage, now)
+  local parts, last = {}, nil
+  for _, window in ipairs(usage.windows) do
+    if known(window, now) then
+      if #parts > 0 then parts[#parts + 1] = { " · ", "Comment" } end
+      parts[#parts + 1] = { window.label .. " ", "Comment" }
+      local part = share(window)
+      local level = M.LEVELS[level_of(part)]
+      if part == 0 then
+        parts[#parts + 1] = { "limit reached"
+          .. (window.resets_at and " until " .. reset_text(window.resets_at, now) or ""), level }
+      else
+        parts[#parts + 1] = { (left(window):gsub(" left$", "")), level }
+        last = #parts
+      end
+    end
+  end
+  if last then table.insert(parts, last + 1, { " left", "Comment" }) end
+  return parts
 end
 
 ---@return string[] lines every limit of the account

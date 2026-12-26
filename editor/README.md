@@ -32,7 +32,8 @@ Open `:Phenix new`, enter a prompt, then press Enter in normal mode or
 run `:Phenix send`. The picker shows each provider as a folder of models.
 Enter opens a folder or chooses a model, `h` goes back, `/` filters, and `q`
 closes the picker and keeps your draft.
-Providers that you can use come first. A new chat starts with the model that you
+Accounts that you can use come first. Below them stands every way to sign in to
+another provider, and Enter starts it. A new chat starts with the model that you
 chose last and asks only if it cannot use it. `<leader>pn` opens an empty chat.
 `<leader>pm` chooses a model at any time, also without a chat, and `<leader>pa`
 shows the same list to sign in, or to sign out with `x`.

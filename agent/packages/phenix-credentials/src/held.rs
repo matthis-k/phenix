@@ -39,6 +39,10 @@ impl<S: SecretStore> SecretStore for HeldSecret<S> {
         self.store.clear()
     }
 
+    fn unlock(&self) -> Result<(), SecretError> {
+        self.store.unlock()
+    }
+
     fn hold(&self) -> Result<Option<File>, SecretError> {
         let mut options = File::options();
         options.create(true).truncate(false).write(true);

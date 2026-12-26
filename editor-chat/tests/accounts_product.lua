@@ -52,7 +52,7 @@ local function choose(drive)
   return await(function(cb) runtime.new_session(cb) drive() end)
 end
 local cancelled, cancel_problem = choose(function()
-  tree.enter("ChatGPT plan/")
+  tree.enter("ChatGPT plan", "l")
   assert(vim.wait(5000, function()
     return table.concat(tree.lines(), "\n"):find("Sign in with ChatGPT", 1, true)
   end, 10), table.concat(tree.lines(), "\n"))
@@ -74,7 +74,7 @@ end
 local util = require("phenix_nvim.util")
 local input_secret, asked = util.input_secret, nil
 util.input_secret = function(prompt, cb) asked = prompt cb(nil) end
-tree.enter("Anthropic API/")
+tree.enter("Anthropic API", "l")
 tree.enter("Enter an API key")
 assert(vim.wait(5000, function() return asked end, 10) and asked:find("API key", 1, true))
 util.input_secret = input_secret

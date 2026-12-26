@@ -42,6 +42,7 @@ let
         --grant-anonymous-model claude-code/local/claude-code/sonnet \
         --grant-anonymous-model claude-code/local/claude-code/opus \
         --grant-anonymous-model claude-code/local/claude-code/haiku \
+        --grant-anonymous-model 'claude-code/local/claude-code/*' \
         --provider-timeout-seconds 600
     '';
   };

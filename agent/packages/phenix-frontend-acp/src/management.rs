@@ -30,9 +30,13 @@ pub(crate) struct ProviderModels {
     scope: String,
     provider_id: String,
     connection_id: String,
-    profile_id: String,
+    /// Absent for a connection without an account in Phenix.
+    profile_id: Option<String>,
     cursor: Option<String>,
     limit: usize,
+    /// The user asked to open a locked keyring for this.
+    #[serde(default)]
+    unlock: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
@@ -158,13 +162,22 @@ impl Request {
                     .map_err(refused)
             }
             Self::Models(request) if request.scope == "user" => {
+                let keyless = request.profile_id.is_none();
                 let selector = AccountSelector {
                     provider_id: request.provider_id,
                     connection_id: request.connection_id,
-                    profile_id: request.profile_id,
+                    profile_id: request.profile_id.unwrap_or_else(|| "keyless".into()),
                 };
                 if !selector.valid() || !(1..=256).contains(&request.limit) {
                     return Err(super::invalid("invalid model catalog request"));
+                }
+                if keyless {
+                    return host
+                        .anonymous_catalog(&selector.provider_id, &selector.connection_id)
+                        .map_err(refused);
+                }
+                if request.unlock {
+                    host.unlock(&selector).map_err(refused)?;
                 }
                 host.models(selector, request.cursor.as_deref(), request.limit)
                     .map_err(refused)

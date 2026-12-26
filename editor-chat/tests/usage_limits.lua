@@ -107,19 +107,18 @@ assert(created == 0)
 -- all of them inside. The report is recent, so nobody asks again.
 vim.cmd("Phenix auth")
 assert(vim.wait(1000, function()
-  return tree.open() and table.concat(tree.lines(), "\n"):find("1 model · week 40% left", 1, true)
+  return tree.open() and table.concat(tree.lines(), "\n"):match("1 model │ ▰▰▰▱▱▱▱▱ week 40%% left")
 end, 5), table.concat(tree.lines(), "\n"))
-tree.enter("Claude plan/")
-local inside = table.concat(tree.lines(), "\n")
-assert(inside:find("5h: 66% left, resets", 1, true)
-  and inside:find("Opus week: limit reached", 1, true), inside)
+tree.enter("Claude plan")
+local function inside() return vim.wo.winbar:gsub("%%#%w+#", "") end
+assert(inside():find("5h 66%%", 1, true) and inside():find("Opus week limit reached", 1, true), inside())
 assert(asked == 1)
 -- "r" asks the provider again.
 report.windows[2].remaining = 39
 tree.press("r")
 assert(vim.wait(1000, function()
-  return table.concat(tree.lines(), "\n"):find("week: 39% left", 1, true)
-end, 5), table.concat(tree.lines(), "\n"))
+  return inside():find("week 39%%", 1, true)
+end, 5), inside())
 shows("39% left")
 report.windows[2].remaining, asked = 40, 1
 tree.press("r")

@@ -284,7 +284,7 @@ function Backend:_response(frame)
       }
       -- Fixed categories that a frontend can explain. Never provider prose.
       local provider_reasons = {
-        CredentialStore = true, TokenRefresh = true, HttpStatus = true,
+        CredentialStore = true, Locked = true, TokenRefresh = true, HttpStatus = true,
         Network = true, Response = true, Rejected = true,
       }
       if type(detail) == "table" and detail.format == "phenix.provider.error.v1"
@@ -766,7 +766,7 @@ function Backend:call(op, args, callback)
     self:_request("_phenix/providers/models", {
       scope = "user", provider_id = args.provider_id,
       connection_id = args.connection_id, profile_id = args.profile_id,
-      cursor = args.cursor, limit = args.limit,
+      cursor = args.cursor, limit = args.limit, unlock = args.unlock,
     }, function(value, err)
       if err then
         if err.code == -32601 then

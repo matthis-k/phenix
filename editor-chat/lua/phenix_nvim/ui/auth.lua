@@ -30,6 +30,13 @@ local function next_modal_zindex()
   return highest + 1
 end
 
+---The user's own border. Nil leaves it to 'winborder'. A title needs one, so
+---there is one also if the user has set none.
+function M.border()
+  local own = vim.fn.exists("&winborder") == 1 and vim.o.winborder or ""
+  if own == "" or own == "none" then return "single" end
+end
+
 -- `layout` overrides float options and the filetype of an ordinary dialog.
 local function create_surface(title, lines, width, layout)
   layout = layout or {}
@@ -47,7 +54,7 @@ local function create_surface(title, lines, width, layout)
   local win = vim.api.nvim_open_win(buffer, true, {
     relative = "editor",
     style = "minimal",
-    border = "single",
+    border = M.border(),
     title = " " .. title .. " ",
     title_pos = "left",
     width = width,

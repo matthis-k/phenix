@@ -60,8 +60,10 @@ local function explain(label, err, retry)
     return err.reason == "Rejected" and label .. " no longer accepts the saved sign-in. Sign in again."
       or "You are not signed in."
   end
-  if err.reason == "CredentialStore" then
-    return "The saved sign-in cannot be read. Unlock your keyring, then " .. retry .. "."
+  if err.reason == "Locked" then
+    return "Your keyring is locked. Unlock it, then " .. retry .. "."
+  elseif err.reason == "CredentialStore" then
+    return "The saved sign-in cannot be read. Sign in again, or " .. retry .. "."
   elseif err.reason == "TokenRefresh" then
     return "The saved sign-in could not be renewed. Press r to retry, or sign in again."
   elseif err.reason == "Network" then
@@ -81,6 +83,20 @@ local function explain(label, err, retry)
   return err.message or vim.inspect(err)
 end
 
+---The same in a few words, for the table.
+local function short_problem(err)
+  if err.reason == "Rejected" then return "sign-in rejected" end
+  if err.reason == "Locked" then return "keyring locked, Enter unlocks" end
+  if err.reason == "CredentialStore" then return "saved sign-in unreadable" end
+  if err.reason == "TokenRefresh" then return "sign-in expired" end
+  if err.reason == "Network" then return "not reachable" end
+  if err.reason == "HttpStatus" then
+    if err.status == 429 then return "usage limit" end
+    return (err.status == 401 or err.status == 403) and "account refused" or "HTTP " .. tostring(err.status)
+  end
+  return err.reason == "Response" and "unreadable answer" or "not available"
+end
+
 ---Why a new API key was not saved.
 function M.explain_key(account, err)
   local label = connection_label(account)
@@ -92,14 +108,16 @@ end
 
 -- Read every page before offering a catalog. A revision change means that the
 -- offered models no longer belong together.
-local function fetch(client, account, callback)
+---@param unlock? boolean let the desktop ask for the password of a locked keyring
+local function fetch(client, account, callback, unlock)
   local models, revision, cursors = {}, nil, {}
   local function page(cursor)
     client:get_provider_models(account.provider_id, account.connection_id, {
       profile_id = account.profile_id, cursor = cursor, limit = 256,
+      unlock = cursor == nil and unlock or nil,
     }, function(value, failure)
       if failure then callback(nil, failure); return end
-      if type(value) ~= "table" or value.profile_id ~= account.profile_id
+      if type(value) ~= "table" or (value.profile_id or vim.NIL) ~= (account.profile_id or vim.NIL)
         or type(value.revision) ~= "number"
         or (revision ~= nil and revision ~= value.revision)
       then
@@ -128,6 +146,14 @@ local function fetch(client, account, callback)
   page(nil)
 end
 
+-- A connection without an account in Phenix, such as Claude Code. Its models
+-- replace the few that the runtime always offers.
+local function keyless_selection(connection, model)
+  return { anonymous = true, provider_id = connection.provider_id,
+    connection_id = connection.connection_id, protocol_id = model.protocol_id,
+    model_id = model.id }
+end
+
 ---Find a model chosen earlier in what the runtime offers now.
 ---@param anonymous? table[] keyless offers from the runtime
 ---@param wanted table its earlier selection
@@ -136,23 +162,34 @@ function M.renew(client, anonymous, wanted, callback)
   for _, offer in ipairs(anonymous or {}) do
     if same_model(offer, wanted) then callback(vim.deepcopy(offer)); return end
   end
-  if type(wanted.profile_id) ~= "string" then callback(nil); return end
+  local keyless = wanted.anonymous == true
+  if keyless and not vim.iter(anonymous or {}):any(function(offer)
+    return offer.provider_id == wanted.provider_id and offer.connection_id == wanted.connection_id
+  end) then callback(nil); return end
+  if not keyless and type(wanted.profile_id) ~= "string" then callback(nil); return end
   local cached = catalogs[client] or {}
   catalogs[client] = cached
   local function find(catalog)
     for _, model in ipairs(catalog and catalog.models or {}) do
       if model.id == wanted.model_id and model.protocol_id == wanted.protocol_id then
+        if keyless then return vim.deepcopy(wanted) end
         return vim.tbl_extend("force", wanted, { revision = catalog.revision })
       end
     end
   end
-  local id = folder_id(wanted)
+  local id = keyless and wanted.provider_id .. "/" .. wanted.connection_id or folder_id(wanted)
   if cached[id] then callback(find(cached[id])); return end
   fetch(client, wanted, function(catalog)
     cached[id] = catalog
     callback(find(catalog))
   end)
 end
+
+-- States by shape and color. The text beside them says the same.
+local USABLE, SIGNED_OUT = { "●", "DiagnosticOk" }, { "○", "Comment" }
+local FAILED = { "×", "DiagnosticError" }
+
+local METHODS = { ApiKey = "󰌆 API key", OAuthAuthorizationCode = "󰖟 OAuth" }
 
 local function count(entries)
   return #entries == 1 and "1 model" or #entries .. " models"
@@ -191,7 +228,7 @@ function M.choose(client, choice, callback)
       label = offer.model_id, value = { selection = vim.deepcopy(offer), label = offer.model_id },
       current = same_model(offer, choice.current),
     }
-    folder.detail = count(folder.entries)
+    folder.icon, folder.cells = USABLE, { { { count(folder.entries) } } }
   end
 
   local function refresh() if view then view.refresh() end end
@@ -203,10 +240,50 @@ function M.choose(client, choice, callback)
     choice.usage(account, again, function(report)
       if (folder.section or 1) ~= 1 then return end
       local now = os.time()
-      local short = usage.short(report, now)
-      folder.detail = count(folder.entries) .. (short and " · " .. short or "")
-      folder.notes = report.reported and #report.windows > 0
-        and usage.lines(report, folder.label .. " / ", now) or nil
+      local limit = usage.summary(report, nil, now)
+      local cell
+      if limit then
+        cell = usage.meter(limit, 8)
+        if #cell > 0 then cell[#cell + 1] = { " " } end
+        cell[#cell + 1] = { usage.short(report, now),
+          limit.level ~= "ok" and usage.LEVELS[limit.level] or nil }
+      elseif report.reported then
+        cell = { { "no limits", "Comment" } }
+      else
+        cell = { { account.profile_id and "not reported" or "no sign-in needed", "Comment" } }
+      end
+      folder.icon = { "●", usage.LEVELS[limit and limit.level or "ok"] }
+      folder.cells = { { { count(folder.entries) } }, cell }
+      local bar = report.reported and usage.bar(report, now) or {}
+      folder.bar = #bar > 0 and bar or nil
+      refresh()
+    end)
+  end
+
+  -- What the connection itself reports: every model, with its version. Without
+  -- a report, the ones that the runtime always offers stay.
+  local function show_reported(connection, catalog)
+    if #catalog.models == 0 then return end
+    local entries = {}
+    for _, model in ipairs(catalog.models) do
+      local selection = keyless_selection(connection, model)
+      local label = model.label or model.id
+      entries[#entries + 1] = { label = label, detail = label ~= model.id and model.id or nil,
+        value = { selection = selection, label = label },
+        current = same_model(selection, choice.current) }
+    end
+    connection.entries = entries
+    local folder = connection.folder
+    if (folder.section or 1) ~= 1 then return end
+    folder.entries = entries
+    folder.cells[1] = { { count(entries) } }
+  end
+
+  local function name_models(connection)
+    fetch(client, connection, function(catalog)
+      if not catalog then return end
+      cached[connection.folder.id] = catalog
+      show_reported(connection, catalog)
       refresh()
     end)
   end
@@ -225,45 +302,88 @@ function M.choose(client, choice, callback)
         local missing = readiness.ready == false
         folder.section = missing and 2 or 1
         folder.entries = missing and {} or connection.entries
-        folder.detail = missing and "not ready" or count(folder.entries)
+        folder.icon = missing and SIGNED_OUT or USABLE
+        folder.cells = missing and { { { "󰆍 its own app" } }, { { "not ready", "DiagnosticWarn" } } }
+          or { { { count(folder.entries) } } }
         folder.message = missing and type(readiness.message) == "string"
           and readiness.message or nil
         if type(readiness.draws_from) == "string" then
           names[folder.id] = readiness.draws_from
         end
         folder.label = connection_label(connection)
-        folder.notes = nil
+        folder.bar = nil
         refresh()
-        if not missing then show_usage(connection, again) end
+        if missing then return end
+        show_usage(connection, again)
+        if again then cached[folder.id] = nil end
+        if not cached[folder.id] then name_models(connection) end
       end)
   end
 
   local load
-  local function sign_in_entries(account)
-    local entries = {}
-    for _, method in ipairs(account.methods) do
-      entries[#entries + 1] = {
-        label = method.kind == "ApiKey" and "Enter an API key…" or method.label .. "…",
-        run = function()
-          choice.authenticate(method, function(_, failure)
-            if not view or not view.valid() then return end
-            if failure then
-              account.folder.message = method.kind == "ApiKey"
-                and M.explain_key(account, failure) or explain(account.folder.label, failure)
-              refresh()
-            else
-              load(account, true)
-            end
-          end)
-        end,
-      }
+  -- Signing in from the table continues in the folder: with its models, or with
+  -- what went wrong.
+  local function sign_in(account, method)
+    local folder = account.folder
+    choice.authenticate(method, function(_, failure)
+      if not view or not view.valid() then return end
+      if failure then
+        folder.message = method.kind == "ApiKey" and M.explain_key(account, failure)
+          or explain(folder.label, failure)
+        if failure.kind == "cancelled" then refresh() else view.enter(folder.id) end
+        return
+      end
+      load(account, true)
+      if not choice.accounts then view.enter(folder.id) end
+    end)
+  end
+
+  -- One keyring holds every account, so opening it helps all of them.
+  local function unlock(account)
+    load(account, true, function()
+      for _, other in ipairs(accounts) do
+        if other ~= account and other.locked then load(other, true) end
+      end
+    end)
+  end
+
+  local function show_problem(account, failure)
+    local folder = account.folder
+    local signed_out = failure.provider_code == "AuthenticationRequired"
+      and failure.reason ~= "Rejected"
+    account.locked = failure.reason == "Locked"
+    folder.loading, folder.message = false, explain(folder.label, failure)
+    folder.section, folder.icon, folder.bar = 2, signed_out and SIGNED_OUT or FAILED, nil
+    -- Anything but "nobody is signed in" leaves something to sign out of.
+    folder.removable = account.revoke and not signed_out
+    folder.entries, folder.routes = {}, {}
+    local problem = not signed_out and { { short_problem(failure), "DiagnosticWarn" } } or nil
+    if account.locked then
+      local function run() unlock(account) end
+      folder.entries[1] = { label = "Unlock the keyring…", run = run }
+      folder.routes[1] = { cells = { { { "󰌾 saved" } }, problem }, run = run }
     end
-    return entries
+    for _, method in ipairs(account.methods) do
+      local function run() sign_in(account, method) end
+      folder.entries[#folder.entries + 1] = {
+        label = method.kind == "ApiKey" and "Enter an API key…" or method.label .. "…", run = run,
+      }
+      if not account.locked then
+        folder.routes[#folder.routes + 1] = {
+          cells = { { { METHODS[method.kind] or method.label } }, problem },
+          run = signed_out and run or nil,
+        }
+      end
+    end
+    if #folder.routes == 0 then
+      folder.routes[1] = { cells = { { { "none", "Comment" } }, problem } }
+    end
   end
 
   local function show(account, catalog)
     local folder = account.folder
     folder.loading, folder.message, folder.entries, folder.section = false, nil, {}, 1
+    folder.routes, folder.icon, account.locked = nil, USABLE, false
     folder.removable = account.revoke
     for _, model in ipairs(catalog.models) do
       local selection = {
@@ -280,34 +400,29 @@ function M.choose(client, choice, callback)
         current = same_model(selection, choice.current),
       }
     end
-    folder.detail = count(folder.entries)
+    folder.cells = { { { count(folder.entries) } } }
     if #folder.entries == 0 then
       folder.message = folder.label .. " offers no models for this account."
     end
   end
 
-  load = function(account, again)
+  ---@param opened? fun() unlock the keyring first, and call this once it is open
+  load = function(account, again, opened)
     local folder = account.folder
-    folder.loading, folder.message, folder.entries, folder.notes = true, nil, {}, nil
+    folder.loading, folder.message, folder.entries, folder.bar = true, nil, {}, nil
     refresh()
     fetch(client, account, function(catalog, failure)
+      if opened and not (failure and failure.reason == "Locked") then opened() end
       if catalog then
         cached[folder.id] = catalog
         show(account, catalog)
         show_usage(account, again)
       else
         cached[folder.id] = nil
-        folder.loading, folder.message = false, explain(folder.label, failure)
-        folder.section = 2
-        -- Anything but "nobody is signed in" leaves something to sign out of.
-        folder.removable = account.revoke and (failure.provider_code ~= "AuthenticationRequired"
-          or failure.reason == "Rejected")
-        folder.detail = failure.provider_code ~= "AuthenticationRequired" and "not available"
-          or failure.reason == "Rejected" and "sign-in rejected" or "not signed in"
-        folder.entries = sign_in_entries(account)
+        show_problem(account, failure)
       end
       refresh()
-    end)
+    end, opened ~= nil)
   end
 
   client:credential_capabilities(function(grants, failure)
@@ -353,9 +468,12 @@ function M.choose(client, choice, callback)
 
       local note = choice.project_reads_ask and "Project reads ask first" or nil
       if choice.continues then
-        note = "This chat continues. A new provider gets its history."
+        note = "A new provider gets this chat's history"
       end
-      note = choice.note or note
+      for _, connection in ipairs(keyless) do
+        local catalog = cached[connection.folder.id]
+        if catalog then show_reported(connection, catalog) end
+      end
       local open
       for _, folder in ipairs(folders) do
         for _, entry in ipairs(folder.entries) do
@@ -375,10 +493,13 @@ function M.choose(client, choice, callback)
         end
       end
       view = tree.open({
-        sections = { "Ready to use", "Sign in to use" },
+        sections = {
+          { title = "Authenticated", columns = { "Models", "Usage" } },
+          { title = "Supported", columns = { "Sign in with", "" } },
+        },
         title = choice.accounts and "Accounts and models"
           or choice.continues and "Change model" or "Choose a model",
-        note = note, folders = folders, open = not choice.accounts and open or nil,
+        note = note, warning = choice.note, folders = folders, open = not choice.accounts and open or nil,
         remove = {
           label = "sign out",
           run = function(folder)

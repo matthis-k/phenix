@@ -1,10 +1,14 @@
--- A picker that works like choosing a file in a set of folders: folders at the
--- top, entries inside, one key to go in, one to go back and one to filter.
+-- A picker that works like choosing a file in a set of folders: a table of
+-- folders at the top, entries inside, one key to go in, one to go back and one
+-- to filter.
 -- Folder contents may arrive later. It knows nothing about models or accounts.
 local surface = require("phenix_nvim.ui.auth").surface
 
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-tree")
+
+-- Text with its highlight group. A cell is a list of them.
+---@alias PhenixTreeCell { [1]: string, [2]: string? }[]
 
 ---@class PhenixTreeEntry
 ---@field label string
@@ -16,19 +20,23 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@class PhenixTreeFolder
 ---@field id string
 ---@field label string
----@field detail? string
+---@field icon? { [1]: string, [2]: string? } one cell wide
+---@field cells? PhenixTreeCell[] the columns behind the label
+---@field routes? { cells: PhenixTreeCell[], run?: fun() }[] a row for each,
+---  instead of one with `cells`. Enter runs it, or opens the folder.
 ---@field section? integer index into `sections`, 1 if absent
 ---@field loading? boolean
 ---@field message? string shown above the entries, such as a problem
----@field notes? string[] shown above the entries, below the message
+---@field bar? PhenixTreeCell shown instead of the note
 ---@field entries PhenixTreeEntry[]
 ---@field removable? boolean whether `remove` applies to it
 
 ---@class PhenixTreeOptions
 ---@field title string
 ---@field note? string
+---@field warning? string shown instead of the note and of every `bar`
 ---@field folders PhenixTreeFolder[]
----@field sections? string[] headings that group the folders
+---@field sections? { title: string, columns: string[] }[] tables that group the folders
 ---@field open? string folder to start in
 ---@field on_choose fun(value: any)
 ---@field on_cancel fun()
@@ -87,10 +95,15 @@ function M.open(options)
       local heading = #words == 0 and section or nil
       for _, candidate in ipairs(folders) do
         if (candidate.section or 1) == index and matches(candidate.label, words) then
-          result[#result + 1] = { key = candidate.id, label = candidate.label .. "/",
-            detail = candidate.loading and "loading…" or candidate.detail,
-            folder = candidate, heading = heading }
-          heading = nil
+          local routes = candidate.loading and { { cells = { { { "loading…", "Comment" } } } } }
+            or candidate.routes or { { cells = candidate.cells } }
+          for number, route in ipairs(routes) do
+            result[#result + 1] = {
+              key = candidate.id .. (number > 1 and "\0" .. number or ""),
+              label = candidate.label, icon = candidate.icon, cells = route.cells,
+              run = route.run, folder = candidate, heading = heading }
+            heading = nil
+          end
         end
       end
     end
@@ -126,8 +139,12 @@ function M.open(options)
       if group then marks[#marks + 1] = { #lines - 1, 0, #text, group } end
     end
     -- The winbar stays in place while a long folder scrolls.
-    local header = query ~= "" and " / " .. query or " " .. (options.note or "")
-    vim.wo[win].winbar = (query ~= "" and "%#Special#" or "%#Comment#") .. header:gsub("%%", "%%%%")
+    local bar = query ~= "" and { { "/ " .. query, "Special" } }
+      or options.warning and { { options.warning, "DiagnosticWarn" } } or folder and folder.bar
+      or { { options.note or "", "Comment" } }
+    vim.wo[win].winbar = " " .. table.concat(vim.tbl_map(function(part)
+      return "%#" .. (part[2] or "Normal") .. "#" .. part[1]:gsub("%%", "%%%%")
+    end, bar))
     local problem = folder and not folder.loading and folder.message
     if problem then
       for _, line in ipairs(vim.split(problem, "\n", { plain = true })) do
@@ -135,35 +152,69 @@ function M.open(options)
       end
       add("")
     end
-    if folder and folder.notes and #folder.notes > 0 and query == "" then
-      for _, line in ipairs(folder.notes) do add(" " .. line, "Comment") end
-      add("")
+
+    -- One grid for all tables, so that their columns line up.
+    local widths = {}
+    local function measure(column, text)
+      widths[column] = math.max(widths[column] or 0, vim.fn.strdisplaywidth(text))
     end
-    local column = 0
+    local function plain(cell)
+      return table.concat(vim.tbl_map(function(part) return part[1] end, cell))
+    end
     for _, row in ipairs(rows) do
-      column = math.max(column, vim.fn.strdisplaywidth(row.label))
+      row.cells = row.cells or row.detail and { { { row.detail, "Comment" } } } or {}
+      measure(0, row.label)
+      for column, cell in ipairs(row.cells) do measure(column, plain(cell)) end
+      if row.heading then
+        measure(0, row.heading.title)
+        for column, name in ipairs(row.heading.columns) do measure(column, name) end
+      end
     end
-    column = math.min(column, width - 28)
+    widths[0] = math.min(widths[0] or 0, width - 28)
+
+    -- `cells` starts with the first column. The last one is not padded.
+    local function add_row(lead, cells)
+      local text = lead[1]
+      local parts = { { 0, #text, lead[2] } }
+      for index, cell in ipairs(cells) do
+        if index > 1 then
+          parts[#parts + 1] = { #text, #text + #" │ ", "Comment" }
+          text = text .. " │ "
+        end
+        for _, part in ipairs(cell) do
+          parts[#parts + 1] = { #text, #text + #part[1], part[2] }
+          text = text .. part[1]
+        end
+        if index < #cells then
+          text = text .. (" "):rep(math.max(0, widths[index - 1] - vim.fn.strdisplaywidth(plain(cell))))
+        end
+      end
+      lines[#lines + 1] = text
+      for _, part in ipairs(parts) do
+        if part[3] then marks[#marks + 1] = { #lines - 1, part[1], part[2], part[3] } end
+      end
+    end
     for _, row in ipairs(rows) do
       if row.heading then
         if #lines > 0 then add("") end
-        add(" " .. row.heading, "Title")
+        local names = { { { row.heading.title, "Title" } } }
+        local rule = ("─"):rep(widths[0] + 3)
+        for column, name in ipairs(row.heading.columns) do
+          names[#names + 1] = { { name, "Comment" } }
+          rule = rule .. "─┼─" .. ("─"):rep(widths[column])
+        end
+        add_row({ "   " }, names)
+        local rest = vim.api.nvim_win_get_width(win) - vim.fn.strdisplaywidth(rule)
+        add(rule .. ("─"):rep(math.max(0, rest)), "Comment")
       end
       row.line = #lines + 1
-      local start = row.current and " ✓ " or "   "
-      local text = start .. row.label
-      local label_end = #text
-      if row.detail and row.detail ~= "" then
-        text = text .. string.rep(" ", math.max(2, column - vim.fn.strdisplaywidth(row.label) + 3))
-          .. row.detail
-      end
-      lines[#lines + 1] = text
-      if row.folder or row.up then
-        marks[#marks + 1] = { #lines - 1, #start, label_end, "Directory" }
-      elseif row.entry.run then
-        marks[#marks + 1] = { #lines - 1, #start, label_end, "Special" }
-      end
-      if #text > label_end then marks[#marks + 1] = { #lines - 1, label_end, #text, "Comment" } end
+      local lead = row.current and { " ✓ ", "DiagnosticOk" }
+        or row.icon and { " " .. row.icon[1] .. " ", row.icon[2] } or { "   " }
+      local group = (row.folder or row.up) and "Directory" or row.entry.run and "Special" or nil
+      local cells = { { { row.label, group } } }
+      vim.list_extend(cells, row.cells)
+      while #cells <= #widths do cells[#cells + 1] = {} end
+      add_row(lead, cells)
     end
     if folder and folder.loading then
       add("   loading…", "Comment")
@@ -243,15 +294,6 @@ function M.open(options)
     if folder then enter(nil) end
   end
 
-  local function choose()
-    local row = cursor_row()
-    if not row then return end
-    if row.up then back() return end
-    if row.folder then enter(row.folder) return end
-    if row.entry.run then row.entry.run() return end
-    settle(function() options.on_choose(row.entry.value) end)
-  end
-
   local function move(step)
     if #rows == 0 then return end
     local line = vim.api.nvim_win_get_cursor(win)[1]
@@ -259,12 +301,27 @@ function M.open(options)
     -- Headings and messages cannot be selected: use the next row.
     local index = #rows
     for candidate, row in ipairs(rows) do
-      if row.line >= line then index = candidate break end
+      if row.line >= line then
+        index = candidate
+        if row.line > line and step > 0 then step = step - 1 end
+        break
+      end
     end
     placed = rows[math.max(1, math.min(#rows, index + step))].line
     vim.api.nvim_win_set_cursor(win, { placed, 0 })
     if placed == rows[1].line then show_top() end
     remember()
+  end
+
+  local function choose(inside)
+    move(0)
+    local row = cursor_row()
+    if not row then return end
+    if row.up then back() return end
+    if row.run and not inside then remember() row.run() return end
+    if row.folder then enter(row.folder) return end
+    if row.entry.run then row.entry.run() return end
+    settle(function() options.on_choose(row.entry.value) end)
   end
 
   local function map(target, mode, keys, action)
@@ -308,7 +365,8 @@ function M.open(options)
     vim.cmd("startinsert!")
   end
 
-  map(buffer, "n", { "<CR>", "l", "<Right>", "<2-LeftMouse>" }, choose)
+  map(buffer, "n", { "<CR>", "<2-LeftMouse>" }, function() choose() end)
+  map(buffer, "n", { "l", "<Right>" }, function() choose(true) end)
   map(buffer, "n", { "h", "<Left>", "<BS>", "-" }, back)
   map(buffer, "n", { "j", "<Down>", "<C-n>" }, function() move(vim.v.count1) end)
   map(buffer, "n", { "k", "<Up>", "<C-p>" }, function() move(-vim.v.count1) end)
@@ -331,6 +389,7 @@ function M.open(options)
 
   return {
     refresh = function() if not settled then render() end end,
+    enter = function(id) if not settled then enter(find(id)) end end,
     close = function() settle(options.on_cancel) end,
     valid = function() return not settled end,
   }
