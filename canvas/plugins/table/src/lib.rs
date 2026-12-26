@@ -451,6 +451,7 @@ impl phenix_plugin::PluginInstance for TablePlugin{
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
         r.add(ObjectContribution(Box::new(TableType)))?;
         r.add(ToolContribution(Box::new(TableTool)))?;
-        r.add(Workspace::new("phenix.table.workspace","Tables",&[TOOL]))
+        r.add(Workspace::new("phenix.table.workspace","Tables",&[TOOL]))?;
+        r.add(canvas_core::ToolCatalog{id:"table",deferred:&[TOOL],..Default::default()})
     }
 }

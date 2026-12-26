@@ -159,6 +159,10 @@ inline QJsonValue actionValue(const QVariant &value) {
 inline QByteArray payload(const QVariant &value) {
     return json(QJsonArray{actionValue(value)}).mid(1).chopped(1);
 }
+// Ask a plugin's Rust part. The answer has `ok`, and either `value` or `error`.
+inline QJsonObject pluginRequest(const char *id,const QVariantMap &input={}) {
+    return object(canvas_plugin_request(id,payload(input).constData()));
+}
 inline QColor color(const QJsonArray &rgb, double alpha = 1.0) {
     QColor c(rgb.at(0).toInt(), rgb.at(1).toInt(), rgb.at(2).toInt());
     c.setAlphaF(std::clamp(alpha, 0.0, 1.0));

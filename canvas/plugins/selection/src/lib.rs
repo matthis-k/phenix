@@ -545,12 +545,14 @@ mod combination_tests{
     }
 }
 
+mod catalog;
 pub struct SelectionPlugin;
 impl phenix_plugin::PluginInstance for SelectionPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Select)))?;
         r.add(ToolContribution(Box::new(Delete)))?;
-        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,DELETE]))
+        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,DELETE]))?;
+        r.add(catalog::catalog())
     }
 }
 

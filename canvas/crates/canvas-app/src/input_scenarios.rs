@@ -15,7 +15,7 @@ impl Harness {
     fn new(name:&str)->Result<Self>{
         let path=std::env::temp_dir().join(format!("canvas-input-{name}-{}.canvas",std::process::id()));
         let _=std::fs::remove_file(&path);
-        Ok(Self{session:Session::open(path)?,router:Router::new(canvas_standard::desktop_input_profile())?,tool:INK.into(),gesture:None})
+        Ok(Self{session:Session::open(path)?,router:Router::new(canvas_standard::contributions()?.input_profile())?,tool:INK.into(),gesture:None})
     }
     fn resolve(&mut self,device:&str,signals:&[&str])->Result<(String,Value)>{
         let result=self.router.update(&Frame{device:device.into(),signals:signals.iter().map(|s|s.to_string()).collect(),active_tool:self.tool.clone(),busy:self.gesture.is_some()});

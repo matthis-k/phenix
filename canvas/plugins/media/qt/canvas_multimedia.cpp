@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <optional>
 
-using canvas_detail::object;
+using canvas_detail::pluginRequest;
 using canvas_detail::payload;
 using canvas_detail::viewTransform;
 
@@ -169,11 +169,7 @@ QVariantMap MediaFrameRuntime::multimediaFrame(const QString &id) const
 void MediaFrameRuntime::refreshMultimediaFrames()
 {
     const auto context = pdfContextKey();
-    QVariantList frames;
-    if (char *raw = canvas_media_frames()) {
-        frames = QJsonDocument::fromJson(QByteArray(raw)).array().toVariantList();
-        canvas_free_string(raw);
-    }
+    auto frames = pluginRequest("media.playback.frames").value("value").toArray().toVariantList();
     QSet<QString> ids;
     for (auto &entry : frames) {
         auto row = entry.toMap();
@@ -238,8 +234,8 @@ bool MediaFrameRuntime::placeMultimediaSource(const QUrl &url,const QString &kin
             if (self->pdfContextKey() != context || self->busy()) return;
             if(self->m_surface->contextPlacement({},true).value("layer")!=layer)return;
             if (!error.isEmpty()) { self->fail(error); return; }
-            const auto result = object(canvas_media_frame_create(path.toUtf8().constData(), payload(QVariantMap{
-                {"kind", detectedKind}, {"mime", mime}, {"rect", placement}, {"label", title}}).constData()));
+            const auto result = pluginRequest("media.playback.create", {
+                {"source_path", path}, {"kind", detectedKind}, {"mime", mime}, {"rect", placement}, {"label", title}});
             if (!result.value("ok").toBool()) {
                 self->fail(result.value("error").toString(tr("Could not place the media.")));
                 return;
@@ -259,12 +255,12 @@ bool MediaFrameRuntime::addYouTubeFrame(const QString &url, const QRectF &area, 
     const auto anchor=position.canConvert<QPointF>()?std::optional<QPointF>(position.toPointF()):std::nullopt;
     const auto rect = placementRect(m_surface->extensionView(), area, QStringLiteral("youtube"), m_multimediaFrames.size(),anchor);
     if (rect.isEmpty()) return false;
-    const auto result = object(canvas_media_frame_create("", payload(QVariantMap{
-        {"kind", "youtube"}, {"video_id", id}, {"rect", rect}}).constData()));
+    const auto result = pluginRequest("media.playback.create", {
+        {"kind", "youtube"}, {"video_id", id}, {"rect", rect}});
     if (!result.value("ok").toBool())
         return fail(result.value("error").toString(tr("Could not place the YouTube link.")));
     changed();
-    requestYouTubePreview(idText(result.value("id")), true);
+    requestYouTubePreview(idText(result.value("value").toVariant()), true);
     return true;
 }
 
@@ -277,8 +273,8 @@ bool MediaFrameRuntime::addWebImageFrame(const QString &url, const QRectF &area,
     const auto anchor=position.canConvert<QPointF>()?std::optional<QPointF>(position.toPointF()):std::nullopt;
     const auto rect = placementRect(m_surface->extensionView(), area, QStringLiteral("web_image"), m_multimediaFrames.size(),anchor);
     if (rect.isEmpty()) return false;
-    const auto result = object(canvas_media_frame_create("", payload(QVariantMap{
-        {"kind", "web_image"}, {"url", link.toString(QUrl::FullyEncoded)}, {"rect", rect}}).constData()));
+    const auto result = pluginRequest("media.playback.create", {
+        {"kind", "web_image"}, {"url", link.toString(QUrl::FullyEncoded)}, {"rect", rect}});
     if (!result.value("ok").toBool())
         return fail(result.value("error").toString(tr("Could not place the image link.")));
     changed();
@@ -344,11 +340,11 @@ bool MediaFrameRuntime::pasteMediaLinkAt(const QPointF &scenePosition, const QSt
     QVariantMap request{{"kind", kind}, {"rect", rect}};
     if (id.isEmpty()) request["url"] = link.toString(QUrl::FullyEncoded);
     else request["video_id"] = id;
-    const auto result = object(canvas_media_frame_create("", payload(request).constData()));
+    const auto result = pluginRequest("media.playback.create", request);
     if (!result.value("ok").toBool())
         return fail(result.value("error").toString(tr("Could not paste this media link.")));
     changed();
-    const auto placement = idText(result.value("id"));
+    const auto placement = idText(result.value("value").toVariant());
     if (id.isEmpty()) requestWebMediaFrame(placement, true);
     else requestYouTubePreview(placement, true);
     return true;

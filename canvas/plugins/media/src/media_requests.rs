@@ -1,14 +1,17 @@
-//! Native placement bridge for optional platform media presentation.
-use super::{result_string, session, string, Editor, Result, Session};
-use canvas_media::{media_frame::{MediaFrame, TYPE}, IMPORT};
+//! What the audio, video and web media view asks for. Local sources become
+//! embedded resources; a web address never causes I/O here.
+use crate::{media_frame::{MediaFrame, TYPE}, IMPORT};
+use canvas_core::{Editor, PluginRequest, Result};
 use serde_json::{json, Value};
-use std::ffi::c_char;
 
-fn create(editor: &mut Editor, source_path: String, request: Value) -> Result<u64> {
-    let Value::Object(mut request) = request else {
-        return Err("invalid media frame request".into());
-    };
-    request.insert("source_path".into(), Value::String(source_path));
+pub const REQUESTS: [PluginRequest; 2] = [
+    // Visible frames in paint order. Geometry is object-local; the transform
+    // maps it onto the notebook page.
+    PluginRequest { id: "media.playback.frames", handle: |editor, context, _| frames(editor, context.page) },
+    PluginRequest { id: "media.playback.create", handle: |editor, _, request| Ok(json!(create(editor, request)?)) },
+];
+
+fn create(editor: &mut Editor, request: Value) -> Result<u64> {
     editor.apply(IMPORT, editor.active_layer(), json!({"media_frame_create":request}))?;
     let object = editor.document().objects().last().ok_or("media frame insertion failed")?;
     MediaFrame::from_object(object, editor.document())?;
@@ -29,43 +32,6 @@ fn frames(editor: &Editor, page: &str) -> Result<Value> {
         }));
     }
     Ok(json!(frames))
-}
-
-fn command(f: impl FnOnce(&mut Session) -> Result<Value>) -> *mut c_char {
-    result_string(|| Ok(match session(f) {
-        Ok(value) => value,
-        Err(error) => json!({"ok":false,"error":error.to_string()}),
-    }))
-}
-
-/// Create a playback or web-image placement. Local sources are embedded
-/// resources; remote descriptors never trigger I/O via this interface.
-/// # Safety
-/// Both pointers must reference NUL-terminated UTF-8. Use an empty source
-/// path for remote descriptors. Free the result with canvas_free_string.
-#[no_mangle]
-pub unsafe extern "C" fn canvas_media_frame_create(
-    source_path: *const c_char, input: *const c_char,
-) -> *mut c_char {
-    command(|s| {
-        // SAFETY: The media source path stays NUL-terminated and readable until copied.
-        let path = unsafe { string(source_path) }?;
-        let request = serde_json::from_str(&unsafe {
-            // SAFETY: The media descriptor JSON stays NUL-terminated and readable until copied.
-            string(input)
-        }?)?;
-        let id = create(&mut s.editor, path, request)?;
-        s.mark_recording_partial("media frame creation");
-        s.dirty = true;
-        Ok(json!({"ok":true,"id":id}))
-    })
-}
-
-/// Visible playback and image descriptors in paint order. Geometry is
-/// object-local; the transform maps local coordinates onto the notebook page.
-#[no_mangle]
-pub extern "C" fn canvas_media_frames() -> *mut c_char {
-    command(|s| frames(&s.editor, &s.page.id.get().to_string()))
 }
 
 #[cfg(test)]
@@ -99,16 +65,16 @@ mod tests {
         let bytes = b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\0\0";
         fs::write(&source, bytes)?;
         let name = source.to_str().unwrap().to_owned();
-        let mut editor = Editor::new(Document::default(), canvas_standard::contributions()?)?;
-        let audio = json!({"kind":"audio","mime":"audio/wav","rect":[20.,30.,200.,70.],"label":"Recording"});
-        let first = create(&mut editor, name.clone(), audio.clone())?;
-        let second = create(&mut editor, name, audio)?;
+        let mut editor = Editor::new(Document::default(), crate::contributions()?)?;
+        let audio = json!({"source_path":name,"kind":"audio","mime":"audio/wav","rect":[20.,30.,200.,70.],"label":"Recording"});
+        let first = create(&mut editor, audio.clone())?;
+        let second = create(&mut editor, audio)?;
         assert_ne!(first, second);
-        create(&mut editor, "".into(), json!({
+        create(&mut editor, json!({
             "kind":"youtube","video_id":"aZ9v-2_M7cA","rect":[40.,200.,180.,150.],
         }))?;
         let signed = "https://images.example.com/demo.gif?signature=a%2Bb%25&expires=1730055500";
-        create(&mut editor, "".into(), json!({
+        create(&mut editor, json!({
             "kind":"web_image","url":signed,"rect":[42.,200.,180.,150.],
         }))?;
         let before = frames(&editor, "1")?;
@@ -122,14 +88,14 @@ mod tests {
         fs::remove_file(source)?;
         let restored = Notebook::open(&target)?.active_page()?.document;
         assert_eq!(restored.assets().next().unwrap().1.bytes.as_ref(), bytes);
-        let reopened = Editor::new(restored, canvas_standard::contributions()?)?;
+        let reopened = Editor::new(restored, crate::contributions()?)?;
         assert_eq!(frames(&reopened, "1")?, before);
         Ok(())
     }
 
     #[test]
     fn rejects_credentials_non_https_and_nondefault_ports_without_mutating_document() -> Result<()> {
-        let mut editor = Editor::new(Document::default(), canvas_standard::contributions()?)?;
+        let mut editor = Editor::new(Document::default(), crate::contributions()?)?;
         for url in [
             "http://images.example.com/test.png",
             "https://user@images.example.com/test.png",
@@ -138,20 +104,20 @@ mod tests {
             "https://user%40images.example.com/test.png",
             "https://images.example.com\\@other.example.com/test.png",
         ] {
-            assert!(create(&mut editor, "".into(), json!({
+            assert!(create(&mut editor, json!({
                 "kind":"web_image","url":url,"rect":[0.,0.,100.,100.],
             })).is_err(), "{url}");
         }
         for id in ["https://youtu.be/aZ9v-2_M7cA", "aZ9v-2_M7c!", "short"] {
-            assert!(create(&mut editor, "".into(), json!({
+            assert!(create(&mut editor, json!({
                 "kind":"youtube","video_id":id,"rect":[0.,0.,100.,100.],
             })).is_err(), "{id}");
         }
         assert!(editor.document().objects().is_empty());
         assert_eq!(editor.document().assets().count(), 0);
         let valid = json!({"kind":"web_image","url":"https://images.example.com:443/a.png","rect":[0.,0.,100.,100.]});
-        create(&mut editor, "".into(), valid.clone())?;
-        let provider = canvas_media::media_frame::MediaFrameType;
+        create(&mut editor, valid.clone())?;
+        let provider = crate::media_frame::MediaFrameType;
         let resized = provider.edit(1, &valid, "se", Point::new(220.,120.))?;
         assert_eq!(resized["rect"], json!([0.,0.,220.,120.]));
         assert_eq!(resized["url"], valid["url"]);
