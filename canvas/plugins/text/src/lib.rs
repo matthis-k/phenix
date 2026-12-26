@@ -349,7 +349,7 @@ impl phenix_plugin::PluginInstance for TextPlugin{
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
         r.add(ObjectContribution(Box::new(TextObject)))?;
         r.add(ToolContribution(Box::new(TextTool)))?;
-        Ok(())
+        r.add(canvas_core::ToolCatalog{id:"text",tools:&[TOOL],pinned:&[TOOL],..Default::default()})
     }
 }
 

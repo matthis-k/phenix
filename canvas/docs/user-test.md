@@ -25,12 +25,12 @@ this scope change.
 Remove: grease and watercolor creation presets. The shared texture and
 document payload mechanisms remain available.
 
-`canvas_standard::ACTIVE_TOOLS` is the allowlist for active app tools.
+A tool listed as `deferred` in its plugin's `ToolCatalog` stays out of the app.
 Product acceptance is an independent decision.
 
 ## Product acceptance register
 
-Only explicit approval from the product owner counts as viable. CI passing, prototypes working, or an earlier "ready for test" description is not product approval. The source of truth for approved tool IDs is `canvas_standard::USER_APPROVED_TOOLS`; the shell exposes readiness in the tool library and inspector. Every other contribution defaults to Work in progress.
+Only explicit approval from the product owner counts as viable. CI passing, prototypes working, or an earlier "ready for test" description is not product approval. The source of truth for approved tool IDs is `approved` in each plugin's `ToolCatalog`; the shell exposes readiness in the tool library and inspector. Every other contribution defaults to Work in progress.
 
 | Feature | Product status | Remaining feedback |
 |---|---|---|

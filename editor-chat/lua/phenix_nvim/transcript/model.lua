@@ -89,9 +89,7 @@ function M.new(session_id)
     -- stay in the order they happened.
     pieces = {},
     open_piece = {},
-    -- What the agents of this session did since the last prompt, as one node,
-    -- and the names of the agents it started.
-    agents = nil,
+    -- The names of the agents that this session started, with their numbers.
     started = {},
   }
 end
@@ -101,22 +99,6 @@ local function split_title(title)
   title = tostring(title or "unknown")
   local name, environment = title:match("^(%S+) %(([^()]+)%)$")
   return name or title, environment
-end
-
--- Calls and reports of agents would bury the conversation with the user, so
--- they share a node. It stays where the first one was.
-local function add_to_agents(projection, node)
-  local group = projection.nodes[projection.agents]
-  if group == nil then
-    group = { id = node.id .. ":agents", kind = "agents", children = {} }
-    projection.agents = upsert(projection, group)
-  end
-  if projection.nodes[node.id] == nil then
-    table.insert(group.children, node.id)
-  end
-  node.group = group.id
-  projection.nodes[node.id] = node
-  return group.id
 end
 
 local function apply_execution(projection, execution_id, change)
@@ -151,11 +133,12 @@ local function apply_execution(projection, execution_id, change)
       state = "running",
       input = change.input,
     }
-    if name:find("^agent%-") then
-      if name == "agent-start" and type(node.input) == "table" and node.input.name ~= nil then
-        projection.started[node.input.name] = true
+    local agent = type(node.input) == "table" and node.input.name or nil
+    if name:find("^agent%-") and type(agent) == "string" then
+      if name == "agent-start" and projection.started[agent] == nil then
+        projection.started[agent] = vim.tbl_count(projection.started) + 1
       end
-      return add_to_agents(projection, node)
+      node.agent, node.number = agent, projection.started[agent]
     end
     return upsert(projection, node)
   end
@@ -167,7 +150,7 @@ local function apply_execution(projection, execution_id, change)
     end
     node.state = kind == "tool_result" and "completed" or "failed"
     node.output = kind == "tool_result" and change.output or change.error
-    return node.group or node_id
+    return node_id
   end
   if kind == "progress" then
     local node_id = execution_state_id(projection, execution_id)
@@ -186,12 +169,6 @@ local function apply_execution(projection, execution_id, change)
     return node_id
   end
   return nil, "unsupported execution change " .. tostring(kind)
-end
-
--- Between two answers there can be a report that is shown with the agents.
-local function follows_answer(projection)
-  local last = projection.nodes[projection.order[#projection.order]]
-  return last ~= nil and last.kind == "message" and last.role == "assistant"
 end
 
 function M.apply(projection, update)
@@ -241,14 +218,13 @@ function M.apply(projection, update)
         content = change.message and change.message.content or {},
         final = true,
       }
+      -- An agent of this session answers. In the chat of an agent, the words
+      -- of the session that started it are the prompt.
       if node.origin ~= nil and projection.started[node.origin.name] then
-        changed = add_to_agents(projection, node)
-      else
-        if role == "user" then
-          projection.agents = nil
-        end
-        changed = upsert(projection, node)
+        node.kind, node.agent = "report", node.origin.name
+        node.number = projection.started[node.agent]
       end
+      changed = upsert(projection, node)
     end
   elseif kind == "attachment" then
     local node = projection.nodes[projection.order[#projection.order]]
@@ -278,7 +254,7 @@ function M.apply(projection, update)
           content = {},
           final = false,
           execution_id = execution_id,
-          continued = piece > 1 or follows_answer(projection),
+          continued = piece > 1,
         }
         projection.open_piece[execution_id] = upsert(projection, node)
       end

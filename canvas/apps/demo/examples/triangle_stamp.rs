@@ -1,5 +1,5 @@
 //! An ordinary tool plugin, in a host which loads no standard plugins.
-#[path = "support/triangle_stamp.rs"]
+#[path = "triangle-stamp/src/lib.rs"]
 mod stamp;
 
 use canvas_core::{Contributions, Document, Editor, Point, PointerSample, Result};

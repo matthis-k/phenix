@@ -154,6 +154,68 @@ function M.renew(client, anonymous, wanted, callback)
   end)
 end
 
+-- People write "ChatGPT/gpt6.3-sol" for what is listed as "ChatGPT plan / GPT-6.3 Sol".
+local function plain(text)
+  return (text:lower():gsub("[^%w]", ""))
+end
+
+---Find a model by the names that the list shows, or by identifiers.
+---@param anonymous? table[] keyless offers from the runtime
+---@param name string such as "ChatGPT/gpt6.3-sol"
+---@param callback fun(found: { selection: table, label: string, images?: boolean }[], close: string[])
+function M.find(client, anonymous, name, callback)
+  local provider, model = name:match("^([^/]*)/(.*)$")
+  if provider == nil then provider, model = "", name end
+  provider, model = plain(provider), plain(model)
+  local cached = catalogs[client] or {}
+  catalogs[client] = cached
+  local found, close = {}, {}
+  local function fits(connection)
+    for _, own in ipairs({ connection_label(connection), connection.provider_id, connection.connection_id }) do
+      if vim.startswith(plain(own), provider) then return true end
+    end
+    return false
+  end
+  local function consider(selection, label, images)
+    local names = { plain(selection.model_id), plain(label) }
+    local full = M.describe(selection, label)
+    if vim.list_contains(names, model) then
+      found[#found + 1] = { selection = selection, label = full, images = images }
+    elseif model ~= "" and (names[1]:find(model, 1, true) or names[2]:find(model, 1, true)
+      or vim.startswith(names[1], model:sub(1, 4))) then
+      close[#close + 1] = full
+    end
+  end
+  client:credential_capabilities(function(grants)
+    client:list_providers(function(page)
+      M.learn(page)
+      for _, offer in ipairs(anonymous or {}) do
+        if fits(offer) then consider(vim.deepcopy(offer), offer.model_id) end
+      end
+      local accounts = type(grants) == "table" and type(grants.profiles) == "table" and grants.profiles or {}
+      accounts = vim.tbl_filter(fits, accounts)
+      local left = #accounts
+      if left == 0 then callback(found, close); return end
+      for _, account in ipairs(accounts) do
+        local id = folder_id(account)
+        local function use(catalog)
+          cached[id] = catalog
+          for _, item in ipairs(catalog and catalog.models or {}) do
+            local images
+            if type(item.images) == "boolean" then images = item.images end
+            consider({ provider_id = account.provider_id, connection_id = account.connection_id,
+              profile_id = account.profile_id, protocol_id = item.protocol_id, model_id = item.id,
+              revision = catalog.revision }, item.label or item.id, images)
+          end
+          left = left - 1
+          if left == 0 then callback(found, close) end
+        end
+        if cached[id] then use(cached[id]) else fetch(client, account, use) end
+      end
+    end)
+  end)
+end
+
 local function count(entries)
   return #entries == 1 and "1 model" or #entries .. " models"
 end

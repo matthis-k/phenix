@@ -2,6 +2,15 @@
 -- colorscheme has, so they fit light and dark ones.
 local M = {}
 
+-- Groups that a colorscheme tells apart, for the names of the agents.
+local NAMES = { "Function", "Constant", "Type", "Statement", "String", "Identifier" }
+
+---The color of an agent's name, by the order in which the agents started.
+---@param number? integer
+function M.agent(number)
+  return number and "PhenixAgent" .. (number - 1) % #NAMES + 1 or "PhenixAgentName"
+end
+
 local function mix(base, color, share)
   local result = 0
   for _, unit in ipairs({ 65536, 256, 1 }) do
@@ -42,9 +51,8 @@ function M.define()
     PhenixToolRunning = { link = "DiagnosticWarn" },
     PhenixToolFailed = { link = "DiagnosticError" },
 
-    PhenixAgents = { bg = mix(base, agent, 0.16) },
-    PhenixAgentsBody = { bg = mix(base, agent, 0.08) },
-    PhenixAgentsText = { bg = mix(base, agent, 0.04) },
+    PhenixAgents = { bg = mix(base, agent, 0.10) },
+    PhenixAgentsBody = { bg = mix(base, agent, 0.05) },
     PhenixAgentTitle = { fg = agent, bold = true },
     PhenixAgentName = { fg = text, bold = true },
     PhenixAgentMark = { fg = agent, bold = true },
@@ -54,6 +62,9 @@ function M.define()
     PhenixFailure = { bg = mix(base, bad, 0.12) },
     PhenixWarning = { bg = mix(base, warn, 0.10) },
   }
+  for number, name in ipairs(NAMES) do
+    groups["PhenixAgent" .. number] = { fg = color(name, "fg") or agent, bold = true }
+  end
   for name, group in pairs(groups) do
     vim.api.nvim_set_hl(0, name, group)
   end

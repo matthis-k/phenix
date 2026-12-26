@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Phenix.Canvas
 
 Item {
     id: presenter

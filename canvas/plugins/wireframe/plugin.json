@@ -1,0 +1,9 @@
+{
+  "requires": [
+    "text"
+  ],
+  "rust": {
+    "package": "canvas-wireframe",
+    "entry": "canvas_wireframe::WireframePlugin"
+  }
+}

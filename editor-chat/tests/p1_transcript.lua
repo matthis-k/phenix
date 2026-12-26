@@ -133,8 +133,8 @@ local lines = vim.api.nvim_buf_get_lines(buffer.ensure(), 0, -1, false)
 assert(vim.tbl_contains(lines, "Prompt: greet") and vim.tbl_contains(lines, "answer"))
 print("Interrupted attempts stay separate from completed and partial answers")
 
--- What a session tells its agents and hears from them shares one line per
--- prompt. The chat of an agent shows the same messages in full.
+-- What a session tells its agents and hears from them stands where it was said,
+-- as a line that opens. The chat of an agent shows the same messages in full.
 local ORIGIN = "io.github.matthis-k.phenix-ai/origin"
 local function agent_call(id, call, name, input)
   update(id, "tool_call", { toolCallId = call, title = name .. " (local)", status = "pending", rawInput = input })
@@ -173,8 +173,9 @@ local function shows(expected)
   assert(vim.deep_equal(filled(), expected), vim.inspect(filled()))
 end
 shows({ "You", "Let them talk", "Assistant", "I start two.",
-  " ▸ 2 subagents  ○ haiku  ○ deepseek  4 messages", "I passed it on.",
-  "You", "Thanks", " ▸ 1 subagent  ○ haiku  1 message", "From someone", "Look at this" })
+  " ▸ + haiku  Say hello", " ▸ + deepseek  Say hello", " ▸ haiku  Hello *there*",
+  " ▸ → deepseek  hey deepseek", "I passed it on.", " ▸ ■ haiku  stopped",
+  "You", "Thanks", " ▸ → haiku  bye", "From someone", "Look at this" })
 
 local function on(value)
   for row, line in ipairs(text()) do
@@ -189,14 +190,22 @@ buffer.set_agents("lead", {
   ["id-haiku"] = { name = "haiku", state = "running", parent = "lead", model = "claude/haiku" },
   ["id-deepseek"] = { name = "deepseek", state = "idle", parent = "lead" },
 })
-on("◌ haiku working   ● deepseek")
-assert(buffer.toggle_tool(win))
-assert(#vim.tbl_filter(function(line) return line:find("subagent") end, text()) == 2)
-on("◌ haiku  working  claude/haiku")
-assert(select(2, buffer.link(win)) == "id-haiku", "the line of an agent leads to its chat")
-on("← haiku  Hello *there*")
-assert(select(2, buffer.link(win)) == nil)
+-- Each agent has a color of its own, the same in every line.
+local style = vim.api.nvim_get_namespaces()["phenix-transcript-style"]
+local function color(line, name)
+  on(line)
+  local row = vim.api.nvim_win_get_cursor(win)[1] - 1
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, style, { row, 0 }, { row, -1 }, { details = true })) do
+    if vim.api.nvim_get_current_line():sub(mark[3] + 1, mark[4].end_col) == name then return mark[4].hl_group end
+  end
+end
+assert(color("+ haiku", "haiku") == "PhenixAgent1" and color("▸ haiku  Hello", "haiku") == "PhenixAgent1")
+assert(color("→ deepseek", "deepseek") == "PhenixAgent2")
+
+on("▸ haiku  Hello")
+assert(buffer.agent_under_cursor(win) == "id-haiku")
 on("→ deepseek  hey deepseek")
+assert(buffer.agent_under_cursor(win) == "id-deepseek")
 assert(buffer.toggle_tool(win))
 assert(vim.api.nvim_get_current_line():find("→ deepseek", 1, true), "the cursor stays on what was opened")
 on("   Haiku says hello")
@@ -206,11 +215,18 @@ assert(not table.concat(text(), "\n"):find("Haiku says hello", 1, true))
 on("■ haiku  stopped")
 assert(buffer.set_tool_mode(win, nil, "protocol"))
 on("tool: agent-stop  in local")
-on("▾ 2 subagents")
-assert(buffer.toggle_tool(win))
-on("▸ 2 subagents")
-message("lead", "Report from agent haiku:\n\nBye", "haiku")
-assert(model.sync(lead, adapter:session("lead")))
-local newest = lead.nodes[lead.order[#lead.order]]
-assert(newest.kind == "agents" and #newest.children == 1, "a report after another prompt starts a new line")
-print("The work of agents shares one line of the conversation")
+on("I passed it on.")
+assert(buffer.agent_under_cursor(win) == nil)
+
+-- While an agent works, a status stands below. It is not text of the chat.
+local function status()
+  local namespace = vim.api.nvim_get_namespaces()["phenix-transcript-queue"]
+  local mark = vim.api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })[1]
+  local parts = {}
+  for _, chunk in ipairs(mark and mark[4].virt_lines[1] or {}) do parts[#parts + 1] = chunk[1] end
+  return table.concat(parts)
+end
+assert(status() == " 2 subagents   ◌ haiku working   ● deepseek", status())
+buffer.set_agents("lead", { ["id-haiku"] = { name = "haiku", state = "idle", parent = "lead" } })
+assert(status() == "", "nothing works, so nothing is said")
+print("Agents take part in the conversation, one line for each message")

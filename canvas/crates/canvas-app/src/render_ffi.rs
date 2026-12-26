@@ -747,15 +747,12 @@ mod tests{
         let old = Ribbon::prepare(&[10., 10., 10., 30., 1., 60., 10., 60., 30., 1.], None, 0).unwrap();
         let new = Ribbon::prepare_tail(&[80., 10., 80., 30., 1.], Some(&old), 2).unwrap();
         let mut sections = MaybeUninit::uninit();
-        let mut vertices = MaybeUninit::uninit();
         let mut bounds = MaybeUninit::uninit();
         // SAFETY: The ribbons are live and each output owns a separate aligned slot.
         // Count calls always initialize their slots. Read bounds only on success.
         unsafe {
             canvas_ribbon_sections(&new, sections.as_mut_ptr());
             assert_eq!(sections.assume_init(), 3);
-            canvas_textured_vertices(std::ptr::null(), vertices.as_mut_ptr());
-            assert_eq!(vertices.assume_init(), 0);
             assert!(canvas_ribbon_changed_bounds(&new, &old, 2, bounds.as_mut_ptr()));
             let mut rect = bounds.assume_init();
             assert_eq!(rect.right, 80.);
@@ -1024,50 +1021,6 @@ pub unsafe extern "C" fn canvas_render_visible_points(geometry:*const Geometry,q
 }
 
 use canvas_render::textured::Vertex as TexturedVertex;
-/// Experimental adapter: input is a serialized plugin ink payload; the
-/// returned immutable mesh owns its vertices until released.
-///
-/// # Safety
-/// `payload` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
-/// call. Release a non-null result once with `canvas_textured_free`.
-#[no_mangle]
-pub unsafe extern "C" fn canvas_textured_mesh(payload:*const std::os::raw::c_char)->*mut Vec<TexturedVertex>{
-    super::guard(std::ptr::null_mut(),||{
-        if payload.is_null(){return Ok(std::ptr::null_mut());}
-        let payload:serde_json::Value=serde_json::from_slice(unsafe {
-            // SAFETY: The non-null payload is NUL-terminated and held stable by the host while
-            // the JSON is parsed.
-            std::ffi::CStr::from_ptr(payload)
-        }.to_bytes())?;
-        Ok(canvas_ink::textured_contact_mesh(1,&payload)?.map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
-    })
-}
-/// # Safety
-/// A non-null `mesh` must be a live textured mesh. A non-null `count` must be an aligned,
-/// separate writable usize slot. Read only the reported vertices and finish before freeing the
-/// mesh.
-#[no_mangle]
-pub unsafe extern "C" fn canvas_textured_vertices(mesh:*const Vec<TexturedVertex>,count:*mut usize)->*const TexturedVertex{
-    // SAFETY: The host retains the mesh and its vertex vector until the borrowed view expires.
-    let vertices=unsafe{mesh.as_ref()}.map_or(&[][..],|v|v.as_slice());
-    if !count.is_null() {
-        // SAFETY: The aligned count slot is writable and disjoint from the mesh.
-        unsafe { count.write(vertices.len()) };
-    }
-    vertices.as_ptr()
-}
-/// # Safety
-/// `mesh` must be null or the original live handle from `canvas_textured_mesh`. End all borrows
-/// first and release the handle only once.
-#[no_mangle]
-pub unsafe extern "C" fn canvas_textured_free(mesh:*mut Vec<TexturedVertex>){
-    if !mesh.is_null(){drop(unsafe {
-        // SAFETY: The owner returns the original mesh Box once after finishing with the
-        // vertices.
-        Box::from_raw(mesh)
-    });}
-}
-
 /// Shared immutable compact contacts and their canonical native mesh.
 /// CPU and GPU consume the same evaluated material and geometry records.
 pub struct NativeContactChunk{

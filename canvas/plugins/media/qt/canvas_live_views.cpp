@@ -6,20 +6,13 @@
 #include <QUuid>
 
 using canvas_detail::json;
-using canvas_detail::object;
+using canvas_detail::pluginRequest;
 using canvas_detail::payload;
 using canvas_detail::viewTransform;
 
 namespace {
 constexpr qsizetype PdfResourceLimit=32*1024*1024;
 constexpr int PdfQueueLimit=8;
-
-QVariantList ownedArray(char *raw) {
-    if(!raw) return {};
-    const auto value=QJsonDocument::fromJson(QByteArray(raw)).array().toVariantList();
-    canvas_free_string(raw);
-    return value;
-}
 
 QString idText(const QVariant &value) {
     if(value.metaType().id()==QMetaType::QString) return value.toString();
@@ -38,7 +31,7 @@ QString MediaFrameRuntime::pdfContextKey()const {
 
 void MediaFrameRuntime::refreshPdfFrames() {
     const auto context=pdfContextKey();
-    auto rows=ownedArray(canvas_pdf_frames());
+    auto rows=pluginRequest("media.pdf.frames").value("value").toArray().toVariantList();
     for(auto &entry: rows) {
         auto row=entry.toMap();
         row["id"]=idText(row.value("id"));
@@ -119,8 +112,8 @@ bool MediaFrameRuntime::placePdfSource(const QUrl &url,const QRectF &area,const 
                 self->fail(result.value("error").toString());return;
             }
             if(self->busy())return;
-            const auto frame=object(canvas_pdf_frame_create(path.toUtf8().constData(),payload(QVariantMap{
-                {"rect",rect},{"page_count",result.value("page_count")},{"page",0}}).constData()));
+            const auto frame=pluginRequest("media.pdf.create",{
+                {"source",path},{"rect",rect},{"page_count",result.value("page_count")},{"page",0}});
             if(!frame.value("ok").toBool()){
                 self->fail(frame.value("error").toString(tr("Could not place the PDF frame.")));return;
             }
@@ -133,10 +126,11 @@ bool MediaFrameRuntime::placePdfSource(const QUrl &url,const QRectF &area,const 
 bool MediaFrameRuntime::updatePdfFrame(const QString &id,QVariantMap request) {
     const auto frame=pdfFrame(id);
     if(frame.isEmpty()||!frame.value("editable").toBool()||busy())return false;
+    request["id"]=id.toULongLong();
     request["notebook_page"]=frame.value("notebook_page");
-    const auto result=object(canvas_pdf_frame_update(id.toULongLong(),payload(request).constData()));
+    const auto result=pluginRequest("media.pdf.update",request);
     if(!result.value("ok").toBool())return fail(result.value("error").toString(tr("Could not update the PDF frame.")));
-    if(result.value("changed").toBool())changed();
+    if(result.value("value").toBool())changed();
     return true;
 }
 

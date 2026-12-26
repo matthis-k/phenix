@@ -20,7 +20,8 @@ ApplicationWindow {
     visible: true
     title: canvas.notebookName ? canvas.notebookName + " · Phenix Canvas" : "Phenix Canvas"
     required property QtObject systemAppearance
-    required property var frontendPresenters
+    // What the plugins fill the shell with: slot name to entries, in list order.
+    required property var pluginSlots
     readonly property bool systemDark: systemAppearance.dark
     // UI tokens are independent of paper, linked document colors, and brush state.
     property string themePaletteName:""
@@ -478,13 +479,7 @@ ApplicationWindow {
         recentColors=JSON.parse(String(canvas.uiPreference("recentColors","[]")))
         variants=JSON.parse(String(canvas.uiPreference("variants","{}")))
         try {
-            const branches=JSON.parse(String(canvas.uiPreference("dockBranches","{}"))) || ({})
-            const geometry="group:phenix.geometry.tools"
-            if(!branches[geometry]){
-                const legacy=branches["group:canvas.construction.references"] || branches["group:phenix.geometry.shapes"]
-                if(legacy)branches[geometry]=legacy
-            }
-            dockBranches=branches
+            dockBranches=JSON.parse(String(canvas.uiPreference("dockBranches","{}"))) || ({})
         }
         catch(e) { dockBranches=({}) }
         openDockBranch=""
@@ -572,7 +567,10 @@ ApplicationWindow {
     // newest value for a property is applied at the next display tick.
     property var pendingParameterValues:({})
     function parameterQueueKey(id,key){return JSON.stringify([id,key])}
-    function textSizeParameter(id,key){return id==="phenix.text.edit" && key==="size"}
+    // The size of the text being written or selected follows the slider in the editor.
+    function textSizeParameter(id,key){
+        return key==="size"&&id===canvas.tool&&(inlineText.editing||inlineText.selectionPrompt!==null)
+    }
     function queueParameter(id,key,value){
         pendingParameterValues[parameterQueueKey(id,key)]={id:id,key:key,value:value}
         // Preview text in the native editor but keep one document edit per drag.
@@ -1263,7 +1261,7 @@ ApplicationWindow {
         function preferredVariant(tool){return root.preferredVariant(tool)}
         function returnFocus(){if(canvas.enabled)canvas.forceActiveFocus()}
         function applyParameter(id,key,value){return owns(id)&&root.applyParameter(id,key,value)}
-        function textSizeParameter(id,key){return id==="phenix.text.edit" && key==="size"}
+        function textSizeParameter(id,key){return root.textSizeParameter(id,key)}
     function queueParameter(id,key,value){if(owns(id))root.queueParameter(id,key,value)}
         function flushParameter(id,key){root.flushParameter(id,key)}
         function discardParameter(id,key){root.discardParameter(id,key)}
@@ -1281,7 +1279,7 @@ ApplicationWindow {
     ToolPopupPresenterHost {
         id:toolPopupHost
         objectName:"toolPopupPresenterHost"
-        registration:root.frontendPresenters["tool-popup"]||null
+        entry:root.pluginSlots.popup?.[0]??null
         services:toolPopupServices
     }
     FileDialog {
@@ -1431,90 +1429,15 @@ ApplicationWindow {
     FileDialog {
         id: mediaDialog
         property var importTool
-        readonly property bool pdf: !!importTool?.file_input?.includes("application/pdf")
         objectName:"canvasMediaDialog"
         title: importTool?.label ?? qsTr("Import file")
-        nameFilters: pdf ? [qsTr("PDF files (*.pdf)")] : canvas.imageImportFilters()
+        nameFilters: canvas.importFilters(importTool?.file_input??[])
         onAccepted: {
-            if(!importTool)return
-            if(pdf)pdfImportPanel.begin(selectedFile,importTool.id)
-            else {canvas.importFile(importTool.id,selectedFile);canvas.forceActiveFocus()}
+            if(!importTool||framePresenters.importFile(importTool,selectedFile))return
+            canvas.importFile(importTool.id,selectedFile)
+            canvas.forceActiveFocus()
         }
         onRejected: canvas.forceActiveFocus()
-    }
-    DockUtilityPanel {
-        id:pdfImportPanel
-        objectName:"pdfImportOptions"
-        title:qsTr("Import PDF")
-        property url source
-        property string toolId
-        function begin(url,id) {
-            source=url
-            toolId=id
-            pdfDestination.currentIndex=0
-            pdfLayout.currentIndex=0
-            pdfPageScope.currentIndex=0
-            pdfPageRange.text=""
-            pdfGridColumns.value=3
-            open()
-        }
-        contentItem:ColumnLayout {
-            spacing:9
-            RowLayout {
-                Layout.fillWidth:true
-                Label{text:pdfImportPanel.title;font.pixelSize:22;Layout.fillWidth:true}
-                IconButton{glyph:glyphs.close;label:qsTr("Cancel import");onClicked:pdfImportPanel.close()}
-            }
-            Label{text:qsTr("Destination");Layout.fillWidth:true}
-            ComboBox {
-                id:pdfDestination;objectName:"pdfImportDestination"
-                Layout.fillWidth:true
-                Accessible.name:qsTr("PDF import destination")
-                model:[qsTr("New notebook"),qsTr("After current page")]
-            }
-            Label{text:qsTr("Layout");Layout.fillWidth:true}
-            ComboBox {
-                id:pdfLayout;objectName:"pdfImportLayout"
-                Layout.fillWidth:true
-                Accessible.name:qsTr("PDF layout")
-                model:[qsTr("One notebook page per PDF page"),qsTr("Grid on an infinite canvas")]
-            }
-            Label{
-                Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.uiOnSurfaceVariant
-                text:pdfLayout.currentIndex===0
-                    ?qsTr("Keeps each PDF page at its original size.")
-                    :qsTr("Places the chosen pages together as locked backgrounds on one infinite page.")
-            }
-            RowLayout {
-                visible:pdfLayout.currentIndex===1;Layout.fillWidth:true
-                Label{text:qsTr("Columns");Layout.fillWidth:true}
-                SpinBox{id:pdfGridColumns;from:1;to:6;value:3;Accessible.name:qsTr("Grid columns")}
-            }
-            Label{text:qsTr("Pages");Layout.fillWidth:true}
-            ComboBox{
-                id:pdfPageScope;objectName:"pdfImportPageScope";Layout.fillWidth:true;Accessible.name:qsTr("Pages to import")
-                model:[qsTr("All pages"),qsTr("Page or range")]
-            }
-            TextField {
-                id:pdfPageRange;objectName:"pdfImportPageRange"
-                Layout.fillWidth:true
-                visible:pdfPageScope.currentIndex===1
-                placeholderText:qsTr("For example, 4 or 2–8")
-                Accessible.name:qsTr("Page number or range")
-                validator:RegularExpressionValidator{regularExpression:/[1-9][0-9]*(\s*[-–]\s*[1-9][0-9]*)?/}
-            }
-            Item{Layout.fillHeight:true}
-            Button {
-                objectName:"confirmPdfImportButton"
-                Layout.alignment:Qt.AlignRight;implicitHeight:root.touchTarget
-                text:qsTr("Import PDF");highlighted:true
-                enabled:!canvas.fileImportBusy&&(pdfPageScope.currentIndex===0||pdfPageRange.acceptableInput)
-                onClicked:if(canvas.startPdfImport(pdfImportPanel.source,pdfLayout.currentIndex===1,
-                             pdfPageScope.currentIndex===1?pdfPageRange.text:"",pdfGridColumns.value,
-                             pdfDestination.currentIndex===1,pdfImportPanel.toolId))
-                    pdfImportPanel.close()
-            }
-        }
     }
     property string importNotice:""
     Timer {id:importNoticeTimer;interval:4400;onTriggered:root.importNotice=""}
@@ -1657,7 +1580,7 @@ ApplicationWindow {
         function rememberedMember(tool,branch){return root.rememberedMember(tool,branch)}
         function recalledDockMember(tool,branch){return root.recalledDockMember(tool,branch)}
         function applyParameter(id,key,value){return root.applyParameter(id,key,value)}
-        function textSizeParameter(id,key){return id==="phenix.text.edit" && key==="size"}
+        function textSizeParameter(id,key){return root.textSizeParameter(id,key)}
     function queueParameter(id,key,value){return root.queueParameter(id,key,value)}
         function flushParameter(id,key){return root.flushParameter(id,key)}
         function openParameter(id,p,anchor,fromSettings){return root.openParameter(id,p,anchor,fromSettings)}
@@ -1686,7 +1609,7 @@ ApplicationWindow {
     SidebarPresenterHost {
         id:sidebarHost
         objectName:"sidebarPresenterHost"
-        registration:root.frontendPresenters["sidebar"]||null
+        entry:root.pluginSlots.sidebar?.[0]??null
         services:sidebarApi
         onCapabilityChanged:root.refreshDockModel()
         z:5
@@ -1725,7 +1648,7 @@ ApplicationWindow {
         id:framePresenters
         anchors.fill:canvas
         z:1
-        registrations:root.frontendPresenters
+        entries:root.pluginSlots.frames??[]
         services:canvas
         chrome:QtObject {
             readonly property color surface:root.uiSurface
@@ -2219,7 +2142,7 @@ ApplicationWindow {
                 text:{
                     const readiness=root.activeToolWip
                         ?(ToolLabels.name(root.activeToolDescriptor)||qsTr("Tool"))+" · WIP"
-                         +(canvas.tool==="phenix.ink.pencil"?" · "+canvas.graphitePath:"")
+                         +(canvas.contactPath?" · "+canvas.contactPath:"")
                         :""
                     return root.interactionHint&&readiness
                         ?root.interactionHint+"  ·  "+readiness
@@ -3399,7 +3322,7 @@ ApplicationWindow {
                         model:canvas.tools.filter(t=>t.file_input && t.file_input.length)
                         delegate:UtilityRow {
                             required property var modelData
-                            objectName:modelData.file_input.includes("application/pdf")?"importPdfNotebookButton":""
+                            objectName:"import-"+modelData.id
                             visible:fileMenu.notebookTransfer
                             enabled:!canvas.fileImportBusy&&!canvas.pageExportBusy
                             text:modelData.label + "…"

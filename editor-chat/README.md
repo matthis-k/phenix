@@ -38,7 +38,7 @@ One window holds any number of chats. Showing another one stops nothing: the hid
 
 A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that the orchestrator wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
 
-In the chat of the orchestrator, all it does with its agents after a prompt is one line, such as `2 subagents  ◌ haiku working   ● deepseek`. Enter opens it: first the agents, where Enter goes to their chats, then every message in both directions, where Enter shows the whole text.
+The chat of the orchestrator works like a group chat. Each message to an agent (`→ haiku`) or from one (`haiku`) is a line where it was said, and each agent has its own color. Enter shows the whole message, `gd` goes to the chat of the agent. While an agent works, a status such as `2 subagents  ◌ haiku working  ● deepseek` stands below.
 
 If the agent queues prompts, you can send the next one during an answer. It shows as `Waiting` until its turn. If a turn fails, its prompt comes back to the compose window, unless you began another one.
 

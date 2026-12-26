@@ -1,7 +1,7 @@
 # Scenarios and the Canvas MCP server
 
 A scenario is a JSON file with input and what must hold afterwards. The same
-engine inside the application plays scenario files in CI and serves an agent
+engine, the `control` plugin, plays scenario files in CI and serves an agent
 through MCP, so a finding from an interactive session becomes a test unchanged.
 
 It exists only in verification builds (`nix build .#canvas-verification`). It always
@@ -13,7 +13,7 @@ copied first.
 `.mcp.json` offers `phenix-canvas` to agents started in this repository. Run
 `nix build .#canvas-mcp` once before; the first build includes the application.
 Restart the server to pick up a change to Canvas. For a faster loop, point it at
-a CMake build with `-DCANVAS_BUILD_VERIFICATION=ON`:
+a CMake build with `-DCANVAS_BUILD_VERIFICATION=ON -DCANVAS_EXTRA_PLUGINS=control`:
 
 ```console
 nix run .#canvas-mcp -- --app build/phenix-canvas --scenarios scenarios

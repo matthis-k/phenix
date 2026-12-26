@@ -9,6 +9,12 @@ require("phenix_distribution.config.options")
 require("phenix_distribution.config.snacks")
 -- Text that is written to be sent, like a prompt, stays as typed.
 require("markview").setup({ preview = { ignore_buftypes = { "nofile", "acwrite" } } })
+-- A review shows the exact text of a file.
+vim.api.nvim_create_autocmd("User", { pattern = "PhenixReviewFile", callback = function(event)
+  for _, actions in ipairs({ require("markview.actions"), require("helpview").actions }) do
+    actions.disable(event.data.buffer)
+  end
+end })
 
 for _, package in ipairs({
   "phenix-theme",
@@ -24,6 +30,8 @@ for _, package in ipairs({
   "phenix-git",
   "phenix-lsp",
   "phenix-completion",
+  "phenix-queue",
+  "phenix-review",
 }) do
   vim.cmd.packadd(package)
 end

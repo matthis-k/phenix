@@ -36,6 +36,10 @@ local state = {
   usage = {},
   -- Sessions whose last prompt failed because of a usage limit.
   refused = {},
+  -- Sessions that work for another plugin and were not opened as a chat.
+  background = {},
+  -- Per session, the files that the user already refused to share with it.
+  withheld = {},
   listeners = {},
   projection = Transcript.new(),
   pending = {},
@@ -87,6 +91,18 @@ local function retired_reply(client, callback)
     callback(nil, { kind = "disconnected", message = "Phenix connection changed before the operation completed" })
   end
   return true
+end
+
+-- Whether the user already refused what the agent asks for. The question ends with
+-- the path as the agent wrote it. Other files with the same name count, too; a name
+-- that is not found, such as that of a link, leaves the question to the user.
+local function withheld(event)
+  local title = event.tool_call.title or ""
+  local asked = title:match(".* · (.*)$") or title
+  for _, path in ipairs(state.withheld[event.session_id] or {}) do
+    if asked:find(vim.fs.basename(path), 1, true) then return true end
+  end
+  return false
 end
 
 local function connected(callback)
@@ -184,6 +200,14 @@ function M.connect(callback)
   end)
   client:on("permission.requested", function(event)
     if state.client ~= client then return end
+    if withheld(event) then
+      local refusal
+      for _, option in ipairs(event.options) do
+        if option.kind == "reject_once" then refusal = option.optionId end
+      end
+      client:respond_permission(event.request_id, refusal)
+      return
+    end
     -- Neovim owns the dialog; the ACP response is restricted to the
     -- request and choices supplied by Phenix.
     local entry = { session = event.session_id }
@@ -279,6 +303,8 @@ function M.disconnect()
   state.loading = {}
   state.usage = {}
   state.refused = {}
+  state.background = {}
+  state.withheld = {}
   dismiss_session()
   state.replay_revision = {}
   state.projection = Transcript.new()
@@ -360,7 +386,7 @@ local function selects_models(client)
   return management_of(client).managed_session_selection == true
 end
 
----@param options? { accounts?: boolean, note?: string }
+---@param options? { accounts?: boolean, note?: string, remember?: boolean }
 ---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
 local function choose_managed(client, session_id, options, callback)
   local management = management_of(client)
@@ -384,7 +410,7 @@ local function choose_managed(client, session_id, options, callback)
       refresh_usage_soon(client, account, done)
     end,
   }, options or {}), function(selection, problem, label, images)
-    if selection then
+    if selection and (options or {}).remember ~= false then
       LastModel.set({ label = label, selection = selection, images = images })
       emit("status", M.status())
     end
@@ -420,7 +446,8 @@ end
 
 -- Create a session with the model that the user chose last. Ask only if there
 -- is none or its account cannot use it now.
-local function new_managed(client, superseded, settled)
+---@param options { model?: string, ask?: boolean, remember?: boolean } `model` by name, or always `ask`
+local function new_managed(client, options, superseded, settled)
   local selections = require("phenix_nvim.managed_selection")
   local function create(selection, label, images, refused)
     client:new_selected_session(selection, function(result, failure)
@@ -440,13 +467,30 @@ local function new_managed(client, superseded, settled)
     return false
   end
   local function ask(note)
-    choose_managed(client, nil, { note = note }, function(selection, problem, label, images)
+    choose_managed(client, nil, { note = note, remember = options.remember }, function(selection, problem, label, images)
       if not current() then return end
       if problem then settled(nil, problem) else create(selection, label, images) end
     end)
   end
+  if options.model then
+    local name = options.model
+    selections.find(client, management_of(client).anonymous_models, name, function(found, close)
+      if not current() then return end
+      local function gone() if current() then ask(name .. " is not available now. Choose another.") end end
+      if #found == 1 then
+        create(found[1].selection, found[1].label, found[1].images, gone)
+      elseif #found > 1 then
+        ask(("%d accounts have %s. Choose one."):format(#found, name))
+      else
+        table.sort(close)
+        ask(("There is no model %s.%s"):format(name,
+          #close > 0 and " Close to it: " .. table.concat(vim.list_slice(close, 1, 3), ", ") or " Choose another."))
+      end
+    end)
+    return
+  end
   local last = LastModel.get()
-  if not last then ask(); return end
+  if not last or options.ask then ask(); return end
   local function unavailable_now()
     if current() then ask(last.label .. " is not available now. Choose another.") end
   end
@@ -472,7 +516,7 @@ function M.new_session(callback)
       if callback then callback(result, problem) end
     end
     if selects_models(client) then
-      new_managed(client, function() return revision ~= state.active_revision end, settled)
+      new_managed(client, {}, function() return revision ~= state.active_revision end, settled)
     else
       client:new_session(settled)
     end
@@ -481,6 +525,52 @@ end
 
 -- Stop presenting a session, for a chat that does not exist yet. Returns false
 -- if this host creates sessions without a choice.
+---Start a session for another plugin. The open chats stay as they are, and so
+---does the model that new chats start with.
+---@param options { model?: string, ask?: boolean, withheld?: string[] } like for a new chat, by name such as
+---"ChatGPT/gpt6.3-sol", or always choose from the list; questions about `withheld` files are answered with no
+---@param callback fun(session_id: string?, problem: table?, label: string?)
+function M.start_background(options, callback)
+  connected(function(client, err)
+    if err then callback(nil, err); return end
+    local function settled(result, problem)
+      if retired_reply(client, function(_, failure) callback(nil, failure) end) then return end
+      if not result then callback(nil, problem); return end
+      local id = result.session_id
+      state.known[id], state.background[id], state.withheld[id] = true, true, options.withheld
+      emit("status", M.status())
+      callback(id, nil, (state.models[id] or {}).label)
+    end
+    if selects_models(client) then
+      -- A choice for this must not change new chats, but the first one is better
+      -- than to ask again the next time.
+      new_managed(client, { model = options.model, ask = options.ask, remember = LastModel.get() == nil },
+        function() return false end, settled)
+    elseif options.model then
+      callback(nil, { kind = "unavailable", message = "This agent does not let the editor choose a model" })
+    else
+      client:new_session(settled)
+    end
+  end)
+end
+
+function M.is_background(session_id)
+  return state.background[session_id] == true
+end
+
+---Close such a session once its work is done. It stays in the list of sessions.
+function M.end_background(session_id)
+  state.withheld[session_id] = nil
+  local client = state.client
+  if not client or not state.background[session_id] or state.active == session_id
+    or (client:capabilities().session_operations or {}).close ~= true then return end
+  client:close_session(session_id, function(closed)
+    if state.client ~= client or not closed then return end
+    state.known[session_id] = nil
+    emit("status", M.status())
+  end)
+end
+
 function M.leave_session(callback)
   connected(function(client, err)
     if err then callback(nil, err); return end
@@ -563,6 +653,7 @@ local function switch_model(client, session_id, options, callback)
 end
 
 function M.resume_session(session_id, callback)
+  state.background[session_id] = nil
   state.active_revision = state.active_revision + 1
   local revision = state.active_revision
   connected(function(client, err)
@@ -590,6 +681,7 @@ function M.resume_session(session_id, callback)
 end
 
 function M.activate_session(session_id, callback)
+  if session_id ~= nil then state.background[session_id] = nil end
   if session_id == nil then
     state.active_revision = state.active_revision + 1
     state.active = nil
@@ -670,10 +762,31 @@ end
 ---@field model? string
 ---@field problem? string why it is blocked or its last turn failed
 ---@field queued integer
+---@field published? table<string, any> what plugins of the host tell about it, by key
 
 ---@return phenix.Agent?
 function M.agent(session_id)
   return state.agents[session_id]
+end
+
+---Every session that the host told about.
+---@return table<string, phenix.Agent>
+function M.agents()
+  return state.agents
+end
+
+---Go to the open question of this session.
+---@return boolean whether there is one
+function M.focus_permission(session_id)
+  for _, entry in pairs(state.permissions) do
+    local buffer = entry.session == session_id and entry.dialog and entry.dialog.buffer
+    local win = buffer and vim.fn.win_findbuf(buffer)[1]
+    if win ~= nil then
+      vim.api.nvim_set_current_win(win)
+      return true
+    end
+  end
+  return false
 end
 
 ---The sessions that this one started.

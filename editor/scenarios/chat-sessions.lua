@@ -8,7 +8,6 @@ return scenario("swap chats and write to a sub-session", {
   wait_for("I started two sessions."),
   wait_for("I thanked write-tests."),
   -- They are done, so nothing is said about them above the chat.
-  expect("2 subagents"),
   expect_no("agents running"),
 
   -- A second chat in the same window. Its draft stays while another one shows.

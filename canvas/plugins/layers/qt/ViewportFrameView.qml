@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
-import "../../frame-ui/qt" as FrameUi
+import Phenix.Canvas
 
 Item {
     id:root
@@ -103,7 +103,7 @@ Item {
                     ?qsTr("Part of this view points back to itself.")
                     :qsTr("Some nested previews are beyond the preview limit.")
             }
-            FrameUi.VectorAction {
+            VectorAction {
                 id:openSource
                 objectName:"openViewportSource"
                 anchors.right:parent.right

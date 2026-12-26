@@ -432,7 +432,8 @@ impl phenix_plugin::PluginInstance for DiagramPlugin{
         r.add(ObjectContribution(Box::new(EdgeType)))?;
         r.add(ObjectContribution(Box::new(frame::FrameType)))?;
         r.add(ToolContribution(Box::new(DiagramTool)))?;
-        r.add(Workspace::new("phenix.diagram.workspace","Diagram",&[TOOL]))
+        r.add(Workspace::new("phenix.diagram.workspace","Diagram",&[TOOL]))?;
+        r.add(canvas_core::ToolCatalog{id:"diagram",tools:&[TOOL],pinned:&[TOOL],..Default::default()})
     }
 }
 

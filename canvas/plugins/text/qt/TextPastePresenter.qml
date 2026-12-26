@@ -3,6 +3,8 @@ import QtQuick
 Item {
     required property var services
     required property var chrome
+    // Makes the font known by name to the inline editor.
+    FontLoader { source: "FuzzyBubbles-Regular.ttf" }
     readonly property var resourceFormats:[{mime:"text/plain",label:qsTr("Text"),
         input:source=>textInput(source)}]
     function textInput(source) {

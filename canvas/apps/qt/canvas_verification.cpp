@@ -1,4 +1,5 @@
 #include "canvas_item.h"
+#include "canvas_verification.h"
 #include <QSemaphore>
 
 // Native replay, renderer parity, and benchmark entry points.

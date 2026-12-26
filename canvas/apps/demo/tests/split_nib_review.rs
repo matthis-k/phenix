@@ -9,7 +9,7 @@ fn colors(primitives:&[Primitive])->Vec<Color>{
 fn development_split_nib_preserves_both_colors_when_reopened_in_the_app()->Result<()>{
     let tool=canvas_ink::SPLIT;
     let mut e=Editor::new(Document::default(),canvas_standard::development_contributions()?)?;
-    assert_eq!(canvas_standard::tool_readiness(tool),"work_in_progress");
+    assert!(!e.contributions().is_approved(tool));
     e.apply(tool,0,json!({"settings":{"color":[27,120,240],"secondary_color":[240,71,38],"width":18.}}))?;
     let expected=vec![Color(27,120,240),Color(240,71,38)];
     let samples=[PointerSample::new(Point::new(40.,90.),0.4),PointerSample::new(Point::new(120.,90.),0.95),

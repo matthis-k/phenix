@@ -730,7 +730,7 @@ You talk to the chat you opened, and it reports what the agents found.
 
 | Plugin | Adds |
 | --- | --- |
-| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them |
+| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` |
 | `session.review` | Tools to let two models work on one change until both approve it |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 
@@ -787,7 +787,7 @@ findings and why a turn failed.
 A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
 capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
 `parent`, `name`, `kind`, `model`, `account`, `state`, `blocked`, `last`, `asking`, `queued`,
-`problem` and `tokens`. `last` tells how the last turn ended: `complete`, `stopped` or
+`problem`, `tokens` and `published`. `last` tells how the last turn ended: `complete`, `stopped` or
 `failed`. `asking` is true while the running turn waits for an approval. The states are:
 
 | State | Meaning |
@@ -805,6 +805,18 @@ model, or `review` when a tool was interrupted and its result is unknown. The wa
 messages stay. Any message from the user tries again, oldest message first, and so does
 another model for the first three reasons. An agent that writes to a blocked agent gets
 the reason as an error instead.
+
+`published` has what plugins tell about the session, by key. Agents and reviews
+publish a `change` when there is one for the user to judge: `project`, `directory`,
+`branch`, `base` and `commit`, `running` while somebody works on it, `outcome`,
+`findings`, `checks`, and in `reply` the session that takes the user's remarks and the
+words to put above them.
+
+A session that the user opened publishes `explained` after it called `diff-explain`: the
+name of a `diff` from the user's message, an `overview` and `segments` with the numbers of
+`hunks`, or with `parts`: the `hunk` and its lines `from` and `to`. The client that sent
+the diff gave it the name and the numbers, and must show hunks and lines that no segment
+names, too. The tool reads no files.
 
 A `user_message_chunk` that another session wrote has an `origin` in its `_meta`.
 Updates that `session/load` replays have `replay`.
