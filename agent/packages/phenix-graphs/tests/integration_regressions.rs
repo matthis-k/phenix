@@ -263,7 +263,7 @@ fn network_schema_metadata_and_captures_release_after_unload() {
 #[test]
 fn generated_dags_match_an_independent_reference() {
     use phenix_graph::network::ConnectionDef;
-    use phenix_graph::runtime::{Readiness, SessionOptions};
+    use phenix_graph::runtime::Readiness;
     use phenix_graph::{
         ComponentDef, Composer, Edit, GraphOrigin, NetworkPatch, PortPath, Registration,
     };

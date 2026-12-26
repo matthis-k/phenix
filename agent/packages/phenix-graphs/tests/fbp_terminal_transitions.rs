@@ -5,31 +5,9 @@ use phenix_graph::{
     interface::{Interface, PortDef},
     network::NetworkBuilder,
     process::{Process, ProcessContext, ProcessEmission, Step},
-    runtime::{Readiness, SessionOptions, SessionState},
+    runtime::SessionState,
 };
-use std::sync::Arc;
-
-#[test]
-fn cancellation_cannot_overwrite_preflight_failure() {
-    let graph = NetworkBuilder::new().build().unwrap().compile().unwrap();
-    let mut options = SessionOptions::default();
-    options.readiness.insert("missing".into(), Readiness::ALL);
-    let mut session = graph.start_with_options(options);
-    assert_eq!(session.state(), SessionState::Failed);
-    let failure = session
-        .failure()
-        .map(phenix_graph::Failure::summary)
-        .unwrap()
-        .to_owned();
-
-    session.cancel();
-    session.cancel();
-    assert_eq!(session.state(), SessionState::Failed);
-    assert_eq!(
-        session.failure().map(phenix_graph::Failure::summary),
-        Some(failure.as_str())
-    );
-}
+use std::{num::NonZeroUsize, sync::Arc};
 
 #[test]
 fn cancellation_cannot_overwrite_completed_session() {
@@ -39,7 +17,6 @@ fn cancellation_cannot_overwrite_completed_session() {
 
     session.cancel();
     assert_eq!(session.state(), SessionState::Completed);
-    assert_eq!(session.disposed_packets(), 0);
 }
 
 struct FailAfterCapture {
@@ -64,16 +41,29 @@ fn failed_session_keeps_committed_capture_after_cancellation() {
     let source = builder
         .node(
             "source",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<i64>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(|| FailAfterCapture { emitted: false }),
         )
         .unwrap();
     builder
         .expose_output("captured", source.output::<i64>("out").unwrap())
         .unwrap();
-    builder.start(&source).unwrap();
+    builder
+        .expose_input(
+            "run",
+            source.input::<()>("run").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
     let graph = builder.build().unwrap().compile().unwrap();
     let mut session = graph.start();
+    session.inject_local("run", ()).unwrap();
 
     let report = session.run_until_idle(12);
     assert_eq!(report.state, SessionState::Failed);
@@ -89,7 +79,6 @@ fn failed_session_keeps_committed_capture_after_cancellation() {
         .map(phenix_graph::Failure::summary)
         .unwrap()
         .to_owned();
-    let disposed = session.disposed_packets();
 
     session.cancel();
     assert_eq!(session.state(), SessionState::Failed);
@@ -97,7 +86,6 @@ fn failed_session_keeps_committed_capture_after_cancellation() {
         session.failure().map(phenix_graph::Failure::summary),
         Some(failure.as_str())
     );
-    assert_eq!(session.disposed_packets(), disposed);
     let packet = session.take_output("captured").unwrap().unwrap();
     assert_eq!(packet.value().borrow::<i64>().copied(), Some(7));
 }

@@ -5,7 +5,10 @@ use phenix_graph::{
     process::{Process, ProcessContext, ProcessEmission, ProcessFactory, Step},
     runtime::SessionOptions,
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+};
 
 type Events = Arc<Mutex<Vec<&'static str>>>;
 

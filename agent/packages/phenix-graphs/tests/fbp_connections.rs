@@ -315,11 +315,23 @@ fn captured_value_clone_outlives_packet_and_real_session() {
     let source = builder
         .node(
             "source",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<i64>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(|| Source(false)),
         )
         .unwrap();
-    builder.start(&source).unwrap();
+    builder
+        .expose_input(
+            "run",
+            source.input::<()>("run").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
     builder
         .expose_output("output", source.output::<i64>("out").unwrap())
         .unwrap();
@@ -329,6 +341,7 @@ fn captured_value_clone_outlives_packet_and_real_session() {
         lease: Some(Arc::new(DropProbe(drops.clone()))),
         ..Default::default()
     });
+    session.inject_local("run", ()).unwrap();
     session.run_until_idle(100);
     let packet = session.take_output("output").unwrap().unwrap();
     let value = packet.value().clone();

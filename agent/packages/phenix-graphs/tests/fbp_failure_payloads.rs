@@ -1,15 +1,8 @@
-//! Adapter definition ownership and contained final snapshot/typed-owner cleanup.
-use phenix_graph::{
-    CallbackPhase, Failure, FailureKind, GraphOrigin, Value,
-    connection::{
-        AdapterRef, ConnectionError, ConnectionQueue, ConnectionSet, EdgeAdapter, FanoutTarget,
-        Packet, PacketDestructorPanicked,
-    },
-};
+//! A failure carried as a payload keeps its leases until its last owner is gone.
+use phenix_graph::{Failure, Value};
 use std::{
     error::Error,
     fmt,
-    num::NonZeroUsize,
     sync::{Arc, Mutex, Weak},
 };
 
@@ -58,34 +51,6 @@ impl Drop for Cause {
             std::panic::panic_any(witness);
         }
         drop(witness);
-    }
-}
-
-struct Input(Events);
-impl Drop for Input {
-    fn drop(&mut self) {
-        self.0.lock().unwrap().push(0);
-    }
-}
-
-struct PanickingLease(Option<Witness>);
-impl Drop for PanickingLease {
-    fn drop(&mut self) {
-        let witness = self.0.take().unwrap();
-        witness.check();
-        witness.events.lock().unwrap().push(witness.event - 100);
-        std::panic::panic_any(witness);
-    }
-}
-
-struct Ordinary {
-    leases: Vec<Weak<PanickingLease>>,
-    witness: Witness,
-}
-impl Drop for Ordinary {
-    fn drop(&mut self) {
-        assert!(self.leases.iter().all(|lease| lease.upgrade().is_some()));
-        self.witness.check();
     }
 }
 

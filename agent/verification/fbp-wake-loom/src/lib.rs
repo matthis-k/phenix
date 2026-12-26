@@ -40,181 +40,128 @@ mod wake {
         }
 
         #[test]
-        fn old_wake_and_retirement_cannot_leave_a_stale_target() {
-            check("old notify vs retirement", || {
-                const PROCESS: usize = 7;
+        fn a_wake_racing_retirement_never_marks_the_retired_slot() {
+            check("wake vs retirement", || {
                 let signal = WakeSignal::new();
-                let old = Arc::new(WakeSlot::default());
-
-                let notifying = {
-                    let signal = signal.clone();
-                    let old = old.clone();
-                    thread::spawn(move || signal.notify_target(&old, PROCESS, true))
+                let slot = Arc::new(WakeSlot::default());
+                let waking = {
+                    let (signal, slot) = (signal.clone(), slot.clone());
+                    thread::spawn(move || signal.wake(&slot))
                 };
                 let retiring = {
-                    let signal = signal.clone();
-                    let old = old.clone();
-                    thread::spawn(move || signal.retire_target(PROCESS, &old))
+                    let (signal, slot) = (signal.clone(), slot.clone());
+                    thread::spawn(move || signal.retire(&slot))
                 };
-
-                let notified = notifying.join().unwrap();
+                let woken = waking.join().unwrap();
                 retiring.join().unwrap();
-                assert!(!old.active.load(Ordering::Acquire));
-                assert!(!old.pending.load(Ordering::Acquire));
-                assert!(!signal.notify_target(&old, PROCESS, false));
-                let (global, pending) = signal.take_scheduler_wakes();
-                assert_eq!(global, 0);
-                assert!(pending.is_empty());
-                let state = signal.state.lock().unwrap();
-                assert_eq!(state.epoch, u64::from(notified));
-                assert!(state.active);
+                assert!(!slot.active.load(Ordering::Acquire));
+                assert!(!slot.pending.load(Ordering::Acquire));
+                assert!(!signal.wake(&slot));
+                assert_eq!(signal.state.lock().unwrap().epoch, u64::from(woken));
             });
         }
 
         #[test]
-        fn fresh_wake_does_not_share_old_slot_authority_at_same_index() {
-            check("retired owner vs replacement", || {
-                const PROCESS: usize = 9;
+        fn an_old_handle_never_reaches_the_replacement() {
+            check("retired slot vs replacement", || {
                 let signal = WakeSignal::new();
                 let old = Arc::new(WakeSlot::default());
                 let fresh = Arc::new(WakeSlot::default());
-
-                let old_sender = {
-                    let signal = signal.clone();
-                    let old = old.clone();
+                let waking = {
+                    let (signal, old) = (signal.clone(), old.clone());
                     thread::spawn(move || {
-                        let _ = signal.notify_target(&old, PROCESS, false);
-                        signal.notify_target(&old, PROCESS, true)
+                        signal.wake(&old);
+                        signal.wake(&old);
                     })
                 };
                 let replacing = {
-                    let signal = signal.clone();
-                    let old = old.clone();
-                    let fresh = fresh.clone();
-                    thread::spawn(move || {
-                        signal.retire_target(PROCESS, &old);
-                        assert!(signal.notify_target(&fresh, PROCESS, true));
-                    })
+                    let (signal, old) = (signal.clone(), old.clone());
+                    thread::spawn(move || signal.retire(&old))
                 };
-
-                let _last_old_wake = old_sender.join().unwrap();
+                waking.join().unwrap();
                 replacing.join().unwrap();
-                assert!(!old.active.load(Ordering::Acquire));
                 assert!(!old.pending.load(Ordering::Acquire));
-                assert!(!signal.notify_target(&old, PROCESS, true));
+                assert!(!fresh.pending.load(Ordering::Acquire));
+                assert!(signal.wake(&fresh));
                 assert!(fresh.pending.load(Ordering::Acquire));
-                let (_, targets) = signal.take_scheduler_wakes();
-                assert_eq!(targets, BTreeSet::from([PROCESS]));
-                let (_, again) = signal.take_scheduler_wakes();
-                assert!(again.is_empty());
             });
         }
 
         #[test]
-        fn targeted_notifications_and_concurrent_scheduler_drains_preserve_a_wake() {
-            check("targeted notifications vs scheduler drains", || {
-                const PROCESS: usize = 13;
+        fn a_wake_is_seen_by_the_scheduler_or_stays_pending() {
+            check("wakes vs scheduler refresh", || {
                 let signal = WakeSignal::new();
                 let slot = Arc::new(WakeSlot::default());
-                let notifier = {
-                    let signal = signal.clone();
+                let waking = {
+                    let (signal, slot) = (signal.clone(), slot.clone());
+                    thread::spawn(move || assert!(signal.wake(&slot)))
+                };
+                let refreshing = {
                     let slot = slot.clone();
+                    // The scheduler takes the flag without the signal's lock.
                     thread::spawn(move || {
-                        assert!(signal.notify_target(&slot, PROCESS, false));
-                        assert!(signal.notify_target(&slot, PROCESS, true));
+                        let first = slot.pending.swap(false, Ordering::AcqRel);
+                        let second = slot.pending.swap(false, Ordering::AcqRel);
+                        assert!(!(first && second), "one wake resumed twice");
+                        first || second
                     })
                 };
-                let drainer = {
-                    let signal = signal.clone();
-                    thread::spawn(move || {
-                        let (_, first) = signal.take_scheduler_wakes();
-                        let (_, second) = signal.take_scheduler_wakes();
-                        first.contains(&PROCESS) || second.contains(&PROCESS)
-                    })
-                };
-                notifier.join().unwrap();
-                let observed = drainer.join().unwrap();
-                let (_, final_targets) = signal.take_scheduler_wakes();
-                assert!(
-                    observed || final_targets.contains(&PROCESS),
-                    "both targeted notifications were lost across scheduler drains"
-                );
-                assert_eq!(signal.state.lock().unwrap().epoch, 2);
-                assert!(slot.pending.load(Ordering::Acquire));
-                assert!(signal.take_scheduler_wakes().1.is_empty());
+                waking.join().unwrap();
+                let seen = refreshing.join().unwrap();
+                assert_ne!(seen, slot.pending.swap(false, Ordering::AcqRel));
+                assert_eq!(signal.state.lock().unwrap().epoch, 1);
             });
         }
 
         #[test]
-        fn external_plugin_mutex_with_wake_notifier_does_not_block_scheduler_drain() {
-            check("external plugin mutex vs wake notifier and drain", || {
-                const PROCESS: usize = 17;
+        fn a_plugin_lock_held_across_a_wake_cannot_deadlock() {
+            check("plugin lock vs wake", || {
                 let signal = WakeSignal::new();
                 let slot = Arc::new(WakeSlot::default());
-                let plugin_lock = Arc::new(Mutex::new(()));
-                let plugin_notifier = {
-                    let signal = signal.clone();
-                    let slot = slot.clone();
-                    let plugin_lock = plugin_lock.clone();
+                let plugin = Arc::new(Mutex::new(()));
+                let threads = [false, true].map(|through_slot| {
+                    let (signal, slot) = (signal.clone(), slot.clone());
+                    let plugin = plugin.clone();
                     thread::spawn(move || {
-                        let _plugin_guard = plugin_lock.lock().unwrap();
-                        assert!(signal.notify_target(&slot, PROCESS, true));
+                        let _guard = plugin.lock().unwrap();
+                        assert!(if through_slot {
+                            signal.wake(&slot)
+                        } else {
+                            signal.notify()
+                        });
                     })
-                };
-                let driver = {
-                    let signal = signal.clone();
-                    let plugin_lock = plugin_lock.clone();
-                    thread::spawn(move || {
-                        // A scheduler wake drain must release its own mutex
-                        // before the host invokes a plugin-defined callback.
-                        let (_, first) = signal.take_scheduler_wakes();
-                        let _plugin_guard = plugin_lock.lock().unwrap();
-                        assert!(signal.notify());
-                        first.contains(&PROCESS)
-                    })
-                };
-                plugin_notifier.join().unwrap();
-                let saw_target = driver.join().unwrap();
-                let (global_epoch, final_targets) = signal.take_scheduler_wakes();
-                assert_eq!(global_epoch, 1);
-                assert!(
-                    saw_target || final_targets.contains(&PROCESS),
-                    "plugin-targeted notification was lost"
-                );
-                assert_eq!(signal.state.lock().unwrap().epoch, 2);
+                });
+                signal.notify();
+                for thread in threads {
+                    thread.join().unwrap();
+                }
+                assert_eq!(signal.state.lock().unwrap().epoch, 3);
                 assert!(slot.pending.load(Ordering::Acquire));
             });
         }
 
         #[test]
-        fn terminal_invalidation_rejects_late_targeted_and_global_wakes() {
+        fn an_ended_session_rejects_late_wakes() {
             check("notifications vs invalidation", || {
-                const PROCESS: usize = 11;
                 let signal = WakeSignal::new();
                 let slot = Arc::new(WakeSlot::default());
                 let notifying = {
-                    let signal = signal.clone();
-                    let slot = slot.clone();
+                    let (signal, slot) = (signal.clone(), slot.clone());
                     thread::spawn(move || {
-                        let _ = signal.notify_target(&slot, PROCESS, true);
-                        let _ = signal.notify();
+                        u64::from(signal.wake(&slot)) + u64::from(signal.notify())
                     })
                 };
-                let invalidating = {
+                let ending = {
                     let signal = signal.clone();
                     thread::spawn(move || signal.invalidate())
                 };
-                notifying.join().unwrap();
-                invalidating.join().unwrap();
-
+                let accepted = notifying.join().unwrap();
+                ending.join().unwrap();
                 assert!(!signal.notify());
-                assert!(!signal.notify_target(&slot, PROCESS, true));
-                let (_, targets) = signal.take_scheduler_wakes();
-                assert!(targets.is_empty());
+                assert!(!signal.wake(&slot));
                 let state = signal.state.lock().unwrap();
                 assert!(!state.active);
-                assert!(state.epoch <= 2);
-                assert!(state.global_epoch <= 1);
+                assert_eq!(state.epoch, accepted);
             });
         }
     }

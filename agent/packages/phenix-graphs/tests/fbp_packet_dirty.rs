@@ -6,16 +6,13 @@ use phenix_graph::{
     interface::{Interface, PortDef},
     network::NetworkBuilder,
     process::{Process, ProcessContext, ProcessEmission, Step},
-    runtime::{
-        Readiness, ReadinessPolicy, ReadinessSnapshot, RequestFailurePolicy, RequestStatus,
-        SessionOptions, SessionState,
-    },
+    runtime::{SessionOptions, SessionState},
 };
 use std::{
     num::NonZeroUsize,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -233,25 +230,6 @@ fn external_wake_epoch_resumes_waiting_packet_driven_process() {
     assert_eq!(resumed.load(Ordering::SeqCst), 1);
 }
 
-struct GatedPolicy {
-    calls: Arc<AtomicUsize>,
-    allowed: Arc<AtomicBool>,
-}
-impl ReadinessPolicy for GatedPolicy {
-    fn select(&self, snapshot: &ReadinessSnapshot) -> Vec<String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if !self.allowed.load(Ordering::SeqCst) {
-            return Vec::new();
-        }
-        snapshot
-            .heads
-            .iter()
-            .filter(|head| head.available)
-            .map(|head| head.port.clone())
-            .collect()
-    }
-}
-
 struct FinishOnEos(Arc<AtomicUsize>);
 impl Process for FinishOnEos {
     fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
@@ -338,108 +316,4 @@ fn eos_closes_only_affected_queues_even_for_reverse_ordered_chains() {
         assert_eq!(session.run_until_idle(16).steps, 0);
         assert_eq!(session.state(), SessionState::Quiescent);
     }
-}
-
-struct NotifiedPolicy {
-    calls: Arc<AtomicUsize>,
-    allowed: Arc<AtomicBool>,
-}
-impl ReadinessPolicy for NotifiedPolicy {
-    fn select(&self, snapshot: &ReadinessSnapshot) -> Vec<String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if !self.allowed.load(Ordering::SeqCst) {
-            return vec![];
-        }
-        snapshot
-            .heads
-            .iter()
-            .filter(|head| head.available)
-            .map(|head| head.port.clone())
-            .collect()
-    }
-
-    fn notification_driven(&self) -> bool {
-        true
-    }
-}
-
-struct PanicNotificationContract;
-impl ReadinessPolicy for PanicNotificationContract {
-    fn select(&self, _: &ReadinessSnapshot) -> Vec<String> {
-        vec![]
-    }
-    fn notification_driven(&self) -> bool {
-        panic!("policy registration failed")
-    }
-}
-#[test]
-fn notifier_retirement_isolated_from_restarted_request_process() {
-    let resumed = Arc::new(AtomicUsize::new(0));
-    let mut builder = NetworkBuilder::new();
-    let iface = Arc::new(Interface::new([PortDef::wire::<i64>("in").unwrap()], []).unwrap());
-    let node = builder
-        .node(
-            "worker",
-            iface,
-            Arc::new({
-                let resumed = resumed.clone();
-                move || WaitOnWake {
-                    stage: 0,
-                    resumed: resumed.clone(),
-                }
-            }),
-        )
-        .unwrap();
-    builder
-        .expose_input("input", node.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    let options = SessionOptions {
-        ..SessionOptions::default()
-    };
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(options);
-
-    let first = session.begin_request(None).unwrap();
-    session
-        .inject_request(first, "input", Value::of(1_i64))
-        .unwrap();
-    session.close_request(first).unwrap();
-    let old = session.process_notifier("worker").unwrap();
-    assert_eq!(session.run_until_idle(16).steps, 1);
-    assert_eq!(
-        session.request_status(first).unwrap(),
-        RequestStatus::Pending
-    );
-
-    session.cancel_request(first).unwrap();
-    assert_eq!(
-        session.request_status(first).unwrap(),
-        RequestStatus::Cancelled
-    );
-    assert!(!old.notify(), "old registration cannot target replacement");
-    let fresh = session.process_notifier("worker").unwrap();
-    assert!(fresh.notify());
-
-    let second = session.begin_request(None).unwrap();
-    session
-        .inject_request(second, "input", Value::of(2_i64))
-        .unwrap();
-    session.close_request(second).unwrap();
-    assert_eq!(session.run_until_idle(16).steps, 1);
-    // Readiness-only invalidation cannot resume a continuation in WaitWake.
-    assert!(fresh.notify());
-    assert_eq!(session.run_until_idle(16).steps, 0);
-    assert_eq!(resumed.load(Ordering::SeqCst), 0);
-    assert!(session.wake_handle("worker").unwrap().wake());
-    assert_eq!(session.run_until_idle(16).steps, 1);
-    assert_eq!(resumed.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        session.request_status(second).unwrap(),
-        RequestStatus::Settled { captures: 0 }
-    );
-    assert!(!old.notify(), "retired handle stays retired after reuse");
 }

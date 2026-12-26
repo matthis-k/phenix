@@ -3,10 +3,7 @@ use phenix_graph::{
     ProcessFactory, ResourceError, ResourceGrant, SessionOptions, Step, ValidatedResourceSet,
     Value,
     process::{HandoffCancelError, HandoffState, ProcessHandoff},
-    runtime::{
-        Readiness, ReadinessPolicy, ReadinessSnapshot, RequestFailurePolicy, RequestStatus,
-        SessionState,
-    },
+    runtime::{Readiness, ReadinessPolicy, ReadinessSnapshot, RequestStatus, SessionState},
 };
 use std::{
     collections::BTreeMap,
@@ -87,13 +84,9 @@ impl ProcessFactory for CountingFactory {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::new(Complete)
     }
-    fn correlation_lanes(&self) -> Option<NonZeroUsize> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        None
-    }
     fn readiness(&self) -> Readiness {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Readiness::new(Arc::new(CountingPolicy(self.0.clone())))
+        Readiness::from_policy(CountingPolicy(self.0.clone()))
     }
 }
 struct CountingPolicy(Arc<AtomicUsize>);
@@ -102,24 +95,19 @@ impl ReadinessPolicy for CountingPolicy {
         self.0.fetch_add(1, Ordering::SeqCst);
         vec![]
     }
-    fn notification_driven(&self) -> bool {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        false
-    }
 }
 
 #[test]
 fn duplicates_of_same_or_different_types_reject_in_both_orders_before_callbacks() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut builder = NetworkBuilder::new();
-    let source = builder
+    builder
         .node(
             "source",
             Arc::new(Interface::default()),
             Arc::new(CountingFactory(calls.clone())),
         )
         .unwrap();
-    builder.start(&source).unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     for same_type in [false, true] {
@@ -176,11 +164,23 @@ fn sources() -> CompiledNetwork {
         let source = builder
             .node(
                 name,
-                Arc::new(Interface::new([], [PortDef::local::<usize>("out")]).unwrap()),
+                Arc::new(
+                    Interface::new(
+                        [PortDef::local::<()>("run")],
+                        [PortDef::local::<usize>("out")],
+                    )
+                    .unwrap(),
+                ),
                 Arc::new(|| Source { emitted: false }),
             )
             .unwrap();
-        builder.start(&source).unwrap();
+        builder
+            .expose_input(
+                name,
+                source.input::<()>("run").unwrap(),
+                NonZeroUsize::new(1).unwrap(),
+            )
+            .unwrap();
         builder
             .expose_output(name, source.output::<usize>("out").unwrap())
             .unwrap();
@@ -189,7 +189,7 @@ fn sources() -> CompiledNetwork {
 }
 
 #[test]
-fn process_and_session_identity_is_explicit_for_auto_and_request_sources() {
+fn process_and_session_identity_is_explicit_across_processes_and_sessions() {
     let compiled = sources();
     let a = Arc::new(Counter(Arc::new(AtomicUsize::new(10))));
     let b = Arc::new(Counter(Arc::new(AtomicUsize::new(20))));
@@ -207,18 +207,18 @@ fn process_and_session_identity_is_explicit_for_auto_and_request_sources() {
         ..Default::default()
     };
     let mut auto = compiled.start_with_options(options.clone());
-    auto.run_until_idle(16);
     for (name, expected) in [("a", 10), ("b", 20)] {
+        auto.inject_local(name, ()).unwrap();
+        auto.run_until_idle(16);
         let packet = auto.take_output(name).unwrap().unwrap();
         assert_eq!(packet.value().borrow::<usize>(), Some(&expected));
     }
     let mut scoped_options = options;
-    scoped_options.auto_start_sources = false;
     let mut scoped = compiled.start_with_options(scoped_options.clone());
     assert_eq!(scoped.run_until_idle(16).steps, 0);
     for (name, expected) in [("a", 11), ("b", 21)] {
         let id = scoped.begin_request(Some(name)).unwrap();
-        scoped.start_request_source(id, name).unwrap();
+        scoped.inject_request_local(id, name, ()).unwrap();
         scoped.close_request(id).unwrap();
         scoped.run_until_idle(16);
         let packet = scoped.take_request_output(id, name).unwrap().unwrap();
@@ -237,7 +237,7 @@ fn process_and_session_identity_is_explicit_for_auto_and_request_sources() {
     );
     let mut other = compiled.start_with_options(scoped_options);
     let id = other.begin_request(Some("b")).unwrap();
-    other.start_request_source(id, "b").unwrap();
+    other.inject_request_local(id, "b", ()).unwrap();
     other.close_request(id).unwrap();
     other.run_until_idle(16);
     assert_eq!(
@@ -253,11 +253,12 @@ fn process_and_session_identity_is_explicit_for_auto_and_request_sources() {
     assert_eq!(b.0.load(Ordering::SeqCst), 22);
     assert_eq!(independent.0.load(Ordering::SeqCst), 101);
     let mut denied = compiled.start();
+    denied.inject_local("a", ()).unwrap();
     assert_eq!(denied.run_until_idle(16).state, SessionState::Failed);
 }
 
 struct Continuation {
-    stage: u8,
+    waiting: bool,
 }
 impl Process for Continuation {
     fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
@@ -265,24 +266,12 @@ impl Process for Continuation {
             .resource::<Arc<Counter>>("counter")
             .map_err(|e| phenix_graph::Failure::external("resource access failed", e))?;
         counter.increment();
-        let step = match self.stage {
-            0 => {
-                context.take("in").ok_or_else(|| {
-                    phenix_graph::Failure::application_message("initial input absent")
-                })?;
-                Step::Yield
-            }
-            1 => Step::WaitInput("in".into()),
-            2 => {
-                context.take("in").ok_or_else(|| {
-                    phenix_graph::Failure::application_message("staged input absent")
-                })?;
-                Step::Complete
-            }
-            _ => unreachable!(),
-        };
-        self.stage = (self.stage + 1) % 3;
-        Ok(step)
+        self.waiting = !self.waiting;
+        Ok(if self.waiting {
+            Step::WaitWake
+        } else {
+            Step::Complete
+        })
     }
 }
 
@@ -298,7 +287,7 @@ fn rejection_continuations_reservations_and_recovery_keep_external_state() {
                 let spawns = spawns.clone();
                 move || {
                     spawns.fetch_add(1, Ordering::SeqCst);
-                    Continuation { stage: 0 }
+                    Continuation { waiting: false }
                 }
             }),
         )
@@ -328,12 +317,11 @@ fn rejection_continuations_reservations_and_recovery_keep_external_state() {
     let (_, job) = session.next_job().unwrap();
     assert_ne!(job.ticket(), ticket);
     session.complete_job(job.run()).unwrap();
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    assert!(session.wake_handle("worker").unwrap().wake());
     session.run_until_idle(8);
     assert_eq!(counter.0.load(Ordering::SeqCst), 2);
-    session.inject_request_local(first, "in", 2_usize).unwrap();
     session.close_request(first).unwrap();
-    session.run_until_idle(8);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 3);
     assert_eq!(
         session.request_status(first).unwrap(),
         RequestStatus::Settled { captures: 0 }
@@ -342,26 +330,23 @@ fn rejection_continuations_reservations_and_recovery_keep_external_state() {
 
     let cancelled = session.begin_request(None).unwrap();
     session
-        .inject_request_local(cancelled, "in", 3_usize)
+        .inject_request_local(cancelled, "in", 2_usize)
         .unwrap();
-    session.run_until_idle(1);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 4);
+    session.run_until_idle(8);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 3);
     session.cancel_request(cancelled).unwrap();
     session.release_request(cancelled).unwrap();
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 4);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 3);
     let recovered = session.begin_request(None).unwrap();
     session
-        .inject_request_local(recovered, "in", 4_usize)
-        .unwrap();
-    session.run_until_idle(8);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 6);
-    session
-        .inject_request_local(recovered, "in", 5_usize)
+        .inject_request_local(recovered, "in", 3_usize)
         .unwrap();
     session.close_request(recovered).unwrap();
     session.run_until_idle(8);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 7);
+    assert!(session.wake_handle("worker").unwrap().wake());
+    session.run_until_idle(8);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 5);
     assert_eq!(
         session.request_status(recovered).unwrap(),
         RequestStatus::Settled { captures: 0 }
@@ -578,36 +563,32 @@ fn managed_completion_and_cancellation_report_actual_resource_cleanup_panics() {
 #[test]
 fn retained_runtime_set_and_external_set_final_owner_drop_are_individually_safe() {
     let mut builder = NetworkBuilder::new();
-    let source = builder
+    builder
         .node(
             "source",
             Arc::new(Interface::default()),
             Arc::new(|| Complete),
         )
         .unwrap();
-    builder.start(&source).unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
-    for auto_start_sources in [false, true] {
-        for retain_external in [false, true] {
-            let events = Events::default();
-            let set = resources(vec![
-                hostile_grant("left", &events, true, true),
-                hostile_grant("right", &events, true, true),
-            ]);
-            let external = retain_external.then(|| set.clone());
-            let mut session = compiled.start_with_options(SessionOptions {
-                auto_start_sources,
-                resources: BTreeMap::from([("source".into(), set)]),
-                ..Default::default()
-            });
-            session.run_until_idle(8);
+    for retain_external in [false, true] {
+        let events = Events::default();
+        let set = resources(vec![
+            hostile_grant("left", &events, true, true),
+            hostile_grant("right", &events, true, true),
+        ]);
+        let external = retain_external.then(|| set.clone());
+        let mut session = compiled.start_with_options(SessionOptions {
+            resources: BTreeMap::from([("source".into(), set)]),
+            ..Default::default()
+        });
+        session.run_until_idle(8);
+        assert!(events.lock().unwrap().is_empty());
+        drop(session);
+        if retain_external {
             assert!(events.lock().unwrap().is_empty());
-            drop(session);
-            if retain_external {
-                assert!(events.lock().unwrap().is_empty());
-            }
-            drop(external);
-            assert_cleanup(&events, &["left", "right"], true);
         }
+        drop(external);
+        assert_cleanup(&events, &["left", "right"], true);
     }
 }

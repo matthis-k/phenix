@@ -43,7 +43,9 @@ impl WakeSignal {
         if !state.active || !slot.active.load(Ordering::Acquire) {
             return false;
         }
-        slot.pending.store(true, Ordering::Release);
+        // A swap, not a store: the scheduler swaps this flag without the lock, and
+        // Loom only orders the two when both read and write.
+        slot.pending.swap(true, Ordering::AcqRel);
         state.epoch = state.epoch.wrapping_add(1);
         self.changed.notify_all();
         true

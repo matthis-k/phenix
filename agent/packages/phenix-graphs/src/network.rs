@@ -60,7 +60,6 @@ impl<P: Into<String>, N: Into<String>> From<(P, N)> for PortPath {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetworkError {
-    Readiness(crate::runtime::ReadinessError),
     Interface(Box<InterfaceError>),
     InvalidName(String),
     DuplicateInstance(String),
@@ -89,7 +88,6 @@ impl From<InterfaceError> for NetworkError {
 impl fmt::Display for NetworkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Readiness(error) => write!(f, "network readiness: {error}"),
             Self::Interface(error) => write!(f, "network: {error}"),
             _ => write!(f, "network: {self:?}"),
         }
@@ -99,7 +97,6 @@ impl std::error::Error for NetworkError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Interface(error) => Some(error.as_ref()),
-            Self::Readiness(error) => Some(error),
             _ => None,
         }
     }

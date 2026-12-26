@@ -1,7 +1,7 @@
 use phenix_graph::{
     ComponentDef, Value,
     compose::{ComposeError, Composer},
-    connection::{ConnectionError, ConnectionQueue, ConnectionSet, Packet},
+    connection::ConnectionError,
     contract::Contract,
     interface::{InterfaceError, InterfacePhase, InterfaceReason},
     network::{NetworkBuilder, NetworkError},

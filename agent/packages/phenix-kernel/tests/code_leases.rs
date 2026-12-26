@@ -1,6 +1,6 @@
 mod support;
 use phenix_graph::{
-    Interface,
+    Interface, PortDef,
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     process::{LocalProcessDispatcher, Process, ProcessContext, Step},
@@ -163,7 +163,7 @@ impl PluginInstance for DeclarationPlugin {
         let alive = self.life.alive.clone();
         let calls = self.calls.clone();
         let component = ComponentDef::primitive(
-            Arc::new(Interface::new([], []).unwrap()),
+            Arc::new(Interface::new([PortDef::local::<()>("run")], []).unwrap()),
             Arc::new(move || {
                 assert!(alive.load(Ordering::SeqCst));
                 CheckProcess {
@@ -179,7 +179,7 @@ impl PluginInstance for DeclarationPlugin {
                     path: "worker".into(),
                     definition: Arc::new(component),
                 },
-                Edit::AddSource("worker".into()),
+                Edit::expose_input("run", [("worker", "run")], support::capacity()),
             ]),
         )
         .register(into)
@@ -214,6 +214,7 @@ fn detached_networks_factories_processes_and_sessions_pin_both_leases() {
         assert!(application_alive.load(Ordering::SeqCst));
         let factory = compiled.processes()[0].factory().clone();
         let mut session = compiled.start();
+        session.inject_local("run", ()).unwrap();
         drop(compiled);
         assert_eq!(session.run_until_idle(1).steps, 1);
         drop(session);

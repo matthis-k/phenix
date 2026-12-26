@@ -22,7 +22,7 @@ fn bound_capabilities_enforce_payload_direction_authority_and_privacy() {
         .expect("built Graph rlib");
     let directory = std::env::temp_dir().join(format!("opencode/fbp-a5-ui-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let imports = "use phenix_graph::{BoundInput, BoundOutput, CaptureHandle, CompiledNetwork, IngressHandle, InputKey, NetworkSession, OutputKey, SourceHandle};\n";
+    let imports = "use phenix_graph::{BoundInput, BoundOutput, CaptureHandle, CompiledNetwork, IngressHandle, InputKey, NetworkSession, OutputKey};\n";
     let fixtures = [
         (
             "positive",
@@ -57,11 +57,6 @@ fn bound_capabilities_enforce_payload_direction_authority_and_privacy() {
         (
             "forge_ingress",
             "fn wrong(endpoint: BoundInput<i64>) { let _ = IngressHandle { key: InputKey::<i64>::new(\"in\"), endpoint }; }",
-            Some("E0451"),
-        ),
-        (
-            "forge_source",
-            "fn wrong(s: SourceHandle) { let SourceHandle { path, .. } = s; }",
             Some("E0451"),
         ),
         (
