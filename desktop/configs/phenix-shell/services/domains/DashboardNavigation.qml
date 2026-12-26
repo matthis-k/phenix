@@ -17,11 +17,15 @@ QtObject {
         }
     }
 
-    readonly property var pages: [domains.features.network.wifi, domains.features.bluetooth, domains.features.audio, domains.features.notifications, domains.features.energy, domains.features.stats, overview]
+    readonly property var added: Array.from(features.added)
+    readonly property var pages: [domains.features.network.wifi].concat(added.filter(feature => feature.page).map(feature => feature.domain),
+        [domains.features.audio, domains.features.notifications, domains.features.energy, domains.features.stats, overview])
     readonly property var tabOrder: pages.map(domain => domain.page)
     readonly property var quickToggles: [domains.features.network.wifi].concat(domains.features.network.links,
-        [domains.features.bluetooth, domains.features.notifications])
-    readonly property var quickStatus: [domains.features.energy, domains.features.stats]
+        added.map(feature => feature.domain).filter(domain => domain instanceof ToggleDomain),
+        [domains.features.notifications])
+    readonly property var quickStatus: added.map(feature => feature.domain).filter(domain => !(domain instanceof ToggleDomain)).concat(
+        [domains.features.energy, domains.features.stats])
 
     readonly property var byRole: {
         const roles = Object.create(null);

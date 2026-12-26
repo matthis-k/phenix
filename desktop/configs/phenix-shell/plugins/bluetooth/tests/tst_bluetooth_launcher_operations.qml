@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../../../services/bluetooth" as Bluetooth
+import ".." as Bluetooth
 
 TestCase {
     id: test

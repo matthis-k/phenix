@@ -12,7 +12,7 @@ Model.FeatureSet {
         interfaceBackend: NetworkInterfaces
         links: Shell.contributions("network.links")
     }
-    bluetooth: Model.BluetoothDomain { backend: BluetoothService }
+    added: Shell.contributions("features")
     notifications: Model.NotificationsDomain { backend: NotificationCenter }
     audio: Model.AudioDomain {
         audioBackend: AudioService

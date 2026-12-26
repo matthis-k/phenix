@@ -3,12 +3,14 @@ import QtQuick
 import QtTest
 import Quickshell
 import Quickshell.Services.Notifications
+import qs.kernel
 import qs.services
 import "plugins/dashboard" as Dashboard
 import "plugins/launcher" as Launcher
 
 ShellRoot {
     id: root
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
 
     property int step: 0
     property int audioPhase: 0

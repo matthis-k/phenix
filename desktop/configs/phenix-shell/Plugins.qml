@@ -9,6 +9,7 @@ import "plugins/windowPreview" as WindowPreview
 import "plugins/radial" as Radial
 import "plugins/launcher" as Launcher
 import "plugins/vpn" as Vpn
+import "plugins/bluetooth" as Bluetooth
 
 QtObject {
     readonly property list<ShellPlugin> list: [
@@ -18,6 +19,7 @@ QtObject {
         WindowPreview.Plugin { pluginId: "windowPreview" },
         Radial.Plugin { pluginId: "radial" },
         Launcher.Plugin { pluginId: "launcher" },
-        Vpn.Plugin { pluginId: "vpn" }
+        Vpn.Plugin { pluginId: "vpn" },
+        Bluetooth.Plugin { pluginId: "bluetooth" }
     ]
 }

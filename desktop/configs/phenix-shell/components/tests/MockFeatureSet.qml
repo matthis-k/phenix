@@ -7,6 +7,7 @@ import qs.services
 import "services/domains" as Model
 import "media" as Media
 import "plugins/vpn" as Vpn
+import "plugins/bluetooth" as Bluetooth
 
 Model.FeatureSet {
     id: fixture
@@ -35,7 +36,14 @@ Model.FeatureSet {
         }
     }
 
-    bluetooth: Model.BluetoothDomain { backend: bluetoothPort }
+    readonly property Bluetooth.BluetoothDomain bluetooth: Bluetooth.BluetoothDomain { backend: bluetoothPort }
+    added: [
+        Model.Feature {
+            domain: fixture.bluetooth
+            barIcon: Component { Bluetooth.BluetoothIcon { domain: fixture.bluetooth } }
+            page: Component { Bluetooth.BluetoothPage { domain: fixture.bluetooth } }
+        }
+    ]
     notifications: Model.NotificationsDomain { backend: inboxPort }
     audio: Model.AudioDomain { audioBackend: audioPort; mediaBackend: playbackPort }
     energy: Model.EnergyDomain {

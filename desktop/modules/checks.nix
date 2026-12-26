@@ -119,6 +119,7 @@
                   "OverflowScrollPolicy"
                 ]
               }
+              ${qmlUnit "-input configs/phenix-shell/plugins/bluetooth/tests/tst_bluetooth_launcher_operations.qml"}
               python3 configs/phenix-shell/components/tests/run-active-indicator.py \
                 --qt-import-path ${qtQml}
             '';

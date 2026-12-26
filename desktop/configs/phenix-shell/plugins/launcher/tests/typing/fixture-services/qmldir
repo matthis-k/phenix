@@ -8,7 +8,6 @@ singleton AudioService 1.0 AudioService.qml
 singleton Brightness 1.0 Brightness.qml
 singleton SessionController 1.0 SessionController.qml
 singleton NotificationCenter 1.0 NotificationCenter.qml
-singleton BluetoothService 1.0 BluetoothService.qml
 singleton VpnService 1.0 VpnService.qml
 singleton NetworkService 1.0 NetworkService.qml
 singleton LauncherUsage 1.0 LauncherUsage.qml

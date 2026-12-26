@@ -141,8 +141,6 @@ PanelWindow {
             return audioPageComponent;
         case "notifications":
             return notificationsPageComponent;
-        case "bluetooth":
-            return bluetoothPageComponent;
         case "wifi":
             return networkPageComponent;
         case "energy":
@@ -150,7 +148,7 @@ PanelWindow {
         case "stats":
             return statsPageComponent;
         default:
-            return null;
+            return root.features.added.find(feature => feature.domain.page === pageId)?.page ?? null;
         }
     }
 
@@ -222,9 +220,6 @@ PanelWindow {
     Component {
         id: overviewPageComponent
         Overview {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
             screenState: root.shellScreenState
             session: root.sessionState
             onSessionOperationRequested: operation => root.sessionOperationRequested(operation)
@@ -241,9 +236,6 @@ PanelWindow {
     Component {
         id: audioPageComponent
         Audio {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
             domain: root.features.audio
         }
     }
@@ -251,29 +243,13 @@ PanelWindow {
     Component {
         id: notificationsPageComponent
         Notifications {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
             domain: root.features.notifications
-        }
-    }
-
-    Component {
-        id: bluetoothPageComponent
-        Bluetooth {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
-            domain: root.features.bluetooth
         }
     }
 
     Component {
         id: networkPageComponent
         Network {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
             shellScreenState: root.shellScreenState
             networkState: root.features.network
             traffic: root.features.stats.traffic
@@ -283,9 +259,6 @@ PanelWindow {
     Component {
         id: energyPageComponent
         Energy {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
             domain: root.features.energy
         }
     }
@@ -293,9 +266,6 @@ PanelWindow {
     Component {
         id: statsPageComponent
         SystemStats {
-            tabSwipeTarget: root
-            modeController: root
-            globalPresentationMode: root.presentationMode
             domain: root.features.stats
         }
     }
@@ -439,6 +409,11 @@ PanelWindow {
                         readonly property string pageId: modelData
 
                         sourceComponent: root.componentForPage(pageId)
+                        onLoaded: {
+                            item.tabSwipeTarget = root;
+                            item.modeController = root;
+                            item.globalPresentationMode = Qt.binding(() => root.presentationMode);
+                        }
                     }
                 }
             }

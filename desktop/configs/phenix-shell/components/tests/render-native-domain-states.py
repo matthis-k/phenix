@@ -14,7 +14,7 @@ BASE = runpy.run_path(str(HERE / "render-spacing.py"))
 REMOVED = """
     ShellDomains DashboardDomains DashboardPresentation ShellSession
     AudioService MediaPlayback Brightness NetworkService NetworkInterfaces
-    BluetoothService PowerService Stats NotificationCenter SessionController
+    PowerService Stats NotificationCenter SessionController
 """.split()
 
 

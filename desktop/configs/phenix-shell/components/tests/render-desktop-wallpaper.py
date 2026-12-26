@@ -130,7 +130,7 @@ esac
 
 def seed_busy_devices(config):
     """Populate real dashboard delegates without requesting Bluetooth or PipeWire access."""
-    bluetooth = config / "services/BluetoothService.qml"
+    bluetooth = config / "plugins/bluetooth/BluetoothService.qml"
     qml = replace(bluetooth.read_text(), "readonly property var adapter: Bluetooth.defaultAdapter",
                   """readonly property var adapter: QtObject {
         property bool enabled: true

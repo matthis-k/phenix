@@ -6,6 +6,7 @@ import "../logic" as L
 import "../policies" as P
 import "../" as Launcher
 import "../../vpn" as Vpn
+import "../../bluetooth" as Bluetooth
 import "../../../services/domains" as Model
 import "../logic/RoutingTree.js" as Routes
 
@@ -28,9 +29,10 @@ TestCase {
         controller: session; id: actions; features: mockFeatures
         dashboardNavigation: mockNavigation
         shellScreenState: screen
-        extensions: [vpnActions]
+        extensions: [vpnActions, bluetoothActions]
     }
     Vpn.VpnActions { id: vpnActions; vpn: mockFeatures.network.vpn }
+    Bluetooth.BluetoothActions { id: bluetoothActions; bluetooth: mockFeatures.bluetooth }
     B.DesktopAppsBackend { controller: session; id: apps; applicationEntries: DesktopApplications.entries }
     B.WifiConnectBackend { controller: session; id: wifi; allowNetworkAccess: false; network: fixtureWifi }
     B.CalculatorBackend { controller: session; id: calc }
@@ -75,9 +77,10 @@ TestCase {
         }
         controlPort: null
         serviceCommands: L.LauncherServiceCommands {
-            extensions: [{ service: "vpn", execute: payload => vpnCalls.executePayload(payload) }]
+            extensions: [{ service: "vpn", execute: payload => vpnCalls.executePayload(payload) },
+                { service: "bluetooth", execute: payload => bluetoothCalls.executePayload(payload) }]
             brightness: null; audio: null; power: null; network: null
-            bluetooth: bluetoothCalls; notifications: null; session: null
+            notifications: null; session: null
             dashboard: screen
         }
     }
@@ -153,7 +156,7 @@ TestCase {
             runScreenshot: command => commandRecorder.calls = commandRecorder.calls.concat([{ screenshot: command }])
             brightness: commandRecorder; audio: commandRecorder; session: commandRecorder
             dashboard: commandRecorder
-            power: null; network: null; bluetooth: null; notifications: null
+            power: null; network: null; notifications: null
         }
     }
 

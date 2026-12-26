@@ -2,8 +2,9 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.services
+import "../../services/domains" as Model
 
-ToggleDomain {
+Model.ToggleDomain {
     id: bluetooth
 
     required property QtObject backend

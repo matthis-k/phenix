@@ -3,12 +3,14 @@ import QtQuick
 import Quickshell
 import Quickshell.Services.Mpris
 import QtTest
+import qs.kernel
 import qs.services
 import "plugins/dashboard" as Dashboard
 import "media" as Media
 
 ShellRoot {
     id: root
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
     readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
     property int step: 0
     property real emptyDelta: 0

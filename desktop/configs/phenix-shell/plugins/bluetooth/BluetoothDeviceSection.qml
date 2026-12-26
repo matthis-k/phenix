@@ -1,13 +1,12 @@
 import QtQuick
 import QtQuick.Layouts
-import "../../../services/domains" as Model
 
 import qs.services
 import qs.components
 
 DashboardSection {
     id: root
-    required property Model.BluetoothDomain domain
+    required property BluetoothDomain domain
     property var devices: []
     property QtObject interactionState: null
     property string emptyText: qsTr("No Bluetooth devices")

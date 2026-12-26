@@ -77,12 +77,14 @@ ShellPlugin {
 
 | Slot | What goes in | Where it shows |
 |---|---|---|
+| `features` | a `Feature` (`services/domains/Feature.qml`) | an icon in the bar, a dashboard page and a tile on its overview |
 | `network.links` | a `NetworkLink` (`services/domains/NetworkLink.qml`) | the network icon and its tooltip, a dashboard tile, a row and a page under Network |
 | `launcher.actions` | an object with the members listed in `DesktopActionsBackend.qml` | launcher results |
 
 A slot nobody reads does nothing, so a feature needs no `requires` for the
 surfaces it adds to. Read a slot with `Shell.contributions(name)`. It has the
-entries in the order of the plugin list. `plugins/vpn` is a complete example.
+entries in the order of the plugin list. `plugins/bluetooth` and `plugins/vpn`
+are complete examples.
 
 ## Add a plugin to this repository
 
@@ -95,7 +97,8 @@ outside, and without each of ours.
 
 ## What is not split yet
 
-VPN is the only feature plugin so far. Wi-Fi, Bluetooth, audio and the others are
-still built into the bar, the dashboard and the launcher. Without the dashboard,
+VPN and Bluetooth are the feature plugins so far. Wi-Fi, audio, notifications,
+power and the system monitor are still built into the bar, the dashboard and the
+launcher. Without the dashboard,
 the bar's status buttons do nothing, and the launcher still shows a few
 "Settings" actions that do nothing.

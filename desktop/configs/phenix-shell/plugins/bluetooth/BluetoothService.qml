@@ -5,7 +5,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Bluetooth
 import qs.services
-import "bluetooth"
 
 Singleton {
     id: root

@@ -21,8 +21,9 @@ TreeBackendBase {
     property var shellScreenState: null
     // What plugins put in the slot "launcher.actions". Each has:
     //   service       the name in its actions' payloads, which execute(payload) runs
-    //   route         the queries it answers alone
-    //   scopeRoot(query, context, host), networkNode(host)   its results
+    //   scopeRoot(query, context, host)   its answer to a query, or null
+    //   route         optional, the queries it answers alone
+    //   networkNode(host)   optional, its entry under Networking
     //   changed()     a signal that its results are out of date
     // `host` is this backend, for its *Dto functions and `profiles`.
     property var extensions: []
@@ -37,7 +38,7 @@ TreeBackendBase {
     maxResults: 8
     dynamicCompositeRoot: false
     scopedRootProvider: scopeRoot
-    routes: extensions.map(extension => extension.route).concat([
+    routes: extensions.map(extension => extension.route).filter(Boolean).concat([
         { prefix: ":", priority: 120, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
     ])
@@ -52,8 +53,7 @@ TreeBackendBase {
     }
     property QtObject screenshotActions: Actions.ScreenshotActions { choices: root.systemActions.screenshotChoices }
     property QtObject dashboardActions: Actions.DashboardActions { navigation: root.dashboardNavigation }
-    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; extensions: root.extensions; host: root; bluetooth: root.features.bluetooth }
-    property QtObject bluetoothDevices: Actions.BluetoothDeviceResults { host: root; bluetooth: root.features.bluetooth }
+    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; extensions: root.extensions; host: root }
     property QtObject audioActions: Actions.AudioActions { audio: root.features.audio; energy: root.features.energy }
     property QtObject powerActions: Actions.PowerActions { energy: root.features.energy }
     property QtObject notificationActions: Actions.NotificationActions { notifications: root.features.notifications }
@@ -82,15 +82,6 @@ TreeBackendBase {
         model: root.extensions
         Connections { required property var modelData; target: modelData; function onChanged() { root.refreshActive(); } }
     }
-    Connections { target: root.features.bluetooth; function onRevisionChanged() { root.refreshActive(); } }
-
-    function refreshBluetoothResults() {
-        const session = root.controller;
-        if (!session?.acceptsActions || !(session.backends || []).includes(root)
-                || !bluetoothDevices.isDeviceQuery(session.query))
-            return;
-        root.refreshActive();
-    }
     Connections { target: root.features.energy; function onProfileChanged() { root.refreshActive(); } function onGlyphChanged() { root.refreshActive(); } }
     Connections { target: root.features.stats; function onGlyphChanged() { root.refreshActive(); } }
     Connections { target: root.features.notifications; function onCheckedChanged() { root.refreshActive(); } function onHasCriticalChanged() { root.refreshActive(); } }
@@ -112,20 +103,7 @@ TreeBackendBase {
             return root.backendRootDto(candidates.map(candidate => legacySystemCandidate(candidate, request)),
                 { behavior: { providerDiscovery: true } });
         }
-        const setting = root.shellScreenState ? dashboardActions.directSettingsMatch(query?.raw) : null;
-        if (!setting) return bluetoothDevices.rootNode(query, context);
-        const action = root.actionDto("open-settings", qsTr("Open settings"), setting.payload);
-        action.default = true;
-        const raw = context?.directive?.raw ?? query.raw;
-        return root.backendRootDto([root.nodeDto({
-            id: "desktop-actions:dashboard:settings:" + setting.tab,
-            label: setting.label,
-            subtitle: qsTr("Quick Settings"),
-            icon: setting.icon,
-            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
-            actionList: [action],
-            meta: { exactNavigation: true, discovery: { request: raw, score: 0.99 } }
-        })], { behavior: { providerDiscovery: true } });
+        return null;
     }
 
     function legacySystemCandidate(candidate, request, explicitSelection = false, score = 0.99) {

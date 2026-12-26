@@ -50,7 +50,7 @@ while (( $# )); do
         done
         # The entries that open a dashboard page need the dashboard.
         call query pipeline "bluetooth settings" >"$XDG_RUNTIME_DIR/pipeline"
-        if listed dashboard; then
+        if listed bluetooth && listed dashboard; then
             grep -q desktop-actions:dashboard "$XDG_RUNTIME_DIR/pipeline"
         else
             ! grep -q desktop-actions:dashboard "$XDG_RUNTIME_DIR/pipeline" || exit 1

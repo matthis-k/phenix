@@ -141,7 +141,6 @@ Item {
     Model.FeatureSet {
         id: fixtureFeatures
         network: QtObject {}
-        bluetooth: BluetoothService
         notifications: NotificationCenter
         audio: AudioService
         energy: QtObject {
@@ -250,7 +249,7 @@ Item {
         launcherOpen: true
         allowNetworkAccess: false
     }
-    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; bluetooth: BluetoothService }
+    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel }
     Backends.TreeBackendBase {
         id: networking
         controller: controller

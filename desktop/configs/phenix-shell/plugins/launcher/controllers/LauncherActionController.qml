@@ -91,7 +91,6 @@ Item {
         power: root.features.energy
         network: root.features.network
         extensions: root.actionExtensions
-        bluetooth: root.features.bluetooth
         notifications: root.features.notifications
         session: root.sessionCommands
         dashboard: root.dashboardCommands

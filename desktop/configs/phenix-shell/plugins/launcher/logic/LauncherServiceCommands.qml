@@ -13,7 +13,6 @@ QtObject {
     required property var network
     // Services that plugins add: DesktopActionsBackend.extensions.
     property var extensions: []
-    required property var bluetooth
     required property var notifications
     required property var session
     property var dashboard: null
@@ -40,8 +39,6 @@ QtObject {
             return power.executePayload(payload);
         case "network":
             return network.executePayload(payload);
-        case "bluetooth":
-            return bluetooth.executePayload(payload);
         case "notifications":
             return notifications.executePayload ? notifications.executePayload(payload) : false;
         case "session":

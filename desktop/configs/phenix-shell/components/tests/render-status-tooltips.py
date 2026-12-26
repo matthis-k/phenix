@@ -33,7 +33,7 @@ def run(args):
         text = replace(widget.read_text(), "HyprlandService.workspacesForScreen(screen, HyprlandService.revision)",
             "HyprlandService.workspacesForScreen(null, HyprlandService.revision)")
         widget.write_text(replace(text, "property bool onlyForScreen: true", "property bool onlyForScreen: false"))
-        bluetooth = config / "services/BluetoothService.qml"
+        bluetooth = config / "plugins/bluetooth/BluetoothService.qml"
         bluetooth.write_text(replace(bluetooth.read_text(), "readonly property var adapter: Bluetooth.defaultAdapter",
             """readonly property var adapter: QtObject {
         property bool enabled: false

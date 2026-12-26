@@ -1,14 +1,12 @@
 import QtQuick
 import QtQuick.Layouts
-import "../../services/domains" as Model
 
 import qs.services
 import qs.components
-import "bluetooth"
 
 DashboardPage {
     id: root
-    required property Model.BluetoothDomain domain
+    required property BluetoothDomain domain
 
     title: domain.pageTitle
     subtitle: domain.pageSubtitle

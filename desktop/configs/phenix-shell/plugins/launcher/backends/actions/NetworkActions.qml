@@ -8,7 +8,6 @@ QtObject {
     // Actions from plugins, and the backend they build results with.
     property var extensions: []
     property var host: null
-    required property QtObject bluetooth
 
     id: root
 
@@ -32,7 +31,8 @@ QtObject {
             action: { replaceQuery: "networking " },
             template: "flat-action-group",
             behavior: { filterChildren: true },
-            children: [wifiNode()].concat(extensions.map(extension => extension.networkNode(host)), [bluetoothNode()])
+            children: [wifiNode()].concat(extensions.filter(extension => extension.networkNode)
+                .map(extension => extension.networkNode(host)))
         }];
     }
 
@@ -67,41 +67,6 @@ QtObject {
                     { service: "network", op: "setWifiEnabled", enabled: false },
                     WifiQuery.actionAliases("off"),
                     { title: qsTr("Turn Wi-Fi off"), subtitle: qsTr("Disable wireless networking"), icon: "network-wireless-offline-symbolic" })
-            }
-        };
-    }
-
-    function bluetoothNode() {
-        return {
-            id: "bluetooth",
-            display: {
-                title: qsTr("Bluetooth"),
-                icon: bluetooth.glyph,
-                iconColor: bluetooth.checked ? Config.styling.bluetooth : Config.styling.text1
-            },
-            match: { aliases: ["bt", "bluetooth"] },
-            template: "switch",
-            behavior: { requireSwitchSubject: true },
-            interactions: {
-                settings: {
-                    label: qsTr("Bluetooth Settings"),
-                    recipe: [["run-service", { service: "dashboard", tab: "bluetooth" }]],
-                    dismiss: "dismiss"
-                }
-            },
-            switchState: bluetooth.checked,
-            switchActions: {
-                toggle: switchAction("toggle", qsTr("Toggle"), null,
-                    { service: "bluetooth", op: "toggle" },
-                    ["toggle", "switch"], null),
-                on: switchAction("on", qsTr("Turn on"), true,
-                    { service: "bluetooth", op: "setEnabled", enabled: true },
-                    ["on", "enable", "start"],
-                    { title: qsTr("Turn Bluetooth on"), subtitle: qsTr("Enable Bluetooth devices"), icon: bluetooth.glyph }),
-                off: switchAction("off", qsTr("Turn off"), false,
-                    { service: "bluetooth", op: "setEnabled", enabled: false },
-                    ["off", "disable", "stop"],
-                    { title: qsTr("Turn Bluetooth off"), subtitle: qsTr("Disable Bluetooth devices"), icon: bluetooth.glyph })
             }
         };
     }

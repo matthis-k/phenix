@@ -2,6 +2,7 @@
 import QtQuick
 import Quickshell
 import QtTest
+import qs.kernel
 import qs.services
 import "plugins/dashboard" as Dashboard
 import "plugins/bar" as Bar
@@ -9,6 +10,7 @@ import "plugins/launcher/logic" as LauncherState
 
 ShellRoot {
     id: root
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
     readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
     readonly property var cases: [
         {height: 1080, scrollable: false, mode: "overview"},
