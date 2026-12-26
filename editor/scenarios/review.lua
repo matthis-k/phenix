@@ -19,15 +19,19 @@ return scenario("review what an agent changed", {
   expect("settings.lua:1"),
   look(),
   -- Difftastic marks `greeting` in the changed line, but not `function`.
-  lua([[local function marked()
-      local namespace = vim.api.nvim_get_namespaces()["phenix-review-paint"]
-      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })) do
-        if mark[4].hl_group == "PhenixReviewAddedText" then
-          local text = vim.api.nvim_buf_get_text(0, mark[2], mark[3], mark[2], mark[4].end_col, {})[1]
-          assert(text ~= "function M.greeting(name)", text)
-          if text == "greeting" then return true end
-        end
+  lua([[local review = require("phenix.review")
+    local function marked()
+      local page, found = review.at(vim.api.nvim_get_current_win()), false
+      for line, row in ipairs(page.rows) do
+        review.colors(page, line, function(first, last, highlight)
+          local text = row.text:sub(first + 1, last)
+          if highlight == "PhenixReviewAddedText" then
+            assert(not text:find("function", 1, true), text)
+            found = found or text == "greeting"
+          end
+        end)
       end
+      return found
     end
     assert(vim.wait(8000, marked), "no color from difftastic")]]),
   look(),

@@ -110,7 +110,7 @@ end
 
 ---Color the files one after the other, while the user can read already.
 ---@param review phenix.review.Review
----@param painted fun(path: string)
+---@param painted fun() after each file
 function M.start(review, painted)
   local change, colors = review.change, {}
   review.colors = colors
@@ -137,7 +137,7 @@ function M.start(review, painted)
     compare(path, waiting.texts, function(result)
       if not current() then return end
       colors[path].difference = result
-      painted(path)
+      painted()
       next_comparison()
     end)
   end
@@ -147,7 +147,7 @@ function M.start(review, painted)
     local file = files[path]
     local texts = { old = before[path] or {}, new = after[path] or {} }
     colors[path] = { old = syntax(path, texts.old, file.old), new = syntax(path, texts.new, file.new) }
-    painted(path)
+    painted()
     -- Everything is different in a new file.
     if file.removed > 0 and file.added > 0 then
       compared[#compared + 1] = { path = path, texts = texts }

@@ -26,7 +26,6 @@ local M = {}
 ---@field window integer
 ---@field buffer integer
 ---@field rows phenix.review.Row[] by line
----@field lines table<string, integer[]> of the code, by path
 ---@field colors table<string, table> by path
 ---@field editor? table the open comment
 ---@field view? phenix.review.View the file that is open beside the page
@@ -52,7 +51,6 @@ local HELP = {
 }
 
 local namespace = vim.api.nvim_create_namespace("phenix-review")
-local paint_namespace = vim.api.nvim_create_namespace("phenix-review-paint")
 local group = vim.api.nvim_create_augroup("phenix-review-view", { clear = true })
 ---@type table<integer, phenix.review.Review> by tab
 local reviews = {}
@@ -73,46 +71,79 @@ local close
 
 -- Page ----------------------------------------------------------------------
 
--- Color the code of one file, or of all that are ready.
-local function color(review, path)
-  local spanned = { ["+"] = "PhenixReviewAddedText", ["-"] = "PhenixReviewRemovedText" }
-  local differs, counted = {}, {}
-  local lines = {}
-  for own, list in pairs(review.lines) do
-    if path == nil or path == own then vim.list_extend(lines, list) end
-  end
-  for _, line in ipairs(lines) do
-    local row = review.rows[line]
-    local colors = review.colors[review.hunks[row.hunk].path]
-    if colors and row.sign ~= nil then
-      local side = row.sign == "-" and "old" or "new"
-      vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, line - 1, line)
-      for _, span in ipairs(colors[side][row[side]] or {}) do
-        -- Many themes make comments too dark for a colored background.
-        local readable = row.sign ~= " " and vim.startswith(span[3], "@comment")
-        vim.api.nvim_buf_set_extmark(review.buffer, paint_namespace, line - 1, math.min(span[1], #row.text),
-          { end_col = math.min(span[2], #row.text), hl_group = readable and "PhenixReviewComment" or span[3], priority = 110 })
-      end
-      if colors.difference ~= nil and row.sign ~= " " then
-        counted[row.hunk] = true
-        local spans = colors.difference[side][row[side]]
-        differs[row.hunk] = differs[row.hunk] or spans ~= nil
-        for _, span in ipairs(spans or {}) do
-          vim.api.nvim_buf_set_extmark(review.buffer, paint_namespace, line - 1, math.min(span[1], #row.text),
-            { end_col = math.min(span[2], #row.text), hl_group = spanned[row.sign], priority = 120 })
-        end
-      end
+local LINES = { ["+"] = "PhenixReviewAdded", ["-"] = "PhenixReviewRemoved", [" "] = "PhenixReviewCode" }
+local WORDS = { ["+"] = "PhenixReviewAddedText", ["-"] = "PhenixReviewRemovedText" }
+
+-- Whether difftastic compared this hunk and found nothing in it.
+local function only_layout(review, index)
+  local hunk = review.hunks[index]
+  local difference = (review.colors[hunk.path] or {}).difference
+  if difference == nil or hunk.added + hunk.removed == 0 then return false end
+  for side, lines in pairs(hunk.lines) do
+    for _, line in ipairs(lines) do
+      if difference[side][line] ~= nil then return false end
     end
   end
-  for _, line in ipairs(lines) do
-    local row = review.rows[line]
-    if row.head and counted[row.hunk] and not differs[row.hunk] then
-      vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, line - 1, line)
-      vim.api.nvim_buf_set_extmark(review.buffer, paint_namespace, line - 1, 0, { virt_text = {
-        { "  difftastic: only spaces or line breaks", "PhenixReviewDim" } } })
+  return true
+end
+
+---The colors of a line of the page.
+---@param add fun(first: integer, last: integer, highlight: string, priority: integer)
+---@return string? whole highlight of the line, string? note behind it
+function M.colors(review, line, add)
+  local row = review.rows[line]
+  if row == nil then return end
+  for _, mark in ipairs(row.marks) do add(mark[1], mark[2], mark[3], 100) end
+  if row.head then
+    return "PhenixReviewHead", only_layout(review, row.hunk) and "  difftastic: only spaces or line breaks" or nil
+  elseif row.sign == nil then
+    return
+  end
+  local colors = review.colors[review.hunks[row.hunk].path]
+  if colors ~= nil then
+    local side = row.sign == "-" and "old" or "new"
+    for _, span in ipairs(colors[side][row[side]] or {}) do
+      -- Many themes make comments too dark for a colored background.
+      local comments = row.sign ~= " " and vim.startswith(span[3], "@comment")
+      add(span[1], span[2], comments and "PhenixReviewComment" or span[3], 110)
     end
+    if row.sign ~= " " and colors.difference ~= nil then
+      for _, span in ipairs(colors.difference[side][row[side]] or {}) do add(span[1], span[2], WORDS[row.sign], 120) end
+    end
+  end
+  return LINES[row.sign]
+end
+
+---The page in this window.
+---@return phenix.review.Review?
+function M.at(win)
+  for _, review in pairs(reviews) do
+    if review.window == win and vim.api.nvim_win_get_buf(win) == review.buffer then return review end
   end
 end
+
+-- Only the lines on the screen get colors, because a large change has thousands.
+vim.api.nvim_set_decoration_provider(namespace, {
+  on_win = function(_, win) return M.at(win) ~= nil end,
+  on_line = function(_, win, buffer, line)
+    local review = assert(M.at(win))
+    local row = review.rows[line + 1]
+    if row == nil then return end
+    local whole, note = M.colors(review, line + 1, function(first, last, highlight, priority)
+      vim.api.nvim_buf_set_extmark(buffer, namespace, line, math.min(first, #row.text),
+        { end_col = math.min(last, #row.text), hl_group = highlight, priority = priority, ephemeral = true })
+    end)
+    if whole ~= nil then
+      -- `line_hl_group` would cover the marks of difftastic.
+      vim.api.nvim_buf_set_extmark(buffer, namespace, line, 0, { end_row = line + 1, end_col = 0, strict = false,
+        hl_group = whole, hl_eol = true, priority = 50, ephemeral = true })
+    end
+    if note ~= nil then
+      vim.api.nvim_buf_set_extmark(buffer, namespace, line, 0,
+        { virt_text = { { note, "PhenixReviewDim" } }, hl_mode = "combine", ephemeral = true })
+    end
+  end,
+})
 
 local function line_of(review, id)
   for line, row in ipairs(review.rows) do
@@ -125,32 +156,9 @@ local function render(review)
   local scroll = vim.api.nvim_win_call(win, vim.fn.winsaveview)
   review.rows = page.compose(review, vim.api.nvim_win_get_width(win))
   page.rows_of[review.buffer] = review.rows
-  review.lines = {}
-  for line, row in ipairs(review.rows) do
-    if row.hunk ~= nil then
-      local path = review.hunks[row.hunk].path
-      review.lines[path] = review.lines[path] or {}
-      table.insert(review.lines[path], line)
-    end
-  end
   vim.bo[review.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(review.buffer, 0, -1, false, vim.tbl_map(function(row) return row.text end, review.rows))
   vim.bo[review.buffer].modifiable = false
-  vim.api.nvim_buf_clear_namespace(review.buffer, namespace, 0, -1)
-  vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, 0, -1)
-  local lines = { ["+"] = "PhenixReviewAdded", ["-"] = "PhenixReviewRemoved", [" "] = "PhenixReviewCode" }
-  for line, row in ipairs(review.rows) do
-    for _, mark in ipairs(row.marks) do
-      vim.api.nvim_buf_set_extmark(review.buffer, namespace, line - 1, mark[1], { end_col = mark[2], hl_group = mark[3] })
-    end
-    local whole = row.head and "PhenixReviewHead" or lines[row.sign]
-    if whole ~= nil then
-      -- `line_hl_group` would cover the marks of difftastic.
-      vim.api.nvim_buf_set_extmark(review.buffer, namespace, line - 1, 0,
-        { end_row = line, end_col = 0, strict = false, hl_group = whole, hl_eol = true, priority = 50 })
-    end
-  end
-  color(review)
   -- The cursor stays on what it was on.
   local row = old and old[scroll.lnum]
   local line = row and (line_of(review, row.id) or row.hunk and line_of(review, "hunk:" .. row.hunk))
@@ -461,7 +469,7 @@ local function load(review, change)
 end
 
 local function start_paint(review)
-  paint.start(review, function(path) color(review, path) end)
+  paint.start(review, function() vim.api.nvim__redraw({ buf = review.buffer, valid = false }) end)
 end
 
 local function forget(review)
