@@ -8,12 +8,11 @@ import qs.services
 import "plugins/wallpaper" as Background
 import "plugins/bar" as Bar
 import "plugins/vpn"
-import "plugins/vpn" as Vpn
 import "plugins/dashboard" as Dashboard
 
 ShellRoot {
     id: root
-    Vpn.Plugin { id: vpnPlugin; pluginId: "vpn"; Component.onCompleted: Shell.plugins = [vpnPlugin] }
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
     readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
     readonly property var names: ["01-summary", "02-map-default", "03-search-open", "04-results", "05-no-results",
         "06-clear-to-map", "07-city-list", "08-city-connecting", "09-city-error", "10-back-to-region",

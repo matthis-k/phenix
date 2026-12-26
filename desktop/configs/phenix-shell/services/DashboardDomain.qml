@@ -12,4 +12,7 @@ QtObject {
     property string fallbackGlyph: "dialog-warning-symbolic"
     property color accent
     property bool marquee: false
+    // How much it needs attention: 1 for a warning, 2 if critical. Colours the
+    // overview and its icon in the bar.
+    property int alert: 0
 }

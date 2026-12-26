@@ -4,12 +4,14 @@ import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
 import Quickshell.Services.SystemTray as Sni
+import qs.kernel
 import qs.services
 import "plugins/wallpaper" as Background
 import "plugins/bar" as Bar
 
 ShellRoot {
     id: root
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
 
     component FakeEntry: QtObject {
         property string text

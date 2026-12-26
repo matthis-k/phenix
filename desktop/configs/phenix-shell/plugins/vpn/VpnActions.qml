@@ -95,13 +95,7 @@ QtObject {
                 evaluationProfile: host.profiles.switcher()
             },
             template: "switch",
-            interactions: !host.shellScreenState ? {} : {
-                settings: {
-                    label: qsTr("VPN Settings"),
-                    recipe: [["run-service", { service: "dashboard", tab: "wifi", link: "vpn" }]],
-                    dismiss: "dismiss"
-                }
-            },
+            interactions: host.pageInteractions(qsTr("VPN Settings"), { service: "dashboard", tab: "wifi", link: "vpn" }),
             switchState: vpn.requested ?? (vpn.connected || vpn.connecting),
             behavior: {
                 requireSwitchSubject: true,

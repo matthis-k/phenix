@@ -80,7 +80,6 @@ TestCase {
     Actions.NetworkActions {
         id: networkActions
         wifi: service
-        bluetooth: QtObject { property bool checked: false }
     }
     Backend.TreeBackendBase {
         id: desktopActions

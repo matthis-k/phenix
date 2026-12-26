@@ -23,6 +23,7 @@ def main():
         tmp = Path(tmp)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
+        base["keep_feature_plugins"](config)
         base['adapt_window'](config / "plugins/dashboard/Window.qml")
         # This test root supplies screen state and does not start the Wayland bar/background.
         shutil.copyfile(Path(__file__).with_name("MediaPlayback.qml.in"), config / "shell.qml")

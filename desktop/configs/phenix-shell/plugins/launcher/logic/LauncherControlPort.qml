@@ -6,9 +6,12 @@ import "InteractionSemantics.js" as Semantics
 QtObject {
     id: root
 
-    required property var brightness
-    required property var audio
-    required property var power
+    // Owners of the controls: DesktopActionsBackend.extensions.
+    required property var extensions
+
+    function owner(control) {
+        return extensions.find(extension => extension.controls?.includes(control.target)) ?? null;
+    }
 
     function adjust(control, delta, stepOverride) {
         if (!control || control.kind !== "slider")
@@ -31,48 +34,13 @@ QtObject {
         var from = range.from;
         var to = range.to;
 
-        switch (control.target) {
-        case "brightness": {
-            if (!brightness || brightness.available === false)
-                return adjustment(false, null);
-            var currentBrightness = Number(brightness.percent);
-            if (!isFinite(currentBrightness))
-                return adjustment(false, null);
-            var value = adjustedValue(currentBrightness, direction, step, from, to);
-            if (value === null)
-                return adjustment(false, null);
-            brightness.setPercent(value);
-            return adjustment(true, value);
-        }
-        case "pipewire":
-        case "audio": {
-            var current = audio.volumePercentById(control.nodeId);
-            if (current === null || current === undefined)
-                return adjustment(false, null);
-            current = Number(current);
-            if (!isFinite(current))
-                return adjustment(false, null);
-            var volume = adjustedValue(current, direction, step, from, to);
-            if (volume === null)
-                return adjustment(false, null);
-            var success = audio.setVolumeById(control.nodeId, volume);
-            return adjustment(success, success ? volume : null);
-        }
-        case "power-profile": {
-            if (!power)
-                return adjustment(false, null);
-            var currentProfile = power.profileIndex(power.profile);
-            if (!isFinite(Number(currentProfile)))
-                return adjustment(false, null);
-            var profile = adjustedValue(Number(currentProfile), direction, step, from, to);
-            if (profile === null)
-                return adjustment(false, null);
-            power.setProfile(power.profileFromIndex(profile));
-            return adjustment(true, profile);
-        }
-        default:
+        const extension = owner(control);
+        const state = extension?.readControl(control);
+        if (!state?.enabled || !isFinite(Number(state.value)))
             return adjustment(false, null);
-        }
+        const value = adjustedValue(Number(state.value), direction, step, from, to);
+        const success = value !== null && extension.writeControl(control, value) !== false;
+        return adjustment(success, success ? value : null);
     }
 
     function adjustedValue(current, direction, step, from, to) {
@@ -90,25 +58,8 @@ QtObject {
         if (clamped === null)
             return false;
 
-        switch (control.target) {
-        case "brightness":
-            if (!brightness || brightness.available === false)
-                return false;
-            brightness.setPercent(clamped);
-            return true;
-        case "pipewire":
-        case "audio":
-            if (!audio)
-                return false;
-            return audio.setVolumeById(control.nodeId, clamped);
-        case "power-profile":
-            if (!power)
-                return false;
-            power.setProfile(power.profileFromIndex(clamped));
-            return true;
-        default:
-            return false;
-        }
+        const extension = owner(control);
+        return !!extension?.readControl(control)?.enabled && extension.writeControl(control, clamped) !== false;
     }
 
     function alignedValue(current, delta, step, from, to) {

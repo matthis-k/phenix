@@ -4,10 +4,13 @@ import QtTest
 import Quickshell
 import Quickshell.Services.Notifications
 import qs.components
+import qs.kernel
 import qs.services
+import "plugins/notifications"
 
 ShellRoot {
     id: root
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
     property int step: 0
     property var sent: []
     property var retainedCard
@@ -25,7 +28,7 @@ ShellRoot {
         color: Config.styling.bg0
 
         NotificationFeed {
-            inbox: ShellDomains.notifications
+            inbox: ShellDomains.feature("notifications")
             id: feed
             anchors.fill: parent
             anchors.margins: Config.spacing.xs

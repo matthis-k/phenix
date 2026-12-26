@@ -7,6 +7,11 @@ import qs.services
 import "services/domains" as Model
 import "media" as Media
 import "plugins/vpn" as Vpn
+import "plugins/bluetooth" as Bluetooth
+import "plugins/audio" as Audio
+import "plugins/notifications" as Notifications
+import "plugins/power" as Power
+import "plugins/stats" as Stats
 
 Model.FeatureSet {
     id: fixture
@@ -21,6 +26,7 @@ Model.FeatureSet {
     network: Model.NetworkDomain {
         backend: networkPort
         interfaceBackend: addressPort
+        trafficBackend: statsPort
         links: [fixture.vpn]
     }
     readonly property Vpn.VpnDomain vpn: Vpn.VpnDomain {
@@ -35,16 +41,52 @@ Model.FeatureSet {
         }
     }
 
-    bluetooth: Model.BluetoothDomain { backend: bluetoothPort }
-    notifications: Model.NotificationsDomain { backend: inboxPort }
-    audio: Model.AudioDomain { audioBackend: audioPort; mediaBackend: playbackPort }
-    energy: Model.EnergyDomain {
+    readonly property Bluetooth.BluetoothDomain bluetooth: Bluetooth.BluetoothDomain { backend: bluetoothPort }
+    readonly property Audio.AudioDomain audio: Audio.AudioDomain { audioBackend: audioPort; mediaBackend: playbackPort }
+    readonly property Notifications.NotificationsDomain notifications: Notifications.NotificationsDomain { backend: inboxPort }
+    readonly property Power.EnergyDomain energy: Power.EnergyDomain {
         powerBackend: powerPort
         brightnessBackend: brightnessPort
         keyboardBacklightBackend: keyboardBacklightPort
         historyBackend: statsPort
     }
-    stats: Model.StatsDomain { backend: statsPort }
+    readonly property Stats.StatsDomain stats: Stats.StatsDomain { backend: statsPort }
+    added: [
+        Model.Feature {
+            domain: fixture.bluetooth
+            barIcon: Component { Bluetooth.BluetoothIcon { domain: fixture.bluetooth } }
+            page: Component { Bluetooth.BluetoothPage { domain: fixture.bluetooth } }
+        },
+        Model.Feature {
+            domain: fixture.audio
+            barIcon: Component { Audio.AudioIcon { domain: fixture.audio } }
+            page: Component { Audio.AudioPage { domain: fixture.audio } }
+            overview: Component { Audio.AudioOverview { domain: fixture.audio } }
+        },
+        Model.Feature {
+            domain: fixture.notifications
+            barIcon: Component { Notifications.NotificationIcon { domain: fixture.notifications } }
+            page: Component { Notifications.NotificationsPage { domain: fixture.notifications } }
+        },
+        Model.Feature {
+            domain: fixture.energy
+            barIcon: Component { Power.EnergyIcon { domain: fixture.energy } }
+            barIconShown: fixture.energy.hasBattery
+            page: Component { Power.EnergyPage { domain: fixture.energy } }
+            overview: Component { Power.PowerOverview { domain: fixture.energy.brightness } }
+            overviewShown: fixture.energy.brightness.available
+        },
+        Model.Feature {
+            domain: fixture.stats
+            barIcon: Component { Stats.StatsIcon { domain: fixture.stats } }
+            page: Component { Stats.StatsPage { domain: fixture.stats } }
+        }
+    ]
+    readonly property var actions: [audioActions, notificationActions, brightnessActions, powerActions]
+    readonly property var audioActions: Audio.AudioActions { audio: fixture.audio }
+    readonly property var notificationActions: Notifications.NotificationActions { notifications: fixture.notifications }
+    readonly property var brightnessActions: Power.BrightnessActions { brightness: fixture.energy.brightness }
+    readonly property var powerActions: Power.PowerActions { energy: fixture.energy }
 
     property QtObject networkPort: QtObject {
         readonly property bool networkingEnabled: true
