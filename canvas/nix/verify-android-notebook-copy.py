@@ -152,7 +152,7 @@ def verify(package, notebook, page_size, editor_pid):
                         assert new_pid and new_pid != editor_pid, "Editor process was not recreated"
                         print(f"Result delivered to restarted editor {new_pid}")
                     print(f"Android {page_size}-byte pages: reopened editable backup, "
-                          f"{len(actual['notebook_page'])} pages, {len(actual)} tables identical")
+                          f"{len(actual['page'])} pages, {len(actual)} tables identical")
                     return
             time.sleep(0.5)
     listing = adb("shell", "ls", "-l", "/sdcard/Download/").decode()
