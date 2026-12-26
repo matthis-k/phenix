@@ -285,16 +285,21 @@ function M.open(options)
       relative = "win", win = win, row = -1, col = 3, width = math.max(10, width - 4), height = 1,
       style = "minimal", border = "none", zindex = (position.zindex or 300) + 1,
     })
-    map(input, { "i", "n" }, { "<CR>" }, choose)
-    map(input, { "i", "n" }, { "<Down>", "<C-n>", "<C-j>" }, function() move(1) end)
-    map(input, { "i", "n" }, { "<Up>", "<C-p>", "<C-k>" }, function() move(-1) end)
+    local function apply()
+      local typed = vim.trim(vim.api.nvim_buf_get_lines(input, 0, 1, false)[1] or "")
+      if typed == query then return end
+      query = typed
+      render()
+    end
+    -- TextChangedI waits until no more keys are pending, so a pasted or fast
+    -- Enter comes first. Act on what was typed, not on the older list.
+    map(input, { "i", "n" }, { "<CR>" }, function() apply() choose() end)
+    map(input, { "i", "n" }, { "<Down>", "<C-n>", "<C-j>" }, function() apply() move(1) end)
+    map(input, { "i", "n" }, { "<Up>", "<C-p>", "<C-k>" }, function() apply() move(-1) end)
     map(input, { "i", "n" }, { "<Esc>", "<C-c>" }, function() query = "" close_prompt() render() end)
     vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
       buffer = input,
-      callback = function()
-        query = vim.trim(vim.api.nvim_buf_get_lines(input, 0, 1, false)[1] or "")
-        render()
-      end,
+      callback = apply,
     })
     vim.api.nvim_create_autocmd("WinClosed", {
       pattern = tostring(prompt), once = true, callback = function() prompt = nil end,
