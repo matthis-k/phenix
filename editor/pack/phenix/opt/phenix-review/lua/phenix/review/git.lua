@@ -164,6 +164,32 @@ function M.lines(project, commit, path)
   return lines
 end
 
+---Read text files of a commit in one go, because a process for each takes long.
+---@param done fun(texts: table<string, string[]>) without files that have no text
+function M.texts(project, commit, paths, done)
+  paths = vim.tbl_filter(function(path) return not path:find("\n", 1, true) end, paths)
+  local names = vim.tbl_map(function(path) return commit .. ":" .. path .. "\n" end, paths)
+  vim.system({ "git", "-C", project, "cat-file", "--batch" }, { stdin = table.concat(names) },
+    vim.schedule_wrap(function(result)
+      local output, position, texts = result.stdout or "", 1, {}
+      for _, path in ipairs(paths) do
+        local stop = output:find("\n", position, true)
+        if stop == nil then break end
+        local kind, size = output:sub(position, stop - 1):match("^%x+ (%a+) (%d+)$")
+        position = stop + 1
+        if size ~= nil then
+          local text = output:sub(position, position + size - 1)
+          if kind == "blob" and not text:find("\0", 1, true) then
+            texts[path] = vim.split(text, "\n", { plain = true })
+            if texts[path][#texts[path]] == "" then table.remove(texts[path]) end
+          end
+          position = position + size + 1
+        end
+      end
+      done(texts)
+    end))
+end
+
 ---@return string? commit, string? problem
 function M.commit(project, name)
   local text, problem = M.run(project, { "rev-parse", "--verify", "--quiet", "--end-of-options", name .. "^{commit}" })

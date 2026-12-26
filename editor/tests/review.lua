@@ -1,6 +1,9 @@
 -- The review shows every change, whatever the explanation or a setting says.
 local git = require("phenix.review.git")
 local guide = require("phenix.review.guide")
+local comment = require("phenix.review.comment")
+local page = require("phenix.review.page")
+local paint = require("phenix.review.paint")
 local record = require("phenix.review.record")
 
 local project = vim.fn.tempname()
@@ -116,16 +119,42 @@ assert(git.discard(project, "work", second))
 assert(git.commit(project, "refs/heads/work") == nil)
 
 local change = { project = project, branch = "work" }
-local note = { text = "Why?", path = "a b", side = "new", first = 1, last = 2, commit = first,
-  code = { "```", "x" } }
+local ref = { path = "a b", side = "new", first = 1, last = 2, commit = first, code = { "```", "x" } }
+local note = { id = "1", text = "a b:1-2 Why?", about = "Both", refs = { ref } }
 record.write(change, { notes = { note }, viewed = {}, sent = first })
 equal(record.read(change), { notes = { note }, viewed = {}, sent = first })
 record.forget(change)
 equal(record.read(change), { notes = {}, viewed = {} })
-equal(vim.split(record.message("Please:", { note, { text = "Split it", about = "The whole change" } }), "\n"), {
-  "Please:", "", "1. a b:1-2 (commit " .. first:sub(1, 12) .. ")", "````", "```", "x", "````", "Why?", "",
-  "2. The whole change", "Split it",
+equal(vim.split(comment.message("Please:", { note, { text = "Split it", about = comment.WHOLE, refs = {} } }), "\n"), {
+  "Please:", "", "1. On \"Both\": a b:1-2 Why?", "a b:1-2, commit " .. first:sub(1, 12) .. ":", "````", "```", "x", "````",
+  "", "2. On \"The whole change\": Split it",
 })
+
+-- The page has every line of every hunk once, whatever the explanation names.
+local lines = {}
+for _, row in ipairs(page.compose({
+  change = { commit = first, findings = {}, checks = {} }, hunks = all, order = {}, rest = { 1, 4, 5, 6, 7, 8, 9 },
+  keys = vim.tbl_map(tostring, vim.fn.range(1, #all)), record = { notes = {}, viewed = {} },
+  guide = { commit = first, overview = "" },
+  segments = { { title = "Both", text = "", hunks = { 3, 2 } }, { title = "Again", text = "", hunks = { 2 } } },
+}, 80)) do
+  if row.sign ~= nil then lines[#lines + 1] = row.sign .. row.text end
+end
+local wanted = {}
+for _, index in ipairs({ 3, 2, 1, 4, 5, 6, 7, 8, 9 }) do
+  local body = all[index].text:match("\n@@ [^\n]*\n(.*)") or all[index].text:match("^@@ [^\n]*\n(.*)") or ""
+  for line in body:gmatch("([^\n]*)\n") do
+    if line:sub(1, 1) ~= "\\" then wanted[#wanted + 1] = line end
+  end
+end
+equal(lines, wanted)
+
+-- Difftastic says nothing about layout, and too much about text.
+local found = paint.parse(vim.json.encode({ language = "Text", chunks = { { {
+  lhs = { line_number = 0, changes = { { start = 0, ["end"] = 3, content = "one" }, { start = 4, ["end"] = 7, content = "two" } } },
+  rhs = { line_number = 1, changes = { { start = 0, ["end"] = 3, content = "one" }, { start = 4, ["end"] = 5, content = "2" } } },
+} } } }), { old = { "one two" }, new = { "", "one 2" } })
+equal(found, { old = { { { 4, 7 } } }, new = { [2] = { { 4, 5 } } }, structural = false })
 
 vim.fn.delete(project, "rf")
 print("phenix-review checks passed")

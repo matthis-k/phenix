@@ -3,56 +3,78 @@
 ===============================================================================
 CONTENTS                                                        *phenix-review*
 
-A review opens in a tab of its own: the explained list of changes, and the code
-before and after. When an agent or a review of agents ends with a change, it
-appears in |phenix-queue| until you merge it, delete it or send it back.
+A review is one page in a tab of its own. Read it from top to bottom:
+
+  1  What this part of the change is for
+     its diff
+     your comments on it
+  2  The next part
+     its diff
+  Not explained
+     every other diff
+
+When an agent or a review of agents ends with a change, it appears in
+|phenix-queue| until you merge it, delete it or send it back.
 
 :PhenixReview           Review the change that waits, or choose one of them.
                                                                *:PhenixReview*
 :PhenixReview BRANCH    Review what any branch has that HEAD does not.
 
-The list groups the hunks as the agent explains them, in the order in which to
-read them. It cannot leave anything out: the hunks come from Git, and those that
-the explanation does not name are under "Not explained". So is everything that
-changed after the explanation was written. Both sides of the code show the exact
-commit that you merge, and options that hide changes, such as `iwhite` in
-'diffopt', are off in this tab.
+The agent writes the explanation and chooses the order. It cannot leave anything
+out: the diffs come from Git, and those that the explanation does not name are
+under "Not explained". So is everything that changed after the explanation was
+written. The page shows the exact commit that you merge.
 
-A changed line that goes on beyond the edge of its window ends with a mark such as
-" +25 ›": so many columns are out of sight. `gw` shows them.
+If `difft` (difftastic) is installed, it marks what is different inside of changed
+lines. It only adds color. To difftastic the indentation or a line break is no
+change, not even in Python, so lines without a mark differ in just that.
 
 ===============================================================================
 KEYS                                                       *phenix-review-keys*
 
-These work in the list and in the code:
-
-  <Tab>    mark the hunk as seen and go to the next one
+  <Tab>    the hunk is seen: fold it and go to the next one
   <S-Tab>  go to the previous hunk
-  x        mark the hunk as seen or not seen
-  c        write a note on the line or the selection, or in the list on what the
-           cursor is on; on a note, change it; an empty note is removed
-  S        send your notes to the agent, with their places and the code
+  x        fold the hunk as seen, or show it again
+  c        comment, see |phenix-review-comments|
+  <CR>     on code: the whole file before and after, in another tab
+           on a comment or finding: go to its lines
+  gl       the same file with language servers
+  S        send your comments to the agent, with the code that they name
   A        approve: merge the commit into your checkout, after a question
   X        discard: delete the branch, after a question
   E        ask the agent to explain the change
-  gw       wrap long lines; the two sides are level only without it
-  gl       open the agent's file in place of the text, with language servers
   R        load what the agent did since; the code never changes by itself
-  q        close; notes and what you have seen stay
+  q        close; comments and what you have seen stay
   g?       show the keys
-
-<CR> in the list goes to the hunk, finding or note.
 
 A hunk that you have seen stays so in later commits as long as it is the same.
 
-Language servers do not start by themselves, because some run build scripts of
-the project, and the agent may have written those.
+In the tab with the whole file, `c` comments, too. `gw` wraps long lines, `gl`
+starts language servers and `q` goes back. A changed line that goes on beyond the
+edge of its window ends with a mark such as " +25 ›": so many columns are out of
+sight. Language servers do not start by themselves, because some run build scripts
+of the project, and the agent may have written those.
+
+===============================================================================
+COMMENTS                                               *phenix-review-comments*
+
+`c` opens a comment below the page and writes the place of the line or of the
+selection into it, such as `src/main.lua:3-5`. On an explanation it comments on
+that part. The page stays usable: go to other lines and press `c` there to add
+their place to the same comment. The agent gets the code of every place that is
+still in the text.
+
+<CR> in normal mode or <C-s> keeps the comment, `q` drops it. `c` on a comment
+changes it, and an empty one is removed.
 
 ===============================================================================
 COLORS                                                   *phenix-review-colors*
 
-PhenixReviewTitle, PhenixReviewText, PhenixReviewDim, PhenixReviewSeen,
-PhenixReviewRest, PhenixReviewCut, PhenixReviewNote, PhenixReviewFinding,
-PhenixReviewCurrent
+PhenixReviewTitle, PhenixReviewText, PhenixReviewDim, PhenixReviewNumber,
+PhenixReviewPath, PhenixReviewHead, PhenixReviewSeen, PhenixReviewRest,
+PhenixReviewCut, PhenixReviewComment, PhenixReviewNote, PhenixReviewNoteText,
+PhenixReviewFinding,
+PhenixReviewAdded, PhenixReviewAddedText, PhenixReviewAddedSign,
+PhenixReviewRemoved, PhenixReviewRemovedText, PhenixReviewRemovedSign
 
 vim:tw=78:ts=8:noet:ft=help:norl:

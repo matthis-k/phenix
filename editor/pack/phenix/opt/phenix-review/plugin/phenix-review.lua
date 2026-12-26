@@ -15,21 +15,49 @@ end, {
   desc = "Review the change of an agent, or of a branch",
 })
 
-for name, link in pairs({
-  PhenixReviewTitle = "Title",
-  PhenixReviewText = "Normal",
-  PhenixReviewDim = "LineNr",
-  PhenixReviewSeen = "DiagnosticOk",
-  PhenixReviewRest = "DiagnosticWarn",
-  PhenixReviewCut = "DiagnosticVirtualTextWarn",
-  PhenixReviewNote = "DiagnosticInfo",
-  PhenixReviewFinding = "DiagnosticWarn",
-  PhenixReviewCurrent = "Visual",
-}) do
-  vim.api.nvim_set_hl(0, name, { link = link, default = true })
+-- A background with some of a color in it.
+local function tint(name, amount)
+  local color = vim.api.nvim_get_hl(0, { name = name, link = false }).fg or 0x808080
+  local base = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg
+    or (vim.o.background == "dark" and 0x101010 or 0xf8f8f8)
+  local result = 0
+  for _, unit in ipairs({ 65536, 256, 1 }) do
+    local from, to = math.floor(base / unit) % 256, math.floor(color / unit) % 256
+    result = result + math.floor(from + (to - from) * amount) * unit
+  end
+  return result
+end
+
+local function set_colors()
+  for name, link in pairs({
+    PhenixReviewTitle = "Title",
+    PhenixReviewText = "Normal",
+    PhenixReviewDim = "LineNr",
+    PhenixReviewNumber = "LineNr",
+    PhenixReviewPath = "Directory",
+    PhenixReviewHead = "CursorLine",
+    PhenixReviewSeen = "DiagnosticOk",
+    PhenixReviewRest = "DiagnosticWarn",
+    PhenixReviewCut = "DiagnosticVirtualTextWarn",
+    PhenixReviewNote = "DiagnosticInfo",
+    PhenixReviewNoteText = "DiagnosticInfo",
+    PhenixReviewFinding = "DiagnosticWarn",
+    PhenixReviewAddedSign = "Added",
+    PhenixReviewRemovedSign = "Removed",
+  }) do
+    vim.api.nvim_set_hl(0, name, { link = link, default = true })
+  end
+  vim.api.nvim_set_hl(0, "PhenixReviewComment", { fg = tint("Normal", 0.7), italic = true, default = true })
+  for side, name in pairs({ Added = "Added", Removed = "Removed" }) do
+    vim.api.nvim_set_hl(0, "PhenixReview" .. side, { bg = tint(name, 0.1), default = true })
+    vim.api.nvim_set_hl(0, "PhenixReview" .. side .. "Text", { bg = tint(name, 0.32), default = true })
+  end
 end
 
 local group = vim.api.nvim_create_augroup("phenix-review", { clear = true })
+
+set_colors()
+vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_colors })
 
 local function start()
   local found, runtime = pcall(require, "phenix_nvim.runtime")

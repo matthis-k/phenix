@@ -1,0 +1,251 @@
+-- The review as one page: what a part of the change is for, its diff, what the
+-- user says about it, then the next part. What nobody explained comes last.
+local changes = require("phenix.review.changes")
+local comment = require("phenix.review.comment")
+
+local M = {}
+
+---@class phenix.review.Row what a line of the page stands for
+---@field text string
+---@field marks table[] first byte, last byte, highlight
+---@field column string its number and sign, for 'statuscolumn'
+---@field id string the same after the page changed
+---@field hunk? integer
+---@field head? boolean the line above the code of a hunk
+---@field sign? "+"|"-"|" "
+---@field old? integer line number
+---@field new? integer line number
+---@field about? string the part that a comment here is about
+---@field note? phenix.review.Note
+---@field finding? table
+---@field to? integer hunk that is shown elsewhere
+
+-- Prose in the whole width of a large screen is hard to read.
+local PROSE = 96
+local SIGNS = { ["+"] = "PhenixReviewAddedSign", ["-"] = "PhenixReviewRemovedSign", [" "] = "PhenixReviewNumber" }
+
+local function wrap(text, width)
+  local lines = {}
+  for _, paragraph in ipairs(vim.split(vim.trim(text), "\n")) do
+    local line = ""
+    for word in paragraph:gmatch("%S+") do
+      local longer = line == "" and word or line .. " " .. word
+      if line ~= "" and vim.fn.strdisplaywidth(longer) > width then
+        lines[#lines + 1], line = line, word
+      else
+        line = longer
+      end
+    end
+    lines[#lines + 1] = line
+  end
+  return lines
+end
+
+---The code of a hunk, with a line number on each side that has the line.
+---@return { text: string, sign: string, old?: integer, new?: integer }[]
+function M.code(hunk)
+  local lines, old, new, inside = {}, hunk.old[1], hunk.new[1], false
+  for line in hunk.text:gmatch("([^\n]*)\n") do
+    local sign, text = line:sub(1, 1), line:sub(2)
+    if not inside then
+      inside = vim.startswith(line, "@@ ")
+    elseif sign == "+" then
+      lines[#lines + 1], new = { text = text, sign = sign, new = new }, new + 1
+    elseif sign == "-" then
+      lines[#lines + 1], old = { text = text, sign = sign, old = old }, old + 1
+    elseif sign == " " then
+      lines[#lines + 1] = { text = text, sign = sign, old = old, new = new }
+      old, new = old + 1, new + 1
+    end
+  end
+  return lines
+end
+
+---@param review phenix.review.Review
+---@param width integer
+---@return phenix.review.Row[]
+function M.compose(review, width)
+  local change, rows = review.change, {}
+  local digits = 1
+  for _, hunk in ipairs(review.hunks) do
+    digits = math.max(digits, #tostring(hunk.old[1] + hunk.old[2]), #tostring(hunk.new[1] + hunk.new[2]))
+  end
+  local plain = (" "):rep(2)
+  local prose = math.max(20, math.min(PROSE, width - 2 * digits - 9))
+
+  local function add(id, chunks, fields)
+    local row = vim.tbl_extend("force", { text = "", marks = {}, column = plain, id = id }, fields or {})
+    for _, chunk in ipairs(chunks) do
+      local part = chunk[1]:gsub("%c", " ")
+      row.marks[#row.marks + 1] = { #row.text, #row.text + #part, chunk[2] or "PhenixReviewText" }
+      row.text = row.text .. part
+    end
+    rows[#rows + 1] = row
+  end
+  local function paragraph(id, indent, text, group, fields)
+    for index, line in ipairs(wrap(text, prose - #indent)) do
+      add(id .. index, { { indent .. line, group } }, fields)
+    end
+  end
+
+  -- Lines that a comment or a finding is about.
+  local marked = {}
+  for _, finding in ipairs(change.findings) do
+    local path, line = finding.text:match("^([^\n]-):(%d+)")
+    if finding.open and finding.commit == change.commit and path ~= nil then
+      marked[("new:%s:%s"):format(path, line)] = "%#PhenixReviewFinding#!"
+    end
+  end
+  for _, note in ipairs(review.record.notes) do
+    for _, ref in ipairs(note.refs) do
+      if ref.commit == change.commit then
+        for line = ref.first, ref.last do
+          marked[("%s:%s:%d"):format(ref.side, ref.path, line)] = "%#PhenixReviewNote#●"
+        end
+      end
+    end
+  end
+
+  local first_shown = {}
+  local function hunk_rows(part, index)
+    local hunk = review.hunks[index]
+    local seen = review.record.viewed[review.keys[index]]
+    local chunks = { { hunk.path .. ":" .. math.max(1, hunk.at[2]), seen and "PhenixReviewDim" or "PhenixReviewPath" } }
+    if hunk.added > 0 then chunks[#chunks + 1] = { " +" .. hunk.added, "Added" } end
+    if hunk.removed > 0 then chunks[#chunks + 1] = { " -" .. hunk.removed, "Removed" } end
+    if hunk.about ~= nil then chunks[#chunks + 1] = { " " .. hunk.about, "PhenixReviewRest" } end
+    if first_shown[index] ~= nil then
+      chunks[#chunks + 1] = { "  shown above in " .. first_shown[index], "PhenixReviewDim" }
+      add(("to:%s:%d"):format(part, index), chunks, { to = index, about = part })
+      return
+    end
+    first_shown[index] = part
+    if seen then
+      table.insert(chunks, 1, { "✓ ", "PhenixReviewSeen" })
+      chunks[#chunks + 1] = { "  seen, x shows it", "PhenixReviewDim" }
+    end
+    add("hunk:" .. index, chunks, { hunk = index, head = true, about = part })
+    if seen then return end
+    local code = M.code(hunk)
+    for _, line in ipairs(code) do
+      local mark = marked[("new:%s:%d"):format(hunk.path, line.new or 0)]
+        or marked[("old:%s:%d"):format(hunk.path, line.old or 0)] or " "
+      rows[#rows + 1] = {
+        text = line.text, marks = {}, id = ("code:%d:%d:%d"):format(index, line.old or 0, line.new or 0),
+        column = ("%s%%#PhenixReviewNumber#%" .. digits .. "s %" .. digits .. "s %%#%s#%s "):format(
+          mark, line.old or "", line.new or "", SIGNS[line.sign], line.sign),
+        hunk = index, sign = line.sign, old = line.old, new = line.new, about = part,
+      }
+    end
+    if #code == 0 and (hunk.about or ""):find("binary", 1, true) then
+      add("binary:" .. index, { { "Git shows no lines of it. <CR> opens both sides.", "PhenixReviewRest" } },
+        { hunk = index, about = part })
+    end
+  end
+
+  -- Comments stand in the part that has their first line.
+  local placed = {}
+  local function note_rows(note)
+    placed[note] = true
+    for index, line in ipairs(vim.split(note.text, "\n")) do
+      add(("note:%s:%d"):format(note.id, index), { { index == 1 and "● " or "  ", "PhenixReviewNote" },
+        { line, "PhenixReviewNoteText" } }, { note = note })
+    end
+  end
+  local function notes_of(part, hunks)
+    for _, note in ipairs(review.record.notes) do
+      local here = note.about == part
+      local ref = note.refs[1]
+      if ref ~= nil and ref.commit == change.commit then
+        here = false
+        for _, index in ipairs(hunks) do
+          here = here or first_shown[index] == part and comment.covers(ref, review.hunks[index])
+        end
+      end
+      if here and not placed[note] then note_rows(note) end
+    end
+  end
+  local function part_rows(title, name, group, text, hunks)
+    add("gap:" .. name, {})
+    add("part:" .. name, { { title, group } }, { about = name, part = true })
+    if text ~= nil then paragraph("text:" .. name .. ":", "   ", text, "PhenixReviewText", { about = name }) end
+    for _, index in ipairs(hunks) do hunk_rows(name, index) end
+    notes_of(name, hunks)
+  end
+
+  local added, removed, paths = 0, 0, {}
+  for _, hunk in ipairs(review.hunks) do
+    added, removed, paths[hunk.path] = added + hunk.added, removed + hunk.removed, true
+  end
+  local whole = { about = comment.WHOLE }
+  local files = vim.tbl_count(paths)
+  local status = { { ("%d file%s "):format(files, files == 1 and "" or "s") }, { "+" .. added .. " ", "Added" },
+    { "-" .. removed, "Removed" } }
+  local outcome = change.running and "somebody still works on it" or changes.OUTCOMES[change.outcome]
+  if outcome ~= nil then
+    status[#status + 1] = { " · " .. outcome, change.outcome == "agreed" and "DiagnosticOk" or "DiagnosticWarn" }
+  end
+  for _, check in ipairs(change.checks) do
+    status[#status + 1] = { " · " .. (check.passed and "✓ " or "× ") .. check.name
+      .. (check.passed and " passed" or " failed"), check.passed and "DiagnosticOk" or "DiagnosticError" }
+  end
+  add("status", status, whole)
+  if review.newer then
+    add("newer", { { "The agent changed more since. R loads it.", "DiagnosticWarn" } })
+  end
+  if review.guide ~= nil then
+    if review.guide.overview ~= "" then
+      paragraph("overview:", "", review.guide.overview, "PhenixReviewText", whole)
+    end
+    if review.guide.commit ~= change.commit then
+      add("stale", { { "Explained at " .. review.guide.commit:sub(1, 8) .. ". What changed since is not explained.",
+        "PhenixReviewRest" } })
+    end
+  elseif change.session ~= nil then
+    add("ask", { { review.asked and "The agent was asked for an explanation." or "E asks the agent for an explanation.",
+      "PhenixReviewDim" } })
+  end
+  notes_of(comment.WHOLE, {})
+
+  for index, item in ipairs(review.segments) do
+    part_rows(index .. "  " .. item.title, item.title, "PhenixReviewTitle", item.text, item.hunks)
+  end
+  if review.guide ~= nil and #review.rest == 0 then
+    add("gap:rest", {})
+    add("rest", { { "Every hunk is explained", "PhenixReviewDim" } })
+  else
+    local name = review.guide and "Not explained" or "Changes"
+    part_rows(name, name, review.guide and "PhenixReviewRest" or "PhenixReviewTitle", nil, review.rest)
+  end
+
+  if #change.findings > 0 then
+    add("gap:findings", {})
+    add("findings", { { "Findings", "PhenixReviewTitle" } })
+    for _, finding in ipairs(change.findings) do
+      paragraph("finding:" .. finding.id .. ":", "   ", ("%s %s by %s%s: %s"):format(finding.open and "!" or "✓",
+        finding.id, finding.by, finding.open and "" or ", closed", finding.text),
+        finding.open and "PhenixReviewFinding" or "PhenixReviewDim", { finding = finding, about = "Finding " .. finding.id })
+    end
+    for _, finding in ipairs(change.findings) do notes_of("Finding " .. finding.id, {}) end
+  end
+  local left = vim.tbl_filter(function(note) return not placed[note] end, review.record.notes)
+  if #left > 0 then
+    add("gap:earlier", {})
+    add("earlier", { { "Other comments", "PhenixReviewTitle" } })
+    for _, note in ipairs(left) do note_rows(note) end
+  end
+  return rows
+end
+
+---For 'statuscolumn'.
+function M.column()
+  local rows = M.rows_of[vim.api.nvim_win_get_buf(vim.g.statusline_winid)]
+  local row = rows and rows[vim.v.lnum]
+  if row == nil or vim.v.virtnum ~= 0 then return "" end
+  return row.column
+end
+
+---@type table<integer, phenix.review.Row[]> by buffer
+M.rows_of = {}
+
+return M

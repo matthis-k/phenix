@@ -197,6 +197,7 @@
             curl
             fd
             fzf
+            difftastic
             gh
             git
             imagemagick

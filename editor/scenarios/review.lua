@@ -1,4 +1,4 @@
--- Judge the change of an agent: read the explained hunks, send a note back, and
+-- Judge the change of an agent: read the explained hunks, send a comment back, and
 -- merge what the agent made of it.
 local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
 
@@ -18,33 +18,45 @@ return scenario("review what an agent changed", {
   expect("Not explained"),
   expect("settings.lua:1"),
   look(),
+  -- Difftastic marks `greeting` in the changed line, but not `function`.
+  lua([[local function marked()
+      local namespace = vim.api.nvim_get_namespaces()["phenix-review-paint"]
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })) do
+        if mark[4].hl_group == "PhenixReviewAddedText" then
+          local text = vim.api.nvim_buf_get_text(0, mark[2], mark[3], mark[2], mark[4].end_col, {})[1]
+          assert(text ~= "function M.greeting(name)", text)
+          if text == "greeting" then return true end
+        end
+      end
+    end
+    assert(vim.wait(8000, marked), "no color from difftastic")]]),
+  look(),
+  -- The whole file, and language servers only on demand.
+  keys("<CR>"),
+  wait_for("Before"),
   lua([[assert(vim.bo[vim.fn.winbufnr(2)].buftype == "nofile", "language servers must not start by themselves")]]),
   keys("gl"),
   wait_for("After, the agent's file"),
+  look(),
+  keys("q"),
+  wait_for("Not explained"),
 
   keys("<Tab><Tab>"),
   wait_for("2/3 seen"),
   expect("color = false"),
-  -- What changed in the second line is out of sight, and marked.
-  expect_no("words before"),
-  lua([[local marks = vim.api.nvim_buf_get_extmarks(vim.fn.winbufnr(3),
-    vim.api.nvim_get_namespaces()["phenix-review-cut"], 0, -1, {})
-    assert(#marks == 1 and marks[1][2] == 1, vim.inspect(marks))]]),
-  keys("<CR>gw"),
-  wait_for("after"),
+  -- One comment that names a line and, added from the code, a second one.
+  keys("jjjc"),
+  wait_for("settings.lua:1"),
+  input("Why is this here?"),
+  keys("<Esc><C-w>kjc"),
+  wait_for("settings.lua:2"),
+  input("Keep it."),
   look(),
-  lua([[assert(#vim.api.nvim_buf_get_extmarks(vim.fn.winbufnr(3),
-    vim.api.nvim_get_namespaces()["phenix-review-cut"], 0, -1, {}) == 0)]]),
-  keys("gw"),
-  lua([[assert(vim.fn.diff_filler(1) == 0, "another file is still in the comparison")]]),
-  keys("<CR>c"),
-  wait_for("keeps it"),
-  input("Why is this here? Keep the color."),
   keys("<Esc><CR>"),
-  wait_for("Your notes"),
+  wait_for("● settings.lua:1"),
   look(),
 
-  -- The agent gets the note with its place and the code.
+  -- The agent gets the comment with its places and the code.
   keys("S"),
   wait_for("I took the color setting out"),
   look(),

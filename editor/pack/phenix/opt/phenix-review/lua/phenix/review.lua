@@ -1,9 +1,12 @@
--- A change in a tab of its own: the explained panel and both sides of the code.
--- Both sides come from Git, at the commit that `A` merges.
+-- A change in a tab of its own, as one page from the first explained part to
+-- what nobody explained. All of it comes from Git, at the commit that `A` merges.
 local changes = require("phenix.review.changes")
+local code = require("phenix.review.code")
+local comment = require("phenix.review.comment")
 local git = require("phenix.review.git")
 local guide = require("phenix.review.guide")
-local panel = require("phenix.review.panel")
+local page = require("phenix.review.page")
+local paint = require("phenix.review.paint")
 local record = require("phenix.review.record")
 
 local M = {}
@@ -15,42 +18,41 @@ local M = {}
 ---@field guide? table
 ---@field segments phenix.review.Segment[]
 ---@field rest integer[]
----@field order integer[] hunks as the panel lists them
+---@field order integer[] hunks as the page lists them
 ---@field record phenix.review.Record
 ---@field newer? phenix.review.Change what the agent did since
 ---@field asked? boolean
----@field wrap boolean of the code
 ---@field tab integer
----@field windows { panel: integer, old: integer, new: integer }
----@field buffer integer of the panel
----@field files table<string, { old: integer, new: integer }>
----@field path? string the file on the screen
----@field current? integer the hunk where the user is
----@field targets table<integer, phenix.review.Target>
----@field diffopt string the user's
+---@field window integer
+---@field buffer integer
+---@field rows phenix.review.Row[] by line
+---@field lines table<string, integer[]> of the code, by path
+---@field colors table<string, table> by path
+---@field editor? table the open comment
+---@field view? phenix.review.View the file that is open beside the page
+---@field comment fun(refs: phenix.review.Ref[])
 
-local WIDTH = 46
--- Without the user's options that hide changes, such as `iwhite`.
-local DIFFOPT = "internal,filler,closeoff,indent-heuristic,inline:word,algorithm:histogram,linematch:60,context:6"
 local EXPLAIN = "Explain your change for my review with the change-explain tool."
 local HELP = {
-  "<CR>     go to the hunk, finding or note",
-  "<Tab>    mark the hunk as seen, go to the next one",
+  "<Tab>    the hunk is seen: fold it, go to the next one",
   "<S-Tab>  go to the previous hunk",
-  "x        mark the hunk as seen or not seen",
-  "c        write a note, on selected lines too; an empty one is removed",
-  "S        send the notes to the agent",
+  "x        fold the hunk as seen, or show it again",
+  "c        comment on the line, the selection or the part; while a",
+  "         comment is open, add the lines to it; on a comment, change",
+  "         it; an empty one is removed",
+  "<CR>     on code: the whole file, before and after",
+  "         on a comment or finding: go to its lines",
+  "gl       the same file with language servers",
+  "S        send the comments to the agent",
   "A        approve: merge this commit into your checkout",
   "X        discard: delete the branch",
   "E        ask the agent to explain the change",
-  "gw       wrap long lines, or keep both sides level",
-  "gl       open the agent's file with language servers",
   "R        load what the agent did since",
-  "q        close; notes stay",
+  "q        close; comments stay",
 }
 
 local namespace = vim.api.nvim_create_namespace("phenix-review")
-local cut_namespace = vim.api.nvim_create_namespace("phenix-review-cut")
+local paint_namespace = vim.api.nvim_create_namespace("phenix-review-paint")
 local group = vim.api.nvim_create_augroup("phenix-review-view", { clear = true })
 ---@type table<integer, phenix.review.Review> by tab
 local reviews = {}
@@ -67,330 +69,264 @@ local function decided()
   vim.api.nvim_exec_autocmds("User", { pattern = "PhenixReviewDecided", modeline = false })
 end
 
-local show, close
+local close
 
--- Panel ---------------------------------------------------------------------
+-- Page ----------------------------------------------------------------------
 
-local function render(review)
-  local lines, marks, targets = panel.compose(review, vim.api.nvim_win_get_width(review.windows.panel))
-  review.targets = targets
-  vim.bo[review.buffer].modifiable = true
-  vim.api.nvim_buf_set_lines(review.buffer, 0, -1, false, lines)
-  vim.bo[review.buffer].modifiable = false
-  vim.api.nvim_buf_clear_namespace(review.buffer, namespace, 0, -1)
-  for _, mark in ipairs(marks) do
-    vim.api.nvim_buf_set_extmark(review.buffer, namespace, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
+-- Color the code of one file, or of all that are ready.
+local function color(review, path)
+  local spanned = { ["+"] = "PhenixReviewAddedText", ["-"] = "PhenixReviewRemovedText" }
+  local differs, counted = {}, {}
+  local lines = {}
+  for own, list in pairs(review.lines) do
+    if path == nil or path == own then vim.list_extend(lines, list) end
   end
-  for line, target in pairs(targets) do
-    if target.hunk ~= nil and target.hunk == review.current then
-      vim.api.nvim_buf_set_extmark(review.buffer, namespace, line - 1, 0, { line_hl_group = "PhenixReviewCurrent" })
-    end
-  end
-  local seen = 0
-  for _, key in ipairs(review.keys) do seen = seen + (review.record.viewed[key] and 1 or 0) end
-  vim.wo[review.windows.panel][0].winbar = ("%%#Title# %s%%#WinBar# · %d/%d seen%%=g? help ")
-    :format(review.change.name:gsub("%%", "%%%%"), seen, #review.hunks)
-end
-
-local function line_of(review, wanted)
-  for line = 1, vim.api.nvim_buf_line_count(review.buffer) do
-    local target = review.targets[line]
-    if target ~= nil and target.hunk == wanted then return line end
-  end
-end
-
--- Code ----------------------------------------------------------------------
-
-local function side_of(review, buffer)
-  local file = review.path and review.files[review.path]
-  return file and (file.new == buffer and "new" or file.old == buffer and "old") or nil
-end
-
-local function decorate(review)
-  local file = review.path and review.files[review.path]
-  if file == nil then return end
-  local function mark(buffer, first, last, text, highlight)
-    local count = vim.api.nvim_buf_line_count(buffer)
-    if first < 1 or first > count then return end
-    vim.api.nvim_buf_set_extmark(buffer, namespace, first - 1, 0, {
-      virt_text = { { "  ● " .. text:gsub("%s+", " "), highlight } }, hl_mode = "combine",
-    })
-    for line = first, math.min(last, count) do
-      vim.api.nvim_buf_set_extmark(buffer, namespace, line - 1, 0, { sign_text = "▎", sign_hl_group = highlight })
-    end
-  end
-  for _, buffer in pairs(file) do vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1) end
-  for _, finding in ipairs(review.change.findings) do
-    local path, line = finding.text:match("^([^\n]-):(%d+)")
-    if finding.open and finding.commit == review.change.commit and path == review.path then
-      mark(file.new, tonumber(line), tonumber(line), finding.id .. " " .. finding.text:gsub("^[^%s]*%s*", ""),
-        "PhenixReviewFinding")
-    end
-  end
-  for _, note in ipairs(review.record.notes) do
-    if note.path == review.path and note.commit == review.change.commit then
-      mark(file[note.side], note.first, note.last, note.text, "PhenixReviewNote")
-    end
-  end
-end
-
--- Mark changed lines that go on beyond the edge of the window, whether or not the
--- part out of sight is what changed.
-local function mark_cut(review)
-  local file = review.path and review.files[review.path]
-  if file == nil then return end
-  for side, buffer in pairs(file) do
-    vim.api.nvim_buf_clear_namespace(buffer, cut_namespace, 0, -1)
-    local info = vim.fn.getwininfo(review.windows[side])[1]
-    local view = vim.api.nvim_win_call(review.windows[side], vim.fn.winsaveview)
-    local edge = info.width - info.textoff + view.leftcol
-    local function check(line)
-      local text = vim.api.nvim_buf_get_lines(buffer, line - 1, line, false)[1]
-      if text == nil then return end
-      local width = vim.api.nvim_win_call(review.windows[side], function() return vim.fn.strdisplaywidth(text) end)
-      if width > edge then
-        -- The mark itself covers some columns, too.
-        local hidden = width - edge + #tostring(width - edge) + 4
-        vim.api.nvim_buf_set_extmark(buffer, cut_namespace, line - 1, 0, {
-          virt_text = { { (" +%d ›"):format(hidden), "PhenixReviewCut" } },
-          virt_text_pos = "right_align", priority = 5000,
-        })
+  for _, line in ipairs(lines) do
+    local row = review.rows[line]
+    local colors = review.colors[review.hunks[row.hunk].path]
+    if colors and row.sign ~= nil then
+      local side = row.sign == "-" and "old" or "new"
+      vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, line - 1, line)
+      for _, span in ipairs(colors[side][row[side]] or {}) do
+        -- Many themes make comments too dark for a colored background.
+        local readable = row.sign ~= " " and vim.startswith(span[3], "@comment")
+        vim.api.nvim_buf_set_extmark(review.buffer, paint_namespace, line - 1, math.min(span[1], #row.text),
+          { end_col = math.min(span[2], #row.text), hl_group = readable and "PhenixReviewComment" or span[3], priority = 110 })
       end
-    end
-    for _, hunk in ipairs(review.wrap and {} or review.hunks) do
-      if hunk.path == review.path then
-        for _, line in ipairs(hunk.lines[side]) do check(line) end
-        -- Git names no lines if an attribute calls the file binary.
-        if #hunk.lines.old + #hunk.lines.new == 0 then
-          for line = 1, vim.api.nvim_buf_line_count(buffer) do check(line) end
+      if colors.difference ~= nil and row.sign ~= " " then
+        counted[row.hunk] = true
+        local spans = colors.difference[side][row[side]]
+        differs[row.hunk] = differs[row.hunk] or spans ~= nil
+        for _, span in ipairs(spans or {}) do
+          vim.api.nvim_buf_set_extmark(review.buffer, paint_namespace, line - 1, math.min(span[1], #row.text),
+            { end_col = math.min(span[2], #row.text), hl_group = spanned[row.sign], priority = 120 })
         end
       end
     end
   end
+  for _, line in ipairs(lines) do
+    local row = review.rows[line]
+    if row.head and counted[row.hunk] and not differs[row.hunk] then
+      vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, line - 1, line)
+      vim.api.nvim_buf_set_extmark(review.buffer, paint_namespace, line - 1, 0, { virt_text = {
+        { "  difftastic: only spaces or line breaks", "PhenixReviewDim" } } })
+    end
+  end
+end
+
+local function line_of(review, id)
+  for line, row in ipairs(review.rows) do
+    if row.id == id then return line end
+  end
+end
+
+local function render(review)
+  local win, old = review.window, review.rows
+  local scroll = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+  review.rows = page.compose(review, vim.api.nvim_win_get_width(win))
+  page.rows_of[review.buffer] = review.rows
+  review.lines = {}
+  for line, row in ipairs(review.rows) do
+    if row.hunk ~= nil then
+      local path = review.hunks[row.hunk].path
+      review.lines[path] = review.lines[path] or {}
+      table.insert(review.lines[path], line)
+    end
+  end
+  vim.bo[review.buffer].modifiable = true
+  vim.api.nvim_buf_set_lines(review.buffer, 0, -1, false, vim.tbl_map(function(row) return row.text end, review.rows))
+  vim.bo[review.buffer].modifiable = false
+  vim.api.nvim_buf_clear_namespace(review.buffer, namespace, 0, -1)
+  vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, 0, -1)
+  local lines = { ["+"] = "PhenixReviewAdded", ["-"] = "PhenixReviewRemoved" }
+  for line, row in ipairs(review.rows) do
+    for _, mark in ipairs(row.marks) do
+      vim.api.nvim_buf_set_extmark(review.buffer, namespace, line - 1, mark[1], { end_col = mark[2], hl_group = mark[3] })
+    end
+    local whole = row.head and "PhenixReviewHead" or lines[row.sign]
+    if whole ~= nil then
+      -- `line_hl_group` would cover the marks of difftastic.
+      vim.api.nvim_buf_set_extmark(review.buffer, namespace, line - 1, 0,
+        { end_row = line, end_col = 0, strict = false, hl_group = whole, hl_eol = true, priority = 50 })
+    end
+  end
+  color(review)
+  -- The cursor stays on what it was on.
+  local row = old and old[scroll.lnum]
+  local line = row and (line_of(review, row.id) or row.hunk and line_of(review, "hunk:" .. row.hunk))
+  if line ~= nil then
+    scroll.topline = math.max(1, scroll.topline + line - scroll.lnum)
+    scroll.lnum = line
+    vim.api.nvim_win_call(win, function() vim.fn.winrestview(scroll) end)
+  end
+  local seen = 0
+  for _, key in ipairs(review.keys) do seen = seen + (review.record.viewed[key] and 1 or 0) end
+  vim.wo[win][0].winbar = ("%%#Title# %s%%#WinBar# · %d/%d seen%%=g? help ")
+    :format(review.change.name:gsub("%%", "%%%%"), seen, #review.hunks)
 end
 
 local function changed(review)
   save(review)
-  decorate(review)
   render(review)
+  if review.view ~= nil then code.refresh(review.view) end
 end
 
-local function hunk_at(review, side, line)
-  local found
-  for index, hunk in ipairs(review.hunks) do
-    if hunk.path == review.path then
-      local range = hunk[side]
-      if found == nil or line >= range[1] then found = index end
-    end
+-- Go to a hunk. Its explanation is on the screen too if it is the first one.
+local function show(review, index)
+  local line = line_of(review, "hunk:" .. index)
+  if line == nil then return end
+  local top = line
+  while top > 1 and review.rows[top - 1].about == review.rows[line].about and not review.rows[top].part
+    and review.rows[top - 1].hunk == nil and review.rows[top - 1].to == nil and review.rows[top - 1].note == nil do
+    top = top - 1
   end
-  return found
-end
-
-local map_keys
-
-local function code_buffer(review, side, path)
-  local commit = side == "old" and review.change.base or review.change.commit
-  local buffer = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, git.lines(review.change.project, commit, path))
-  vim.api.nvim_buf_set_name(buffer, ("phenix://review/%d/%s/%s"):format(buffer, commit:sub(1, 8), path))
-  vim.bo[buffer].bufhidden = "hide"
-  vim.bo[buffer].modifiable = false
-  -- Language servers ignore buffers that are no files. They could run build
-  -- scripts that the agent wrote, so the user starts them with `gl`.
-  local filetype = vim.filetype.match({ filename = path, buf = buffer })
-  if filetype ~= nil then vim.bo[buffer].filetype = filetype end
-  map_keys(review, buffer)
-  return buffer
-end
-
-local function put(review, side, buffer)
-  local win = review.windows[side]
-  -- A hidden buffer would stay in the comparison.
-  vim.api.nvim_win_call(win, function() vim.cmd.diffoff() end)
-  vim.api.nvim_win_set_buf(win, buffer)
-  vim.api.nvim_win_call(win, function() vim.cmd.diffthis() end)
-  local name = side == "old" and "Before" or "After"
-  if vim.bo[buffer].buftype == "" then name = "After, the agent's file" end
-  local options = { number = true, relativenumber = false, wrap = review.wrap, signcolumn = "yes:1", list = true,
-    -- Text may not hide beyond the edge.
-    listchars = "tab:  ,extends:›,precedes:‹,nbsp:␣", foldcolumn = "0", spell = false,
-    conceallevel = 0, statuscolumn = "",
-    winbar = ("%%#Title# %s%%#WinBar# · %s"):format(name, (review.path:gsub("%%", "%%%%"))) }
-  for option, value in pairs(options) do vim.wo[win][0][option] = value end
-end
-
-local function show_file(review, path)
-  if review.path == path then return end
-  review.files[path] = review.files[path]
-    or { old = code_buffer(review, "old", path), new = code_buffer(review, "new", path) }
-  review.path = path
-  put(review, "old", review.files[path].old)
-  put(review, "new", review.files[path].new)
-  decorate(review)
-  mark_cut(review)
-end
-
----Show this line of the new side, and the old side beside it.
-local function reveal(review, line)
-  local win = review.windows.new
-  line = math.max(1, math.min(line, vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(win))))
-  vim.api.nvim_win_set_cursor(win, { line, 0 })
-  vim.api.nvim_win_call(win, function()
-    vim.cmd("normal! zvzz")
-    vim.cmd.syncbind()
+  vim.api.nvim_win_call(review.window, function()
+    vim.fn.winrestview({ lnum = line, col = 0, topline = top })
+    -- A long explanation must not push the hunk off the screen.
+    vim.api.nvim_win_set_cursor(0, { line, 0 })
   end)
-end
-
-function show(review, index, focus)
-  local hunk = review.hunks[index]
-  if hunk == nil then return end
-  review.current = index
-  show_file(review, hunk.path)
-  reveal(review, hunk.at[2])
-  render(review)
-  if focus then
-    vim.api.nvim_set_current_win(review.windows.new)
-  end
-  local target = review.targets[vim.api.nvim_win_get_cursor(review.windows.panel)[1]]
-  if target == nil or target.hunk ~= index then
-    vim.api.nvim_win_set_cursor(review.windows.panel, { line_of(review, index), 0 })
-  end
 end
 
 -- Actions -------------------------------------------------------------------
 
--- The hunk under the cursor, in the panel or in the code.
-local function here(review)
-  local buffer = vim.api.nvim_get_current_buf()
-  local line = vim.api.nvim_win_get_cursor(0)[1]
-  if buffer == review.buffer then return (review.targets[line] or {}).hunk end
-  local side = side_of(review, buffer)
-  return side and hunk_at(review, side, line) or review.current
+local function row_here(review)
+  return review.rows[vim.api.nvim_win_get_cursor(review.window)[1]] or {}
 end
 
 local function step(review, offset)
-  local position = 0
-  local current = here(review) or review.current
-  for place, index in ipairs(review.order) do
-    if index == current then position = place end
+  local cursor = vim.api.nvim_win_get_cursor(review.window)[1]
+  local current = row_here(review).hunk
+  if offset > 0 and current ~= nil then
+    review.record.viewed[review.keys[current]] = true
+    changed(review)
+    cursor = line_of(review, "hunk:" .. current)
   end
-  if offset > 0 and position > 0 then
-    review.record.viewed[review.keys[review.order[position]]] = true
-    save(review)
+  local last = offset > 0 and #review.rows or 1
+  for line = cursor + offset, last, offset do
+    local row = review.rows[line]
+    local seen = row.head and review.record.viewed[review.keys[row.hunk]]
+    if row.head and row.hunk ~= current and not (offset > 0 and seen) then return show(review, row.hunk) end
   end
-  local index = review.order[position + offset]
-  if index == nil then
-    render(review)
-    say(offset > 0 and "That was the last hunk. S sends your notes, A approves." or "This is the first hunk")
-    return
+  for _, key in ipairs(review.keys) do
+    if not review.record.viewed[key] then
+      return say(offset > 0 and "Further up are hunks that you have not seen" or "This is the first hunk")
+    end
   end
-  show(review, index, vim.api.nvim_get_current_win() ~= review.windows.panel)
+  say("You have seen every hunk. S sends your comments, A approves.")
 end
 
 local function toggle_seen(review)
-  local index = here(review)
+  local index = row_here(review).hunk
   if index == nil then return end
   local key = review.keys[index]
   review.record.viewed[key] = not review.record.viewed[key] or nil
   changed(review)
 end
 
-local function go(review)
-  local target = review.targets[vim.api.nvim_win_get_cursor(0)[1]]
-  if target == nil then return end
-  if target.hunk ~= nil then return show(review, target.hunk, true) end
-  local path, line, commit
-  if target.note ~= nil then
-    path, line, commit = target.note.path, target.note.first, target.note.commit
-  elseif target.finding ~= nil then
-    path, line = target.finding.text:match("^([^\n]-):(%d+)")
-    commit = target.finding.commit
-  end
-  if path == nil then return end
-  for index, hunk in ipairs(review.hunks) do
-    if hunk.path == path then
-      show(review, index, true)
-      if commit == review.change.commit then
-        if target.note ~= nil and target.note.side == "old" then
-          vim.api.nvim_set_current_win(review.windows.old)
-          vim.api.nvim_win_set_cursor(0, { line, 0 })
-          vim.cmd("normal! zvzz")
-        else
-          reveal(review, tonumber(line))
-        end
-      else
-        say("It is about an earlier commit, so its lines may have moved")
+---The selected code as references, one for each hunk and side. Lines that are the
+---same on both sides count as after.
+---@return phenix.review.Ref[]
+local function selection(review, first, last)
+  local refs, by_place = {}, {}
+  for line = first, last do
+    local row = review.rows[line]
+    if row.sign ~= nil then
+      local side = row.sign == "-" and "old" or "new"
+      local ref = by_place[side .. row.hunk]
+      if ref == nil then
+        ref = { path = review.hunks[row.hunk].path, side = side, first = row[side], commit = review.change.commit, code = {} }
+        by_place[side .. row.hunk], refs[#refs + 1] = ref, ref
       end
-      return
+      ref.last = row[side]
+      ref.code[#ref.code + 1] = row.text
     end
   end
-  warn(path .. " is not part of this change")
+  return refs
 end
 
-local function edit_note(review, note, is_new)
-  local buffer = vim.api.nvim_create_buf(false, true)
-  vim.bo[buffer].bufhidden = "wipe"
-  vim.bo[buffer].filetype = "markdown"
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, vim.split(note.text, "\n"))
-  local win = vim.api.nvim_open_win(buffer, true, {
-    relative = "cursor", row = 1, col = 0, width = math.min(72, vim.o.columns - 4), height = 5,
-    style = "minimal", border = "rounded", title = " " .. vim.fn.strcharpart(record.place(note), 0, 60) .. " ",
-    footer = " <CR> or <C-s> keeps it, q drops it ",
-  })
-  vim.wo[win][0].wrap, vim.wo[win][0].linebreak = true, true
-  local function leave()
-    vim.cmd.stopinsert()
-    vim.api.nvim_win_close(win, true)
-  end
-  local function keep()
-    note.text = vim.trim(table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n"))
-    leave()
-    if is_new and note.text ~= "" then table.insert(review.record.notes, note) end
-    review.record.notes = vim.tbl_filter(function(item) return item.text ~= "" end, review.record.notes)
+local function edit(review, note, refs)
+  comment.write(review, note, refs, function(kept)
+    local others = vim.tbl_filter(function(item) return item.id ~= kept.id end, review.record.notes)
+    if kept.text == "" then
+      review.record.notes = others
+    elseif #others == #review.record.notes then
+      table.insert(review.record.notes, kept)
+    else
+      for index, item in ipairs(review.record.notes) do
+        if item.id == kept.id then review.record.notes[index] = kept end
+      end
+    end
     changed(review)
-  end
-  vim.keymap.set("n", "<CR>", keep, { buf = buffer })
-  vim.keymap.set({ "n", "i" }, "<C-s>", keep, { buf = buffer })
-  vim.keymap.set("n", "q", leave, { buf = buffer })
-  vim.cmd.startinsert({ bang = true })
+  end)
 end
 
-local function write_note(review)
-  local buffer = vim.api.nvim_get_current_buf()
+local function start_comment(review, refs, about)
+  edit(review, { id = tostring(vim.uv.hrtime()), text = "", about = about, refs = {} }, refs)
+end
+
+local function write_comment(review)
   local first, last = vim.fn.line("v"), vim.fn.line(".")
   if first > last then first, last = last, first end
   if vim.fn.mode() ~= "n" then vim.cmd.normal({ vim.keycode("<Esc>"), bang = true }) end
-  if buffer == review.buffer then
-    local target = review.targets[vim.api.nvim_win_get_cursor(0)[1]] or {}
-    if target.note ~= nil then return edit_note(review, target.note, false) end
-    local about = target.about
-    if target.hunk ~= nil then
-      show(review, target.hunk, true)
-      buffer, first, last = vim.api.nvim_get_current_buf(), vim.fn.line("."), vim.fn.line(".")
-    else
-      return edit_note(review, { text = "", about = about or "The whole change" }, true)
+  local row = review.rows[last]
+  if first == last and row.note ~= nil and review.editor == nil then
+    return edit(review, vim.deepcopy(row.note), {})
+  end
+  start_comment(review, selection(review, first, last), row.about or comment.WHOLE)
+end
+
+---Go to lines of the change, wherever they are on the page.
+local function go_to(review, path, side, number)
+  for index, hunk in ipairs(review.hunks) do
+    if comment.covers({ path = path, side = side, first = number }, hunk) then
+      if review.record.viewed[review.keys[index]] then
+        review.record.viewed[review.keys[index]] = nil
+        changed(review)
+      end
+      for line, row in ipairs(review.rows) do
+        if row.hunk == index and row[side] == number and (side == "old") == (row.sign == "-") then
+          vim.cmd("normal! m'")
+          return vim.api.nvim_win_set_cursor(review.window, { line, 0 })
+        end
+      end
     end
   end
-  local side = side_of(review, buffer)
-  if side == nil then return end
-  for _, note in ipairs(review.record.notes) do
-    if note.path == review.path and note.side == side and note.commit == review.change.commit
-      and note.first <= first and note.last >= last then
-      return edit_note(review, note, false)
+  -- A comment can be on lines around the hunks, too.
+  code.open(review, path, side, number)
+end
+
+local function open_code(review, servers)
+  local row = row_here(review)
+  if row.hunk == nil then return end
+  local hunk = review.hunks[row.hunk]
+  local side = row.sign == "-" and "old" or "new"
+  code.open(review, hunk.path, side, row[side] or hunk.at[2], servers)
+end
+
+local function go(review)
+  local row = row_here(review)
+  if row.hunk ~= nil then return open_code(review) end
+  if row.to ~= nil then return show(review, row.to) end
+  local ref = row.note and row.note.refs[1]
+  if row.finding ~= nil then
+    local path, line = row.finding.text:match("^([^\n]-):(%d+)")
+    if path ~= nil and git.commit(review.change.project, row.finding.commit) ~= nil then
+      ref = { path = path, side = "new", first = tonumber(line), commit = row.finding.commit }
     end
   end
-  edit_note(review, { text = "", path = review.path, side = side, first = first, last = last,
-    commit = review.change.commit, code = vim.api.nvim_buf_get_lines(buffer, first - 1, last, false) }, true)
+  if ref == nil then return end
+  if ref.commit ~= review.change.commit then return say("It is about an earlier commit, so its lines may have moved") end
+  go_to(review, ref.path, ref.side, ref.first)
 end
 
 local function send(review)
   local change, notes = review.change, review.record.notes
-  if #notes == 0 then return warn("Write a note with c first") end
+  if #notes == 0 then return warn("Write a comment with c first") end
   if change.reply == nil then
-    vim.fn.setreg('"', record.message(("About branch %s:"):format(change.branch), notes))
-    return say("No agent made this change. The notes are in the unnamed register")
+    vim.fn.setreg('"', comment.message(("About branch %s:"):format(change.branch), notes))
+    return say("No agent made this change. The comments are in the unnamed register")
   end
-  local session, text = change.reply.session, record.message(change.reply.intro, notes)
+  local session, text = change.reply.session, comment.message(change.reply.intro, notes)
   close(review)
   require("phenix_nvim.actions").load_session(session, function()
     record.write(change, { notes = {}, viewed = review.record.viewed, sent = change.commit })
@@ -401,7 +337,7 @@ local function send(review)
       local kept = record.read(change)
       record.write(change, { notes = vim.list_extend(vim.deepcopy(notes), kept.notes), viewed = kept.viewed })
       decided()
-      warn("The turn failed, so your notes are still in the review")
+      warn("The turn failed, so your comments are still in the review")
     end)
   end)
 end
@@ -417,7 +353,7 @@ local function approve(review)
   for _, check in ipairs(change.checks) do
     if not check.passed then doubts[#doubts + 1] = ("Check %s failed."):format(check.name) end
   end
-  if #review.record.notes > 0 then doubts[#doubts + 1] = "You have notes that you did not send." end
+  if #review.record.notes > 0 then doubts[#doubts + 1] = "You have comments that you did not send." end
   doubts[#doubts + 1] = ("Merge %s into your checkout?"):format(change.commit:sub(1, 12))
   if vim.fn.confirm(table.concat(doubts, "\n"), "&Merge\n&Cancel", 2) ~= 1 then return end
   local merged, problem = git.merge(change.project, change.commit)
@@ -463,39 +399,6 @@ local function explain(review)
   end)
 end
 
-local function toggle_wrap(review)
-  review.wrap = not review.wrap
-  for _, side in ipairs({ "old", "new" }) do vim.wo[review.windows[side]][0].wrap = review.wrap end
-  mark_cut(review)
-end
-
--- The same text as a real file, so that language servers work on it.
-local function open_real(review)
-  local change = review.change
-  local file = review.path and review.files[review.path]
-  if file == nil or vim.bo[file.new].buftype == "" then return end
-  local path = change.directory and vim.fs.joinpath(change.directory, review.path)
-  if path == nil or vim.uv.fs_stat(path) == nil then return warn("The agent's file is no longer there") end
-  if vim.fn.bufloaded(path) == 1 then return warn("You have the agent's file open already") end
-  -- Compare before it becomes a buffer, because that starts the servers.
-  if not vim.deep_equal(vim.fn.readfile(path), git.lines(change.project, change.commit, review.path)) then
-    return warn("The agent's file differs from this commit by now")
-  end
-  local buffer = vim.fn.bufadd(path)
-  vim.fn.bufload(buffer)
-  vim.bo[buffer].modifiable = false
-  map_keys(review, buffer)
-  local view = vim.api.nvim_win_call(review.windows.new, vim.fn.winsaveview)
-  file.new = buffer
-  put(review, "new", buffer)
-  if vim.bo[buffer].filetype == "" then
-    vim.api.nvim_win_call(review.windows.new, function() vim.cmd.filetype("detect") end)
-  end
-  vim.api.nvim_win_call(review.windows.new, function() vim.fn.winrestview(view) end)
-  decorate(review)
-  mark_cut(review)
-end
-
 local function help()
   local buffer = vim.api.nvim_create_buf(false, true)
   vim.bo[buffer].bufhidden = "wipe"
@@ -509,25 +412,24 @@ local function help()
   end
 end
 
-function map_keys(review, buffer)
+local function map_keys(review)
   local function map(lhs, action, description, modes)
     vim.keymap.set(modes or "n", lhs, function() action(review) end,
-      { buf = buffer, silent = true, nowait = true, desc = "Review: " .. description })
+      { buf = review.buffer, silent = true, nowait = true, desc = "Review: " .. description })
   end
   map("<Tab>", function() step(review, 1) end, "seen, next hunk")
   map("<S-Tab>", function() step(review, -1) end, "previous hunk")
   map("x", toggle_seen, "seen or not")
-  map("c", write_note, "write a note", { "n", "x" })
-  map("S", send, "send the notes to the agent")
+  map("c", write_comment, "comment on these lines", { "n", "x" })
+  map("<CR>", go, "open the file, or go to the lines")
+  map("gl", function() open_code(review, true) end, "open the file with language servers")
+  map("S", send, "send the comments to the agent")
   map("A", approve, "approve and merge")
   map("X", discard, "discard the branch")
   map("E", explain, "ask for an explanation")
-  map("gw", toggle_wrap, "wrap long lines")
-  map("gl", open_real, "use language servers")
   map("R", M.reload, "load what the agent did since")
   map("q", close, "close")
   map("g?", help, "help")
-  if buffer == review.buffer then map("<CR>", go, "go there") end
 end
 
 -- The tab -------------------------------------------------------------------
@@ -558,26 +460,20 @@ local function load(review, change)
   end
 end
 
-local function drop_files(review)
-  for _, file in pairs(review.files) do
-    for _, buffer in pairs(file) do
-      if vim.api.nvim_buf_is_valid(buffer) then
-        -- Also the agent's files, which the user must not edit by accident.
-        pcall(vim.api.nvim_buf_delete, buffer, { force = true })
-      end
-    end
-  end
-  review.files, review.path = {}, nil
+local function start_paint(review)
+  paint.start(review, function(path) color(review, path) end)
 end
 
 local function forget(review)
   if reviews[review.tab] ~= review then return end
   reviews[review.tab] = nil
-  drop_files(review)
+  page.rows_of[review.buffer] = nil
+  if review.view ~= nil then code.close(review.view) end
   if vim.api.nvim_buf_is_valid(review.buffer) then vim.api.nvim_buf_delete(review.buffer, { force = true }) end
 end
 
 function close(review)
+  if review.view ~= nil then code.close(review.view) end
   if vim.api.nvim_tabpage_is_valid(review.tab) then
     if #vim.api.nvim_list_tabpages() == 1 then vim.cmd.tabnew() end
     if vim.api.nvim_tabpage_is_valid(review.tab) then
@@ -587,26 +483,27 @@ function close(review)
   forget(review)
 end
 
-local function first_unseen(review)
+local function show_first(review)
   for _, index in ipairs(review.order) do
-    if not review.record.viewed[review.keys[index]] then return index end
+    if not review.record.viewed[review.keys[index]] then
+      -- The first hunk has the summary of the whole change above it.
+      if index ~= review.order[1] then return show(review, index) end
+      return vim.api.nvim_win_set_cursor(review.window, { line_of(review, "hunk:" .. index), 0 })
+    end
   end
-  return review.order[1]
 end
 
 function M.reload(review)
-  local change = review.newer or review.change
-  -- Windows need a buffer while those of the old commit go.
-  for _, side in ipairs({ "old", "new" }) do
-    vim.api.nvim_win_set_buf(review.windows[side], vim.api.nvim_create_buf(false, true))
-    vim.bo[vim.api.nvim_win_get_buf(review.windows[side])].bufhidden = "wipe"
+  if review.editor ~= nil and vim.api.nvim_win_is_valid(review.editor.win) then
+    return warn("Finish your comment first. Its lines are of this commit")
   end
-  drop_files(review)
-  local problem = load(review, change)
+  if review.view ~= nil then code.close(review.view) end
+  local problem = load(review, review.newer or review.change)
   if problem ~= nil then return warn(problem) end
   review.asked = nil
   render(review)
-  show(review, first_unseen(review), false)
+  show_first(review)
+  start_paint(review)
 end
 
 ---Take over what agents tell. Shown code changes only when the user asks.
@@ -625,43 +522,29 @@ function M.refresh()
         else
           review.change = change
         end
-        decorate(review)
         render(review)
       end
     end
   end
 end
 
-local function create_windows(review)
+local function create_window(review)
   vim.cmd.tabnew()
-  local empty = vim.api.nvim_get_current_buf()
-  vim.bo[empty].bufhidden = "wipe"
-  review.tab = vim.api.nvim_get_current_tabpage()
+  vim.bo.bufhidden = "wipe"
+  review.tab, review.window = vim.api.nvim_get_current_tabpage(), vim.api.nvim_get_current_win()
   review.buffer = vim.api.nvim_create_buf(false, true)
   vim.bo[review.buffer].filetype = "phenix-review"
   vim.bo[review.buffer].modifiable = false
+  vim.bo[review.buffer].tabstop = 4
   vim.api.nvim_buf_set_name(review.buffer, "phenix://review/" .. review.tab)
-  local old = vim.api.nvim_get_current_win()
-  local new = vim.api.nvim_open_win(empty, false, { split = "right", win = old })
-  local narrow = vim.o.columns < 140
-  local win = vim.api.nvim_open_win(review.buffer, true, { split = narrow and "above" or "left", win = -1,
-    width = not narrow and WIDTH or nil, height = narrow and math.floor(vim.o.lines / 3) or nil })
-  review.windows = { panel = win, old = old, new = new }
+  vim.api.nvim_win_set_buf(review.window, review.buffer)
   for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no", foldcolumn = "0",
-    statuscolumn = "", wrap = true, linebreak = true, breakindent = true, cursorline = true, list = false,
-    fillchars = "eob: ", winfixwidth = not narrow, winfixheight = narrow, spell = false }) do
-    vim.wo[win][0][name] = value
+    statuscolumn = "%!v:lua.require'phenix.review.page'.column()", wrap = true, linebreak = false, breakindent = true,
+    -- A change of spaces must be visible.
+    cursorline = true, list = true, listchars = "tab:→ ,trail:·,nbsp:␣", conceallevel = 0, spell = false,
+    foldenable = false, fillchars = "eob: ", scrolloff = 3 }) do
+    vim.wo[review.window][0][name] = value
   end
-  vim.cmd("wincmd =")
-end
-
-local function watch(review)
-  map_keys(review, review.buffer)
-  -- Moving through the list shows the code of each hunk.
-  vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = review.buffer, callback = function()
-    local target = review.targets[vim.api.nvim_win_get_cursor(0)[1]]
-    if target ~= nil and target.hunk ~= nil and target.hunk ~= review.current then show(review, target.hunk) end
-  end })
 end
 
 ---@param change phenix.review.Change
@@ -672,16 +555,26 @@ function M.open(change)
       return
     end
   end
-  local review = { files = {}, targets = {}, wrap = false }
+  local review = { colors = {} }
   local problem = load(review, change)
   if problem ~= nil then return warn(problem) end
   if #review.hunks == 0 then return say(change.name .. " has no changes") end
-  create_windows(review)
+  review.comment = function(refs)
+    local about = comment.WHOLE
+    for _, row in ipairs(review.rows) do
+      if row.hunk ~= nil and comment.covers(refs[1], review.hunks[row.hunk]) then
+        about = row.about
+        break
+      end
+    end
+    start_comment(review, refs, about)
+  end
+  create_window(review)
   reviews[review.tab] = review
-  review.diffopt, vim.o.diffopt = vim.o.diffopt, DIFFOPT
-  watch(review)
+  map_keys(review)
   render(review)
-  show(review, first_unseen(review))
+  show_first(review)
+  start_paint(review)
 end
 
 ---@param branch? string else the user chooses among those of the agents
@@ -709,18 +602,10 @@ vim.api.nvim_create_autocmd("TabClosed", { group = group, callback = function()
     if not vim.api.nvim_tabpage_is_valid(tab) then forget(review) end
   end
 end })
-vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized" }, { group = group, callback = function()
+-- The width of the prose depends on the window.
+vim.api.nvim_create_autocmd("WinResized", { group = group, callback = function()
   local review = reviews[vim.api.nvim_get_current_tabpage()]
-  if review ~= nil then mark_cut(review) end
-end })
--- `diffopt` is global, and other diffs are the user's.
-vim.api.nvim_create_autocmd("TabLeave", { group = group, callback = function()
-  local review = reviews[vim.api.nvim_get_current_tabpage()]
-  if review ~= nil then vim.o.diffopt = review.diffopt end
-end })
-vim.api.nvim_create_autocmd("TabEnter", { group = group, callback = function()
-  local review = reviews[vim.api.nvim_get_current_tabpage()]
-  if review ~= nil then review.diffopt, vim.o.diffopt = vim.o.diffopt, DIFFOPT end
+  if review ~= nil and vim.list_contains(vim.v.event.windows, review.window) then render(review) end
 end })
 
 return M
