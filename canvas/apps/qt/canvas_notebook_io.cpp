@@ -4,7 +4,6 @@
 #include <QUuid>
 #include "notebook_provider.h"
 
-extern "C" char *phenix_media_stage_pdf_notebook(const char *path,const char *input_json);
 // Native file-provider, thumbnail and export jobs. Each worker uses a
 // staged source or immutable page snapshot; only the UI publishes results.
 
@@ -13,12 +12,6 @@ QString providerFileName(const QUrl &url) {
     return url.isLocalFile()?url.toLocalFile():url.toString();
 }
 
-bool acceptsFileMime(const QVariantMap &tool,const QString &mime) {
-    // The Rust JSON catalog arrives as a QVariantList, not a QStringList.
-    for(const auto &candidate:tool.value("file_input").toList())
-        if(candidate.toString()==mime)return true;
-    return false;
-}
 bool copyNotebookBytes(QFile &source,QIODevice &output,const std::atomic_bool &stopping) {
     QByteArray bytes(256*1024,Qt::Uninitialized);
     while(!stopping.load(std::memory_order_relaxed)){
@@ -230,6 +223,13 @@ QStringList CanvasItem::imageImportFilters() const {
     return {tr("Images (%1)").arg(patterns.join(' ')),tr("All files (*)")};
 }
 
+QStringList CanvasItem::importFilters(const QStringList &mimes) const {
+    if(std::any_of(mimes.begin(),mimes.end(),[](const auto &mime){return mime.startsWith("image/");}))return imageImportFilters();
+    QStringList filters;
+    for(const auto &mime:mimes)filters.append(QMimeDatabase().mimeTypeForName(mime).filterString());
+    return filters<<tr("All files (*)");
+}
+
 bool CanvasItem::importFile(const QString &id,const QUrl &url) {
     return importFileAt(id,url,std::nullopt);
 }
@@ -242,8 +242,6 @@ bool CanvasItem::importFileAt(const QString &id,const QUrl &url,std::optional<QP
     });
     if(importer==m_tools.cend())return fail(tr("Import tool is not enabled."));
     if(m_diagnosticRecording)return fail(tr("Stop diagnostic recording before importing files."));
-    if(acceptsFileMime(importer->toMap(),QStringLiteral("application/pdf")))
-        return startPdfImport(url,false,QString(),3,false,id);
     QTemporaryDir scratch;
     if(!scratch.isValid())return fail(tr("Cannot create the import workspace."));
     const auto source=scratch.filePath("source");
@@ -266,23 +264,6 @@ bool CanvasItem::importFileAt(const QString &id,const QUrl &url,std::optional<QP
     const QJsonArray previews{QJsonObject{{"path",preview},{"width",qMax(1.,extent.width())},{"height",qMax(1.,extent.height())},{"page",QJsonValue(QJsonValue::Null)}}};
     return action(id,QJsonObject{{"source",source},{"mime",mime},{"previews",previews},
         {"origin",QJsonObject{{"x",origin.x()},{"y",origin.y()}}},{"place_here",anchor.has_value()}}.toVariantMap());
-}
-
-bool CanvasItem::startPdfImport(const QUrl &url,bool grid,const QString &pages,int columns,bool intoCurrent,const QString &toolId) {
-    if(!m_open||url.isEmpty()||m_fileImportBusy||m_pageExportBusy||m_drawing||m_navigating||m_diagnosticRecording)return false;
-    const auto range=canvas_import::parsePdfRange(pages);
-    if(!range)return fail(tr("Enter one page or a range of up to 64 pages, such as 4 or 2–8."));
-    if(grid&&(columns<1||columns>6))return fail(tr("Choose 1–6 grid columns."));
-    const auto canImportPdf=[&](const QVariant &entry){
-        const auto tool=entry.toMap();
-        return acceptsFileMime(tool,QStringLiteral("application/pdf"))&&
-            (toolId.isEmpty()||tool.value("id").toString()==toolId);
-    };
-    const auto importer=std::find_if(m_tools.cbegin(),m_tools.cend(),canImportPdf);
-    if(importer==m_tools.cend())return fail(tr("PDF import tool is not enabled."));
-    if(toolId.isEmpty()&&std::find_if(std::next(importer),m_tools.cend(),canImportPdf)!=m_tools.cend())
-        return fail(tr("Choose a PDF import tool."));
-    return importPdfNotebook(url,grid,*range,columns,intoCurrent,importer->toMap().value("id").toString());
 }
 
 QString CanvasItem::pagePreview(const QString &id) {
@@ -393,37 +374,33 @@ bool CanvasItem::exportPages(const QUrl &url,const QString &kind,const QStringLi
     return true;
 }
 
-bool CanvasItem::importPdfNotebook(const QUrl &url,bool grid,canvas_import::PdfRange range,int columns,bool intoCurrent,const QString &toolId) {
+bool CanvasItem::importNotebook(const QUrl &url,const QString &untitled,StageNotebook stage,bool fit,bool intoCurrent) {
+    if(!m_open||url.isEmpty()||m_fileImportBusy||m_pageExportBusy||m_drawing||m_navigating||m_diagnosticRecording)return false;
     const auto folder=QFileInfo(defaultNotebookPath()).absolutePath()+"/notebooks";
     if(!QDir().mkpath(folder))return fail(tr("Could not create the notebooks folder."));
     auto title=QFileInfo(url.fileName()).completeBaseName().trimmed().left(72);
     const QString invalid=QStringLiteral("/\\:*?\"<>|");
     for(qsizetype i=0;i<title.size();++i)
         if(title.at(i).unicode()<32||invalid.contains(title.at(i)))title[i]=QChar('_');
-    if(title.isEmpty()||title=="."||title=="..")title=tr("Imported PDF");
+    if(title.isEmpty()||title=="."||title=="..")title=untitled;
     if(!m_error.isEmpty()){m_error.clear();emit errorChanged();}
     m_fileImportBusy=true;emit fileImportBusyChanged();
     const auto generation=m_notebookGeneration,pageEpoch=m_pageEpoch;
     const auto targetBook=m_notebookPath,targetPage=m_pages.value("active").toString();
-    m_pageWorkers.start([this,url,folder,title,generation,pageEpoch,grid,range,columns,intoCurrent,targetBook,targetPage,toolId]{
+    m_pageWorkers.start([this,url,folder,title,generation,pageEpoch,fit,stage=std::move(stage),intoCurrent,targetBook,targetPage]{
         QString result,error;
         std::shared_ptr<QTemporaryDir> scratch;
         try {
-            scratch=std::make_shared<QTemporaryDir>(QDir(folder).filePath(".pdf-import-XXXXXX"));
+            scratch=std::make_shared<QTemporaryDir>(QDir(folder).filePath(".import-XXXXXX"));
             if(!scratch->isValid())error=tr("Cannot create the import workspace.");
             else {
                 const auto source=scratch->filePath("source");
                 const auto staging=scratch->filePath("notebook.canvas");
-                QString mime;QJsonArray pages;
+                QString mime;
                 if(canvas_import::copySource(url,source,mime,error)){
-                    if(mime!="application/pdf")error=tr("Select a PDF file.");
-                    else if(canvas_import::pdfPreviews(source,*scratch,range,pages,error)){
-                        const auto input=QJsonDocument(QJsonObject{{"source",source},{"pages",pages},
-                            {"grid_columns",grid?QJsonValue(columns):QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact);
-                        if(char *reason=phenix_media_stage_pdf_notebook(staging.toUtf8().constData(),input.constData())){
-                            error=QString::fromUtf8(reason);canvas_free_string(reason);
-                        }
-                        else if(intoCurrent)result=staging;
+                    error=stage(source,mime,*scratch,staging);
+                    if(error.isEmpty()){
+                        if(intoCurrent)result=staging;
                         else{
                             for(int i=1;i<=100&&result.isEmpty();++i){
                                 const auto base=i==1?title:QString("%1 (%2)").arg(title).arg(i);
@@ -438,8 +415,8 @@ bool CanvasItem::importPdfNotebook(const QUrl &url,bool grid,canvas_import::PdfR
                     }
                 }
             }
-        }catch(...){error=tr("Cannot import the PDF.");}
-        QMetaObject::invokeMethod(this,[this,result,error,generation,pageEpoch,grid,intoCurrent,targetBook,targetPage,title,scratch]{
+        }catch(...){error=tr("Cannot import the file.");}
+        QMetaObject::invokeMethod(this,[this,result,error,generation,pageEpoch,fit,intoCurrent,targetBook,targetPage,title,scratch]{
             // Retain the staged notebook until the UI accepts or
             // rejects the commit. It never appears in recents.
             Q_UNUSED(scratch);
@@ -456,13 +433,13 @@ bool CanvasItem::importPdfNotebook(const QUrl &url,bool grid,canvas_import::PdfR
                 }
                 const bool ok=changeNotebookPage({{"action","import_staged"},{"staged",result},
                     {"notebook",targetBook},{"id",targetPage}});
-                if(ok&&grid)fitPdfGrid();
+                if(ok&&fit)fitDrawing();
                 emit fileImportFinished(ok,ok?title:QString());
                 return;
             }
             rememberNotebook(result);
             if(stillHere){
-                if(open(QUrl::fromLocalFile(result))&&grid)fitPdfGrid();
+                if(open(QUrl::fromLocalFile(result))&&fit)fitDrawing();
             }else emit notebookChanged();
             emit fileImportFinished(true,QFileInfo(result).completeBaseName());
         },Qt::QueuedConnection);
@@ -470,7 +447,7 @@ bool CanvasItem::importPdfNotebook(const QUrl &url,bool grid,canvas_import::PdfR
     return true;
 }
 
-void CanvasItem::fitPdfGrid() {
+void CanvasItem::fitDrawing() {
     QRectF bounds;
     for(const auto &group:m_preparedGroups)
         if(group.hasBounds)bounds=bounds.united(group.transform.mapRect(group.bounds));

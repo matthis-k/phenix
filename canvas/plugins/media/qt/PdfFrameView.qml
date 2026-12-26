@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "../../frame-ui/qt" as FrameUi
+import Phenix.Canvas
 
 Item {
     id: view
@@ -200,7 +200,7 @@ Item {
                 anchors.rightMargin: 4
                 spacing: 1
 
-                FrameUi.VectorAction {
+                VectorAction {
                     objectName: "pdf-frame-previous"
                     symbol: "left"; iconColor: view.textColor
                     Accessible.name: qsTr("Previous PDF page")
@@ -214,14 +214,14 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                 }
-                FrameUi.VectorAction {
+                VectorAction {
                     objectName: "pdf-frame-next"
                     symbol: "right"; iconColor: view.textColor
                     Accessible.name: qsTr("Next PDF page")
                     enabled: view.editable && view.page < view.lastPage
                     onClicked: view.changePage(view.page + 1)
                 }
-                FrameUi.VectorAction {
+                VectorAction {
                     id: moreButton
                     objectName: "pdf-frame-menu"
                     symbol: "more"; iconColor: view.textColor
@@ -314,13 +314,13 @@ Item {
                         onTextEdited: view.clearSearch()
                         onAccepted: view.runSearch()
                     }
-                    FrameUi.VectorAction {
+                    VectorAction {
                         symbol: "search"; iconColor: view.textColor
                         Accessible.name: qsTr("Search")
                         enabled: findField.text.trim().length > 0
                         onClicked: view.runSearch()
                     }
-                    FrameUi.VectorAction {
+                    VectorAction {
                         symbol: "close"; iconColor: view.textColor
                         Accessible.name: qsTr("Close PDF search")
                         onClicked: {
@@ -341,13 +341,13 @@ Item {
                         text: view.searchMessage || qsTr("%1 of %2").arg(view.matchIndex + 1).arg(view.searchMatches.length)
                         elide: Text.ElideRight
                     }
-                    FrameUi.VectorAction {
+                    VectorAction {
                         visible: view.searchMatches.length > 1
                         symbol: "up"; iconColor: view.textColor
                         Accessible.name: qsTr("Previous match")
                         onClicked: view.showMatch(view.matchIndex - 1)
                     }
-                    FrameUi.VectorAction {
+                    VectorAction {
                         visible: view.searchMatches.length > 1
                         symbol: "down"; iconColor: view.textColor
                         Accessible.name: qsTr("Next match")

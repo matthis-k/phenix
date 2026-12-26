@@ -1,0 +1,18 @@
+#pragma once
+// Written by plugins.cmake: the functions that the built plugins hook in.
+#include <QStringList>
+#include <optional>
+
+class SystemAppearance;
+
+@CANVAS_HOOK_DECLARATIONS@
+// Before the application object exists.
+inline void startPlugins()
+{
+@CANVAS_STARTUP_CALLS@}
+
+// A plugin may take over the run, and then returns the exit status.
+inline std::optional<int> runPlugins([[maybe_unused]] const QStringList &args, [[maybe_unused]] SystemAppearance &appearance)
+{
+@CANVAS_RUN_CALLS@    return std::nullopt;
+}

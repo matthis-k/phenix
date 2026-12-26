@@ -22,6 +22,7 @@ let
 
     canvas = load ../canvas {
       inherit (inputs) rust-overlay;
+      inherit pluginList;
       # The APK builder enters this repository's Android development shell.
       phenix = inputs.self;
       phenix-qt-lib = programs.qt;

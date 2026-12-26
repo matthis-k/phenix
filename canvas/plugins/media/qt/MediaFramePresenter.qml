@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
-import "../../frame-ui/qt" as FrameUi
+import Phenix.Canvas
 
 Item {
     id: media
@@ -22,6 +22,22 @@ Item {
             onPlace: entry => media.armResource(entry)
             onBrowseFile: resourceFile.open()
         }
+    }
+    property url importedPdf
+    readonly property Component pdfImport: Component {
+        PdfImportPanel {
+            runtime: runtime
+            services: media.services
+            chrome: media.chrome
+            source: media.importedPdf
+            onFinished: media.chrome.hidePanel()
+        }
+    }
+    function importFile(tool, url) {
+        if (!tool.file_input.includes("application/pdf")) return false
+        importedPdf = url
+        chrome.showPanel(pdfImport)
+        return true
     }
     function armResource(entry) {
         if (!chrome.openTool(resourceTool)) return
@@ -89,7 +105,7 @@ Item {
     }
     function tapResourceAt(at,area) {
         if(services.tool!==resourceTool||!chrome.allowInteractiveOverlay||!services.enabled)return
-        if (!pendingResource) { chrome.requestInsertMenu(at,"frames.media"); return }
+        if (!pendingResource) { chrome.requestInsertMenu(at,"media"); return }
         const entry=pendingResource
         if(pendingContext!==services.extensionContextKey()){
             pendingResource=null
@@ -144,7 +160,7 @@ Item {
         {id: "openWebFramePanel", order:40, shortLabel:qsTr("Web media"), label: qsTr("Place from web…"),contextLabel:qsTr("From a link…")},
         {id:"placeImageFrame",order:10,shortLabel:qsTr("Image"),label:qsTr("Image…"),
          contextLabel:qsTr("Insert image…")},
-        {id:"chooseResource",order:5,shortLabel:qsTr("Resources"),label:qsTr("Choose a resource…"),
+        {id:"chooseResource",order:6,shortLabel:qsTr("Resources"),label:qsTr("Choose a resource…"),
          contextLabel:qsTr("Choose a saved resource…")}
     ].map(action=>Object.assign({notebookTab:"media"},action))
     function invokeAction(id, area, point) {
@@ -255,7 +271,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Label { text: qsTr("Place from web"); font.pixelSize: 23; Layout.fillWidth: true }
-                FrameUi.VectorAction {
+                VectorAction {
                     symbol: "close"; iconColor: media.chrome.text; Accessible.name: qsTr("Close")
                     onClicked: media.chrome.hidePanel()
                 }

@@ -3,8 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtMultimedia
-import Phenix.Canvas 1.0
-import "../../frame-ui/qt" as FrameUi
+import Phenix.Canvas
 
 // Dynamically loaded: Canvas boot and the unloaded media card do not
 // depend on Qt Multimedia being installed on the current deployment.
@@ -109,7 +108,7 @@ Item {
                 anchors.leftMargin: 2
                 anchors.rightMargin: 6
                 spacing: 3
-                FrameUi.VectorAction {
+                VectorAction {
                     id: togglePlayback
                     objectName: "multimedia-play-toggle"
                     enabled: playback.error === MediaPlayer.NoError

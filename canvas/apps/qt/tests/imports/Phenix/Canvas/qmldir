@@ -1,0 +1,22 @@
+module Phenix.Canvas
+VectorAction 1.0 ../../../../VectorAction.qml
+FrameGlyphs 1.0 ../../../../FrameGlyphs.js
+FramePlacementLayer 1.0 ../../../../FramePlacementLayer.qml
+FramePresenterHost 1.0 ../../../../FramePresenterHost.qml
+SectionCard 1.0 ../../../../SectionCard.qml
+CanvasListView 1.0 ../../../../CanvasListView.qml
+CanvasScrollView 1.0 ../../../../CanvasScrollView.qml
+CanvasFlickable 1.0 ../../../../CanvasFlickable.qml
+CanvasPenScroll 1.0 ../../../../CanvasPenScroll.qml
+CanvasToolIcon 1.0 ../../../../CanvasToolIcon.qml
+CanvasChoiceIcon 1.0 ../../../../CanvasChoiceIcon.qml
+CanvasStrokePreview 1.0 ../../../../CanvasStrokePreview.qml
+CanvasRailButton 1.0 ../../../../CanvasRailButton.qml
+CanvasSemanticTrack 1.0 ../../../../CanvasSemanticTrack.qml
+CanvasStylusSlider 1.0 ../../../../CanvasStylusSlider.qml
+CanvasSettingField 1.0 ../../../../CanvasSettingField.qml
+GuideAngleDial 1.0 ../../../../GuideAngleDial.qml
+SidebarLayout 1.0 ../../../../SidebarLayout.js
+SettingsSpacing 1.0 ../../../../SettingsSpacing.js
+ToolLabels 1.0 ../../../../ToolLabels.js
+ThemePalette 1.0 ../../../../ThemePalette.js

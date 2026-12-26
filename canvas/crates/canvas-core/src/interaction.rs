@@ -292,6 +292,8 @@ pub trait Tool: Send + Sync {
     fn selection_context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
     /// Opt in to context lookup outside this tool's active gesture.
     fn global_context_menu(&self)->bool{false}
+    /// Whether a gesture may also start outside the sheet, as moving the view does.
+    fn beyond_page(&self)->bool{false}
     /// MIME capabilities for host-mediated file import. The host chooses
     /// the appropriate picker and staging adapter from the media type,
     /// then applies that adapter's manifest to the selected provider.

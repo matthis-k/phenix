@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "../../frame-ui/qt" as FrameUi
+import Phenix.Canvas
 
 ColumnLayout {
     id: picker
@@ -22,7 +22,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 4
-        FrameUi.VectorAction {
+        VectorAction {
             objectName: "resourceSourceBack"
             symbol: "left"
             iconColor: picker.chrome.secondaryText

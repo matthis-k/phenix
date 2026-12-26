@@ -14,6 +14,9 @@ if(NOT TARGET Qt6::GuiPrivate)
     find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 endif()
 qt_standard_project_setup(REQUIRES 6.8)
+# Qt would point each plugin's folder back at the application's components, so
+# that the plugin's own components no longer find each other.
+qt_policy(SET QTP0004 OLD)
 # One canonical QML source for the shell and the canvas. Nix builds this folder
 # alone and supplies the module's path; other builds use the one beside it.
 set(PHENIX_UI_QML_DIR "$ENV{PHENIX_UI_QML_DIR}" CACHE PATH "Phenix.Ui module source")
@@ -29,8 +32,7 @@ endif()
 option(CANVAS_BUILD_VERIFICATION "Include developer/CI verification commands" ${_verification_default})
 find_program(CARGO cargo REQUIRED)
 get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-include("${REPO}/plugins/frame-ui/qt/frames.cmake")
-include("${REPO}/plugins/media/qt/media-presenters.cmake")
+include(plugins.cmake)
 set(RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
 set(RUST_ENV "CARGO_TARGET_DIR=${RUST_TARGET_DIR}")
 set(RUST_ARGS)
@@ -74,16 +76,9 @@ add_custom_target(canvas_rust
 add_library(canvas_app STATIC IMPORTED GLOBAL)
 set_target_properties(canvas_app PROPERTIES IMPORTED_LOCATION "${RUST_ARCHIVE}")
 add_dependencies(canvas_app canvas_rust)
-qt_add_executable(phenix-canvas main.cpp notebook_lifecycle.cpp canvas_input_events.cpp canvas_build_revision.cpp canvas_diagnostic.cpp canvas_notebook_io.cpp canvas_page_renderer.cpp canvas_scene_sync.cpp canvas_saved_views.cpp "${REPO}/plugins/layers/qt/viewport_renderer.cpp" ${PHENIX_MEDIA_SOURCES} system_appearance.cpp system_appearance.h canvas_item.h preview_image.h page_swipe.h construction_icon_provider.h textured_mesh_item.h)
-# Keep the action glyphs at the same relative import path in source fixtures
-# and in the flat presenter QML resource layout.
-qt_add_resources(phenix-canvas "canvas_frame_action_glyphs"
-    PREFIX "/qt/qml" BASE "${REPO}/plugins"
-    FILES "${REPO}/plugins/frame-ui/qt/VectorAction.qml"
-          "${REPO}/plugins/frame-ui/qt/FrameGlyphs.js")
-
+qt_add_executable(phenix-canvas main.cpp notebook_lifecycle.cpp canvas_input_events.cpp canvas_build_revision.cpp canvas_diagnostic.cpp canvas_notebook_io.cpp canvas_page_renderer.cpp canvas_scene_sync.cpp canvas_saved_views.cpp canvas_page_views.cpp system_appearance.cpp system_appearance.h canvas_item.h preview_image.h page_swipe.h construction_icon_provider.h textured_mesh_item.h)
 if(CANVAS_BUILD_VERIFICATION)
-    target_sources(phenix-canvas PRIVATE qt_verification_runner.cpp canvas_verification.cpp canvas_control.cpp)
+    target_sources(phenix-canvas PRIVATE qt_verification_runner.cpp canvas_verification.cpp)
     target_compile_definitions(phenix-canvas PRIVATE CANVAS_BUILD_VERIFICATION)
     target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-verification/include")
 endif()
@@ -93,14 +88,9 @@ qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
     GLSL "300 es,330,440" PREFIX "/canvas"
     FILES shaders/contact.vert shaders/contact.frag)
 add_dependencies(phenix-canvas canvas_rust)
-target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include" "${CMAKE_CURRENT_SOURCE_DIR}" "${PHENIX_MEDIA_QT_DIR}" "${REPO}/plugins/diagram/qt" "${REPO}/plugins/frame-ui/qt" "${REPO}/plugins/wireframe/qt")
-phenix_configure_media_qt(phenix-canvas)
-target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::Network phenix_uiplugin)
-foreach(_startup IN LISTS PHENIX_QT_STARTUP_HOOKS)
-    string(APPEND PHENIX_QT_STARTUP_DECLARATIONS "void ${_startup}();\n")
-    string(APPEND PHENIX_QT_STARTUP_CALLS "    ${_startup}();\n")
-endforeach()
-configure_file(frontend_startup.h.in frontend_startup.h @ONLY)
+target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include" "${CMAKE_CURRENT_SOURCE_DIR}" ${CANVAS_PLUGIN_INCLUDES})
+target_compile_definitions(phenix-canvas PRIVATE ${CANVAS_PLUGIN_DEFINITIONS})
+target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::Network phenix_uiplugin ${CANVAS_PLUGIN_LIBRARIES})
 target_include_directories(phenix-canvas PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Native accumulation is part of the renderer, not a build option.
 target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
@@ -131,7 +121,7 @@ if(ANDROID)
     include(android_overlay.cmake)
     set(canvas_android_source "${CMAKE_CURRENT_BINARY_DIR}/android-plugin-source")
     phenix_stage_android_overlay("${CMAKE_CURRENT_SOURCE_DIR}/android" "${canvas_android_source}")
-    foreach(_overlay IN LISTS PHENIX_ANDROID_PLUGIN_OVERLAYS)
+    foreach(_overlay IN LISTS CANVAS_PLUGIN_ANDROID)
         phenix_stage_android_overlay("${_overlay}" "${canvas_android_source}")
     endforeach()
     # Qt ships an already stripped, 16 KiB-aligned libavformat. A second
@@ -186,42 +176,24 @@ elseif(APPLE)
 elseif(WIN32)
     target_link_libraries(phenix-canvas PRIVATE ws2_32 userenv bcrypt ntdll advapi32)
 endif()
-# Static frontend bundle registration; the contributors use the existing profile.
-set(PHENIX_FEATURE_PRESENTER_QML
-    "${REPO}/plugins/diagram/qt/DiagramPastePresenter.qml"
-    "${REPO}/plugins/diagram/qt/MermaidFrameView.qml"
-    "${REPO}/plugins/text/qt/TextPastePresenter.qml"
-    "${REPO}/plugins/wireframe/qt/WireframePastePresenter.qml"
-    "${REPO}/plugins/layers/qt/CanvasFramePresenter.qml"
-    "${REPO}/plugins/layers/qt/ViewportFrameView.qml")
-foreach(_paste IN LISTS PHENIX_FEATURE_PRESENTER_QML)
-    get_filename_component(_name "${_paste}" NAME)
-    set_source_files_properties("${_paste}" PROPERTIES QT_RESOURCE_ALIAS "${_name}")
-endforeach()
 qt_add_qml_module(phenix-canvas
     URI Phenix.Canvas
     VERSION 1.0
-    SOURCES ${PHENIX_MEDIA_QML_SOURCES}
-        "${REPO}/plugins/wireframe/qt/wireframe_clipboard.h"
-        "${REPO}/plugins/frame-ui/qt/clipboard_snapshot.h"
-        "${REPO}/plugins/diagram/qt/mermaid_clipboard.h"
-    QML_FILES Main.qml SectionCard.qml NotebookCloseGuard.qml NotebookExplorer.qml ${PHENIX_FEATURE_PRESENTER_QML} ${PHENIX_FRAME_UI_QML} ${PHENIX_MEDIA_QML} CanvasInlineText.qml CanvasSettingField.qml SettingsSpacing.js ToolLabels.js RadialColorPicker.qml RadialChoiceWedge.qml RadialGeometry.js ThemePalette.js ThemePaletteEditor.qml SidebarLayout.js
-        WheelPresenter.qml ToolPopupPresenterHost.qml CanvasToolIcon.qml CanvasChoiceIcon.qml CanvasStrokePreview.qml
-        SidebarNavigation.qml CanvasSidebarGrip.qml SidebarPresenter.qml SidebarPresenterHost.qml CanvasRailButton.qml CanvasDrawingTips.qml CanvasSemanticTrack.qml
+    SOURCES clipboard_snapshot.h ${CANVAS_PLUGIN_SOURCES}
+    QML_FILES Main.qml SectionCard.qml NotebookCloseGuard.qml NotebookExplorer.qml ${CANVAS_PLUGIN_QML} FramePresenterHost.qml FramePlacementLayer.qml FramesIndex.qml VectorAction.qml FrameGlyphs.js CanvasInlineText.qml CanvasSettingField.qml SettingsSpacing.js ToolLabels.js ThemePalette.js ThemePaletteEditor.qml SidebarLayout.js
+        ToolPopupPresenterHost.qml CanvasToolIcon.qml CanvasChoiceIcon.qml CanvasStrokePreview.qml
+        SidebarNavigation.qml SidebarPresenterHost.qml CanvasRailButton.qml CanvasDrawingTips.qml CanvasSemanticTrack.qml
         CanvasPenScroll.qml CanvasScrollView.qml CanvasListView.qml CanvasFlickable.qml CanvasStylusSlider.qml GuideAngleDial.qml
-    RESOURCES presenters.json examples/ToolPopup.qml examples/Sidebar.qml
+    RESOURCES examples/ToolPopup.qml examples/Sidebar.qml ${CANVAS_PLUGIN_RESOURCES}
     RESOURCE_PREFIX /qt/qml
 )
-qt_add_resources(phenix-canvas "canvas_text_fonts"
-    PREFIX "/canvas/fonts"
-    BASE "${REPO}/plugins/text/fonts"
-    FILES "${REPO}/plugins/text/fonts/FuzzyBubbles-Regular.ttf")
 install(TARGETS phenix-canvas RUNTIME DESTINATION bin BUNDLE DESTINATION . LIBRARY DESTINATION lib)
 qt_add_resources(phenix-canvas third_party_notices
     PREFIX "/licenses"
     BASE "${REPO}"
-    FILES "${REPO}/THIRD_PARTY_NOTICES.md" "${REPO}/plugins/text/fonts/PhenixHanFallback-OFL.txt"
-          "${REPO}/plugins/text/fonts/FuzzyBubbles-OFL.txt" "${REPO}/plugins/text/fonts/DejaVuSans-LICENSE.txt")
+    FILES "${REPO}/THIRD_PARTY_NOTICES.md" ${CANVAS_PLUGIN_LICENSES})
+qt_add_resources(phenix-canvas "canvas_slots" PREFIX "/canvas"
+    BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES "${CMAKE_CURRENT_BINARY_DIR}/slots.json")
 if(NOT ANDROID)
     qt_add_resources(phenix-canvas "canvas_app_icon" PREFIX "/canvas/brand"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding" FILES branding/phenix-canvas.png)
@@ -240,10 +212,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 if(NOT ANDROID AND CANVAS_BUILD_VERIFICATION)
     enable_testing()
-    add_executable(canvas-pdf-frame-runtime-test "${PHENIX_MEDIA_QT_DIR}/pdf_frame_runtime_test.cpp" "${PHENIX_MEDIA_QT_DIR}/pdf_frame_runtime.cpp")
-    target_link_libraries(canvas-pdf-frame-runtime-test PRIVATE Qt6::Core Qt6::Gui Qt6::Pdf)
-    add_test(NAME canvas-qt-pdf-frame-runtime COMMAND canvas-pdf-frame-runtime-test)
-    set_tests_properties(canvas-qt-pdf-frame-runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(canvas-gesture-session-test gesture_session_test.cpp)
     target_include_directories(canvas-gesture-session-test PRIVATE "${REPO}/crates/canvas-app/include")
     target_link_libraries(canvas-gesture-session-test PRIVATE Qt6::Core)
@@ -256,20 +224,23 @@ if(NOT ANDROID AND CANVAS_BUILD_VERIFICATION)
     target_link_libraries(canvas-path-paint-test PRIVATE Qt6::Gui)
     add_test(NAME canvas-path-paint COMMAND canvas-path-paint-test)
     find_program(CANVAS_QMLTESTRUNNER NAMES qmltestrunner qmltestrunner6 HINTS "${Qt6_DIR}/../../../bin")
+    # `import Phenix.Canvas` in a source file under test finds the kernel's QML here.
+    set(_qml_folders "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    foreach(_plugin IN LISTS CANVAS_PLUGIN_IDS)
+        file(GLOB _qml_tests CONFIGURE_DEPENDS "${REPO}/plugins/${_plugin}/qt/tests/tst_*.qml")
+        if(_qml_tests)
+            list(APPEND _qml_folders "${REPO}/plugins/${_plugin}/qt/tests")
+        endif()
+        include("${REPO}/plugins/${_plugin}/qt/tests/tests.cmake" OPTIONAL)
+    endforeach()
     if(CANVAS_QMLTESTRUNNER)
-        add_test(NAME canvas-qt-radial-color-cancel COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_radial_color_cancel.qml")
-        add_test(NAME canvas-qt-radial-separators COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_radial_separators.qml")
-        add_test(NAME canvas-qt-semantic-track COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_semantic_track.qml")
-        add_test(NAME canvas-qt-setting-field COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_setting_field.qml")
-        add_test(NAME canvas-qt-notebook-explorer COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_notebook_explorer.qml")
-        add_test(NAME canvas-qt-tool-labels COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_tool_labels.qml")
-        add_test(NAME canvas-qt-sidebar-grip COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_sidebar_grip.qml")
-        add_test(NAME canvas-qt-multimedia-frame COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_multimedia_frame.qml")
-        add_test(NAME canvas-qt-pdf-frame-ui COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_pdf_frame.qml")
-        add_test(NAME canvas-qt-youtube-frame COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_youtube_frame.qml")
-        add_test(NAME canvas-qt-frame-placement COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${REPO}/plugins/frame-ui/qt/tests")
-        add_test(NAME canvas-qt-mermaid-draft COMMAND "${CANVAS_QMLTESTRUNNER}" -input "${REPO}/plugins/diagram/qt/tests")
-        set_tests_properties(canvas-qt-notebook-explorer canvas-qt-radial-color-cancel canvas-qt-sidebar-grip canvas-qt-mermaid-draft canvas-qt-radial-separators canvas-qt-semantic-track canvas-qt-setting-field canvas-qt-tool-labels canvas-qt-multimedia-frame canvas-qt-pdf-frame-ui canvas-qt-youtube-frame canvas-qt-frame-placement PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+        foreach(_folder IN LISTS _qml_folders)
+            file(RELATIVE_PATH _name "${REPO}" "${_folder}")
+            string(REPLACE "/" "-" _name "${_name}")
+            add_test(NAME "canvas-qml-${_name}" COMMAND "${CANVAS_QMLTESTRUNNER}"
+                -import "${CMAKE_CURRENT_SOURCE_DIR}/tests/imports" -input "${_folder}")
+            set_tests_properties("canvas-qml-${_name}" PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+        endforeach()
     endif()
     # The installed-app gate reads this same manifest. Separate unit/QML
     # runners above do not have an equivalent command on the installed app.

@@ -1,5 +1,5 @@
 use crate::Object;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
@@ -135,6 +135,12 @@ impl From<Vec<Object>> for ObjectList {
 impl PartialEq for ObjectList {
     fn eq(&self, other: &Self) -> bool {
         Self::same(self, other) || self[..] == other[..]
+    }
+}
+
+impl<'de> Deserialize<'de> for ObjectList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<Object>::deserialize(deserializer).map(Self::from)
     }
 }
 

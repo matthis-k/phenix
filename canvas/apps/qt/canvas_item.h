@@ -75,8 +75,6 @@
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
 #include <QCoreApplication>
-#else
-#include <QPdfDocument>
 #endif
 #include <QPdfWriter>
 #include <QUrl>
@@ -265,7 +263,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(double viewRotationGestureStart READ viewRotationGestureStart NOTIFY viewRotationGestureChanged)
     Q_PROPERTY(bool viewRotationSnapLatched READ viewRotationSnapLatched NOTIFY viewRotationGestureChanged)
     Q_PROPERTY(bool gpuTexturesActive READ gpuTexturesActive CONSTANT)
-    Q_PROPERTY(QString graphitePath READ graphitePath NOTIFY graphitePathChanged)
+    Q_PROPERTY(QString contactPath READ contactPath NOTIFY contactPathChanged)
     Q_PROPERTY(QString rendererVersion READ rendererVersion CONSTANT)
     Q_PROPERTY(bool diagnosticRecording READ diagnosticRecording NOTIFY diagnosticChanged)
     Q_PROPERTY(bool diagnosticAvailable READ diagnosticAvailable NOTIFY diagnosticChanged)
@@ -373,10 +371,10 @@ public:
     void setAuxiliaryInputExclusion(QQuickItem *item){m_auxiliaryInputExclusion=item;}
     bool gpuTexturesActive()const{return m_hybrid;}
     QString rendererVersion()const{return QStringLiteral("Contact accumulation / ") + QString::fromLatin1(canvas_build::revision());}
-    QString graphitePath()const{return m_graphitePath.isEmpty()?(m_hybrid?"Accelerated backend":"Software backend"):m_graphitePath;}
-    void updateGraphitePath(const QString &path){
-        if(m_graphitePath==path)return;
-        m_graphitePath=path;emit graphitePathChanged();
+    QString contactPath()const{return m_contactPath;}
+    void updateContactPath(const QString &path){
+        if(m_contactPath==path)return;
+        m_contactPath=path;emit contactPathChanged();
         qInfo("Graphite stroke path: %s",qPrintable(path));
     }
     QVariantList tools() const { return m_tools; }
@@ -441,7 +439,7 @@ public:
         }
         m_tool = id;
         if(m_diagnosticRecording)diagnosticEvent("tool_select",{{"tool",id}});
-        updateGraphitePath({});
+        updateContactPath({});
         emit toolChanged();
         reload();
     }
@@ -736,9 +734,16 @@ public:
     }
     bool fileImportBusy() const{return m_fileImportBusy;}
     Q_INVOKABLE QStringList imageImportFilters() const;
+    // File dialog filters for what an import tool accepts.
+    Q_INVOKABLE QStringList importFilters(const QStringList &mimes) const;
     Q_INVOKABLE bool importFile(const QString &id,const QUrl &url);
     bool importFileAt(const QString &id,const QUrl &url,std::optional<QPointF> anchor);
-    Q_INVOKABLE bool startPdfImport(const QUrl &url,bool grid,const QString &pages,int columns,bool intoCurrent=false,const QString &toolId={});
+    // Turns a file into a notebook on a worker thread. `source` is a private
+    // copy and `target` the notebook to write. Returns the error, if any.
+    using StageNotebook=std::function<QString(const QString &source,const QString &mime,const QTemporaryDir &scratch,const QString &target)>;
+    // Opens the staged notebook, or adds its pages after the current one.
+    // `fit` shows the whole drawing afterwards.
+    bool importNotebook(const QUrl &url,const QString &untitled,StageNotebook stage,bool fit,bool intoCurrent);
     qreal systemBottomInset()const{return m_systemBottomInset;}
     void setSystemBottomInsetPixels(int pixels) {
         const qreal value=qMax(0,pixels)/(m_window?m_window->devicePixelRatio():1.);
@@ -981,40 +986,9 @@ public:
     Q_INVOKABLE QVariantList sidebarPins() const {
         QSettings prefs;
         const auto defaults=object(canvas_tools()).value("default_shortcuts").toArray();
-        const auto read=[&](const char *key){
-            return QJsonDocument::fromJson(prefs.value(QString::fromLatin1(key)).toByteArray());
-        };
-        const auto saved=read("ui/sidebarPins");
+        const auto saved=QJsonDocument::fromJson(prefs.value("ui/sidebarPins").toByteArray());
         if(saved.isArray())return saved.array().toVariantList();
-        const auto legacy=read("ui/pins");
-        if(!legacy.isArray())return defaults.toVariantList();
-
-        // The former Qt rail always replaced the construction family with
-        // a representative after Erase. Materialize that visible order
-        // once; future pin edits, including removing Geometry, are ordinary.
-        const QString preferred="phenix.geometry.construct.line";
-        const QString eraser="phenix.ink.eraser";
-        QSet<QString> guides;
-        QString representative;
-        for(const auto &entry:m_tools){
-            const auto tool=entry.toMap();
-            if(!tool.value("gesture").toBool() ||
-               tool.value("group").toMap().value("mode").toString()!=QStringLiteral("construct") ||
-               !tool.value("surfaces").toStringList().contains("canvas.surface.sidebar"))continue;
-            const auto id=tool.value("id").toString();
-            guides.insert(id);
-            if(representative.isEmpty()||id==preferred)representative=id;
-        }
-        auto pins=legacy.array().toVariantList();
-        if(!representative.isEmpty()){
-            pins.erase(std::remove_if(pins.begin(),pins.end(),[&](const QVariant &pin){
-                return guides.contains(pin.toString());
-            }),pins.end());
-            const auto at=pins.indexOf(eraser);
-            pins.insert(at<0?pins.size():at+1,representative);
-        }
-        saveSidebarPins(pins);
-        return pins;
+        return defaults.toVariantList();
     }
     Q_INVOKABLE QVariantMap menu(const QString &id) {
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
@@ -1311,8 +1285,9 @@ public:
     bool pluginGallery(const QString &path,const QString &artifactDir);
     bool nativeDiagnosticReplay(const QByteArray &bytes,const QString &scratch);
     bool inputScenario(const QString &name,const QString &path,const QString &artifactDir);
+    // What a person could tell about the document and the current interaction.
+    QJsonObject visibleState() const;
 #if defined(CANVAS_BUILD_VERIFICATION)
-    QJsonObject controlState() const;
 #endif
     bool contactSceneBench(const QString &path,const QString &artifactDir,bool expectGpu,bool historyOnly=false);
     bool largeCanvasBench(const QString &directory,const QString &artifactDir,bool expectGpu);
@@ -1443,7 +1418,7 @@ signals:
     void rotationEnabledChanged();
     void snapViewRotationChanged();
     void viewRotationGestureChanged();
-    void graphitePathChanged();
+    void contactPathChanged();
 protected:
     QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *data) override{
         if(!m_hybrid)return QQuickPaintedItem::updatePaintNode(old,data);
@@ -1728,17 +1703,14 @@ private:
             if(target=="app.undo") undo();
             else if(target=="app.redo") redo();
             else if(target=="app.save") saveWithInlineEdit();
-            else if(target=="app.paste"||(target=="phenix.selection.select"&&
-                effect.value("input").toObject().value("context").toString()=="paste")){
-                // Saved bindings from earlier builds still invoke the original
-                // selection command. Give both forms the same frontend route.
+            else if(target=="app.paste"){
                 const auto input=effect.value("input").toObject();
-                const auto provider=target=="app.paste"?input.value("target").toString():target;
+                const auto provider=input.value("target").toString();
                 if(!m_diagnosticRecording&&m_extensionPasteHandler.isCallable()){
                     const auto result=m_extensionPasteHandler.call({QJSValue(provider)});
                     if(result.isError())fail(result.toString());
                 }else if(!provider.isEmpty())
-                    action(provider,target=="app.paste"?input.value("input").toVariant():input.toVariantMap());
+                    action(provider,input.value("input").toVariant());
             }
             else if(target=="app.confirm"||target=="app.cancel") {
                 const bool canceling=target=="app.cancel";
@@ -1755,13 +1727,15 @@ private:
         }
         return result;
     }
-    bool hasPointPresenter(const QString &id)const {
+    QVariant toolValue(const QString &id,const char *key)const {
         for(const auto &item:m_tools){
             const auto tool=item.toMap();
-            if(tool.value("id").toString()==id)
-                return tool.value("surfaces").toStringList().contains("canvas.surface.point-presenter");
+            if(tool.value("id").toString()==id)return tool.value(key);
         }
-        return false;
+        return {};
+    }
+    bool hasPointPresenter(const QString &id)const {
+        return toolValue(id,"surfaces").toStringList().contains("canvas.surface.point-presenter");
     }
     bool isGesture(const QString &id) const {
         for (const auto &t : m_tools) {
@@ -1989,8 +1963,7 @@ private:
             queueDocumentSave();
         }
     }
-    bool importPdfNotebook(const QUrl &url,bool grid,canvas_import::PdfRange range,int columns,bool intoCurrent,const QString &toolId);
-    void fitPdfGrid();
+    void fitDrawing();
     void rememberNotebook(const QString &path){
         QSettings prefs;
         auto paths=prefs.value("ui/recentNotebooks").toStringList();
@@ -2018,7 +1991,7 @@ private:
     }
     void reload(bool reset = false);
     bool pageAcceptsInput(QPointF point,const QString &tool)const{
-        if(m_sheet.isEmpty()||tool=="phenix.navigation.pan"||tool=="phenix.navigation.zoom")return true;
+        if(m_sheet.isEmpty()||toolValue(tool,"beyond_page").toBool())return true;
         bool ok=false;
         const auto inverse=viewTransform(m_view).inverted(&ok);
         return ok&&m_sheet.contains(inverse.map(point));
@@ -2138,10 +2111,8 @@ private:
             fail(nativeGestureError("Preview failed",packet?"invalid native geometry packet":"no native preview packet"));
         }else{
             m_preview=next;m_gesture.acceptPreview();
-            if(m_gesture.tool()=="phenix.ink.pencil"){
-                const bool shader=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.contact->meshes.empty();});
-                updateGraphitePath(shader?(m_hybrid?"GPU contact shader — automatic accumulation":"CPU analytic contact tiles"):"Portable brush evaluation");
-            }
+            const bool contact=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.contact->meshes.empty();});
+            updateContactPath(!contact?QString():m_hybrid?QStringLiteral("GPU contact shader"):QStringLiteral("CPU contact tiles"));
         }
         transientDamage(damage,m_preview);
         presentDamage(damage);
@@ -3298,7 +3269,7 @@ private:
     static QImage renderPage(CanvasPageOutput *snapshot,QColor fallback,int longest,const QRectF &region,bool paper,
                              QSizeF *physicalSize=nullptr,double rotation=0.,
                              const std::function<void(QPainter&,const QString&,const QJsonObject&)> &composite={},
-                             const char *placementType=nullptr,bool camera=false);
+                             bool camera=false);
     struct ViewportComposition {
         int remaining=12,cycles=0,limited=0;
         QSet<QString> path;
@@ -4058,7 +4029,7 @@ private:
         m_sceneContactFlushNs{0},m_sceneCoverageFlushNs{0},m_scenePlanNs{0},m_sceneRasterEntries{0};
     std::atomic<quint64> m_hybridCoverageCompiles{0},m_hybridCoverageReuses{0};
     std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
-    QString m_graphitePath;
+    QString m_contactPath;
     InputAdapter m_input;
     QJsonArray m_profile;
     bool m_profileLoaded=false;

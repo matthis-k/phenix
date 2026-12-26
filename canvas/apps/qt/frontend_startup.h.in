@@ -1,6 +1,0 @@
-#pragma once
-
-@PHENIX_QT_STARTUP_DECLARATIONS@
-inline void initializeFrontendAddons()
-{
-@PHENIX_QT_STARTUP_CALLS@}
