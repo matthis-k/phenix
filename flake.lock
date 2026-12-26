@@ -705,44 +705,6 @@
         "type": "github"
       }
     },
-    "phenix-ai-legacy": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "phenix-flake-ci": "phenix-flake-ci"
-      },
-      "locked": {
-        "lastModified": 1793203798,
-        "narHash": "sha256-OkygAkFMTlspWWJdBwMwyyHBPlafC/FlQApjHBCIIV0=",
-        "owner": "matthis-k",
-        "repo": "phenix-ai",
-        "rev": "dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-ai",
-        "rev": "dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8",
-        "type": "github"
-      }
-    },
-    "phenix-flake-ci": {
-      "locked": {
-        "lastModified": 1793202310,
-        "narHash": "sha256-Qe4vaKFmlIQKRNEVLT3iTyJX7u06kR42F2LbSHTCj0E=",
-        "owner": "matthis-k",
-        "repo": "phenix-flake-ci",
-        "rev": "cd2403a45333a5211775bdf01b3ce45f28e02e5f",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-flake-ci",
-        "rev": "cd2403a45333a5211775bdf01b3ce45f28e02e5f",
-        "type": "github"
-      }
-    },
     "plugins-pick-resession-nvim": {
       "flake": false,
       "locked": {
@@ -792,7 +754,6 @@
         "nix-index-database": "nix-index-database",
         "nix-wrapper-modules": "nix-wrapper-modules",
         "nixpkgs": "nixpkgs_2",
-        "phenix-ai-legacy": "phenix-ai-legacy",
         "plugins-pick-resession-nvim": "plugins-pick-resession-nvim",
         "rust-overlay": "rust-overlay",
         "stylix": "stylix",

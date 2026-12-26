@@ -1,10 +1,8 @@
 local runtime = require("phenix_nvim.runtime")
-local advanced = vim.env.NVIM_APPNAME == "phenix-nvim-fbp-advanced"
-assert(advanced or vim.env.NVIM_APPNAME == "phenix-nvim-fbp-managed")
-local profile = advanced and "advanced" or "managed"
-assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-" .. profile .. "%-acp$"))
+assert(vim.env.NVIM_APPNAME == nil, "the editor must use Neovim's own data directories")
+assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-nvim%-agent$"))
 assert(vim.fn.exists(":Phenix") == 2, "missing editor command")
-assert(vim.env.OPENROUTER_API_KEY == nil and vim.env.PHENIX_FBP_CREDENTIAL == nil)
+assert(vim.env.OPENROUTER_API_KEY == nil)
 local done, methods, problem = false, nil, nil
 runtime.list_authentication_methods(function(value, err)
   methods, problem, done = value, err, true
@@ -44,7 +42,7 @@ end
 local caps = await(runtime.capabilities)
 assert(caps.session_operations.list and caps.session_operations.load)
 assert(caps.management.managed_session_selection)
-assert(caps.management.project_reads_ask == advanced)
+assert(caps.management.project_reads_ask)
 -- Choose with the picker's own keys: enter the folder, then its only model.
 local function enter(label)
   local row
@@ -68,4 +66,4 @@ assert(not listed.partial and #listed.sessions == 1 and listed.sessions[1].sessi
 local loaded = await(function(cb) runtime.resume_session(id, cb) end)
 assert(loaded.session_id == id and runtime.active_session() == id)
 runtime.disconnect()
-print(profile .. " distribution passed account discovery, key-free session creation, listing and reload")
+print("Editor passed account discovery, key-free session creation, listing and reload")

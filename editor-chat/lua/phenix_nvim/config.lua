@@ -3,7 +3,7 @@
 local M = {}
 local defaults = {
   backend = "p1",
-  command = "phenix-basic-acp",
+  command = "phenix-nvim-agent",
   args = {},
   auto_connect = false,
   side = "right",

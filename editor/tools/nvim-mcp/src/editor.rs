@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn an_editor_is_known_by_any_application_name() {
-        for name in ["nvim.12.0", "phenix-nvim-fbp-advanced.11951.0", "my.nvim.3.1"] {
+        for name in ["nvim.12.0", "another-app.11951.0", "my.nvim.3.1"] {
             assert!(is_server_name(name), "{name}");
         }
         for name in ["wayland-0", "bus", ".12.0", "nvim.12", "pipewire-0.lock"] {

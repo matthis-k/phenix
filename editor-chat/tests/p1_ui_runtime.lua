@@ -52,7 +52,7 @@ package.loaded["phenix_client.acp"] = {
   end,
 }
 local runtime = require("phenix_nvim.runtime")
-runtime.configure({ backend = "p1", command = "phenix-basic-acp", args = {} })
+runtime.configure({ backend = "p1", command = "phenix-nvim-agent", args = {} })
 local observed = {}
 runtime.on_event(function(kind) observed[#observed + 1] = kind end)
 local connected, conn_error
