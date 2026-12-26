@@ -3,10 +3,8 @@
   "name": "triangle-stamp",
   "description": "A plugin from outside, in an application without any drawing tool of ours.",
   "steps": [
-    {"do": "tool", "tool": "external.test.stamp"},
+    {"do": "click", "control": "pickUpStamp"},
     {"do": "mouse", "points": [[600, 300]]},
-    {"do": "expect", "note": "a click stamps a triangle", "state": {"objects.count": 1, "objects.painted": 1, "error": ""}},
-    {"do": "click", "control": "stampTriangle"},
-    {"do": "expect", "note": "its own button does too", "state": {"objects.count": 2, "objects.painted": 2, "error": ""}}
+    {"do": "expect", "note": "a click stamps a triangle", "state": {"tool": "external.test.stamp", "objects.count": 1, "objects.painted": 1, "error": ""}}
   ]
 }
