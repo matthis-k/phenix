@@ -70,7 +70,7 @@ adb shell dumpsys window displays | grep "mCurrentFocus=.*$pkg"
 wait_for_canvas() {
     local attempt candidate
     for attempt in {1..30}; do
-        candidate="$(adb shell run-as "$pkg" find files -name default.canvas 2>/dev/null | tr -d '\r' | head -1 || true)"
+        candidate="$(adb shell run-as "$pkg" find files -name notebook.canvas 2>/dev/null | tr -d '\r' | head -1 || true)"
         if [[ -n "$candidate" ]] &&
             adb shell uiautomator dump /sdcard/canvas-ready.xml >/dev/null 2>&1 &&
             adb shell cat /sdcard/canvas-ready.xml | grep -F -e '.canvasSurface"' -e 'content-desc="Drawing surface' >/dev/null; then
@@ -128,10 +128,9 @@ test -n "$file"
 tmp="$(mktemp)"
 adb exec-out run-as "$pkg" cat "$file" > "$tmp"
 python3 - "$tmp" <<'PY'
-import sqlite3, json, sys
+import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    row = db.execute("SELECT payload FROM document WHERE id=1").fetchone()
-    assert isinstance(json.loads(row[0])["objects"], list)
+    assert db.execute("SELECT count(*) FROM page").fetchone() == (1,)
 PY
 # Query accessible geometry instead of assuming the desktop/phone layout.
 adb shell uiautomator dump /sdcard/canvas-ui.xml
@@ -142,11 +141,10 @@ read -r fx fy x1 y1 x2 y2 <<< "$geometry"
 check_strokes() {
     adb exec-out run-as "$pkg" cat "$file" > "$tmp"
     python3 - "$tmp" "$1" <<'PY'
-import sqlite3,json,sys
+import sqlite3,sys
 with sqlite3.connect(sys.argv[1]) as db:
-    objects=json.loads(db.execute("SELECT payload FROM document WHERE id=1").fetchone()[0])["objects"]
-    strokes=[o for o in objects if o["type_id"]=="phenix.ink.stroke"]
-    assert len(strokes)==int(sys.argv[2]), ("persisted ink strokes", len(strokes), "expected", sys.argv[2])
+    strokes=db.execute("SELECT count(*) FROM object WHERE page=1 AND type='phenix.ink.stroke'").fetchone()[0]
+    assert strokes==int(sys.argv[2]), ("persisted ink strokes", strokes, "expected", sys.argv[2])
 PY
 }
 check_strokes 0
@@ -312,8 +310,8 @@ adb exec-out run-as "$pkg" cat "$file" > "$tmp"
 python3 - "$tmp" <<'PY'
 import sqlite3,json,sys
 with sqlite3.connect(sys.argv[1]) as db:
-    objects=json.loads(db.execute("SELECT payload FROM document WHERE id=1").fetchone()[0])["objects"]
-    assert objects[-1]["payload"]["texture"] is not None, "Expected a persisted graphite stroke"
+    last=json.loads(db.execute("SELECT data FROM object WHERE page=1 ORDER BY position DESC LIMIT 1").fetchone()[0])
+    assert last["payload"]["texture"] is not None, "Expected a persisted graphite stroke"
 PY
 adb exec-out screencap -p > qt-android-gpu-graphite.png
 # Make the inked page inactive, then export via Qt and Android DocumentsUI.

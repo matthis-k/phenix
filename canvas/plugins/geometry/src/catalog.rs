@@ -12,7 +12,7 @@ const RECTANGLE:&str="phenix.geometry.construct.rectangle";
 const SQUARE:&str="phenix.geometry.construct.square";
 const PARALLELOGRAM:&str="phenix.geometry.construct.parallelogram";
 const QUADRILATERAL:&str="phenix.geometry.construct.quadrilateral";
-const CUBIC:&str="phenix.paths.construct.cubic";
+const CUBIC:&str="phenix.geometry.construct.cubic";
 
 /// Both kinds of geometry tools, shown as two modes of one group.
 pub const GROUP:ToolGroup=ToolGroup{id:"phenix.geometry.tools",label:"Geometry"};
@@ -29,7 +29,7 @@ pub fn catalog()->ToolCatalog{
             CUBIC,SEGMENT_TOOL,AREA_TOOL,SYMMETRY_TOOL,
             // Artwork shapes and the operations that reuse them.
             straight::LINE_TOOL,rounded::ELLIPSE_TOOL,TOOL,rounded::OVAL_TOOL,straight::RECT_TOOL,
-            BEZIER_TOOL,"phenix.paths.fit-bezier",OUTLINE_TOOL,FILL_TOOL,
+            BEZIER_TOOL,"phenix.geometry.fit-bezier",OUTLINE_TOOL,FILL_TOOL,
         ],
         deferred:&[calibration::FRAME_TOOL,calibration::CALIBRATE],
         pinned:&[LINE],

@@ -1,3 +1,4 @@
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use serde_json::{Value,json};
 use std::ffi::{CStr,CString,c_char};
@@ -40,7 +41,7 @@ fn ink_groups(packet:&Value)->Vec<Value>{
 }
 fn save(path:&std::path::Path)->canvas_core::Result<canvas_core::Document>{
     assert!(canvas_save());
-    canvas_core::load(path)
+    Ok(Notebook::open(path)?.active_page()?.document)
 }
 
 #[test]

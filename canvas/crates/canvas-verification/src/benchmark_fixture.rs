@@ -1,6 +1,7 @@
 //! Reproducible, saved documents for the real frontend benchmark.
 //! Templates are generated using the ordinary plugin gesture API; the
 //! bulk placement step avoids recording 100k undo transactions.
+use canvas_core::notebook::Notebook;
 use canvas_core::{Document,Editor,Object,Point,PointerSample,Result,Transform};
 use std::path::PathBuf;
 struct Rng(u64);
@@ -61,7 +62,8 @@ pub fn write_fixture(path:PathBuf,visible:usize,remote:usize,detail:usize,seed:u
         let placed=Transform([scale*cos,scale*sin,-scale*sin,scale*cos,x,y]);
         document.insert_placed(0,&object.type_id,object.schema,object.payload.as_ref().clone(),vec![],object.transform.then(placed))?;
     }
-    canvas_core::save(path,&document)
+    Notebook::create_with_document(path,Default::default(),&document)?;
+    Ok(())
 }
 #[cfg(test)]
 mod tests{
@@ -73,7 +75,7 @@ mod tests{
         let _=std::fs::remove_file(&a);let _=std::fs::remove_file(&b);
         write_fixture(a.clone(),24,0,8,42,true,false).unwrap();
         write_fixture(b.clone(),24,100,8,42,true,false).unwrap();
-        let da=canvas_core::load(&a).unwrap();let db=canvas_core::load(&b).unwrap();
+        let da=Notebook::open(&a).unwrap().active_page().unwrap().document;let db=Notebook::open(&b).unwrap().active_page().unwrap().document;
         assert_eq!(da.objects(),&db.objects()[..24]);
         assert_eq!(db.objects().len(),124);
         assert!(write_fixture(a.clone(),24,0,8,42,true,false).is_err());

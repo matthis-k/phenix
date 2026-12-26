@@ -1,4 +1,5 @@
 //! Exercise the same native pointer and preview entry points used by Qt.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use canvas_core::{Object, Point, Result};
 use serde_json::{json, Value};
@@ -116,7 +117,7 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     gesture(SEGMENT,&[pen(555.,212.)]);
 
     assert!(canvas_save());
-    let saved=canvas_core::load(&path)?;
+    let saved=Notebook::open(&path)?.active_page()?.document;
     let segments:Vec<_>=saved.objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").collect();
     assert_eq!(segments.len(),3);
     let source=segments[0];
@@ -150,15 +151,15 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
     });
     gesture(POINT,&[pen(240.,135.),pen(280.,155.)]);
     assert!(canvas_save());
-    let moved=canvas_core::load(&path)?;
+    let moved=Notebook::open(&path)?.active_page()?.document;
     endpoints(moved.object(attached).unwrap(),(280.,155.),(280.,255.));
     assert_eq!(moved.object(attached).unwrap().geometry_bindings,segments[1].geometry_bindings);
     assert!(canvas_undo());
     assert!(canvas_save());
-    endpoints(canvas_core::load(&path)?.object(attached).unwrap(),(240.,135.),(240.,235.));
+    endpoints(Notebook::open(&path)?.active_page()?.document.object(attached).unwrap(),(240.,135.),(240.,235.));
     assert!(canvas_redo());
     assert!(canvas_save());
-    endpoints(canvas_core::load(&path)?.object(attached).unwrap(),(280.,155.),(280.,255.));
+    endpoints(Notebook::open(&path)?.active_page()?.document.object(attached).unwrap(),(280.,155.),(280.,255.));
 
     let select=CString::new(json!({"construction":{"kind":"select","id":attached}}).to_string())?;
     assert!(unsafe {
@@ -171,7 +172,7 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
         canvas_action(SEGMENT.as_ptr(),unlock.as_ptr())
     });
     assert!(canvas_save());
-    let unlocked=canvas_core::load(&path)?;
+    let unlocked=Notebook::open(&path)?.active_page()?.document;
     assert!(!unlocked.object(attached).unwrap().geometry_bindings.contains_key("start"));
     assert_eq!(unlocked.object(attached).unwrap().geometry_bindings["direction"].object_id,source.id);
     assert!(unlocked.object(point_id).is_some());
@@ -186,7 +187,7 @@ fn through_point_snaps_pen_down_preview_and_commit_without_steering_the_tip() ->
         canvas_action(SEGMENT.as_ptr(),remove.as_ptr())
     });
     assert!(canvas_save());
-    let detached=canvas_core::load(&path)?;
+    let detached=Notebook::open(&path)?.active_page()?.document;
     let detached=detached.object(attached).unwrap();
     assert_eq!(detached.geometry_bindings.len(),1);
     assert_eq!(detached.geometry_bindings["start"].object_id,point_id);

@@ -14,6 +14,9 @@ bool canvas_open_with_paper(const char *path, uint8_t r, uint8_t g, uint8_t b);
 // Creates a new standalone copy of committed data; ignores live editor state.
 bool canvas_notebook_snapshot_to(const char *source, const char *destination);
 bool canvas_notebook_check_open(const char *path);
+// The title stored in a notebook that is not open. Empty without one, null for a
+// file this version cannot read.
+char *canvas_notebook_title(const char *path);
 // Negotiate an alternate contact mesh in typed scene and preview packets.
 bool canvas_contact_rendering(bool enabled);
 char *canvas_tools(void);

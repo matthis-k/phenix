@@ -1,4 +1,5 @@
 //! Exercise the real Line tool through the same numeric C ABI used by Qt.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use canvas_core::StrokePattern;
 use serde_json::{json, Value};
@@ -145,7 +146,7 @@ fn line_pattern_retains_exact_geometry_and_round_trips() -> canvas_core::Result<
     }),fit_color),fit);
     assert!(canvas_save());
 
-    let saved=canvas_core::load(&path)?;
+    let saved=Notebook::open(&path)?.active_page()?.document;
     let painted:Vec<_>=saved.objects().iter().filter(|o|o.type_id=="phenix.geometry.line").collect();
     assert_eq!(painted.len(),5);
     assert_eq!(painted[0].outline.as_ref().unwrap().stroke_pattern,StrokePattern::Solid);

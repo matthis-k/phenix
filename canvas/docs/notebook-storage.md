@@ -1,11 +1,15 @@
 # Notebook storage
 
-A notebook stores one ordinary Canvas document per page. Page IDs are local
-to a notebook, increasing in creation order, and independent of artwork and
-asset IDs. Display order is stored separately from IDs, so a reordered page
-keeps its artwork, title, thumbnail identity and saved view. Pass page IDs
-as decimal strings through JS/QML; page 1 is also the virtual page ID of a
-legacy document.
+A notebook is one SQLite file. It holds everything that belongs to the
+notebook: pages, objects, resources, titles and bookmarks. Views and tool
+settings stay on the device.
+
+A notebook has a permanent ID. Moving or renaming the file keeps it; **Save
+editable copy** gives the copy a new one. Page IDs are local to a notebook,
+increase in creation order, and are independent of object and asset IDs.
+Display order is stored separately, so a moved page keeps its contents, title,
+bookmark, thumbnail and saved view. Pass page IDs as decimal strings through
+JS/QML.
 
 Page layout is stored separately from artwork. A page is infinite or has
 fixed physical width and height in millimetres. Choose dimensions from the
@@ -34,26 +38,37 @@ or opened from disk, saving pending edits to a missing file fails even on page 1
 Keep the unsaved work open, restore the original notebook at its path, then
 retry **Save**. Recreating it from only the visible page would lose other pages.
 
-## Format and limits
+## Format
 
-A legacy file opens read-only as one plain infinite page. Saving its drawing
-alone remains in the single-document format. Appending a page or persisting
-different layout promotes it transactionally: existing payload and assets
-are preserved, and the original container row becomes a version-3 marker so
-older single-document writers reject it rather than overwrite it.
+| Table | One row per | Holds |
+| --- | --- | --- |
+| `notebook` | file | ID, title, open page |
+| `page` | page | position, title, bookmark, layout, and as JSON the layers, measurement and palettes |
+| `object` | object | page, ID, position, type, version, and the rest as JSON |
+| `asset` | asset of a page | page, ID, media type, content |
+| `resource` | notebook resource | name, media type, address or content |
+| `content` | distinct file | the bytes, stored once however often they are used |
+| `destination` | saved view | label, provider, version, payload |
 
-Version 3 has one artwork blob per page and page-scoped asset rows. Only the
-chosen page is deserialized and validated; corrupt artwork on another page
-does not break the picker. One-time promotion does read and validate legacy
-artwork/assets before copying. A page switch can still pay for one outgoing
-serialization and one incoming deserialization; no latency guarantee is
-claimed for very large pages. Catalogs are bounded to 10,000 pages and each
-page has the existing 64 MiB snapshot and 256 MiB total asset budget (128 MiB
-per asset). The editor retains its SQLite connection for the session. A save
-checks the file identity and detects another connection's commits even when
-there are no pending edits. Writes check the revision inside the write
-transaction. The page list and saved views follow the opened file if
-another notebook takes its place at the same path.
+An object's type names its plugin, as in `phenix.ink.stroke`. That plugin
+defines the version and reads the data. Canvas keeps an object
+whose plugin is missing, or whose version is newer, as it is.
+
+`Notebook::save_active` compares the open page with what the file holds and
+writes only the rows that differ, in one transaction. Positions have gaps, so
+inserting or moving an object does not renumber the others.
+
+The file is marked with SQLite's `application_id` (`Phnx`) and `user_version`
+(the format number, now 1). Canvas checks both before it reads or writes
+anything else. It refuses notebooks from older versions, from newer versions,
+and other files, each with its own message, and leaves the file unchanged.
+There is no migration.
+
+Limits: 10,000 pages, 64 MiB per row, 128 MiB per asset and 256 MiB of assets
+per page. Only the open page is read, so a damaged page does not affect the page
+list. The editor keeps its SQLite connection. A save checks that the file is
+still the same one and that no other program changed it, even when there is
+nothing to write.
 
 ## Qt page workflow
 
@@ -98,6 +113,11 @@ pages retain their own undo and redo history within the session's cache limits.
 Restarting opens the saved artwork on the last active page with fresh history.
 See [Share and export](share-export.md).
 
+### Naming a notebook
+
+**Notebook → More → Rename notebook** changes the title stored in the file, not
+the file name. A notebook without a title goes by its file name.
+
 ### Finding a notebook
 
 In the Notebook sidebar, **More → Reopen** switches directly to the most recently
@@ -121,9 +141,8 @@ Bookmarks filter on. The return shortcut resets when you open a notebook.
 In **Notebook pages**, use the bookmark icon to mark or unmark the current
 page. **Bookmarks** filters the page list, where tapping a result jumps to
 that page; previous/next still follows the full notebook. Switch the filter
-off to reorder pages. Bookmarks persist on this device for the notebook path
-and stable page IDs. They follow reorder but are not copied onto duplicate
-pages, stored in the notebook file, or included in exports.
+off to reorder pages. Bookmarks are stored in the notebook. They follow the page when it moves, but
+are not copied onto duplicate pages or included in exports.
 
 ### Editable copies
 
@@ -132,8 +151,8 @@ notebook. Canvas flushes current edits and copies the opened database on a
 worker. If its path was replaced or another writer committed changes, Canvas
 makes a separate recovery copy from the original database and overlays the
 active page as seen in the editor. The copy keeps the page order,
-layouts, active page, and embedded assets. Device-local titles, bookmarks
-and view settings do not travel with it. Unlike PDF or image export, the
+titles, bookmarks, layouts, active page, and embedded assets. View settings stay
+on the device. Unlike PDF or image export, the
 copy remains editable. Open it via **Notebook → Open notebook → Browse
 files…**. Canvas checks every page in the staged copy before publishing it;
 if any page cannot be decoded, the original remains unchanged and the copy
@@ -158,9 +177,7 @@ the page follows the UI palette and is never part of a page export.
 ## Saved destinations
 
 Saved destinations are notebook metadata, not artwork or undo history. They
-travel with a standalone notebook snapshot. An optional bounded SQLite table
-is created on first save, so older files need no migration to be opened or
-listed. Row IDs are stable within the notebook and never reused. Each record
+travel with a standalone notebook snapshot. Row IDs are stable within the notebook and never reused. Each record
 has a label, provider key, schema version, and a provider-owned payload.
 Storage preserves unavailable providers and newer schemas without resolving
 them or running anything from the payload.

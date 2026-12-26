@@ -10,7 +10,6 @@ canvas-ink.workspace = true
 canvas-geometry.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-rusqlite = { workspace = true, features = ["blob"] }
 phenix-plugin.workspace = true
 canvas-standard.workspace = true
 

@@ -1,3 +1,4 @@
+use canvas_core::notebook::Notebook;
 use canvas_core::{Color,Document,Editor,Point,PointerSample,Primitive,Result};
 use serde_json::json;
 
@@ -32,8 +33,8 @@ fn development_split_nib_preserves_both_colors_when_reopened_in_the_app()->Resul
     assert_eq!(colors(&e.render()?.groups[0].1),expected,"editing the tool must not recolor a saved stroke");
     let path=std::env::temp_dir().join(format!("phenix-split-nib-review-{}.canvas",std::process::id()));
     let _=std::fs::remove_file(&path);
-    canvas_core::save(&path,e.document())?;
-    let reopened=canvas_core::load(&path)?;
+    Notebook::create_with_document(&path,Default::default(),e.document())?;
+    let reopened=Notebook::open(&path)?.active_page()?.document;
     std::fs::remove_file(path)?;
     assert_eq!(&reopened,e.document());
     let product=canvas_standard::contributions()?;

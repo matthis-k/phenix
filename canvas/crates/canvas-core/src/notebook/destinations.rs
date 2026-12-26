@@ -1,6 +1,6 @@
-use super::{version, Notebook};
+use super::Notebook;
 use crate::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, OptionalExtension};
 
 const MAX_DESTINATIONS: usize = 512;
 const MAX_LABEL: usize = 256;
@@ -38,20 +38,13 @@ fn validate(label: &str, provider: &str, schema: u32, payload: &str) -> Result<(
     Ok(())
 }
 
-fn exists(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='notebook_destination')",
-        [], |row| row.get(0),
-    )?)
-}
-
 // Check byte lengths in SQLite before allocating Rust strings from untrusted files.
 const SELECT: &str = "SELECT id,
- CASE WHEN length(CAST(label AS BLOB)) <= 256 THEN label END,
- CASE WHEN length(CAST(provider AS BLOB)) <= 96 THEN provider END,
+ CASE WHEN octet_length(label) <= 256 THEN label END,
+ CASE WHEN octet_length(provider) <= 96 THEN provider END,
  schema_version,
- CASE WHEN length(CAST(payload AS BLOB)) <= 8192 THEN payload END
- FROM notebook_destination";
+ CASE WHEN octet_length(payload) <= 8192 THEN payload END
+ FROM destination";
 
 fn row_destination(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedDestination> {
     Ok(SavedDestination {
@@ -74,10 +67,6 @@ fn checked(destination: SavedDestination) -> Result<SavedDestination> {
 impl Notebook {
     pub fn saved_destinations(&self) -> Result<Vec<SavedDestination>> {
         self.read(|tx| {
-            version(tx)?;
-            if !exists(tx)? {
-                return Ok(Vec::new());
-            }
             let mut stmt = tx.prepare(&format!("{SELECT} ORDER BY id LIMIT ?1"))?;
             let mut destinations = Vec::new();
             for row in stmt.query_map([MAX_DESTINATIONS + 1], row_destination)? {
@@ -92,11 +81,8 @@ impl Notebook {
 
     pub fn saved_destination(&self, id: i64) -> Result<SavedDestination> {
         self.read(|tx| {
-            version(tx)?;
-            if id <= 0 || !exists(tx)? {
-                return Err("saved destination not found".into());
-            }
-            checked(tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], row_destination)?)
+            checked(tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], row_destination)
+                .optional()?.ok_or("saved destination not found")?)
         })
     }
 
@@ -105,23 +91,13 @@ impl Notebook {
     ) -> Result<i64> {
         validate(label, provider, schema, payload)?;
         self.write(|tx| {
-            version(tx)?;
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS notebook_destination (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    label TEXT NOT NULL,
-                    provider TEXT NOT NULL,
-                    schema_version INTEGER NOT NULL,
-                    payload TEXT NOT NULL
-                )",
-            )?;
-            let at_limit = tx.query_row("SELECT EXISTS(SELECT 1 FROM notebook_destination ORDER BY id LIMIT 1 OFFSET ?1)",
+            let at_limit = tx.query_row("SELECT EXISTS(SELECT 1 FROM destination ORDER BY id LIMIT 1 OFFSET ?1)",
                 [MAX_DESTINATIONS - 1], |row| row.get::<_, bool>(0))?;
             if at_limit {
                 return Err("too many saved destinations".into());
             }
             tx.execute(
-                "INSERT INTO notebook_destination (label,provider,schema_version,payload) VALUES (?1,?2,?3,?4)",
+                "INSERT INTO destination (label,provider,schema_version,payload) VALUES (?1,?2,?3,?4)",
                 params![label, provider, schema, payload],
             )?;
             Ok(tx.last_insert_rowid())
@@ -131,9 +107,8 @@ impl Notebook {
     pub fn rename_saved_destination(&self, id: i64, label: &str) -> Result<()> {
         validate_label(label)?;
         self.write(|tx| {
-            version(tx)?;
-            if id <= 0 || !exists(tx)? || tx.execute(
-                "UPDATE notebook_destination SET label=?1 WHERE id=?2", params![label, id],
+            if tx.execute(
+                "UPDATE destination SET label=?1 WHERE id=?2", params![label, id],
             )? != 1 {
                 return Err("saved destination not found".into());
             }
@@ -143,9 +118,8 @@ impl Notebook {
 
     pub fn remove_saved_destination(&self, id: i64) -> Result<()> {
         self.write(|tx| {
-            version(tx)?;
-            if id <= 0 || !exists(tx)? || tx.execute(
-                "DELETE FROM notebook_destination WHERE id=?1", [id],
+            if tx.execute(
+                "DELETE FROM destination WHERE id=?1", [id],
             )? != 1 {
                 return Err("saved destination not found".into());
             }
@@ -178,7 +152,6 @@ mod tests {
         let layout = PageLayout::default();
         let book = Notebook::create(&path.0, layout)?;
         assert!(book.saved_destinations()?.is_empty());
-        assert!(!exists(&book.connect(false)?)?);
         let first = PageId::FIRST;
         let second = book.append_page(first, None, layout)?.info.id;
         let payload = format!("{{ \"page_id\" : \"{}\" }}", second.get());
@@ -212,7 +185,7 @@ mod tests {
         let row = book.add_saved_destination("Only row", "canvas.external", 1, "{}")?;
         book.write(|tx| {
             tx.execute(
-                "UPDATE notebook_destination SET payload=?1 WHERE id=?2",
+                "UPDATE destination SET payload=?1 WHERE id=?2",
                 params!["x".repeat(MAX_DESTINATION_PAYLOAD + 1), row],
             )?;
             Ok(())
@@ -224,7 +197,7 @@ mod tests {
         book.write(|tx| {
             tx.execute(
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-                 INSERT INTO notebook_destination (label,provider,schema_version,payload)
+                 INSERT INTO destination (label,provider,schema_version,payload)
                  SELECT 'Imported', 'canvas.external', 1, '{}' FROM n",
                 [MAX_DESTINATIONS],
             )?;
@@ -234,7 +207,7 @@ mod tests {
         assert!(book.add_saved_destination("Too many", "canvas.external", 1, "{}").is_err());
         book.write(|tx| {
             tx.execute(
-                "INSERT INTO notebook_destination (label,provider,schema_version,payload)
+                "INSERT INTO destination (label,provider,schema_version,payload)
                  VALUES ('Overflow', 'canvas.external', 1, '{}')",
                 [],
             )?;
@@ -243,30 +216,4 @@ mod tests {
         assert!(book.saved_destinations().is_err());
         Ok(())
     }
-
-    #[test]
-    fn legacy_destination_writes_stay_legacy_and_survive_later_promotion() -> Result<()> {
-        let path = Fixture::new();
-        let copy = Fixture::new();
-        let document = crate::Document::default();
-        crate::save(&path.0, &document)?;
-        let book = Notebook::open(&path.0)?;
-        let legacy = version(&book.connect(false)?)?;
-        assert!(legacy < super::super::FORMAT);
-        assert!(book.saved_destinations()?.is_empty());
-        let bookmark = book.add_saved_destination("One", "canvas.viewport", 1, "{\"page_id\":\"1\"}")?;
-        assert_eq!(version(&book.connect(false)?)?, legacy);
-        book.snapshot_to(&copy.0)?;
-        let side = Notebook::open(&copy.0)?;
-        assert_eq!(side.active_page()?.document, document);
-        assert_eq!(version(&side.connect(false)?)?, legacy);
-        assert_eq!(side.saved_destination(bookmark)?, book.saved_destination(bookmark)?);
-        side.rename_saved_destination(bookmark, "Only copy")?;
-        assert_eq!(book.saved_destination(bookmark)?.label, "One");
-        side.append_page(PageId::FIRST, None, PageLayout::default())?;
-        assert_eq!(side.saved_destination(bookmark)?.label, "Only copy");
-        assert_eq!(version(&side.connect(false)?)?, super::super::FORMAT);
-        Ok(())
-    }
-
 }

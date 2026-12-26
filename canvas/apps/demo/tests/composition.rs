@@ -1,3 +1,4 @@
+use canvas_core::notebook::{Notebook, PageId};
 use canvas_core::{Color, Contributions, Document, Editor, ObjectType, PathCommand, Point, Primitive, Result, Tool};
 use serde_json::{json, Value};
 fn standard() -> Contributions {
@@ -24,8 +25,8 @@ fn geometry_family_owns_bezier_and_round_shapes_without_a_paths_plugin() -> Resu
     set.load(&shapes, ())?;
     let entry = set.snapshot(&shapes)?;
     for contribution in [
-        "phenix.geometry.circle", "phenix.paths.cubic", "phenix.paths.guide.cubic",
-        "phenix.paths.cubic-tool", "phenix.paths.construct.cubic",
+        "phenix.geometry.circle", "phenix.geometry.cubic", "phenix.geometry.guide.cubic",
+        "phenix.geometry.cubic-tool", "phenix.geometry.construct.cubic",
         "phenix.math.bernstein-power", "phenix.math.cubic-conic",
     ] {
         assert!(entry.keys().any(|(owner, _, id)| owner == "phenix.geometry" && id == contribution),
@@ -35,7 +36,7 @@ fn geometry_family_owns_bezier_and_round_shapes_without_a_paths_plugin() -> Resu
     let mut doc = Document::default();
     let circle_id = doc.insert(0, "phenix.geometry.circle", 1, circle())?;
     // This is the existing on-disk Bézier type ID, not a new alias.
-    let curve_id = doc.insert(0, "phenix.paths.cubic", 1, json!({"points":[
+    let curve_id = doc.insert(0, "phenix.geometry.cubic", 1, json!({"points":[
         {"x":0.,"y":56.}, {"x":20.,"y":56.}, {"x":40.,"y":56.}, {"x":60.,"y":56.}
     ]}))?;
     let editor = Editor::new(doc.clone(), Contributions::resolve(&set)?)?;
@@ -76,11 +77,11 @@ fn geometry_family_owns_bezier_and_round_shapes_without_a_paths_plugin() -> Resu
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
     let path=std::env::temp_dir().join(format!("canvas-roundtrip-{}.canvas",std::process::id()));
     let _=std::fs::remove_file(&path);
-    canvas_core::save(&path,e.document()).unwrap();
-    let without=Editor::new(canvas_core::load(&path).unwrap(),Contributions::default()).unwrap();
+    Notebook::create_with_document(&path,Default::default(),e.document()).unwrap();
+    let without=Editor::new(Notebook::open(&path).unwrap().active_page().unwrap().document,Contributions::default()).unwrap();
     assert_eq!(without.render().unwrap().unavailable.len(),1);
-    canvas_core::save(&path,without.document()).unwrap();
-    let restored=Editor::new(canvas_core::load(&path).unwrap(),standard()).unwrap();
+    Notebook::open(&path).unwrap().save_active(PageId::FIRST,without.document()).unwrap();
+    let restored=Editor::new(Notebook::open(&path).unwrap().active_page().unwrap().document,standard()).unwrap();
     assert_eq!(restored.document(),e.document()); assert_eq!(restored.render().unwrap().groups.len(),1);
     std::fs::remove_file(path).unwrap();
 }
@@ -191,8 +192,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn technical_tools_snap_across_independent_plugins() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
-    assert!(!e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((43.,51.),(60.,60.))).unwrap());
-    assert!(e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((100.,80.),(120.,80.))).unwrap());
+    assert!(!e.apply_gesture("phenix.geometry.cubic-tool",0,&gesture((43.,51.),(60.,60.))).unwrap());
+    assert!(e.apply_gesture("phenix.geometry.cubic-tool",0,&gesture((100.,80.),(120.,80.))).unwrap());
     let path=&e.document().objects().last().unwrap().payload;
     assert_eq!(path["points"][0],json!({"x":40.,"y":50.}));
     // Trace a circle using the ink plugin without a dependency on geometry.
@@ -208,7 +209,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 }
 #[test] fn guide_pen_accepts_a_plugin_defined_bezier() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    e.apply("phenix.paths.cubic-tool",0,json!({"points":[{"x":0.,"y":0.},{"x":33.333333333333,"y":0.},{"x":66.666666666667,"y":0.},{"x":100.,"y":0.}]})).unwrap();
+    e.apply("phenix.geometry.cubic-tool",0,json!({"points":[{"x":0.,"y":0.},{"x":33.333333333333,"y":0.},{"x":66.666666666667,"y":0.},{"x":100.,"y":0.}]})).unwrap();
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
     e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,5.),(80.,-4.))).unwrap();
     let stroke=&e.document().objects()[1].payload;
@@ -281,8 +282,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(e.print_regions().unwrap(),vec![[0.,0.,100.,200.]]);
     assert_eq!(e.document().asset(assets[0]).unwrap().bytes.as_ref(),b"%PDF-test-original");
     assert!(matches!(&e.render().unwrap().groups[0].1[0],Primitive::Image{..}));
-    canvas_core::save(&file,e.document()).unwrap();
-    let doc=canvas_core::load(&file).unwrap();
+    Notebook::create_with_document(&file,Default::default(),e.document()).unwrap();
+    let doc=Notebook::open(&file).unwrap().active_page().unwrap().document;
     assert_eq!(doc,e.document().clone());
     assert_eq!(doc.asset(assets[1]).unwrap().bytes.as_ref(),b"test-raster-preview");
     let unknown=Editor::new(doc,Contributions::default()).unwrap();
@@ -328,8 +329,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let _=std::fs::remove_file(&path);
     let mut a=Document::default();let id=a.add_asset("image/png",vec![1,2,3]).unwrap();
     let mut b=Document::default();assert_eq!(id,b.add_asset("image/png",vec![4,5,6]).unwrap());
-    canvas_core::save(&path,&a).unwrap();canvas_core::save(&path,&b).unwrap();
-    assert_eq!(canvas_core::load(&path).unwrap(),b);std::fs::remove_file(path).unwrap();
+    Notebook::create_with_document(&path,Default::default(),&a).unwrap();Notebook::open(&path).unwrap().save_active(PageId::FIRST,&b).unwrap();
+    assert_eq!(Notebook::open(&path).unwrap().active_page().unwrap().document,b);std::fs::remove_file(path).unwrap();
 }
 #[test] fn hidden_layers_reject_new_ink(){
     let mut doc=Document::default();doc.set_layer_visibility(0,false).unwrap();
@@ -350,7 +351,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 
 #[test] fn bezier_handles_are_independent_of_event_density(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    let tool="phenix.paths.cubic-tool";
+    let tool="phenix.geometry.cubic-tool";
     let start=gesture((0.,0.),(20.,0.));
     assert!(!e.apply_gesture(tool,0,&start).unwrap());
     assert!(e.document().objects().is_empty());
@@ -509,7 +510,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 }
 #[test] fn selection_can_edit_a_shape_from_an_independent_plugin(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    let path="phenix.paths.cubic-tool";
+    let path="phenix.geometry.cubic-tool";
     assert!(!e.apply_gesture(path,0,&gesture((10.,10.),(30.,10.))).unwrap());
     assert!(e.apply_gesture(path,0,&gesture((100.,50.),(120.,50.))).unwrap());
     let id=e.document().objects().last().unwrap().id;
@@ -1077,14 +1078,14 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert_eq!(d.objects()[1].id,b);assert_eq!(d.objects()[1].payload["page"],8);
     assert_eq!(d.assets().count(),1);
     let path=std::env::temp_dir().join(format!("canvas-resource-{}.canvas",std::process::id()));
-    canvas_core::save(&path,&d).unwrap();let mut loaded=canvas_core::load(&path).unwrap();
+    Notebook::create_with_document(&path,Default::default(),&d).unwrap();let mut loaded=Notebook::open(&path).unwrap().active_page().unwrap().document;
     assert_eq!(loaded.assets().count(),1);
     assert_eq!(loaded.asset(asset).unwrap().bytes.as_ref(),&[1,2,3]);
     assert_eq!(loaded.objects()[0].payload["page"],4);
     assert_eq!(loaded.objects()[1].payload["page"],8);
     assert!(loaded.objects().iter().all(|o|o.resources==vec![asset]));
     loaded.remove(a).unwrap();loaded.remove(b).unwrap();assert_eq!(loaded.assets().count(),1);
-    canvas_core::save(&path,&loaded).unwrap();let reopened=canvas_core::load(&path).unwrap();
+    Notebook::open(&path).unwrap().save_active(PageId::FIRST,&loaded).unwrap();let reopened=Notebook::open(&path).unwrap().active_page().unwrap().document;
     assert!(reopened.objects().is_empty());assert_eq!(reopened.assets().count(),1);
     std::fs::remove_file(path).unwrap();
 }
@@ -1760,7 +1761,7 @@ fn active_multi_method_tools_have_complete_unique_icon_catalogs()->Result<()>{
         ("phenix.geometry.rectangle-tool",5),("phenix.geometry.construct.rectangle",5),
         ("phenix.geometry.ellipse-tool",4),("phenix.geometry.construct.ellipse",4),
         ("phenix.geometry.oval-tool",4),("phenix.geometry.construct.oval",4),
-        ("phenix.paths.cubic-tool",3),("phenix.paths.construct.cubic",3),
+        ("phenix.geometry.cubic-tool",3),("phenix.geometry.construct.cubic",3),
     ]{
         let panel=e.parameter_panel(tool)?.unwrap();
         assert_eq!(panel.construction_modes.len(),count, "{tool}");
@@ -1924,12 +1925,12 @@ fn construction_snaps_can_lock_explicitly_and_support_free_mode()->Result<()>{
     assert_eq!(e.document().object(source).unwrap().geometry_bindings["start"].object_id,guide);
     // Use a different tool so the selected line's adjustment handles do not
     // intercept a fresh construction gesture.
-    let free="phenix.paths.cubic-tool";
+    let free="phenix.geometry.cubic-tool";
     e.apply(free,0,json!({"settings":{"lock_snaps":false}}))?;
     e.apply_gesture(free,0,&gesture((30.,1.),(20.,30.)))?;
     e.apply_gesture(free,0,&gesture((120.,60.),(100.,80.)))?;
     let child=e.document().objects().last().unwrap();
-    assert_eq!(child.type_id,"phenix.paths.cubic");
+    assert_eq!(child.type_id,"phenix.geometry.cubic");
     assert!(e.document().object(child.path_source.unwrap()).unwrap().geometry_bindings.is_empty());
     let p:Point=serde_json::from_value(child.payload["points"][0].clone())?;
     assert!((p.x-30.).abs()<1e-10&&p.y.abs()<1e-10);
@@ -1937,7 +1938,7 @@ fn construction_snaps_can_lock_explicitly_and_support_free_mode()->Result<()>{
 }
 #[test]
 fn bezier_endpoint_tangent_acquires_holds_releases_and_reacquires()->Result<()>{
-    let tool="phenix.paths.cubic-tool";
+    let tool="phenix.geometry.cubic-tool";
     for (observations,enabled,expected) in [
         (vec![(4.,30.),(15.,30.)],true,0.),
         (vec![(4.,30.),(25.,30.),(15.,30.)],true,15.),
@@ -1951,7 +1952,7 @@ fn bezier_endpoint_tangent_acquires_holds_releases_and_reacquires()->Result<()>{
         (vec![(0.,1.),(15.,30.)],true,15.),
     ]{
         let mut doc=Document::default();
-        doc.insert(0,"phenix.paths.cubic",1,json!({"points":[{"x":10.,"y":100.},{"x":40.,"y":100.},{"x":70.,"y":100.},{"x":100.,"y":100.}]}))?;
+        doc.insert(0,"phenix.geometry.cubic",1,json!({"points":[{"x":10.,"y":100.},{"x":40.,"y":100.},{"x":70.,"y":100.},{"x":100.,"y":100.}]}))?;
         let mut e=Editor::new(doc,standard())?;
         let defaults=e.parameter_panel(tool)?.unwrap().values;
         assert_eq!(defaults["tangent_snap"],json!(false));
@@ -1982,7 +1983,7 @@ fn bezier_endpoints_can_share_one_persistent_feature()->Result<()>{
     let mut doc=Document::default();
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
     let mut e=Editor::new(doc,standard())?;
-    let tool="phenix.paths.cubic-tool";
+    let tool="phenix.geometry.cubic-tool";
     e.apply(tool,0,json!({"settings":{"lock_snaps":true}}))?;
     e.apply_gesture(tool,0,&gesture((60.,1.),(90.,30.)))?;
     e.apply_gesture(tool,0,&gesture((60.,1.),(30.,30.)))?;
@@ -2078,7 +2079,7 @@ fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
     e.apply_gesture(point,0,&gesture((40.,40.),(40.,40.)))?;
     assert_eq!(e.document().objects().len(),1);
     assert!(e.selection().contains(&id));
-    let bezier="phenix.paths.cubic-tool";
+    let bezier="phenix.geometry.cubic-tool";
     e.apply(bezier,0,json!({"settings":{"lock_snaps":true}}))?;
     e.apply_gesture(bezier,0,&gesture((41.,40.),(70.,60.)))?;
     e.apply_gesture(bezier,0,&gesture((150.,90.),(120.,110.)))?;
@@ -3396,8 +3397,8 @@ fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Res
     // branch must survive serialization, not just the in-memory history.
     let path=std::env::temp_dir().join(format!("canvas-unavailable-intersection-{}.canvas",std::process::id()));
     let _=std::fs::remove_file(&path);
-    canvas_core::save(&path,&unavailable)?;
-    let saved=canvas_core::load(&path)?;
+    Notebook::create_with_document(&path,Default::default(),&unavailable)?;
+    let saved=Notebook::open(&path)?.active_page()?.document;
     std::fs::remove_file(&path)?;
     assert_eq!(saved,unavailable);
     let mut reopened=Editor::new(saved,standard())?;
@@ -4039,7 +4040,7 @@ fn borrowed_baseline_uses_explicit_direction_at_crossings_and_is_shared_by_axis_
     assert_eq!(disk.payload["radius"],110.);
     assert_eq!(disk.geometry_bindings.len(),2);
     assert!(disk.geometry_bindings.values().all(|target|target.object_id==h));
-    let bezier="phenix.paths.construct.cubic";
+    let bezier="phenix.geometry.construct.cubic";
     let mut curve=Editor::new(doc.clone(),standard())?;
     curve.apply(bezier,0,json!({"settings":{"cubic_method":"control-points","lock_snaps":true}}))?;
     for (i,(x,y)) in [(100.,100.),(141.,58.),(173.,59.),(217.,144.)].into_iter().enumerate(){assert_eq!(tap(&mut curve,bezier,x,y)?,i==3);}

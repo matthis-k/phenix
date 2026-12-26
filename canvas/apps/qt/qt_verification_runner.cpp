@@ -1204,7 +1204,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         window->resize(1024,680);
         window->requestActivate();canvas->forceActiveFocus();
         const auto pause=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
-        const QString pen="phenix.ink.pen",select="phenix.selection.select",fit="phenix.paths.fit-bezier";
+        const QString pen="phenix.ink.pen",select="phenix.selection.select",fit="phenix.geometry.fit-bezier";
         canvas->setTool(pen);
         pause(280);
         auto event=[&](QEvent::Type phase,QPointF p,Qt::MouseButton trigger,Qt::MouseButtons held){
@@ -1247,7 +1247,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             std::fprintf(stderr,"Bézier app %s: %s\n",label,pass?"PASS":"FAIL");
             return pass;
         };
-        const QString chain="phenix.paths.bezier-chain";
+        const QString chain="phenix.geometry.bezier-chain";
         const auto row=[&]() -> QVariantMap {
             const auto objects=canvas->frameRows(chain);
             if(objects.size()!=1)return {};
@@ -2053,7 +2053,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             const auto tool=QString::fromUtf8(id);
             if(!check(start(tool)&&capture(tool,{{60,60},{143,109}}),tool+" captures")||!acceptsNow(tool))return 8;
         }
-        for(const auto *id:{"phenix.paths.cubic-tool","phenix.paths.construct.cubic"}){
+        for(const auto *id:{"phenix.geometry.cubic-tool","phenix.geometry.construct.cubic"}){
             const auto tool=QString::fromUtf8(id);
             if(!check(start(tool)&&canvas->setParameter(tool,"cubic_method","control-points")&&
                       capture(tool,{{60,60},{90,28},{122,124},{156,81}}),tool+" captures")||!acceptsNow(tool))return 8;
@@ -2277,12 +2277,12 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const QVariantList lattePaper{239,241,245},lattePencil{76,79,105};
         const QVariantList mochaPaper{30,30,46},mochaPencil{205,214,244};
         const auto fixedLatte=QJsonDocument::fromJson(R"({"presets":{},"active":null,"paper":{"slot":null,"fallback":[239,241,245]}})").object().toVariantMap();
-        if(!open("legacy.canvas"))return 8;
+        if(!open("plain.canvas"))return 8;
         const auto markerColor=rgb(marker);
         canvas->enablePaletteDrawingDefaults();
         settle();
         if(!check(paper().isEmpty()&&canvas->effectivePaperColor()==QColor("#eff1f5")&&rgb(pencil)==lattePencil,
-                  "legacy paper without a fixed color follows Latte")||
+                  "paper without a fixed color follows Latte")||
            !open("new.canvas")||!check(paper().isEmpty()&&canvas->effectivePaperColor()==QColor("#eff1f5")&&
                   rgb(pencil)==lattePencil&&rgb(marker)==markerColor,
                   "new notebook follows device paper and pencil without storing RGB; highlighter remains independent"))return 8;
@@ -4246,6 +4246,22 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !check(visible("emptyPageBookmarks"),"removing a bookmark updates the filtered list")||
                        !click("showBookmarkedPages")||
                        !check(visible("notebookPage-5"),"clearing the bookmark filter shows all pages again"))return 8;
+                    const auto renameNotebook=[&](const QString &name){
+                        return click("moreNotebookActionsButton")&&click("renameNotebookButton")&&
+                            findUi("pageTitleInput")&&findUi("pageTitleInput")->setProperty("text",name)&&
+                            invoke("renamePageDialog","accept");
+                    };
+                    if(!renameNotebook("Design book")||!canvas->open(fixture)||
+                       !check(canvas->notebookName()=="Design book"&&canvas->pageTitle("2")=="Idea board",
+                              "a notebook title is stored in the file")||
+                       !click("notebooksActionsButton")||!renameNotebook("")||
+                       !check(canvas->notebookName()=="Design notebook","without a title a notebook has its file name"))return 8;
+                    const auto foreign=dir.filePath("Not a notebook.canvas");
+                    {QFile file(foreign);if(!file.open(QIODevice::WriteOnly)||file.write(QByteArray(8192,'x'))!=8192)return 8;}
+                    if(!check(!canvas->openRecentNotebook(QUrl::fromLocalFile(foreign))&&canvas->notebookName()=="Design notebook"&&
+                              canvas->error()=="This file is not a Canvas notebook."&&canvas->save()&&QFileInfo(foreign).size()==8192,
+                              "a file in another format is refused with the reason and stays as it is")||
+                       !click("notebooksActionsButton"))return 8;
                     // Add enough pages that the destination cannot be reached on the visible list.
                     for(int i=0;i<10;++i)if(!canvas->addNotebookPage({{"size","infinite"}}))return 8;
                     const auto destination=ids().last();

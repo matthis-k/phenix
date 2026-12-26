@@ -36,7 +36,7 @@ fn shared_ui_catalog_publishes_simple_to_complex_families()->canvas_core::Result
         "phenix.geometry.construct.rectangle","phenix.geometry.construct.square",
         "phenix.geometry.construct.parallelogram","phenix.geometry.construct.quadrilateral",
         "phenix.geometry.construct.polygon","phenix.geometry.construct.regular-polygon","phenix.geometry.construct.equiangular-polygon",
-        "phenix.paths.construct.cubic",
+        "phenix.geometry.construct.cubic",
         "phenix.geometry.construct.segment","phenix.geometry.construct.area","phenix.geometry.symmetry",
     ]);
     let grouped=tools.iter().filter(|t|t["group"]["id"]==canvas_geometry::GROUP.id && t["group"]["mode"]=="construct")
@@ -57,7 +57,7 @@ fn shared_ui_catalog_publishes_simple_to_complex_families()->canvas_core::Result
     assert_eq!(choices(6),["Free","Regular","Equal angles"]);
     assert_eq!(family("draw"),[
         "phenix.geometry.line-tool","phenix.geometry.ellipse-tool","phenix.geometry.circle-tool","phenix.geometry.oval-tool",
-        "phenix.geometry.rectangle-tool","phenix.paths.cubic-tool",
+        "phenix.geometry.rectangle-tool","phenix.geometry.cubic-tool",
         "phenix.geometry.outline","phenix.geometry.fill",
     ]);
     let preset=|id:&str| &tools.iter().find(|t|t["id"]==id).unwrap()["variant"];

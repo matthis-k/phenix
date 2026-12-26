@@ -1,8 +1,8 @@
 use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ObjectDraft,PayloadEditing,CanvasControl,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Result,Stroke,ToolContribution,Workspace};
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
-const TYPE:&str="phenix.paths.cubic";
-pub const TOOL:&str="phenix.paths.cubic-tool";
+const TYPE:&str="phenix.geometry.cubic";
+pub const TOOL:&str="phenix.geometry.cubic-tool";
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Cubic { points:[Point;4] }
 fn decode(schema:u32,payload:&Value)->Result<Cubic> {
@@ -42,15 +42,15 @@ impl ObjectType for CubicType {
     }
     fn id(&self)-> &'static str { TYPE }
     fn erasable_outline(&self)->bool{true}
-    fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.paths.guide.cubic")}
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.cubic")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
-        if source_type!="phenix.paths.guide.cubic"{return Ok(None);}
+        if source_type!="phenix.geometry.guide.cubic"{return Ok(None);}
         let payload=serde_json::to_value(decode(source_schema,source)?)?;
         self.validate(s,&payload)?;
         Ok(Some(payload))
     }
     fn edit_source_geometry(&self,s:u32,edited:&Value,source_type:&str,source_schema:u32,_source:&Value)->Result<Option<Value>>{
-        if source_type!="phenix.paths.guide.cubic"||source_schema!=1{return Ok(None);}
+        if source_type!="phenix.geometry.guide.cubic"||source_schema!=1{return Ok(None);}
         Ok(Some(serde_json::to_value(decode(s,edited)?)?))
     }
     fn validate(&self,schema:u32,payload:&Value)->Result<()> { decode(schema,payload).map(|_|()) }
@@ -86,7 +86,7 @@ fn cubic_method(s:&Value)->&str{s["cubic_method"].as_str().unwrap_or("endpoint-t
 impl Construction for CubicType{
     fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn scenario_position_only(&self)->bool{true}
-    fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.paths.guide.cubic")}
+    fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.cubic")}
     fn representations(&self)->Vec<(&'static str,Value)>{
         [("Endpoint tangents","endpoint-tangents"),("Control points","control-points"),("Four curve points","interpolate")].into_iter()
             .map(|(label,id)|(label,serde_json::json!({"cubic_method":id}))).collect()
@@ -270,7 +270,7 @@ impl PayloadEditing for CubicType{
         c.points[i]=p;Ok(serde_json::to_value(c)?)
     }
 }
-// Keep the stored phenix.paths.* identifiers independent of package ownership.
+// Keep the stored phenix.geometry.* identifiers independent of package ownership.
 pub(super) fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(), phenix_plugin::Failure> {
     use canvas_core::{ConversionContribution,CubicBernstein,CubicHermite,CubicPower,CubicInterpolation};
     r.add(ConversionContribution::typed::<CubicBernstein,CubicHermite,_>("phenix.math.bernstein-hermite",100,|v|{
@@ -293,8 +293,8 @@ pub(super) fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),
     }))?;
     r.add(ObjectContribution(Box::new(CubicType)))?;
     r.add(ToolContribution(Box::new(ConstructionTool(CubicType))))?;
-    canvas_core::register_reference(r,||CubicType,"phenix.paths.guide.cubic","phenix.paths.construct.cubic","Construct Bézier")?;
-    r.add(Workspace::new("phenix.paths.vector","Vector",&[TOOL]))
+    canvas_core::register_reference(r,||CubicType,"phenix.geometry.guide.cubic","phenix.geometry.construct.cubic","Construct Bézier")?;
+    r.add(Workspace::new("phenix.geometry.vector","Vector",&[TOOL]))
 }
 
 

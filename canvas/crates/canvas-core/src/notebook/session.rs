@@ -24,6 +24,7 @@ pub(super) struct EditorFile {
     db: Connection,
     identity: Identity,
     version: i64,
+    saved: Saved,
 }
 fn data_version(db: &Connection) -> Result<i64> {
     Ok(db.pragma_query_value(None, "data_version", |r| r.get(0))?)
@@ -39,7 +40,7 @@ fn require_revision(db: &Connection, expected: i64) -> Result<()> {
 impl EditorFile {
     fn open(book: &Notebook, identity: Identity) -> Result<Self> {
         let db = book.connect(true).or_else(|_| book.connect(false))?;
-        let file = Self { version: data_version(&db)?, db, identity };
+        let file = Self { version: data_version(&db)?, db, identity, saved: None };
         file.check_path(&book.path)?;
         Ok(file)
     }
@@ -54,15 +55,19 @@ impl EditorFile {
         require_revision(&self.db, self.version)
     }
 
-    pub(super) fn write<T>(&mut self, path: &Path, action: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub(super) fn write<T>(&mut self, path: &Path, action: impl FnOnce(&mut Writer<'_>) -> Result<T>) -> Result<T> {
         self.check_path(path)?;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // data_version detects other connections' commits, never our own. Check it
         // only after acquiring the write transaction on the original connection.
         require_revision(&tx, self.version)?;
-        let value = action(&tx)?;
+        // A failed write leaves the file and what is known about it as they were.
+        let mut writer = Writer { tx: &tx, saved: self.saved.clone() };
+        let value = action(&mut writer)?;
+        let saved = writer.saved;
         if self.identity != Identity::from_path(path)? {return Err("the notebook moved during save".into());}
         tx.commit()?;
+        self.saved = saved;
         Ok(value)
     }
 
@@ -97,23 +102,29 @@ impl Notebook {
         let mut book = Self { path: path.into(), editor: None };
         let mut file = EditorFile::open(&book, Identity::from_path(path)?)?;
         let tx = file.db.transaction()?;
-        let format = version(&tx)?;
-        let page = read_page(&tx, format, active_id(&tx, format)?)?;
-        file.version = data_version(&tx)?;
+        let page = read_page(&tx, active_id(&tx)?)?;
+        let version = data_version(&tx)?;
         tx.commit()?;
+        file.version = version;
+        file.saved = Some((page.info.id, page.document.clone()));
         book.editor = Some(Arc::new(Mutex::new(file)));
         Ok((book, page))
     }
-    pub fn first_editor_save(path: &Path, doc: &Document) -> Result<Self> {
+    /// Claims an unused path for a new notebook.
+    pub fn first_editor_save(path: &Path, label: &NotebookLabel, doc: &Document) -> Result<Self> {
         doc.validate()?;
-        let payload = encode_document_payload(doc)?;
         let mut book = Self {path:path.into(),editor:None};
         let claimed = Identity::from_file(std::fs::OpenOptions::new().write(true).create_new(true).open(path)?)?;
         let result = (|| {
-            let mut file = EditorFile::open(&book, Identity::from_path(path)?)?;
-            if file.identity != claimed {return Err("new notebook was replaced".into());}
-            file.write(path, |tx| crate::initialize_legacy_document(tx, doc, payload))?;
-            Ok(file)
+            let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            db.pragma_update(None, "foreign_keys", true)?;
+            let identity = Identity::from_path(path)?;
+            if identity != claimed {return Err("new notebook was replaced".into());}
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            init_notebook(&tx, label, PageLayout::default(), doc)?;
+            tx.commit()?;
+            let saved = Some((PageId::FIRST, doc.clone()));
+            Ok(EditorFile { version: data_version(&db)?, db, identity, saved })
         })();
         match result {
             Ok(file) => {book.editor=Some(Arc::new(Mutex::new(file)));Ok(book)}
@@ -128,18 +139,16 @@ impl Notebook {
             let file = editor.lock().map_err(|_| "notebook lock poisoned")?;
             Self::backup_to(&file.db, output)
         }, |copy| copy.write(|tx| {
-            let format=version(tx)?;
-            read_page(tx,format,page)?;
-            save_page(tx,format,page,doc)?;
-            if format==FORMAT {set_active(tx,page)?;}
-            Ok(())
+            let info=read_page(tx,page)?.info;
+            tx.save_page(page,doc)?;
+            tx.select(&Page{info,document:doc.clone()})
         }))
     }
 }
 /// A shared read revision. Under rollback journaling detach to temporary disk on
 /// the rendering worker before decoding the first inactive page. WAL readers can
 /// continue streaming the original pinned revision while another writer commits.
-pub struct NotebookReadSnapshot { db: Connection, format: i64, detach: bool }
+pub struct NotebookReadSnapshot { db: Connection, detach: bool }
 impl Notebook {
     pub fn read_snapshot(&self) -> Result<NotebookReadSnapshot> {
         // Take the editor lock before starting a rollback-journal reader. A writer
@@ -148,13 +157,14 @@ impl Notebook {
             .transpose().map_err(|_| "notebook lock poisoned")?;
         let db=self.connect(false)?;
         db.execute_batch("BEGIN DEFERRED")?;
-        let format=version(&db)?;
+        // The first read is what pins the revision.
+        active_id(&db)?;
         // Pin the reader first. Compare data_version on the original connection,
         // where the editor's baseline was recorded. Otherwise a peer can change
         // both pages and leave an export mixing old active and new sibling data.
         if let Some(editor) = editor { editor.check_revision(&self.path)?; }
         let mode:String=db.pragma_query_value(None,"journal_mode",|r|r.get(0))?;
-        Ok(NotebookReadSnapshot {db,format,detach:mode!="wal"})
+        Ok(NotebookReadSnapshot {db,detach:mode!="wal"})
     }
 }
 impl NotebookReadSnapshot {
@@ -164,6 +174,6 @@ impl NotebookReadSnapshot {
             if !matches!(Backup::new(&self.db,&mut temp)?.step(-1)?,StepResult::Done){return Err("could not freeze source pages".into());}
             self.db=temp;self.detach=false;
         }
-        read_page(&self.db,self.format,id)
+        read_page(&self.db,id)
     }
 }

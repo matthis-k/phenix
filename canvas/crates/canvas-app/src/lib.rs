@@ -2,7 +2,7 @@
 //! gesture descriptors and render primitives; object behavior stays in plugins.
 use canvas_core::{Document, Editor, NamedPalette, Object, PathCommand, Point, PointerSample, Primitive, Result, Scene, Transform};
 use serde_json::{json, Value};
-use canvas_core::notebook::{Notebook,Page,PageId,PageInfo,PageLayout,PagePaper,PageSize};
+use canvas_core::notebook::{Notebook,NotebookLabel,Page,PageEntry,PageId,PageInfo,PageLayout,PagePaper,PageSize};
 use canvas_core::paper::{PaperGrid};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
@@ -11,6 +11,7 @@ struct Session {
     editor: Editor,
     file: PathBuf,
     notebook: Option<Notebook>,
+    label: NotebookLabel,
     page: PageInfo,
     page_history:PageHistory,
     dirty: bool,
@@ -63,10 +64,11 @@ impl Session {
             let (book,page)=Notebook::open_editor(&file)?;
             (Some(book),page)
         };
+        let label=match &notebook {Some(book)=>book.label()?,None=>NotebookLabel::new("")?};
         let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
         editor.set_paper_grid(page.layout.capture_grid());
         Ok(Self {
-            editor,page,notebook,page_history:PageHistory::default(),
+            editor,page,notebook,label,page_history:PageHistory::default(),
             dirty: awaiting_first_save, awaiting_first_save,
             published:BTreeMap::new(),published_revision:None,published_palette:NamedPalette::default(),published_order:vec![],published_live:vec![],live:None,invocation:None,contact_rendering:false,diagnostic:None,
             file,
@@ -277,7 +279,7 @@ impl Session {
     }
     fn save(&mut self) -> Result<()> {
         if self.dirty {
-            self.notebook=Some(save_page_snapshot(&self.file,self.page.id,self.editor.document(),self.notebook.as_ref())?);
+            self.notebook=Some(save_page_snapshot(&self.file,&self.label,self.page.id,self.editor.document(),self.notebook.as_ref())?);
             self.dirty=false;
             self.awaiting_first_save=false;
         }
@@ -589,6 +591,20 @@ pub unsafe extern "C" fn canvas_notebook_check_open(path:*const c_char)->bool {
         Ok(true)
     })
 }
+/// The title stored in a notebook that is not open. Null for a file this version cannot read.
+///
+/// # Safety
+/// The path must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_notebook_title(path:*const c_char)->*mut c_char {
+    guard(std::ptr::null_mut(),||{
+        let label=Notebook::open(unsafe {
+            // SAFETY: The caller keeps the path NUL-terminated and readable until copied.
+            string(path)
+        }?)?.label()?;
+        Ok(CString::new(label.title)?.into_raw())
+    })
+}
 fn new_page_document(paper:Option<[u8;3]>)->Result<Document>{
     let mut document=Document::default();
     if let Some(fallback)=paper{
@@ -608,9 +624,9 @@ fn open_notebook(path:PathBuf,paper:Option<[u8;3]>)->Result<bool>{
     *session = Some(opened);
     Ok(true)
 }
-fn save_page_snapshot(path:&std::path::Path,page:PageId,document:&Document,book:Option<&Notebook>)->Result<Notebook> {
+fn save_page_snapshot(path:&std::path::Path,label:&NotebookLabel,page:PageId,document:&Document,book:Option<&Notebook>)->Result<Notebook> {
     if let Some(book)=book {book.save_active(page,document)?;Ok(book.clone())}
-    else if page==PageId::FIRST {Notebook::first_editor_save(path,document)}
+    else if page==PageId::FIRST {Notebook::first_editor_save(path,label,document)}
     else {Err("invalid first page".into())}
 }
 
@@ -642,13 +658,35 @@ fn page_layout(input:&Value,base:PageLayout)->Result<PageLayout>{
 #[no_mangle]
 pub extern "C" fn canvas_notebook_pages()->*mut c_char{
     result_string(|| {
-        let (book, active) = session(|s| Ok((s.notebook.clone(), s.page)))?;
+        let (book, label, active) = session(|s| Ok((s.notebook.clone(), s.label.clone(), s.page)))?;
         let pages = match book {
             Some(book) => book.catalog()?.pages,
-            None => vec![active],
+            None => vec![PageEntry{id:active.id,layout:active.layout,title:String::new(),bookmarked:false}],
         };
-        Ok(json!({"active":active.id.get().to_string(),"pages":pages.into_iter().map(page_wire).collect::<Vec<_>>()}))
+        Ok(json!({"id":label.id,"title":label.title,"active":active.id.get().to_string(),
+            "pages":pages.into_iter().map(|page|{
+                let mut wire=page_wire(PageInfo{id:page.id,layout:page.layout});
+                wire["title"]=page.title.into();
+                wire["bookmarked"]=page.bookmarked.into();
+                wire
+            }).collect::<Vec<_>>()}))
     })
+}
+
+/// Titles and bookmarks. They change neither the drawing nor its undo history.
+fn label_notebook(s:&mut Session,action:&str,input:&Value)->Result<bool>{
+    if s.awaiting_first_save{s.save()?;}
+    let book=s.notebook.as_ref().ok_or("notebook has not been saved")?;
+    let title=||input["title"].as_str().ok_or("missing title");
+    if action=="rename_notebook"{
+        book.rename(title()?)?;
+        s.label=book.label()?;
+        return Ok(true)
+    }
+    let page=input["id"].as_str().and_then(|id|PageId::new(id.parse().ok()?)).ok_or("invalid page id")?;
+    if action=="rename"{book.rename_page(page,title()?)?;}
+    else{book.bookmark_page(page,input["bookmarked"].as_bool().ok_or("missing bookmark")?)?;}
+    Ok(true)
 }
 
 /// # Safety
@@ -663,6 +701,7 @@ pub unsafe extern "C" fn canvas_notebook_page_action(input:*const c_char)->bool{
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
         session(|s|{
             let action=input["action"].as_str().ok_or("missing page action")?;
+            if matches!(action,"rename_notebook"|"rename"|"bookmark"){return label_notebook(s,action,&input);}
             // Validate caller input before creating or modifying a file.
             let page_id=|field:&str| -> Result<PageId> {
                 PageId::new(input[field].as_str().ok_or("missing page id")?.parse()?).ok_or_else(||"invalid page id".into())
@@ -1508,16 +1547,16 @@ pub unsafe extern "C" fn canvas_diagnostic_native_finish(bundle:*const c_char)->
 // snapshot is flushed. Input can continue against the live editor.
 fn flush_current_notebook() -> Result<Notebook> {
     let (book, pending) = session(|s| {
-        let pending = s.dirty.then(|| (s.file.clone(), s.page.id, s.editor.document().clone()));
+        let pending = s.dirty.then(|| (s.file.clone(), s.label.clone(), s.page.id, s.editor.document().clone()));
         s.dirty = false;
         Ok((s.notebook.clone(), pending))
     })?;
-    let Some((path, page, document)) = pending else {
+    let Some((path, label, page, document)) = pending else {
         let book = book.ok_or("notebook has not been saved")?;
         book.verify_editor_revision()?;
         return Ok(book);
     };
-    match save_page_snapshot(&path, page, &document, book.as_ref()) {
+    match save_page_snapshot(&path, &label, page, &document, book.as_ref()) {
         Ok(saved) => session(|s| {
             s.notebook = Some(saved.clone());
             s.awaiting_first_save = false;
@@ -2183,8 +2222,8 @@ pub unsafe extern "C" fn canvas_recover_notebook(path:*const c_char)->bool {
             string(path)
         }?);
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
-        let (book,page,document)=session(|s|Ok((s.notebook.clone(),s.page.id,s.editor.document().clone())))?;
-        if let Some(book)=book{book.recovery_copy(&path,page,&document)?;}else{canvas_core::save_new(&path,&document)?;}
+        let (book,label,page,document)=session(|s|Ok((s.notebook.clone(),s.label.clone(),s.page.id,s.editor.document().clone())))?;
+        if let Some(book)=book{book.recovery_copy(&path,page,&document)?;}else{Notebook::first_editor_save(&path,&label,&document)?;}
         Ok(true)
     })
 }
@@ -2520,13 +2559,13 @@ mod reference_preview_regression {
 
     #[test]
     fn construction_adjustment_keeps_unrelated_bezier_guides() -> Result<()> {
-        const GUIDE:&str="phenix.paths.guide.cubic";
+        const GUIDE:&str="phenix.geometry.guide.cubic";
         const TOOL:&str="phenix.selection.select";
         let payload=json!({"points":[{"x":30.,"y":80.},{"x":60.,"y":20.},{"x":100.,"y":140.},{"x":130.,"y":80.}]});
         let mut document=Document::default();
         let edited=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::default())?;
         let untouched=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::translation(Point::new(240.,0.)))?;
-        let ink=document.insert_placed(0,"phenix.paths.cubic",1,payload,vec![],Transform::translation(Point::new(0.,180.)))?;
+        let ink=document.insert_placed(0,"phenix.geometry.cubic",1,payload,vec![],Transform::translation(Point::new(0.,180.)))?;
         let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
         editor.apply(TOOL,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
         editor.apply(TOOL,0,json!({"context":"properties","object":edited.to_string()}))?;

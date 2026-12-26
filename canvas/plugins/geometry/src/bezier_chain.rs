@@ -7,8 +7,8 @@ use canvas_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const TOOL: &str = "phenix.paths.fit-bezier";
-pub(super) const TYPE: &str = "phenix.paths.bezier-chain";
+const TOOL: &str = "phenix.geometry.fit-bezier";
+pub(super) const TYPE: &str = "phenix.geometry.bezier-chain";
 const MAX_SPANS: usize = 64;
 const MAX_SAMPLES: usize = 262_144;
 const EPS: f64 = 1e-10;

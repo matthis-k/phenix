@@ -888,7 +888,7 @@ fn all_curve_guides_intersections_segments_and_fill()->Result<()>{
         Fixture{id:"phenix.geometry.guide.circle",payload:json!({"center":p(0.,0.),"radius":55.}),at:p(55.*c,55.*s),tangent:c.atan2(-s),interior:Some(p(0.,0.))},
         Fixture{id:"phenix.geometry.guide.ellipse",payload:json!({"center":p(0.,0.),"axis":p(80.,0.),"minor":45.}),at:p(80.*c,45.*s),tangent:(45.*c).atan2(-80.*s),interior:Some(p(0.,0.))},
         Fixture{id:"phenix.geometry.guide.oval",payload:json!({"start":p(-100.,0.),"end":p(100.,60.)}),at:p(18.,0.),tangent:0.,interior:Some(p(0.,30.))},
-        Fixture{id:"phenix.paths.guide.cubic",payload:json!({"points":bez}),at:b,tangent:tangent.y.atan2(tangent.x),interior:None},
+        Fixture{id:"phenix.geometry.guide.cubic",payload:json!({"points":bez}),at:b,tangent:tangent.y.atan2(tangent.x),interior:None},
     ];
     let center=p(200.,200.);
     let placement=|f:&Fixture,second:bool|{

@@ -179,6 +179,7 @@ bool CanvasItem::openNotebookFile(const QUrl &url,bool importAsCopy) {
     const auto generation=m_notebookGeneration;
     m_fileImportBusy=true;emit fileImportBusyChanged();
     m_pageWorkers.start([this,url,folder,label,generation]{
+        QString reason=tr("Could not import the notebook copy. Choose an intact .canvas file.");
         const QString path=[&]() -> QString {
             QTemporaryDir staging(folder+"/.incoming-XXXXXX");
             if(!staging.isValid())return {};
@@ -188,8 +189,11 @@ bool CanvasItem::openNotebookFile(const QUrl &url,bool importAsCopy) {
                 if(!source.open(QIODevice::ReadOnly)||!target.open(QIODevice::WriteOnly)||
                    !copyNotebookBytes(source,target,m_pageStopping)||!target.flush())return {};
             }
-            if(m_pageStopping.load(std::memory_order_relaxed)||
-               !canvas_notebook_check_open(snapshot.toUtf8().constData()))return {};
+            if(m_pageStopping.load(std::memory_order_relaxed))return {};
+            if(!canvas_notebook_check_open(snapshot.toUtf8().constData())){
+                reason=takeNativeError(reason);
+                return {};
+            }
             for(int i=1;i<=100;++i){
                 const auto name=i==1?label:label+QStringLiteral(" (%1)").arg(i);
                 const auto destination=QDir(folder).filePath(name+".canvas");
@@ -198,10 +202,10 @@ bool CanvasItem::openNotebookFile(const QUrl &url,bool importAsCopy) {
             }
             return {};
         }();
-        QMetaObject::invokeMethod(this,[this,path,generation]{
+        QMetaObject::invokeMethod(this,[this,path,reason,generation]{
             m_fileImportBusy=false;emit fileImportBusyChanged();
             if(path.isEmpty()){
-                fail(tr("Could not import the notebook copy. Choose an intact .canvas file."));
+                fail(reason);
                 emit fileImportFinished(false,QString());return;
             }
             // Never interrupt a gesture or switch away from a notebook the

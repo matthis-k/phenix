@@ -1,7 +1,7 @@
 //! Notebook-wide source files, independent of any page's placed objects.
-use super::{version, Notebook};
+use super::{drop_unused_content, store_content, Notebook};
 use crate::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
 pub const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
@@ -15,13 +15,6 @@ pub struct NotebookResource {
     pub mime: String,
     pub url: String,
     pub size: usize,
-}
-
-fn exists(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='notebook_resource')",
-        [], |row| row.get(0),
-    )?)
 }
 
 fn validate(name: &str, mime: &str, url: &str, size: usize) -> Result<()> {
@@ -38,13 +31,11 @@ fn validate(name: &str, mime: &str, url: &str, size: usize) -> Result<()> {
 impl Notebook {
     pub fn resources(&self) -> Result<Vec<NotebookResource>> {
         self.read(|tx| {
-            version(tx)?;
-            if !exists(tx)? { return Ok(Vec::new()); }
             let mut query = tx.prepare(
-                "SELECT id, CASE WHEN length(CAST(name AS BLOB)) <= 512 THEN name END,
-                        CASE WHEN length(CAST(mime AS BLOB)) <= 128 THEN mime END,
-                        CASE WHEN length(CAST(url AS BLOB)) <= 4096 THEN url END, length(data)
-                 FROM notebook_resource ORDER BY id DESC LIMIT ?1",
+                "SELECT r.id, CASE WHEN octet_length(r.name) <= 512 THEN r.name END,
+                        CASE WHEN octet_length(r.mime) <= 128 THEN r.mime END,
+                        CASE WHEN octet_length(r.url) <= 4096 THEN r.url END, COALESCE(length(c.data),0)
+                 FROM resource r LEFT JOIN content c ON c.id=r.content ORDER BY r.id DESC LIMIT ?1",
             )?;
             let mut rows = query.query([MAX_ITEMS + 1])?;
             let mut result = Vec::new();
@@ -66,27 +57,21 @@ impl Notebook {
     pub fn add_resource(&self, name: &str, mime: &str, url: &str, bytes: &[u8]) -> Result<i64> {
         validate(name, mime, url, bytes.len())?;
         self.write(|tx| {
-            version(tx)?;
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS notebook_resource (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL, mime TEXT NOT NULL, url TEXT NOT NULL, data BLOB NOT NULL
-                )",
-            )?;
+            let content = if bytes.is_empty() { None } else { Some(store_content(tx, bytes)?) };
             if let Some(id) = tx.query_row(
-                "SELECT MIN(id) FROM notebook_resource WHERE mime=?1 AND url=?2 AND length(data)=?3 AND data=?4",
-                params![mime, url, bytes.len(), bytes], |row| row.get::<_, Option<i64>>(0),
+                "SELECT MIN(id) FROM resource WHERE mime=?1 AND url=?2 AND content IS ?3",
+                params![mime, url, content], |row| row.get::<_, Option<i64>>(0),
             )? { return Ok(id); }
             let (count, total): (usize,usize) = tx.query_row(
-                "SELECT COUNT(*), COALESCE(SUM(length(data)), 0) FROM notebook_resource",
+                "SELECT COUNT(*), COALESCE(SUM(length(c.data)), 0) FROM resource r LEFT JOIN content c ON c.id=r.content",
                 [], |row| Ok((row.get(0)?,row.get(1)?)),
             )?;
             if count >= MAX_ITEMS || total.saturating_add(bytes.len()) > MAX_TOTAL_BYTES {
                 return Err("notebook resource library is full".into());
             }
             tx.execute(
-                "INSERT INTO notebook_resource(name,mime,url,data) VALUES (?1,?2,?3,?4)",
-                params![name, mime, url, bytes],
+                "INSERT INTO resource (name,mime,url,content) VALUES (?1,?2,?3,?4)",
+                params![name, mime, url, content],
             )?;
             Ok(tx.last_insert_rowid())
         })
@@ -94,22 +79,20 @@ impl Notebook {
 
     pub fn resource_bytes(&self, id: i64) -> Result<Vec<u8>> {
         self.read(|tx| {
-            version(tx)?;
-            if id <= 0 || !exists(tx)? { return Err("resource not found".into()); }
             Ok(tx.query_row(
-                "SELECT data FROM notebook_resource WHERE id=?1 AND length(data) BETWEEN 1 AND ?2",
+                "SELECT c.data FROM resource r JOIN content c ON c.id=r.content
+                 WHERE r.id=?1 AND length(c.data)<=?2",
                 params![id, MAX_RESOURCE_BYTES], |row| row.get(0),
-            )?)
+            ).optional()?.ok_or("resource not found")?)
         })
     }
 
     pub fn remove_resource(&self, id: i64) -> Result<()> {
         self.write(|tx| {
-            version(tx)?;
-            if id <= 0 || !exists(tx)? ||
-                tx.execute("DELETE FROM notebook_resource WHERE id=?1", [id])? != 1
-            { return Err("resource not found".into()); }
-            Ok(())
+            if tx.execute("DELETE FROM resource WHERE id=?1", [id])? != 1 {
+                return Err("resource not found".into());
+            }
+            drop_unused_content(tx)
         })
     }
 }
