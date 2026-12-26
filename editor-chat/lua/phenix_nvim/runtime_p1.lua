@@ -3,6 +3,7 @@
 local Client = require("phenix_client")
 local ACP = require("phenix_client.acp")
 local Config = require("phenix_nvim.config")
+local LastModel = require("phenix_nvim.last_model")
 local Transcript = require("phenix_client.transcript")
 local auth_ui = require("phenix_nvim.ui.auth")
 local reference = require("phenix_nvim.reference")
@@ -31,8 +32,10 @@ local state = {
   agents = {},
   -- Prompts that wait until the session is free, per session, oldest first.
   queued = {},
-  -- Per session: phenix.Usage of its account, plus when to ask again.
+  -- Per account: phenix.Usage, plus when to ask again.
   usage = {},
+  -- Sessions whose last prompt failed because of a usage limit.
+  refused = {},
   listeners = {},
   projection = Transcript.new(),
   pending = {},
@@ -275,6 +278,7 @@ function M.disconnect()
   state.queued = {}
   state.loading = {}
   state.usage = {}
+  state.refused = {}
   dismiss_session()
   state.replay_revision = {}
   state.projection = Transcript.new()
@@ -284,32 +288,47 @@ function M.disconnect()
   emit("status", M.status())
 end
 
+local function management_of(client)
+  return (client and client:capabilities() or {}).management or {}
+end
+
 local USAGE_INTERVAL = 60
 
--- Ask after `delay` seconds how much the session's account has left. A later
--- call replaces a waiting one. Usage is information only: a failure keeps the
--- last report and never interrupts the user.
-local function refresh_usage(client, session_id, delay)
-  local management = (client:capabilities() or {}).management or {}
-  if management.usage_reports ~= true then return end
-  local entry = state.usage[session_id] or { windows = {} }
-  state.usage[session_id] = entry
+local function usage_key(account)
+  return account.provider_id .. "/" .. account.connection_id .. "/" .. (account.profile_id or "")
+end
+
+---What a session draws from, or what the next one will.
+local function account_of(session_id)
+  if session_id == nil then
+    local last = LastModel.get()
+    return last and last.selection
+  end
+  local model, agent = state.models[session_id], state.agents[session_id]
+  return model and model.selection or agent and agent.account
+end
+
+-- Ask after `delay` seconds how much an account has left. A later call replaces
+-- a waiting one. Usage is information only: a failure keeps the last report and
+-- never interrupts the user.
+---@param done? fun(usage: phenix.Usage)
+local function refresh_usage(client, account, delay, done)
+  if account == nil or management_of(client).usage_reports ~= true then return end
+  local key = usage_key(account)
+  local entry = state.usage[key] or { windows = {} }
+  state.usage[key] = entry
   entry.request = (entry.request or 0) + 1
   local request = entry.request
-  local function current()
-    return state.client == client and state.usage[session_id] == entry
-      and entry.request == request
-  end
+  local function current() return state.client == client and state.usage[key] == entry end
   local function ask()
-    if not current() then return end
+    if not current() or entry.request ~= request then return end
     entry.asked_at = os.time()
-    client:session_usage(session_id, function(report)
-      if not current() then return end
-      if report then
-        entry.reported, entry.observed_at = report.reported, report.observed_at
-        entry.windows = report.windows
-      end
+    client:provider_usage(account, function(report)
+      if not current() or not report then return end
+      entry.reported, entry.observed_at = report.reported, report.observed_at
+      entry.windows = report.windows
       emit("status", M.status())
+      if done then done(vim.deepcopy(entry)) end
       -- The numbers change by themselves only at a reset.
       local now, reset = os.time(), nil
       for _, window in ipairs(entry.windows) do
@@ -317,8 +336,9 @@ local function refresh_usage(client, session_id, delay)
           reset = math.min(reset or window.resets_at, window.resets_at)
         end
       end
-      if reset and session_id == state.active then
-        refresh_usage(client, session_id, reset - now + 5)
+      local shown = account_of(state.active)
+      if reset and shown and usage_key(shown) == key then
+        refresh_usage(client, account, reset - now + 5)
       end
     end)
   end
@@ -326,22 +346,114 @@ local function refresh_usage(client, session_id, delay)
 end
 
 -- Reading usage can start a process, so do it at most once a minute.
-local function refresh_usage_soon(client, session_id)
-  local asked_at = (state.usage[session_id] or {}).asked_at
-  refresh_usage(client, session_id,
-    asked_at and math.max(0, asked_at + USAGE_INTERVAL - os.time()) or 0)
+local function refresh_usage_soon(client, account, done)
+  local entry = account and state.usage[usage_key(account)]
+  local wait = entry and entry.asked_at
+    and math.max(0, entry.asked_at + USAGE_INTERVAL - os.time()) or 0
+  if wait > 0 and done and entry.reported ~= nil then done(vim.deepcopy(entry)); return end
+  refresh_usage(client, account, done and 0 or wait, done)
 end
 
-local function choose_managed(client, session_id, callback)
-  local management = client:capabilities().management
-  local model = session_id and state.models[session_id] or nil
-  require("phenix_nvim.managed_selection").choose(client, {
+-- Such a host binds an account and a model to each conversation. Its accounts
+-- and models are one list.
+local function selects_models(client)
+  return management_of(client).managed_session_selection == true
+end
+
+---@param options? { accounts?: boolean, note?: string }
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
+local function choose_managed(client, session_id, options, callback)
+  local management = management_of(client)
+  local model = LastModel.get()
+  if session_id then model = state.models[session_id] end
+  require("phenix_nvim.managed_selection").choose(client, vim.tbl_extend("force", {
     anonymous = management.anonymous_models, project_reads_ask = management.project_reads_ask,
     continues = session_id ~= nil, current = model and model.selection,
     authenticate = function(method, done)
       require("phenix_nvim.actions").authenticate_method(method, done)
     end,
-  }, callback)
+    sign_out = function(account, label, done)
+      require("phenix_nvim.actions").revoke_credential(account.provider_id, account.connection_id,
+        account.profile_id, function(value, problem)
+          if value then state.usage[usage_key(account)] = nil end
+          done(value, problem)
+        end, label)
+    end,
+    usage = function(account, again, done)
+      if again then state.usage[usage_key(account)] = nil end
+      refresh_usage_soon(client, account, done)
+    end,
+  }, options or {}), function(selection, problem, label, images)
+    if selection then
+      LastModel.set({ label = label, selection = selection, images = images })
+      emit("status", M.status())
+    end
+    callback(selection, problem, label, images)
+  end)
+end
+
+---Whether accounts and models are chosen in one list. Known once connected.
+function M.selects_models()
+  return selects_models(state.client)
+end
+
+---What a chat without a session starts with, unless the user is asked for a
+---model first: its name, and what is left of its account.
+---@return { model_name?: string, usage?: phenix.Usage }
+function M.next_message()
+  local last = LastModel.get()
+  if last == nil or state.connection == "ready" and not selects_models(state.client) then
+    return {}
+  end
+  local entry = state.usage[usage_key(last.selection)]
+  if (entry == nil or entry.asked_at == nil) and state.connection == "ready" then
+    local client = state.client
+    vim.schedule(function()
+      local waiting = state.usage[usage_key(last.selection)]
+      if current_client(client) and (waiting == nil or waiting.asked_at == nil) then
+        refresh_usage(client, last.selection, 0)
+      end
+    end)
+  end
+  return { model_name = last.label, usage = vim.deepcopy(entry) }
+end
+
+-- Create a session with the model that the user chose last. Ask only if there
+-- is none or its account cannot use it now.
+local function new_managed(client, superseded, settled)
+  local selections = require("phenix_nvim.managed_selection")
+  local function create(selection, label, images, refused)
+    client:new_selected_session(selection, function(result, failure)
+      if failure then
+        selections.forget(client)
+        if refused and failure.code == -32602 then refused(); return end
+      elseif result then
+        state.models[result.session_id] = { label = label, selection = selection, images = images }
+      end
+      settled(result, failure)
+    end)
+  end
+  local function current()
+    if not current_client(client) then settled(nil, nil); return false end
+    if not superseded() then return true end
+    settled(nil, { kind = "superseded", message = "A newer session selection replaced this one" })
+    return false
+  end
+  local function ask(note)
+    choose_managed(client, nil, { note = note }, function(selection, problem, label, images)
+      if not current() then return end
+      if problem then settled(nil, problem) else create(selection, label, images) end
+    end)
+  end
+  local last = LastModel.get()
+  if not last then ask(); return end
+  local function unavailable_now()
+    if current() then ask(last.label .. " is not available now. Choose another.") end
+  end
+  selections.renew(client, management_of(client).anonymous_models, last.selection, function(selection)
+    if not selection then unavailable_now()
+    elseif current() then create(selection, last.label, last.images, unavailable_now) end
+  end)
 end
 
 function M.new_session(callback)
@@ -355,31 +467,12 @@ function M.new_session(callback)
         if revision == state.active_revision then state.active = result.session_id end
         state.known[result.session_id] = true
         emit("status", M.status())
-        refresh_usage(client, result.session_id, 0)
+        refresh_usage_soon(client, account_of(result.session_id))
       end
       if callback then callback(result, problem) end
     end
-    local capabilities = client:capabilities() or {}
-    if (capabilities.management or {}).managed_session_selection == true then
-      choose_managed(client, nil, function(selection, problem, label, images)
-        if retired_reply(client, callback) then return end
-        if revision ~= state.active_revision then
-          settled(nil, { kind = "superseded", message = "A newer session selection replaced this one" })
-        elseif problem then
-          settled(nil, problem)
-        else
-          client:new_selected_session(selection, function(result, failure)
-            if failure then
-              require("phenix_nvim.managed_selection").forget(client)
-            elseif result then
-              state.models[result.session_id] = {
-                label = label, selection = selection, images = images,
-              }
-            end
-            settled(result, failure)
-          end)
-        end
-      end)
+    if selects_models(client) then
+      new_managed(client, function() return revision ~= state.active_revision end, settled)
     else
       client:new_session(settled)
     end
@@ -391,7 +484,7 @@ end
 function M.leave_session(callback)
   connected(function(client, err)
     if err then callback(nil, err); return end
-    if ((client:capabilities() or {}).management or {}).managed_session_selection ~= true then
+    if not selects_models(client) then
       callback(false, nil)
       return
     end
@@ -427,9 +520,8 @@ local function reload(client, session_id, revision, load, callback)
       if revision == state.active_revision then state.active = session_id end
       state.known[session_id] = true
       state.turns[session_id] = nil
-      -- Another model can belong to another account.
-      state.usage[session_id] = nil
-      refresh_usage(client, session_id, 0)
+      state.refused[session_id] = nil
+      refresh_usage_soon(client, account_of(session_id))
     end
     emit("sessions", state.projection:session_state())
     emit("status", M.status())
@@ -437,19 +529,9 @@ local function reload(client, session_id, revision, load, callback)
   end)
 end
 
-function M.resume_session(session_id, callback)
-  state.active_revision = state.active_revision + 1
-  local revision = state.active_revision
-  connected(function(client, err)
-    if err then if callback then callback(nil, err) end; return end
-    reload(client, session_id, revision, function(done)
-      client:load_session(session_id, done)
-    end, callback)
-  end)
-end
-
 -- Keep the conversation and answer its next prompts with another model.
-local function switch_model(client, session_id, callback)
+---@param options? { accounts?: boolean, note?: string }
+local function switch_model(client, session_id, options, callback)
   local function finish(value, problem)
     if callback then callback(value, problem) end
   end
@@ -459,8 +541,9 @@ local function switch_model(client, session_id, callback)
       message = "Wait for the answer, or stop it with :Phenix cancel, before changing the model" })
     return true
   end
-  if busy() then return end
-  choose_managed(client, session_id, function(selection, problem, label, images)
+  -- Signing in or out does not have to wait for an answer.
+  if not (options and options.accounts) and busy() then return end
+  choose_managed(client, session_id, options, function(selection, problem, label, images)
     if retired_reply(client, callback) then return end
     if problem then finish(nil, problem); return end
     if busy() then return end
@@ -479,6 +562,32 @@ local function switch_model(client, session_id, callback)
   end)
 end
 
+function M.resume_session(session_id, callback)
+  state.active_revision = state.active_revision + 1
+  local revision = state.active_revision
+  connected(function(client, err)
+    if err then if callback then callback(nil, err) end; return end
+    reload(client, session_id, revision, function(done)
+      client:load_session(session_id, done)
+    end, function(value, problem)
+      -- The host refuses a chat whose account signed out or whose model is
+      -- gone. The conversation is still there and can go on with another one.
+      if problem and problem.code == -32602 and revision == state.active_revision
+        and selects_models(client) and management_of(client).session_model_switch == true
+      then
+        switch_model(client, session_id, {
+          note = "This chat cannot use its model now. Choose one to go on.",
+        }, function(switched, failure)
+          if failure and failure.kind == "cancelled" then failure = problem end
+          if callback then callback(switched, failure) end
+        end)
+        return
+      end
+      if callback then callback(value, problem) end
+    end)
+  end)
+end
+
 function M.activate_session(session_id, callback)
   if session_id == nil then
     state.active_revision = state.active_revision + 1
@@ -489,7 +598,7 @@ function M.activate_session(session_id, callback)
     state.active_revision = state.active_revision + 1
     state.active = session_id
     emit("status", M.status())
-    if state.client then refresh_usage_soon(state.client, session_id) end
+    if state.client then refresh_usage_soon(state.client, account_of(session_id)) end
     if callback then callback(state.projection:session(session_id), nil) end
   else
     M.resume_session(session_id, callback)
@@ -688,6 +797,7 @@ function M.prompt(session_id, segments, callback)
     end
     state.running[session_id] = (state.running[session_id] or 0) + 1
     emit("status", M.status())
+    local account = account_of(session_id)
     client:send_content(session_id, content, function(result, send_error)
       if retired_reply(client, callback) then return end
       local left = state.running[session_id] - 1
@@ -695,15 +805,19 @@ function M.prompt(session_id, segments, callback)
       unqueue(session_id, text)
       local refused = send_error ~= nil and send_error.usage_limit == true
       if refused or (result and result.stop_reason == "end_turn") then
-        state.usage[session_id] = state.usage[session_id] or { windows = {} }
-        state.usage[session_id].refused = refused
+        state.refused[session_id] = refused or nil
+        if account then
+          local key = usage_key(account)
+          state.usage[key] = state.usage[key] or { windows = {} }
+          state.usage[key].refused = refused or nil
+        end
       end
       dismiss_session(session_id)
       emit("status", M.status())
       if send_error then
-        refresh_usage(client, session_id, 0)
+        refresh_usage(client, account, 0)
       else
-        refresh_usage_soon(client, session_id)
+        refresh_usage_soon(client, account)
       end
       if state.replay_revision[session_id] == revision and result and result.stop_reason == "end_turn" then
         state.turns[session_id] = vim.deepcopy(result.turn)
@@ -732,26 +846,34 @@ function M.cancel_active()
   end)
 end
 
--- A managed host binds one account and model to a conversation when it is
--- created. There, choosing a model means creating a conversation, which the
--- editor owns because it must bind the result to a window.
-function M.choose_model(callback)
+-- Choose the model of the active session, or the one that the next session
+-- starts with. Only a host that binds a model to each conversation can do the
+-- latter; the others keep their models per session and need one first.
+---@param options? { draft?: boolean, accounts?: boolean } `draft` if the chat has no session yet
+function M.choose_model(callback, options)
+  options = options or {}
   connected(function(client, err)
     if err then if callback then callback(nil, err) end; return end
     local management = (client:capabilities() or {}).management or {}
     local fixed = management.managed_session_selection == true and not management.models
-    if not state.active then
-      if callback then callback(nil, fixed and {
-        kind = "session_required",
-        message = "Choosing a model starts a new Phenix session",
-      } or {
-        kind = "not_found",
-        message = "Create a Phenix session with :Phenix session new before choosing a model",
-      }) end
+    local session_id = not options.draft and state.active or nil
+    if fixed and session_id and management.session_model_switch == true then
+      switch_model(client, session_id, { accounts = options.accounts }, callback)
       return
     end
-    if fixed and management.session_model_switch == true then
-      switch_model(client, state.active, callback)
+    if fixed and (session_id == nil or options.accounts) then
+      choose_managed(client, nil, { accounts = options.accounts }, function(_, problem, label)
+        if retired_reply(client, callback) then return end
+        if callback then callback(not problem and { selected = label } or nil, problem) end
+      end)
+      return
+    end
+    if session_id == nil then
+      if callback then callback(nil, management.models and {
+        kind = "session_required", message = "This Phenix runtime lists models per session",
+      } or {
+        kind = "unsupported", message = "This Phenix runtime offers no choice of models",
+      }) end
       return
     end
     if fixed then
@@ -809,14 +931,16 @@ function M.usage(callback)
       callback({ usage = status.usage, model_name = status.model_name,
         last_turn = vim.deepcopy(state.turns[id]) }, nil)
     end
-    local management = (client:capabilities() or {}).management or {}
-    if not id or management.usage_reports ~= true then report(); return end
-    client:session_usage(id, function(value)
+    local account = account_of(id)
+    if not account or management_of(client).usage_reports ~= true then report(); return end
+    client:provider_usage(account, function(value)
       if retired_reply(client, callback) then return end
-      local entry = state.usage[id]
-      if value and entry then
+      if value then
+        local key = usage_key(account)
+        local entry = state.usage[key] or {}
+        state.usage[key] = entry
         entry.reported, entry.observed_at = value.reported, value.observed_at
-        entry.windows = value.windows
+        entry.windows, entry.asked_at = value.windows, os.time()
         emit("status", M.status())
       end
       report()
@@ -1398,8 +1522,10 @@ function M.status(session_id)
   local model = id and state.models[id]
   local agent = id and state.agents[id]
   local running = id and state.running[id] ~= nil or agent and agent.state == "running"
-  local usage = id and vim.deepcopy(state.usage[id]) or nil
-  if agent and agent.blocked == "usage-limit" then
+  local account = id and account_of(id)
+  local usage = account and vim.deepcopy(state.usage[usage_key(account)]) or nil
+  local refused = id and state.refused[id] or agent and agent.blocked == "usage-limit" or false
+  if refused then
     usage = usage or { windows = {} }
     usage.refused = true
   end
@@ -1413,6 +1539,7 @@ function M.status(session_id)
     session_id = id,
     model_name = model and model.label or nil,
     usage = usage,
+    refused = refused,
     execution_state = running and "running"
       or agent and (agent.state == "failed" or agent.state == "stopped") and agent.state or nil,
     agent = agent,

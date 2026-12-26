@@ -17,7 +17,7 @@ local operations = {
   import_credential = { name = "credentials.import" },
   bind_credential_environment = { name = "credentials.bind_environment" },
   revoke_credential = { name = "credentials.revoke" },
-  session_usage = { permission = { "management", "usage_reports" }, name = "sessions.usage" },
+  provider_usage = { permission = { "management", "usage_reports" }, name = "providers.usage" },
   list_models = { permission = { "management", "models" }, name = "models.list" },
   set_model = { permission = { "management", "model_selection" }, name = "models.select" },
   new_session = { permission = { "session_operations", "new" }, name = "sessions.new" },
@@ -329,13 +329,15 @@ function Client:load_session(id, callback)
   self:_call("load_session", { session_id = id }, callback)
 end
 
--- Continue an existing session with another selected model. Phenix replays it.
--- How much of its limits the account of a session has left. Asks no model.
-function Client:session_usage(id, callback)
-  assert(type(id) == "string" and id ~= "")
-  self:_call("session_usage", { session_id = id }, callback)
+-- How much of its limits an account has left. Asks no model and needs no
+-- session. An account without a profile needs no sign-in in Phenix.
+function Client:provider_usage(account, callback)
+  assert(type(account.provider_id) == "string" and type(account.connection_id) == "string")
+  self:_call("provider_usage", { provider_id = account.provider_id,
+    connection_id = account.connection_id, profile_id = account.profile_id }, callback)
 end
 
+-- Continue an existing session with another selected model. Phenix replays it.
 function Client:switch_session(id, selection, callback)
   assert(type(id) == "string" and id ~= "")
   assert(type(selection) == "table")

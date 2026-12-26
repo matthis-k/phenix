@@ -1,7 +1,8 @@
--- Choose one offered model for a managed conversation. Each account or keyless
--- connection is a folder. Return one exact selection; no stored credentials,
--- default route, or editor-owned model authority.
+-- Accounts and their models for managed conversations. Each account or keyless
+-- connection is a folder, in which the user signs in and out and chooses one
+-- exact model. The editor stores no credentials and grants no model.
 local tree = require("phenix_nvim.ui.tree")
+local usage = require("phenix_nvim.usage")
 
 local M = {}
 
@@ -34,6 +35,10 @@ end
 local function connection_label(item)
   return names[item.provider_id .. "/" .. item.connection_id]
     or item.provider_id .. " / " .. item.connection_id
+end
+
+local function folder_id(account)
+  return account.provider_id .. "/" .. account.connection_id .. "/" .. account.profile_id
 end
 
 ---The name to show for a selection, such as "ChatGPT plan / GPT 6.1 Sol".
@@ -123,6 +128,32 @@ local function fetch(client, account, callback)
   page(nil)
 end
 
+---Find a model chosen earlier in what the runtime offers now.
+---@param anonymous? table[] keyless offers from the runtime
+---@param wanted table its earlier selection
+---@param callback fun(selection: table?) nil if the account cannot use it now
+function M.renew(client, anonymous, wanted, callback)
+  for _, offer in ipairs(anonymous or {}) do
+    if same_model(offer, wanted) then callback(vim.deepcopy(offer)); return end
+  end
+  if type(wanted.profile_id) ~= "string" then callback(nil); return end
+  local cached = catalogs[client] or {}
+  catalogs[client] = cached
+  local function find(catalog)
+    for _, model in ipairs(catalog and catalog.models or {}) do
+      if model.id == wanted.model_id and model.protocol_id == wanted.protocol_id then
+        return vim.tbl_extend("force", wanted, { revision = catalog.revision })
+      end
+    end
+  end
+  local id = folder_id(wanted)
+  if cached[id] then callback(find(cached[id])); return end
+  fetch(client, wanted, function(catalog)
+    cached[id] = catalog
+    callback(find(catalog))
+  end)
+end
+
 local function count(entries)
   return #entries == 1 and "1 model" or #entries .. " models"
 end
@@ -131,7 +162,11 @@ end
 ---@field anonymous? table[] keyless offers from the runtime
 ---@field project_reads_ask? boolean whether chats can ask to read the project
 ---@field continues? boolean whether an existing conversation gets the model
----@field current? table its present selection, if known
+---@field current? table the selection in use, if known
+---@field accounts? boolean start with the accounts instead of the current model
+---@field note? string why the user has to choose
+---@field usage fun(account: table, again: boolean, callback: fun(usage: phenix.Usage))
+---@field sign_out fun(account: table, label: string, callback: fun(value: any, problem: any))
 ---@field authenticate fun(method: table, callback: fun(value: any, problem: any))
 
 ---`images` tells whether the model reads images; nil if its provider does not say.
@@ -161,13 +196,31 @@ function M.choose(client, choice, callback)
 
   local function refresh() if view then view.refresh() end end
 
+  -- What is left belongs to the account, so it stands beside it. `again` asks
+  -- the provider even if the last report is recent.
+  local function show_usage(account, again)
+    local folder = account.folder
+    choice.usage(account, again, function(report)
+      if (folder.section or 1) ~= 1 then return end
+      local now = os.time()
+      local short = usage.short(report, now)
+      folder.detail = count(folder.entries) .. (short and " · " .. short or "")
+      folder.notes = report.reported and #report.windows > 0
+        and usage.lines(report, folder.label .. " / ", now) or nil
+      refresh()
+    end)
+  end
+
   -- A keyless connection can sign in elsewhere, as Claude Code does. Only its
   -- provider knows. A failed check is unknown, so the models stay offered.
-  local function check(connection)
+  local function check(connection, again)
     client:get_provider_auth_status(connection.provider_id, connection.connection_id,
       function(status)
         local readiness = type(status) == "table" and status.readiness
-        if type(readiness) ~= "table" then return end
+        if type(readiness) ~= "table" then
+          show_usage(connection, again)
+          return
+        end
         local folder = connection.folder
         local missing = readiness.ready == false
         folder.section = missing and 2 or 1
@@ -179,7 +232,9 @@ function M.choose(client, choice, callback)
           names[folder.id] = readiness.draws_from
         end
         folder.label = connection_label(connection)
+        folder.notes = nil
         refresh()
+        if not missing then show_usage(connection, again) end
       end)
   end
 
@@ -197,7 +252,7 @@ function M.choose(client, choice, callback)
                 and M.explain_key(account, failure) or explain(account.folder.label, failure)
               refresh()
             else
-              load(account)
+              load(account, true)
             end
           end)
         end,
@@ -209,6 +264,7 @@ function M.choose(client, choice, callback)
   local function show(account, catalog)
     local folder = account.folder
     folder.loading, folder.message, folder.entries, folder.section = false, nil, {}, 1
+    folder.removable = account.revoke
     for _, model in ipairs(catalog.models) do
       local selection = {
         provider_id = account.provider_id, connection_id = account.connection_id,
@@ -230,18 +286,22 @@ function M.choose(client, choice, callback)
     end
   end
 
-  load = function(account)
+  load = function(account, again)
     local folder = account.folder
-    folder.loading, folder.message, folder.entries = true, nil, {}
+    folder.loading, folder.message, folder.entries, folder.notes = true, nil, {}, nil
     refresh()
     fetch(client, account, function(catalog, failure)
       if catalog then
         cached[folder.id] = catalog
         show(account, catalog)
+        show_usage(account, again)
       else
         cached[folder.id] = nil
         folder.loading, folder.message = false, explain(folder.label, failure)
         folder.section = 2
+        -- Anything but "nobody is signed in" leaves something to sign out of.
+        folder.removable = account.revoke and (failure.provider_code ~= "AuthenticationRequired"
+          or failure.reason == "Rejected")
         folder.detail = failure.provider_code ~= "AuthenticationRequired" and "not available"
           or failure.reason == "Rejected" and "sign-in rejected" or "not signed in"
         folder.entries = sign_in_entries(account)
@@ -268,8 +328,8 @@ function M.choose(client, choice, callback)
         local connection = grant.provider_id .. "/" .. grant.connection_id
         local account = {
           provider_id = grant.provider_id, connection_id = grant.connection_id,
-          profile_id = grant.profile_id, methods = {},
-          folder = { id = connection .. "/" .. grant.profile_id,
+          profile_id = grant.profile_id, methods = {}, revoke = grant.revoke == true,
+          folder = { id = folder_id(grant),
             label = connection_label(grant), entries = {} },
         }
         for _, method in ipairs(methods[connection] or {}) do
@@ -295,44 +355,61 @@ function M.choose(client, choice, callback)
       if choice.continues then
         note = "This chat continues. A new provider gets its history."
       end
+      note = choice.note or note
       local open
       for _, folder in ipairs(folders) do
         for _, entry in ipairs(folder.entries) do
           if entry.current then open = folder.id end
         end
       end
-      local pending = {}
       for _, account in ipairs(accounts) do
         local catalog = cached[account.folder.id]
         if catalog then
           show(account, catalog)
         else
           account.folder.loading = true
-          pending[#pending + 1] = account
         end
-        if choice.current and choice.current.profile_id == account.profile_id then
+        if choice.current and choice.current.profile_id ~= nil
+          and choice.current.profile_id == account.profile_id then
           open = account.folder.id
         end
       end
       view = tree.open({
         sections = { "Ready to use", "Sign in to use" },
-        title = choice.continues and "Change model" or "Choose a model",
-        note = note, folders = folders, open = open,
+        title = choice.accounts and "Accounts and models"
+          or choice.continues and "Change model" or "Choose a model",
+        note = note, folders = folders, open = not choice.accounts and open or nil,
+        remove = {
+          label = "sign out",
+          run = function(folder)
+            for _, account in ipairs(accounts) do
+              if account.folder == folder then
+                choice.sign_out(account, folder.label, function(_, failure)
+                  if failure and failure.kind == "cancelled" then return end
+                  cached[folder.id] = nil
+                  if view.valid() then load(account) end
+                end)
+              end
+            end
+          end,
+        },
         on_choose = function(value)
           callback(value.selection, nil, M.describe(value.selection, value.label), value.images)
         end,
         on_cancel = function() callback(nil, problem("cancelled", "Model selection cancelled")) end,
         on_reload = function(folder)
           for _, connection in ipairs(keyless) do
-            if not folder or connection.folder == folder then check(connection) end
+            if not folder or connection.folder == folder then check(connection, true) end
           end
           for _, account in ipairs(accounts) do
-            if not folder or account.folder == folder then load(account) end
+            if not folder or account.folder == folder then load(account, true) end
           end
         end,
       })
       for _, connection in ipairs(keyless) do check(connection) end
-      for _, account in ipairs(pending) do load(account) end
+      for _, account in ipairs(accounts) do
+        if account.folder.loading then load(account) else show_usage(account) end
+      end
     end)
   end)
 end

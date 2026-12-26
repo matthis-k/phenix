@@ -71,11 +71,12 @@ local function row(choices, width)
   end
 end
 
--- A chat without a session has only the connection.
+-- A chat without a session has only the connection and the model it will use.
 local function status_of(surface)
   local status = runtime.status(surface.session_id)
   if surface.session_id == nil then
-    return { connection = status.connection, error = status.error }
+    return vim.tbl_extend("error", { connection = status.connection, error = status.error },
+      runtime.next_message and runtime.next_message() or {})
   end
   return status
 end
@@ -95,7 +96,7 @@ local function activity(status)
     return "Comment", "○ not connected"
   elseif status.asks then
     return "DiagnosticInfo", "◆ waiting for you"
-  elseif status.usage ~= nil and status.usage.refused and status.execution_state ~= "running" then
+  elseif status.refused and status.execution_state ~= "running" then
     -- The prompt's bar says which limit and until when.
     return "DiagnosticError", "× blocked"
   elseif agent.state == "blocked" then

@@ -1,7 +1,7 @@
 //! The open sessions of one process, their queues and their limits.
 use crate::{
-    Agent, Context, Event, Feed, Finished, Outcome, Parts, Problem, ProblemKind, SessionPlugin,
-    TurnResult, turn::tokens,
+    Account, Agent, Composed, Context, Event, Feed, Finished, Outcome, Parts, Problem, ProblemKind,
+    SessionPlugin, TurnResult, turn::tokens,
 };
 use phenix_agent::{
     UserPrompt,
@@ -241,6 +241,8 @@ pub struct Info {
     pub kind: Option<String>,
     /// `provider / model`, for display.
     pub model: Option<String>,
+    /// Whose usage limits apply.
+    pub account: Option<Account>,
     pub files: Files,
     pub state: State,
     /// How the last turn in this process ended.
@@ -264,6 +266,7 @@ impl Info {
             name: None,
             kind: None,
             model: None,
+            account: None,
             files: Files::None,
             state: State::Stored,
             last: None,
@@ -326,8 +329,8 @@ pub struct NewSession {
 /// files exist. Calls may block on the network.
 pub trait Factory: Send + Sync {
     fn models(&self) -> Result<Vec<ModelInfo>, String>;
-    /// Compose and store a session. Returns the model for display.
-    fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, String), String>;
+    /// Compose and store a session. The description names its model and account.
+    fn create(&self, id: &str, session: &NewSession) -> Result<Composed, String>;
     /// Stored sessions that `parent` started, oldest first.
     fn stored(&self, _parent: &str) -> Result<Vec<Info>, String> {
         Ok(Vec::new())
@@ -541,14 +544,15 @@ impl Reservation {
     /// Continue the session with another composition of the same journal. Its
     /// account was checked again, so this ends a block by the account. A
     /// `switched` model also ends one by a usage limit or the model.
-    pub fn replace(&self, agent: Agent, model: Option<String>, switched: bool) {
+    pub fn replace(&self, agent: Agent, info: Info, switched: bool) {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
             entry.history = agent.history().clone();
             entry.kernel = Arc::downgrade(agent.kernel());
             *lock(&entry.agent) = agent;
-            if model.is_some() {
-                entry.info.model = model;
+            if info.model.is_some() {
+                entry.info.model = info.model;
+                entry.info.account = info.account;
             }
             let solved = match entry.block {
                 Some(Block::SignIn) => true,
@@ -867,14 +871,13 @@ impl Service {
         let started = setup
             .factory
             .create(&id, session)
-            .and_then(|(agent, model)| {
+            .and_then(|(agent, composed)| {
                 let info = Info {
                     parent: Some(parent.clone()),
                     name: Some(session.name.clone()),
                     kind: session.kind.clone(),
-                    model: Some(model),
                     files: session.files.clone(),
-                    ..Info::new(&id)
+                    ..composed
                 };
                 self.open(info.clone(), agent).map(|()| info)
             });

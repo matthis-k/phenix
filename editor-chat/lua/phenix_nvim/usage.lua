@@ -17,7 +17,7 @@ local LOW = 0.2
 ---@field reported? boolean whether the provider reports usage; nil if not asked yet
 ---@field observed_at? integer
 ---@field windows phenix.UsageWindow[]
----@field refused? boolean the last prompt failed because of a usage limit
+---@field refused? boolean the last prompt to the account failed because of a usage limit
 
 local function reset_text(time, now)
   if os.date("%F", time) == os.date("%F", now) then return os.date("%H:%M", time) end
@@ -92,6 +92,16 @@ function M.summary(usage, model, now)
     share = part ~= math.huge and math.min(part, 1) or nil,
     reset = window.resets_at and reset_text(window.resets_at, now),
   }
+end
+
+---What is left of an account, whatever the model: "week 40% left".
+---@return string?
+function M.short(usage, now)
+  local limit = M.summary(usage, nil, now)
+  if limit == nil then return nil end
+  if limit.level ~= "reached" then return limit.label .. " " .. limit.left end
+  return (limit.label and limit.label .. " limit" or "usage limit") .. " reached"
+    .. (limit.reset and " until " .. limit.reset or "")
 end
 
 ---@return string[] lines every limit of the account

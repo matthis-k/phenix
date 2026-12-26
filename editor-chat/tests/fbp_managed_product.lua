@@ -63,37 +63,29 @@ end)
 assert(not cancelled and cancel_problem.kind == "cancelled")
 local empty = assert(await(runtime.list_sessions))
 assert(not empty.partial and #empty.sessions == 0)
--- A native picker entering the compose window on close must not supersede
--- the session it just selected. Exercise this offline even during outages.
-local ui = require("phenix_nvim.ui.auth")
-local select_provider = ui.select
-ui.select = function(items, opts, cb)
-  opts.force_native = true
-  return select_provider(items, opts, cb)
-end
-local function picker()
-  assert(vim.wait(5000, function() return vim.bo.filetype == "phenix-auth" end, 10))
-  return vim.api.nvim_buf_get_lines(0, 0, -1, false)
-end
+-- Accounts are the folders of the model picker. This works without a network.
 vim.cmd("Phenix auth")
-local providers = picker()
-assert(providers[3]:match("1  Anthropic API$") and providers[6]:match("4  OpenRouter$"),
-  vim.inspect(providers))
-assert(providers[7]:find("no sign-in method", 1, true))
+assert(vim.wait(5000, tree.open, 10))
+local offered = table.concat(tree.lines(), "\n")
+for _, folder in ipairs({ "Anthropic API/", "ChatGPT plan/", "Claude ", "OpenAI API/", "OpenCode Go/",
+  "OpenRouter/", "OVHcloud/" }) do
+  assert(offered:find(folder, 1, true), folder .. " is not in " .. offered)
+end
 -- The account accepts only a typed key, so the next step asks for it.
 local util = require("phenix_nvim.util")
 local input_secret, asked = util.input_secret, nil
 util.input_secret = function(prompt, cb) asked = prompt cb(nil) end
-vim.fn.maparg("1", "n", false, true).callback()
+tree.enter("Anthropic API/")
+tree.enter("Enter an API key")
 assert(vim.wait(5000, function() return asked end, 10) and asked:find("API key", 1, true))
 util.input_secret = input_secret
+tree.press("q")
 vim.cmd("Phenix new")
 local surface = assert(require("phenix_nvim.sidebar").current_surface())
 local created, failed = await(function(cb)
   frontend.new_session(cb)
   tree.pick("OVHcloud", "Olala-v1.0-mini-7A1B")
 end)
-ui.select = select_provider
 assert(created and not failed, vim.inspect(failed))
 local id = assert(created.session_id)
 assert(surface.session_id == id and vim.api.nvim_get_current_win() == surface.compose_win)
@@ -114,5 +106,8 @@ assert(listed and not issue and not listed.partial, vim.inspect(issue))
 assert(#listed.sessions == 1 and listed.sessions[1].session_id == id)
 local loaded, load_error = await(function(cb) runtime.resume_session(id, cb) end)
 assert(loaded and not load_error and runtime.active_session() == id, vim.inspect(load_error))
+-- The next chat starts with the same model and asks nothing.
+local again = assert(await(runtime.new_session))
+assert(again.session_id ~= id and not tree.open())
 runtime.disconnect()
 print("Managed editor passed discovery, explicit selection, cancellation, restart, listing and reload")
