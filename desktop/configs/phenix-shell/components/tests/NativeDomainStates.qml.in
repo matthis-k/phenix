@@ -44,8 +44,8 @@ ShellRoot {
         property string dashboardPhase: "open"
         readonly property bool dashboardOpen: dashboardPhase !== "closed"
         property string pendingWifiNetworkId: ""
-        property bool pendingVpnSettings: false
-        function openVpnSettings() { openDashboard("wifi"); pendingVpnSettings = true; }
+        property string pendingNetworkLink: ""
+        function openNetworkLink(role) { openDashboard("wifi"); pendingNetworkLink = role; }
         function openDashboard(page) { activeTab = page; }
         function closeDashboard() { dashboardPhase = "closed"; }
         function isIndicatorActive(tab) { return activeTab === tab; }
@@ -685,11 +685,11 @@ ShellRoot {
     }
 
     function captureVpnAction(panel) {
-        const open = find(panel, "vpnOpenDetails");
+        const open = find(panel, "networkLink:vpn");
         if (!require(open, "Network can open VPN settings")) return false;
-        launcherDesktopActions.activate(null, {payload: {op: "open-vpn-settings"}});
+        screen.openNetworkLink("vpn");
         tester.wait(340);
-        if (!require(!screen.pendingVpnSettings && find(panel, "vpnBack")
+        if (!require(!screen.pendingNetworkLink && find(panel, "networkLinkBack")
             && fixture.intents.length === 3, "VPN settings deep link opened the subpage without a VPN command")) return false;
         console.log("NATIVE_VPN_SETTINGS_LINK_PASS");
         const primary = find(panel, "vpnPrimaryAction");
@@ -699,7 +699,7 @@ ShellRoot {
                 "VPN action finds its dashboard section without a manual backdrop")) return false;
         panel.grabToImage(result => result.saveToFile(root.out + "/vpn-card-actions.png"));
         tester.wait(80);
-        const back = find(panel, "vpnBack");
+        const back = find(panel, "networkLinkBack");
         if (!require(back, "VPN back control is visible")) return false;
         click(back);
         tester.wait(260);

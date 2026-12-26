@@ -16,6 +16,7 @@ def run(shell, runner):
         work = Path(workdir)
         launcher = work / "qs" / "plugins" / "launcher"
         shutil.copytree(shell / "plugins" / "launcher", launcher)
+        shutil.copytree(shell / "utils", work / "qs" / "utils")
         shutil.copytree(HERE / "Quickshell", work / "Quickshell")
         shutil.copytree(HERE / "fixture-services", work / "qs" / "services")
         shutil.copytree(HERE / "fixture-components", work / "qs" / "components")

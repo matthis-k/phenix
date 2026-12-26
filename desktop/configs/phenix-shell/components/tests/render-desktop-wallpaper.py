@@ -38,7 +38,7 @@ def seed_atlas(config, tmp):
                   "{mount:'/mnt/work/ProjectSnapshots', usedGiB:870, totalGiB:931, percent:93}]")
     qml = replace(qml, "property real rootDiskPercent: 0", "property real rootDiskPercent: 36")
     stats.write_text(qml)
-    edit("services/NordVPN.qml",
+    edit("plugins/vpn/NordVPN.qml",
          'readonly property var destinations: [{ "name": "Fastest server", "value": null, "kind": "fastest" }]',
          """readonly property var destinations: [
              { name: "Fastest server", value: null, kind: "fastest" },
@@ -46,9 +46,9 @@ def seed_atlas(config, tmp):
              { name: "Switzerland", value: "Switzerland", kind: "country" },
              { name: "Dedicated IP", value: "Dedicated_IP", kind: "group" }
          ]""")
-    edit("services/NordVPN.qml", 'command: ["nordvpn", "status"]', 'command: ["/bin/true"]')
+    edit("plugins/vpn/NordVPN.qml", 'command: ["nordvpn", "status"]', 'command: ["/bin/true"]')
     # The fixture injects status separately; do not let an empty subprocess result overwrite it.
-    edit("services/NordVPN.qml", "onStreamFinished: root.parseStatus(text)",
+    edit("plugins/vpn/NordVPN.qml", "onStreamFinished: root.parseStatus(text)",
          "onStreamFinished: { /* Atlas drives VPN observations. */ }")
     apps = tmp / "data/applications"
     apps.mkdir(parents=True)
@@ -112,7 +112,7 @@ esac
 """)
     nord.chmod(0o755)
 
-    path = config / "services/NordVPN.qml"
+    path = config / "plugins/vpn/NordVPN.qml"
     qml = replace(path.read_text(), "        connectProcess.exec({\n            command: command\n        });",
                   "        root.observedArguments = command.slice(2);")
     qml = replace(qml, '    property string status: "Disconnected"',

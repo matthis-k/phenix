@@ -19,12 +19,13 @@ QtObject {
 
     readonly property var pages: [domains.features.network.wifi, domains.features.bluetooth, domains.features.audio, domains.features.notifications, domains.features.energy, domains.features.stats, overview]
     readonly property var tabOrder: pages.map(domain => domain.page)
-    readonly property var quickToggles: [domains.features.network.wifi, domains.features.network.vpn, domains.features.bluetooth, domains.features.notifications]
+    readonly property var quickToggles: [domains.features.network.wifi].concat(domains.features.network.links,
+        [domains.features.bluetooth, domains.features.notifications])
     readonly property var quickStatus: [domains.features.energy, domains.features.stats]
 
     readonly property var byRole: {
         const roles = Object.create(null);
-        for (const domain of pages.concat([domains.features.energy.brightness, domains.features.network.vpn]))
+        for (const domain of pages.concat(domains.features.network.links, [domains.features.energy.brightness]))
             roles[domain.role] = domain;
         return roles;
     }

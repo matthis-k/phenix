@@ -2,13 +2,14 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.services
+import "../../services/domains" as Model
+import "VpnCountryCode.js" as CountryCode
 
-ToggleDomain {
+Model.NetworkLink {
     id: vpn
 
     required property QtObject backend
     role: "vpn"
-    page: "wifi"
     label: qsTr("VPN")
     pageTitle: vpn.backend.providerName
     glyph: vpn.backend.iconName
@@ -29,11 +30,11 @@ ToggleDomain {
         if (vpn.backend.connected && vpn.backend.location) return vpn.backend.location;
         return vpn.backend.statusText;
     }
-    readonly property bool available: vpn.backend.available
+    available: vpn.backend.available
     readonly property bool busy: vpn.backend.busy
     readonly property string city: vpn.backend.city
-    readonly property bool connected: vpn.backend.connected
-    readonly property bool connecting: vpn.backend.connecting
+    connected: vpn.backend.connected
+    connecting: vpn.backend.connecting
     readonly property string country: vpn.backend.country
     readonly property string currentOperationKind: vpn.backend.currentOperationKind
     readonly property string currentOperationLastError: vpn.backend.currentOperationLastError
@@ -57,8 +58,7 @@ ToggleDomain {
     function signIn() { return vpn.backend.signIn(); }
     function executePayload(payload) { return vpn.backend.executePayload(payload); }
 
-    readonly property bool visibleInNetwork: available || connected || connecting
-    readonly property string networkSubtitle: {
+    networkSubtitle: {
         if (connecting) {
             if (currentOperationTarget && currentOperationTarget !== "fastest")
                 return qsTr("Connecting to %1…").arg(currentOperationTarget.replace(/_/g, " "));
@@ -68,7 +68,7 @@ ToggleDomain {
         if (currentOperationLastError !== "") return qsTr("Connection failed");
         return qsTr("Not connected");
     }
-    readonly property string networkStatus: connected && !connecting && networkSubtitle !== qsTr("Connected")
+    networkStatus: connected && !connecting && networkSubtitle !== qsTr("Connected")
         ? qsTr("Connected") : ""
     readonly property var activeDestination: destinations.find(destination =>
         destination.kind === "country" && locationKey(destination.name) === locationKey(country))
@@ -81,4 +81,21 @@ ToggleDomain {
         return String(value || "").replace(/_/g, " ").trim().toLowerCase();
     }
     required property Component cityLookupComponent
+
+    summary: (connected && location) || statusText
+    readonly property string countryCode: connected ? CountryCode.forName(country).toLowerCase() : ""
+    readonly property var flagCodes: ["au", "at", "be", "ca", "ch", "de", "es", "fr", "gb", "it", "jp", "nl", "no", "pl", "se", "us"]
+    emblem: flagCodes.includes(countryCode)
+        ? Qt.resolvedUrl("flags/" + countryCode + (countryCode === "es" ? ".png" : ".svg")) : ""
+
+    detailView: Component {
+        VpnSection {
+            property var page: null
+            vpnState: vpn
+            traffic: page?.traffic ?? null
+            pickerOpen: !!page
+            detailed: page?.detailed ?? false
+            tabSwipeTarget: page?.tabSwipeTarget ?? null
+        }
+    }
 }

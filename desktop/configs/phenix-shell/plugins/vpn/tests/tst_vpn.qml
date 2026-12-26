@@ -1,7 +1,7 @@
 import QtQuick
 import QtTest
 import qs.services
-import "../qs/plugins/dashboard/network" as UI
+import "../qs/plugins/vpn"
 import "../qs/services/domains" as Model
 
 Item {
@@ -17,8 +17,8 @@ Item {
         name: "ManagedVpn"
         Component {
             id: panelComponent
-            UI.VpnSection {
-                vpnState: Model.VpnDomain {
+            VpnSection {
+                vpnState: VpnDomain {
                     backend: VpnService
                     cityLookupComponent: Component { VpnCityDirectory {} }
                 }

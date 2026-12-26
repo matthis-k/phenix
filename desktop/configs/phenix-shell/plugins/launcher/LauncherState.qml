@@ -11,6 +11,7 @@ Item {
     visible: false
 
     required property Model.FeatureSet features
+    property var actionExtensions: []
     required property Model.DashboardNavigation dashboardNavigation
     required property QtObject sessionCommands
     required property var applicationEntries
@@ -73,6 +74,7 @@ Item {
     Backends.DesktopActionsBackend {
         id: desktopActionsBackend
         features: root.features
+        extensions: root.actionExtensions
         dashboardNavigation: root.dashboardNavigation
         launchApplication: root.requestLaunch
         shellScreenState: root.shellScreenState
@@ -117,6 +119,7 @@ Item {
     LauncherController {
         id: engine
         features: root.features
+        actionExtensions: root.actionExtensions
         sessionCommands: root.sessionCommands
         dashboardCommands: root.shellScreenState
         runScreenshot: root.runScreenshot

@@ -32,6 +32,11 @@ Singleton {
             ?? (TestMode.isActive ? hosts[0] ?? null : null);
     }
 
+    // What all plugins put in a slot, in the order of the plugin list.
+    function contributions(slot) {
+        return plugins.reduce((all, plugin) => all.concat(plugin.slots[slot] ?? []), []);
+    }
+
     function focusedSurface(id) {
         return focusedHost()?.surfaces[id] ?? null;
     }

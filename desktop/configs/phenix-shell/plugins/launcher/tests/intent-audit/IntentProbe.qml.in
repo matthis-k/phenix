@@ -5,6 +5,7 @@ import "../backends" as B
 import "../logic" as L
 import "../policies" as P
 import "../" as Launcher
+import "../../vpn" as Vpn
 import "../../../services/domains" as Model
 import "../logic/RoutingTree.js" as Routes
 
@@ -19,7 +20,7 @@ TestCase {
     QtObject {
         id: screen
         property int vpnSettingsOpened: 0
-        function openVpnSettings() { vpnSettingsOpened++; }
+        function openNetworkLink(role) { if (role === "vpn") vpnSettingsOpened++; }
         property var openedDashboardTabs: []
         function openDashboard(tab) { openedDashboardTabs = openedDashboardTabs.concat([tab]); }
     }
@@ -27,7 +28,9 @@ TestCase {
         controller: session; id: actions; features: mockFeatures
         dashboardNavigation: mockNavigation
         shellScreenState: screen
+        extensions: [vpnActions]
     }
+    Vpn.VpnActions { id: vpnActions; vpn: mockFeatures.network.vpn }
     B.DesktopAppsBackend { controller: session; id: apps; applicationEntries: DesktopApplications.entries }
     B.WifiConnectBackend { controller: session; id: wifi; allowNetworkAccess: false; network: fixtureWifi }
     B.CalculatorBackend { controller: session; id: calc }
@@ -72,7 +75,7 @@ TestCase {
         }
         controlPort: null
         serviceCommands: L.LauncherServiceCommands {
-            vpn: vpnCalls
+            extensions: [{ service: "vpn", execute: payload => vpnCalls.executePayload(payload) }]
             brightness: null; audio: null; power: null; network: null
             bluetooth: bluetoothCalls; notifications: null; session: null
             dashboard: screen
@@ -150,7 +153,7 @@ TestCase {
             runScreenshot: command => commandRecorder.calls = commandRecorder.calls.concat([{ screenshot: command }])
             brightness: commandRecorder; audio: commandRecorder; session: commandRecorder
             dashboard: commandRecorder
-            power: null; network: null; vpn: null; bluetooth: null; notifications: null
+            power: null; network: null; bluetooth: null; notifications: null
         }
     }
 
@@ -323,9 +326,8 @@ TestCase {
         compare(settings.map(row => row.title), ["VPN Settings"]);
         verify(!settings[0].switchActions && !settings[0].children.length);
         const action = settings[0].actions[0];
-        compare(action.payload.op, "open-vpn-settings");
-        verify(!action.payload.service);
-        actions.activate(settings[0], action);
+        verify(vpnExecutor.executeRecipe(L.RecipeResolver.effectiveRecipe(settings[0], "activate", {}), settings[0]).success);
+        compare(action.payload.link, "vpn");
         compare(screen.vpnSettingsOpened, 1);
     }
 

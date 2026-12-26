@@ -2,19 +2,14 @@ import QtQuick
 import QtQuick.Layouts
 import qs.components
 import qs.services
-import "../../services/VpnCountryCode.js" as CountryCode
 
 ColumnLayout {
     id: root
 
     required property var network
-    required property var vpn
     readonly property var signalStrength: network.wifi.connectedNetwork?.strength
     readonly property string wifiSignal: Number.isFinite(signalStrength) && signalStrength >= 0 && signalStrength <= 100
         ? qsTr("Wi-Fi · %1%").arg(Math.round(signalStrength)) : qsTr("Wi-Fi")
-    readonly property string vpnCode: vpn.connected ? CountryCode.forName(vpn.country).toLowerCase() : ""
-    readonly property var flagCodes: ["au", "at", "be", "ca", "ch", "de", "es", "fr", "gb", "it", "jp", "nl", "no", "pl", "se", "us"]
-    readonly property url flagSource: flagCodes.includes(vpnCode) ? Qt.resolvedUrl("../../assets/flags/" + vpnCode + (vpnCode === "es" ? ".png" : ".svg")) : ""
 
     objectName: "networkTooltipContent"
     spacing: Config.spacing.xxs
@@ -37,7 +32,7 @@ ColumnLayout {
 
             Image {
                 id: flagImage
-                objectName: "vpnTooltipFlag"
+                objectName: "networkTooltipEmblem"
                 anchors.centerIn: parent
                 width: 16
                 height: 12
@@ -88,13 +83,17 @@ ColumnLayout {
         note: root.wifiSignal
     }
 
-    StatusLine {
-        visible: root.vpn.available || root.vpn.connecting || root.vpn.connected
-        glyph: root.vpn.glyph
-        glyphColor: root.vpn.accent
-        flag: root.flagSource
-        label: (root.vpn.connected && root.vpn.location) || root.vpn.statusText
-        note: qsTr("VPN")
+    Repeater {
+        model: root.network.links
+        StatusLine {
+            required property var modelData
+            visible: modelData.shown
+            glyph: modelData.glyph
+            glyphColor: modelData.accent
+            flag: modelData.emblem
+            label: modelData.summary
+            note: modelData.label
+        }
     }
 
     Text {

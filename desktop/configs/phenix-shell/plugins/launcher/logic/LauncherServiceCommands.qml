@@ -11,7 +11,8 @@ QtObject {
     required property var audio
     required property var power
     required property var network
-    required property var vpn
+    // Services that plugins add: DesktopActionsBackend.extensions.
+    property var extensions: []
     required property var bluetooth
     required property var notifications
     required property var session
@@ -39,8 +40,6 @@ QtObject {
             return power.executePayload(payload);
         case "network":
             return network.executePayload(payload);
-        case "vpn":
-            return vpn.executePayload(payload);
         case "bluetooth":
             return bluetooth.executePayload(payload);
         case "notifications":
@@ -50,13 +49,17 @@ QtObject {
         case "dashboard":
             if (!dashboard?.openDashboard)
                 return false;
-            if (payload.tab === "wifi" && dashboard.openWifiNetwork)
+            if (payload.link && dashboard.openNetworkLink)
+                dashboard.openNetworkLink(payload.link);
+            else if (payload.tab === "wifi" && dashboard.openWifiNetwork)
                 dashboard.openWifiNetwork("");
             else
                 dashboard.openDashboard(payload.tab || "overview");
             return true;
-        default:
-            return false;
+        default: {
+            const extension = extensions.find(entry => entry.service === payload.service);
+            return extension ? extension.execute(payload) : false;
+        }
         }
     }
 }

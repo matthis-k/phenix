@@ -9,4 +9,7 @@ Scope {
     // Created once per screen with that screen's `host`. Its root object is
     // the plugin's surface, which other plugins find as `host.surfaces[pluginId]`.
     property Component surface: null
+    // What the plugin adds to others: slot name to a list of objects. The
+    // plugin or service that reads a slot says what those objects are.
+    property var slots: ({})
 }

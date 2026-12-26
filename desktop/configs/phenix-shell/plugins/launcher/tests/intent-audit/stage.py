@@ -10,6 +10,11 @@ launcher.mkdir(parents=True)
 for name in ("logic", "policies", "backends", "worker", "providers"):
     shutil.copytree(source / name, launcher / name)
 shutil.copy(source / "PolicyRegistry.qml", launcher)
+shutil.copytree(source.parents[1] / "utils", launcher.parents[1] / "utils")
+vpn = launcher.parent / "vpn"
+vpn.mkdir()
+for name in ("VpnActions.qml", "VpnConnectQuery.js"):
+    shutil.copy(source.parent / "vpn" / name, vpn)
 (launcher / "qmldir").write_text("singleton PolicyRegistry 1.0 PolicyRegistry.qml\n")
 for path in launcher.rglob("*.qml"):
     code = path.read_text()

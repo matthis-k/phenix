@@ -3,11 +3,11 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import qs.services
 import qs.components
-import "../../../services/domains" as Model
+import "../../services/domains" as Model
 
 SemanticColumn {
     id: root
-    required property Model.VpnDomain vpnState
+    required property VpnDomain vpnState
     required property Model.TrafficState traffic
 
     property var tabSwipeTarget: null
@@ -30,7 +30,7 @@ SemanticColumn {
         }
     }
 
-    function dismissPickerLayer() {
+    function closeLocalView() {
         if (pendingSwitch) {
             pendingSwitch = null;
             return true;
@@ -439,9 +439,9 @@ SemanticColumn {
     NetworkMetricsRow {
         Layout.fillWidth: true
         visible: root.detailed && root.vpnState.connected
-        ratesAvailable: root.traffic.vpnRatesAvailable
-        downloadText: root.traffic.formatRate(root.traffic.vpnRxBytesPerSecond)
-        uploadText: root.traffic.formatRate(root.traffic.vpnTxBytesPerSecond)
+        ratesAvailable: root.traffic?.vpnRatesAvailable ?? false
+        downloadText: root.traffic?.formatRate(root.traffic.vpnRxBytesPerSecond) ?? ""
+        uploadText: root.traffic?.formatRate(root.traffic.vpnTxBytesPerSecond) ?? ""
         accentColor: Config.colors.mauve
     }
 }

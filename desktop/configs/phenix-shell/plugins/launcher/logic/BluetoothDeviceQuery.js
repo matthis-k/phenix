@@ -1,5 +1,5 @@
 .pragma library
-.import "QueryPathRanking.js" as QueryPaths
+.import "../../../utils/QueryPathRanking.js" as QueryPaths
 
 var defaultPathPolicy = {
     abbreviatedStep: 0.02,

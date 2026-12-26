@@ -13,7 +13,7 @@ ShellDomains
 │  ├─ wifi           radio, networks, scan, connection status and intents
 │  ├─ wired          Ethernet connection and disconnect
 │  ├─ interfaces     active interface and addresses
-│  └─ vpn            tunnel, provider, destinations and connection intents
+│  └─ links          connections from plugins, such as VPN
 ├─ bluetooth         adapter, discovery, device presentation and intents
 ├─ audio            devices, mixer streams, routes and audio intents
 │  └─ playback      stable player projections: primary, list and transport

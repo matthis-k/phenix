@@ -24,6 +24,8 @@ PanelWindow {
     readonly property alias resultsList: content.resultItems
     property var shellScreenState: null
     required property Model.FeatureSet features
+    // What plugins put in the slot "launcher.actions", see DesktopActionsBackend.
+    property var actionExtensions: []
     required property Model.DashboardNavigation dashboardNavigation
     required property QtObject sessionCommands
     required property var applicationEntries
@@ -882,6 +884,7 @@ PanelWindow {
     LauncherState {
         id: launchState
         features: root.features
+        actionExtensions: root.actionExtensions
         dashboardNavigation: root.dashboardNavigation
         sessionCommands: root.sessionCommands
         applicationEntries: root.applicationEntries

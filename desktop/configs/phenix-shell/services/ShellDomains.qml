@@ -1,6 +1,7 @@
 pragma Singleton
 
 import QtQuick
+import qs.kernel
 import qs.services
 import "domains" as Model
 
@@ -9,11 +10,7 @@ Model.FeatureSet {
     network: Model.NetworkDomain {
         backend: NetworkService
         interfaceBackend: NetworkInterfaces
-        vpn: Model.VpnDomain {
-            page: "wifi"
-            backend: VpnService
-            cityLookupComponent: Component { VpnCityDirectory {} }
-        }
+        links: Shell.contributions("network.links")
     }
     bluetooth: Model.BluetoothDomain { backend: BluetoothService }
     notifications: Model.NotificationsDomain { backend: NotificationCenter }

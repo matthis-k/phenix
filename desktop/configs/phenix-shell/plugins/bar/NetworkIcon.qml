@@ -15,12 +15,13 @@ StatusIcon {
         id: connectionSummary
         TooltipNetworkStatus {
             network: root.networkState
-            vpn: root.networkState.vpn
         }
     }
 
     iconColor: networkState.wifi.accent
     tabName: networkState.wifi.page
-    overlayIconName: networkState.vpn.available ? networkState.vpn.glyph : ""
-    overlayIconColor: networkState.vpn.accent
+    // There is room for one mark on the icon. The tooltip lists every link.
+    readonly property Model.NetworkLink overlayLink: networkState.links.find(link => link.available) ?? null
+    overlayIconName: overlayLink?.glyph ?? ""
+    overlayIconColor: overlayLink?.accent ?? "transparent"
 }

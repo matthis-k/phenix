@@ -10,7 +10,8 @@ QtObject {
     required property QtObject interfaceBackend
 
     readonly property WifiDomain wifi: WifiDomain { backend: network.backend }
-    required property VpnDomain vpn
+    // Connections from plugins: NetworkLink objects.
+    property var links: []
     readonly property QtObject wired: QtObject {
         readonly property bool connected: network.backend.hasWiredConnection
         readonly property string deviceName: network.backend.wiredDeviceName
@@ -33,8 +34,9 @@ QtObject {
     function setNetworkingEnabled(value) { return network.backend.setNetworkingEnabled(value); }
     function executePayload(payload) { return network.backend.executePayload(payload); }
 
-    readonly property string indicatorLabel: vpn.connected ? qsTr("Network and VPN") : qsTr("Network")
-    readonly property bool showLinkSummary: networkingEnabled && !!(wifi.connectedSsid || wired.connected || vpn.connected)
+    readonly property string indicatorLabel: links.filter(link => link.connected)
+        .reduce((names, link) => qsTr("%1 and %2").arg(names).arg(link.label), qsTr("Network"))
+    readonly property bool showLinkSummary: networkingEnabled && !!(wifi.connectedSsid || wired.connected || links.some(link => link.connected))
     readonly property string hoverStatus: {
         let details;
         if (!network.networkingEnabled)
@@ -62,8 +64,8 @@ QtObject {
             else details = qsTr("Wi-Fi not connected");
         }
 
-        if (vpn.available || vpn.connecting || vpn.connected)
-            details += "\n" + qsTr("VPN: %1").arg((vpn.connected && vpn.location) || vpn.statusText);
+        for (const link of links.filter(link => link.shown))
+            details += "\n" + qsTr("%1: %2").arg(link.label).arg(link.summary);
         return details;
     }
 }

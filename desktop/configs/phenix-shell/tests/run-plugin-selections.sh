@@ -55,9 +55,16 @@ while (( $# )); do
         else
             ! grep -q desktop-actions:dashboard "$XDG_RUNTIME_DIR/pipeline" || exit 1
         fi
+        call query pipeline "vpn settings" >"$XDG_RUNTIME_DIR/pipeline"
+        if listed vpn && listed dashboard; then
+            grep -q desktop-actions:vpn-picker "$XDG_RUNTIME_DIR/pipeline"
+        else
+            ! grep -q desktop-actions:vpn-picker "$XDG_RUNTIME_DIR/pipeline" || exit 1
+        fi
         call launcher close
     fi
     if listed dashboard; then
+        call dashboard open wifi
         call dashboard open audio
         call dashboard layout | jq -e '.[0].activeTab == "audio"' >/dev/null
         call dashboard close

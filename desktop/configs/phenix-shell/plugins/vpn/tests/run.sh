@@ -2,18 +2,19 @@
 # Production NordVPN and VPN service QML with an in-process CLI boundary.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-services=$(cd "$here/../.." && pwd)
+plugin=$(dirname "$here")
+shell=$(cd "$here/../../.." && pwd)
+services="$shell/services"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-ui="$tmp/qs/plugins/dashboard/network"
+ui="$tmp/qs/plugins/vpn"
 components="$tmp/qs/components"
 mkdir -p "$tmp"/{Quickshell/Io,qs/services/domains,tests} "$ui" "$components"
-cp "$services"/{NordVPN,VpnService,DashboardDomain,VpnCityDirectory}.qml "$tmp/qs/services/"
-cp "$services"/{VpnCountryCode,VpnMapData}.js "$tmp/qs/services/"
-cp "$services/domains"/{ToggleDomain,VpnDomain,TrafficState}.qml "$tmp/qs/services/domains/"
+cp "$services/DashboardDomain.qml" "$tmp/qs/services/"
+cp "$services/domains"/{ToggleDomain,NetworkLink,TrafficState}.qml "$tmp/qs/services/domains/"
 cp "$here"/{Process,StdioCollector}.qml "$tmp/Quickshell/Io/"
 cp "$here"/Fixture.qml "$tmp/qs/services/"
-cp "$services/../plugins/launcher/tests/wifi-connect/stubs/"{Logger,Profiler}.qml "$tmp/qs/services/"
+cp "$shell/plugins/launcher/tests/wifi-connect/stubs/"{Logger,Profiler}.qml "$tmp/qs/services/"
 cat > "$tmp/qs/services/Config.qml" <<'QML'
 pragma Singleton
 import QtQml
@@ -30,10 +31,12 @@ QtObject {
 }
 QML
 
-# Preserve VpnSection's relative domain import and use Qt layouts and buttons for shell controls.
-cp "$services/../plugins/dashboard/network"/{NetworkMetricsRow.qml,Vpn*.qml,Vpn*.js} "$ui/"
-cp "$services/../components/SemanticLabel.qml" "$components/"
-printf 'module qs.components\nSemanticLabel 1.0 SemanticLabel.qml\n' > "$components/qmldir"
+# Keep the plugin's relative imports and use Qt layouts and buttons for shell controls.
+cp "$plugin"/{NordVPN,Vpn*}.qml "$plugin"/Vpn*.js "$ui/"
+rm "$ui/VpnActions.qml"
+printf 'singleton %s 1.0 %s.qml\n' NordVPN NordVPN VpnService VpnService > "$ui/qmldir"
+cp "$shell/components/"{SemanticLabel,NetworkMetricsRow}.qml "$components/"
+printf 'module qs.components\nSemanticLabel 1.0 SemanticLabel.qml\nNetworkMetricsRow 1.0 NetworkMetricsRow.qml\n' > "$components/qmldir"
 stub() {
     printf 'import QtQuick\nimport QtQuick.Layouts\nimport QtQuick.Controls.Basic\n%s\n' "$2" > "$components/$1.qml"
     printf '%s 1.0 %s.qml\n' "$1" "$1" >> "$components/qmldir"
@@ -102,8 +105,7 @@ QML
 {
     echo 'module qs.services'
     echo 'DashboardDomain 1.0 DashboardDomain.qml'
-    echo 'VpnCityDirectory 1.0 VpnCityDirectory.qml'
-    for type in NordVPN VpnService Fixture Logger Profiler Config; do
+    for type in Fixture Logger Profiler Config; do
         echo "singleton $type 1.0 $type.qml"
     done
 } > "$tmp/qs/services/qmldir"

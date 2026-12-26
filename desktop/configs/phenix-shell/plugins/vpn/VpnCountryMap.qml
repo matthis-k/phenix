@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import qs.components
 import qs.services
-import "../../../services/VpnMapData.js" as Geo
-import "../../../services/VpnCountryCode.js" as CountryCode
+import "VpnMapData.js" as Geo
+import "VpnCountryCode.js" as CountryCode
 import "VpnCityPoints.js" as CityGeo
 
 ColumnLayout {

@@ -80,7 +80,6 @@ TestCase {
     Actions.NetworkActions {
         id: networkActions
         wifi: service
-        vpn: QtObject { property bool connected: false; property var destinations: [] }
         bluetooth: QtObject { property bool checked: false }
     }
     Backend.TreeBackendBase {
