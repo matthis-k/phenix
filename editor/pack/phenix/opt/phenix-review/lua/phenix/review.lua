@@ -651,8 +651,8 @@ function load(review, change)
   local kept = record.read(change)
   local found = change.guide
   -- The user asked for this one, unless it is about something older.
-  if kept.guide ~= nil and (found == nil or kept.guide.commit == change.commit) then found = kept.guide end
-  if found ~= nil and (found.commit ~= change.commit or (found.base or change.base) ~= change.base) then
+  if kept.guide ~= nil and (found == nil or guide.current(kept.guide, change)) then found = kept.guide end
+  if found ~= nil and not guide.current(found, change) then
     -- Without that commit nothing counts as explained.
     explained = git.hunks(change.project, found.base or change.base, found.commit) or {}
   end
@@ -815,7 +815,7 @@ local function open_with(change, problem, options)
   if not has_chat() then change.ai = false end
   local review = M.open(change)
   if review == nil or not review.chat or ai == false or ai == nil and not change.context then return end
-  if review.asked or review.guide ~= nil and review.guide.commit == review.change.commit then return end
+  if review.asked or review.guide ~= nil and guide.current(review.guide, review.change) then return end
   if ai ~= nil then
     explain(review, { model = type(ai) == "string" and ai or nil }, review.change.untracked or {})
   elseif review.record.declined ~= review.change.commit then

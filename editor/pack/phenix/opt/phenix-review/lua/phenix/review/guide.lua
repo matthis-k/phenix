@@ -2,6 +2,12 @@
 -- or in the rest, whatever the explanation says.
 local M = {}
 
+---Whether an explanation is about exactly this diff. Equal files can still have
+---another base, such as after a rebase.
+function M.current(found, change)
+  return found.commit == change.commit and (found.base or change.base) == change.base
+end
+
 ---@class phenix.review.Segment
 ---@field title string
 ---@field text string

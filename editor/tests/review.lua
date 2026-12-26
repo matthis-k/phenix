@@ -252,6 +252,8 @@ assert(secret:find("do not share these files with you", 1, true) and secret:find
 local answer = { diff = explain.id(found), segments = { { title = "One", text = "Text", hunks = { 7, 1 } } } }
 local told = explain.guide(found, hunks(found.base, found.commit), answer, {})
 equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 } } })
+-- Equal files, but another base: the diff may differ.
+assert(guide.current(told, found) and not guide.current(told, { base = "other", commit = found.commit }))
 assert(explain.guide(found, {}, { diff = "other", segments = {} }, {}) == nil)
 assert(#explain.guide(found, hunks(found.base, found.commit), answer, { "a new" }).segments[1].hunks == 0)
 local huge = { path = "x", text = ("ä"):rep(100000) }

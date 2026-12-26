@@ -2,6 +2,7 @@
 -- user says about it, then the next part. What nobody explained comes last.
 local changes = require("phenix.review.changes")
 local comment = require("phenix.review.comment")
+local guide = require("phenix.review.guide")
 local git = require("phenix.review.git")
 local sides = require("phenix.review.sides")
 
@@ -253,8 +254,10 @@ function M.compose(review, width)
     if review.guide.overview ~= "" then
       paragraph("overview:", "", review.guide.overview, "PhenixReviewText", whole)
     end
-    if review.guide.commit ~= change.commit then
-      add("stale", { { "Explained at " .. review.guide.commit:sub(1, 8) .. ". What changed since is not explained.",
+    if not guide.current(review.guide, change) then
+      local place = review.guide.commit == change.commit and "against " .. review.guide.base:sub(1, 8)
+        or "at " .. review.guide.commit:sub(1, 8)
+      add("stale", { { "Explained " .. place .. ". What changed since is not explained.",
         "PhenixReviewRest" } })
     end
   end
