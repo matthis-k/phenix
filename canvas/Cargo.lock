@@ -61,6 +61,7 @@ dependencies = [
 name = "canvas-core"
 version = "0.1.0"
 dependencies = [
+ "canvas-input",
  "canvas-render",
  "kurbo",
  "phenix-plugin",
@@ -112,6 +113,7 @@ name = "canvas-ink"
 version = "0.1.0"
 dependencies = [
  "canvas-core",
+ "canvas-input",
  "canvas-render",
  "phenix-plugin",
  "serde",
@@ -150,6 +152,7 @@ name = "canvas-navigation"
 version = "0.1.0"
 dependencies = [
  "canvas-core",
+ "canvas-input",
  "phenix-plugin",
  "serde_json",
 ]
@@ -163,6 +166,7 @@ name = "canvas-selection"
 version = "0.1.0"
 dependencies = [
  "canvas-core",
+ "canvas-input",
  "phenix-plugin",
  "serde_json",
 ]
@@ -209,6 +213,20 @@ dependencies = [
  "skrifa",
  "unicode-bidi",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "canvas-verification"
+version = "0.1.0"
+dependencies = [
+ "canvas-app",
+ "canvas-core",
+ "canvas-geometry",
+ "canvas-ink",
+ "canvas-render",
+ "canvas-selection",
+ "canvas-standard",
+ "serde_json",
 ]
 
 [[package]]

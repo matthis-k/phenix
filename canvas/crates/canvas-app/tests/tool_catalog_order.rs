@@ -25,7 +25,7 @@ fn shared_ui_catalog_publishes_simple_to_complex_families()->canvas_core::Result
         result?
     };
     let tools=json["tools"].as_array().unwrap();
-    let family=|mode:&str|tools.iter().filter(|t|t["group"]["id"]==canvas_standard::GEOMETRY_GROUP && t["group"]["mode"]==mode)
+    let family=|mode:&str|tools.iter().filter(|t|t["group"]["id"]==canvas_geometry::GROUP.id && t["group"]["mode"]==mode)
         .map(|t|t["id"].as_str().unwrap()).collect::<Vec<_>>();
     assert_eq!(family("construct"),[
         "phenix.geometry.construct.point",
@@ -39,7 +39,7 @@ fn shared_ui_catalog_publishes_simple_to_complex_families()->canvas_core::Result
         "phenix.paths.construct.cubic",
         "phenix.geometry.construct.segment","phenix.geometry.construct.area","phenix.geometry.symmetry",
     ]);
-    let grouped=tools.iter().filter(|t|t["group"]["id"]==canvas_standard::GEOMETRY_GROUP && t["group"]["mode"]=="construct")
+    let grouped=tools.iter().filter(|t|t["group"]["id"]==canvas_geometry::GROUP.id && t["group"]["mode"]=="construct")
         .filter(|t|t["variant"].is_null()||t["variant"]["primary"]==t["id"]).count();
     assert_eq!(grouped,9,"Construct keeps one catalog entry per family");
     let polygon=tools.iter().filter(|t|t["variant"]["family"]=="polygon").collect::<Vec<_>>();

@@ -17,7 +17,8 @@ impl phenix_plugin::PluginInstance for WireframePlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
         r.add(ObjectContribution(Box::new(ScreenType)))?;
         r.add(ToolContribution(Box::new(WireframeTool)))?;
-        r.add(Workspace::new("phenix.wireframe.workspace","Wireframe",&[TOOL]))
+        r.add(Workspace::new("phenix.wireframe.workspace","Wireframe",&[TOOL]))?;
+        r.add(canvas_core::ToolCatalog{id:"wireframe",tools:&[TOOL],..Default::default()})
     }
 }
 fn decode(s:u32,p:&Value)->Result<Screen>{

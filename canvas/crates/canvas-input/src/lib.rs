@@ -28,7 +28,34 @@ impl Binding {
             devices:devices.iter().map(|s|s.to_string()).collect(),tools:vec![],mode,
             target:target.into(),input:Value::Null,priority,exact_modifiers:false,allow_during_gesture:false }
     }
+    /// A binding for every device that other modifiers do not trigger.
+    pub fn shortcut(chord:&[&str],mode:Mode,target:&str,priority:i32)->Self {
+        Self{exact_modifiers:true,..Self::new(chord,&[],mode,target,priority)}
+    }
+    pub fn with_input(self,input:Value)->Self{Self{input,..self}}
 }
+/// Commands of the application itself. Plugins add the bindings of their tools.
+pub fn application_bindings()->Vec<Binding>{
+    let mut bindings=vec![
+        Binding::shortcut(&["key.enter"],Mode::Action,"app.confirm",30),
+        Binding{allow_during_gesture:true,..Binding::shortcut(&["key.escape"],Mode::Action,"app.cancel",30)},
+    ];
+    for (tap,target) in [("touch.tap2","app.undo"),("touch.tap3","app.redo")]{
+        bindings.push(Binding{devices:vec!["touch".into()],..Binding::shortcut(&[tap],Mode::Action,target,30)});
+    }
+    for modifier in COMMAND_MODIFIERS{
+        for (chord,target) in [
+            (&[modifier,"key.z"][..],"app.undo"),
+            (&[modifier,"mod.shift","key.z"],"app.redo"),
+            (&[modifier,"key.y"],"app.redo"),
+            (&[modifier,"key.s"],"app.save"),
+        ]{bindings.push(Binding::shortcut(chord,Mode::Action,target,40));}
+    }
+    bindings
+}
+/// The modifiers that start a command on some platform.
+pub const COMMAND_MODIFIERS:[&str;2]=["mod.ctrl","mod.meta"];
+
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Frame {
     pub device: String,

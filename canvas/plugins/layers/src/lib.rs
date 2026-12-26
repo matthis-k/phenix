@@ -104,6 +104,7 @@ impl phenix_plugin::PluginInstance for LayersPlugin{
         r.add(ToolContribution(Box::new(frames::FrameTool)))?;
         r.add(canvas_core::ObjectContribution(Box::new(frames::FrameObject)))?;
         r.add(canvas_core::ObjectContribution(Box::new(viewport::ViewportObject)))?;
-        r.add(Workspace::new("phenix.layers.workspace","Layers",&[TOOL,FRAME_TOOL]))
+        r.add(Workspace::new("phenix.layers.workspace","Layers",&[TOOL,FRAME_TOOL]))?;
+        r.add(canvas_core::ToolCatalog{id:"layers",tools:&[TOOL,FRAME_TOOL],pinned:&[TOOL],..Default::default()})
     }
 }

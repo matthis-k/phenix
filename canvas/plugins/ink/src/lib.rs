@@ -831,6 +831,7 @@ impl ObjectType for FinelinerPathType{
         Ok(Some(payload))
     }
 }
+mod catalog;
 pub struct InkPlugin;
 impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
@@ -840,7 +841,7 @@ impl phenix_plugin::PluginInstance for InkPlugin {
         for brush in [PEN,FINE,GRAPHITE,MARKER,SPLIT_NIB]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
         into.add(canvas_core::ToolContribution(Box::new(eraser_tool::Eraser)))?;
         into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,FINELINER,PENCIL,HIGHLIGHT,ERASE]))?;
-        Ok(())
+        into.add(catalog::catalog())
     }
 }
 

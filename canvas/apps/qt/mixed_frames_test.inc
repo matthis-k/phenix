@@ -22,14 +22,14 @@
                     if(!canvas->action(layers,QVariantMap{{"op","page"}}))return 8;
                     // Seed real persisted resources without opening native
                     // file dialogs; the interactive viewers below are genuine.
-                    const auto pdf=canvas_detail::object(canvas_pdf_frame_create(pdfPath.toUtf8().constData(),
-                        R"({"rect":[155,485,210,231],"page_count":2,"page":0})"));
+                    const auto pdf=canvas_detail::pluginRequest("media.pdf.create",
+                        {{"source",pdfPath},{"rect",QVariantList{155,485,210,231}},{"page_count",2},{"page",0}});
                     if(!check(pdf.value("ok").toBool(),"seed a two-page PDF frame")){qWarning()<<pdf;return 8;}
-                    const auto web=canvas_detail::object(canvas_media_frame_create("",
-                        R"({"kind":"web_image","url":"https://example.invalid/review.gif","rect":[625,485,235,185]})"));
+                    const auto web=canvas_detail::pluginRequest("media.playback.create",
+                        {{"kind","web_image"},{"url","https://example.invalid/review.gif"},{"rect",QVariantList{625,485,235,185}}});
                     if(!check(web.value("ok").toBool(),"seed an unloaded web-image frame")){qWarning()<<web;return 8;}
-                    const auto youtube=canvas_detail::object(canvas_media_frame_create("",
-                        R"({"kind":"youtube","video_id":"dQw4w9WgXcQ","rect":[895,465,300,230]})"));
+                    const auto youtube=canvas_detail::pluginRequest("media.playback.create",
+                        {{"kind","youtube"},{"video_id","dQw4w9WgXcQ"},{"rect",QVariantList{895,465,300,230}}});
                     if(!check(youtube.value("ok").toBool(),"add an unloaded YouTube frame")){qWarning()<<youtube;return 8;}
                     canvas->extensionDocumentChanged();
                     if(!check(canvas->action("phenix.wireframe.edit",QVariantMap{{"action","demo"},{"at",QVariantList{95.,115.}}}),

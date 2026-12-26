@@ -27,6 +27,51 @@
 #include "construction_variant_verification.h"
 
 #include "contact_accumulation.h"
+#include "canvas_verification.h"
+
+class TexturedMeshItem final : public QQuickItem {
+public:
+    explicit TexturedMeshItem(QQuickItem *parent=nullptr):QQuickItem(parent){setFlag(ItemHasContents,true);}
+    bool appendPayload(const QByteArray &payload){
+        auto *mesh=canvas_textured_mesh(payload.constData());
+        if(!mesh)return false;
+        size_t count=0;const auto *v=canvas_textured_vertices(mesh,&count);
+        if(count>size_t(std::numeric_limits<int>::max()-vertices.size())){
+            canvas_textured_free(mesh);return false;
+        }
+        const auto offset=vertices.size();
+        vertices.resize(offset+qsizetype(count));
+        if(count)std::memcpy(vertices.data()+offset,v,count*sizeof(CanvasTexturedVertex));
+        canvas_textured_free(mesh);
+        update();return true;
+    }
+protected:
+    QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *) override{
+        static const QSGGeometry::Attribute attributes[]={
+            QSGGeometry::Attribute::create(0,2,QSGGeometry::FloatType,true),
+            QSGGeometry::Attribute::create(1,3,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(2,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(3,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType)
+        };
+        static const QSGGeometry::AttributeSet layout={5,sizeof(CanvasTexturedVertex),attributes};
+        auto *node=static_cast<QSGGeometryNode *>(old);
+        if(!node){
+            node=new QSGGeometryNode;
+            node->setGeometry(new QSGGeometry(layout,0));
+            node->setFlag(QSGNode::OwnsGeometry);
+            node->setMaterial(new TexturedMeshMaterial);
+            node->setFlag(QSGNode::OwnsMaterial);
+            node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
+        }
+        node->geometry()->allocate(int(vertices.size()));
+        if(!vertices.isEmpty())std::memcpy(node->geometry()->vertexData(),vertices.constData(),size_t(vertices.size())*sizeof(CanvasTexturedVertex));
+        node->markDirty(QSGNode::DirtyGeometry);
+        return node;
+    }
+private:
+    QVector<CanvasTexturedVertex> vertices;
+};
 #ifndef Q_OS_ANDROID
 #include <rhi/qrhi_platform.h>
 #include <QOffscreenSurface>
@@ -456,8 +501,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             if(i+1>=args.size())return 8;
             const auto file=QFileInfo(args.at(i+1)).absoluteFilePath().toUtf8();
             pause(150);
-            const auto result=canvas_detail::object(canvas_media_frame_create(file.constData(),
-                R"({"kind":"video","mime":"video/mp4","label":"Poster preview","rect":[365,138,430,292]})"));
+            const auto result=canvas_detail::pluginRequest("media.playback.create",{{"source_path",QString::fromUtf8(file)},
+                {"kind","video"},{"mime","video/mp4"},{"label","Poster preview"},{"rect",QVariantList{365,138,430,292}}});
             if(!check(result.value("ok").toBool(),"seed a local video fixture")){qWarning()<<result;return 8;}
             canvas->extensionDocumentChanged();
             const auto posterReady=[&]{

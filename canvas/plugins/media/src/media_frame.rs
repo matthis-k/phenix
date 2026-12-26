@@ -137,6 +137,7 @@ struct Create {
     rect: [f64; 4],
     #[serde(default)]
     label: String,
+    #[serde(default)]
     source_path: String,
     mime: Option<String>,
     video_id: Option<String>,

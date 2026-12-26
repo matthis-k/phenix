@@ -3,6 +3,8 @@
 #include <iterator>
 #include <QUuid>
 #include "notebook_provider.h"
+
+extern "C" char *phenix_media_stage_pdf_notebook(const char *path,const char *input_json);
 // Native file-provider, thumbnail and export jobs. Each worker uses a
 // staged source or immutable page snapshot; only the UI publishes results.
 
@@ -416,10 +418,11 @@ bool CanvasItem::importPdfNotebook(const QUrl &url,bool grid,canvas_import::PdfR
                 if(canvas_import::copySource(url,source,mime,error)){
                     if(mime!="application/pdf")error=tr("Select a PDF file.");
                     else if(canvas_import::pdfPreviews(source,*scratch,range,pages,error)){
-                        const auto input=QJsonDocument(QJsonObject{{"source",source},{"pages",pages},{"tool_id",toolId},
+                        const auto input=QJsonDocument(QJsonObject{{"source",source},{"pages",pages},
                             {"grid_columns",grid?QJsonValue(columns):QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact);
-                        const auto reply=object(canvas_stage_pdf_notebook(staging.toUtf8().constData(),input.constData()));
-                        if(!reply.value("ok").toBool())error=reply.value("error").toString(tr("Cannot create the PDF notebook."));
+                        if(char *reason=phenix_media_stage_pdf_notebook(staging.toUtf8().constData(),input.constData())){
+                            error=QString::fromUtf8(reason);canvas_free_string(reason);
+                        }
                         else if(intoCurrent)result=staging;
                         else{
                             for(int i=1;i<=100&&result.isEmpty();++i){
