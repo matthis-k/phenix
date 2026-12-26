@@ -15,11 +15,8 @@ end, {
   desc = "Review the change of an agent, or of a branch",
 })
 
--- A background with some of a color in it.
-local function tint(name, amount)
-  local color = vim.api.nvim_get_hl(0, { name = name, link = false }).fg or 0x808080
-  local base = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg
-    or (vim.o.background == "dark" and 0x101010 or 0xf8f8f8)
+-- `base` with some of `color` in it.
+local function mix(base, color, amount)
   local result = 0
   for _, unit in ipairs({ 65536, 256, 1 }) do
     local from, to = math.floor(base / unit) % 256, math.floor(color / unit) % 256
@@ -28,29 +25,48 @@ local function tint(name, amount)
   return result
 end
 
+local function foreground(name)
+  return vim.api.nvim_get_hl(0, { name = name, link = false }).fg or 0x808080
+end
+
 local function set_colors()
   for name, link in pairs({
     PhenixReviewTitle = "Title",
     PhenixReviewText = "Normal",
-    PhenixReviewDim = "LineNr",
-    PhenixReviewNumber = "LineNr",
     PhenixReviewPath = "Directory",
-    PhenixReviewHead = "CursorLine",
     PhenixReviewSeen = "DiagnosticOk",
     PhenixReviewRest = "DiagnosticWarn",
     PhenixReviewCut = "DiagnosticVirtualTextWarn",
     PhenixReviewNote = "DiagnosticInfo",
     PhenixReviewNoteText = "DiagnosticInfo",
     PhenixReviewFinding = "DiagnosticWarn",
-    PhenixReviewAddedSign = "Added",
-    PhenixReviewRemovedSign = "Removed",
   }) do
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
   end
-  vim.api.nvim_set_hl(0, "PhenixReviewComment", { fg = tint("Normal", 0.7), italic = true, default = true })
-  for side, name in pairs({ Added = "Added", Removed = "Removed" }) do
-    vim.api.nvim_set_hl(0, "PhenixReview" .. side, { bg = tint(name, 0.1), default = true })
-    vim.api.nvim_set_hl(0, "PhenixReview" .. side .. "Text", { bg = tint(name, 0.32), default = true })
+  local function set(name, value)
+    vim.api.nvim_set_hl(0, "PhenixReview" .. name, vim.tbl_extend("force", value, { default = true }))
+  end
+  local dark = vim.o.background == "dark"
+  local page = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg or (dark and 0x101010 or 0xf8f8f8)
+  local text = foreground("Normal")
+  -- Prose has the background of the page. Code lies in a block of its own that
+  -- the line with the path begins.
+  local code = dark and mix(page, 0x000000, 0.45) or mix(page, 0x000000, 0.07)
+  set("Dim", { fg = foreground("LineNr") })
+  set("Head", { bg = mix(page, text, 0.16) })
+  set("Code", { bg = code })
+  set("Number", { fg = foreground("LineNr"), bg = code })
+  set("NumberCurrent", { fg = text, bg = code, bold = true })
+  set("Comment", { fg = mix(page, text, 0.7), italic = true })
+  for _, name in ipairs({ "Note", "Finding" }) do
+    set(name .. "Sign", { fg = foreground("PhenixReview" .. name), bg = code })
+  end
+  for _, side in ipairs({ "Added", "Removed" }) do
+    local color = foreground(side)
+    local line = mix(code, color, 0.16)
+    set(side, { bg = line })
+    set(side .. "Text", { bg = mix(code, color, 0.38) })
+    set(side .. "Sign", { fg = color, bg = line })
   end
 end
 

@@ -9,6 +9,7 @@ local M = {}
 ---@field text string
 ---@field marks table[] first byte, last byte, highlight
 ---@field column string its number and sign, for 'statuscolumn'
+---@field wrapped? string the same for the rest of a line that is wrapped
 ---@field id string the same after the page changed
 ---@field hunk? integer
 ---@field head? boolean the line above the code of a hunk
@@ -93,14 +94,14 @@ function M.compose(review, width)
   for _, finding in ipairs(change.findings) do
     local path, line = finding.text:match("^([^\n]-):(%d+)")
     if finding.open and finding.commit == change.commit and path ~= nil then
-      marked[("new:%s:%s"):format(path, line)] = "%#PhenixReviewFinding#!"
+      marked[("new:%s:%s"):format(path, line)] = "%#PhenixReviewFindingSign#!"
     end
   end
   for _, note in ipairs(review.record.notes) do
     for _, ref in ipairs(note.refs) do
       if ref.commit == change.commit then
         for line = ref.first, ref.last do
-          marked[("%s:%s:%d"):format(ref.side, ref.path, line)] = "%#PhenixReviewNote#●"
+          marked[("%s:%s:%d"):format(ref.side, ref.path, line)] = "%#PhenixReviewNoteSign#●"
         end
       end
     end
@@ -124,7 +125,8 @@ function M.compose(review, width)
       table.insert(chunks, 1, { "✓ ", "PhenixReviewSeen" })
       chunks[#chunks + 1] = { "  seen, x shows it", "PhenixReviewDim" }
     end
-    add("hunk:" .. index, chunks, { hunk = index, head = true, about = part })
+    add("hunk:" .. index, chunks, { hunk = index, head = true, about = part,
+      column = "%#PhenixReviewHead#" .. (" "):rep(2 * digits + 5) })
     if seen then return end
     local code = M.code(hunk)
     for _, line in ipairs(code) do
@@ -132,8 +134,9 @@ function M.compose(review, width)
         or marked[("old:%s:%d"):format(hunk.path, line.old or 0)] or " "
       rows[#rows + 1] = {
         text = line.text, marks = {}, id = ("code:%d:%d:%d"):format(index, line.old or 0, line.new or 0),
-        column = ("%s%%#PhenixReviewNumber#%" .. digits .. "s %" .. digits .. "s %%#%s#%s "):format(
+        column = ("%%#PhenixReviewNumber#%s%%#PhenixReviewNumber#%" .. digits .. "s %" .. digits .. "s %%#%s# %s "):format(
           mark, line.old or "", line.new or "", SIGNS[line.sign], line.sign),
+        wrapped = ("%%#PhenixReviewNumber#%s%%#%s#   "):format((" "):rep(2 * digits + 2), SIGNS[line.sign]),
         hunk = index, sign = line.sign, old = line.old, new = line.new, about = part,
       }
     end
@@ -241,8 +244,10 @@ end
 function M.column()
   local rows = M.rows_of[vim.api.nvim_win_get_buf(vim.g.statusline_winid)]
   local row = rows and rows[vim.v.lnum]
-  if row == nil or vim.v.virtnum ~= 0 then return "" end
-  return row.column
+  if row == nil then return "" end
+  if vim.v.virtnum ~= 0 then return row.wrapped or "" end
+  -- The background of code covers 'cursorline'.
+  return vim.v.relnum == 0 and row.column:gsub("PhenixReviewNumber#", "PhenixReviewNumberCurrent#") or row.column
 end
 
 ---@type table<integer, phenix.review.Row[]> by buffer

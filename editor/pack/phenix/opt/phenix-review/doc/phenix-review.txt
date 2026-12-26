@@ -71,9 +71,10 @@ changes it, and an empty one is removed.
 COLORS                                                   *phenix-review-colors*
 
 PhenixReviewTitle, PhenixReviewText, PhenixReviewDim, PhenixReviewNumber,
-PhenixReviewPath, PhenixReviewHead, PhenixReviewSeen, PhenixReviewRest,
-PhenixReviewCut, PhenixReviewComment, PhenixReviewNote, PhenixReviewNoteText,
-PhenixReviewFinding,
+PhenixReviewNumberCurrent, PhenixReviewPath, PhenixReviewHead,
+PhenixReviewCode, PhenixReviewSeen, PhenixReviewRest, PhenixReviewCut,
+PhenixReviewComment, PhenixReviewNote, PhenixReviewNoteText,
+PhenixReviewNoteSign, PhenixReviewFinding, PhenixReviewFindingSign,
 PhenixReviewAdded, PhenixReviewAddedText, PhenixReviewAddedSign,
 PhenixReviewRemoved, PhenixReviewRemovedText, PhenixReviewRemovedSign
 

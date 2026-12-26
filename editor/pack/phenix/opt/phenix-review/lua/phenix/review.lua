@@ -138,7 +138,7 @@ local function render(review)
   vim.bo[review.buffer].modifiable = false
   vim.api.nvim_buf_clear_namespace(review.buffer, namespace, 0, -1)
   vim.api.nvim_buf_clear_namespace(review.buffer, paint_namespace, 0, -1)
-  local lines = { ["+"] = "PhenixReviewAdded", ["-"] = "PhenixReviewRemoved" }
+  local lines = { ["+"] = "PhenixReviewAdded", ["-"] = "PhenixReviewRemoved", [" "] = "PhenixReviewCode" }
   for line, row in ipairs(review.rows) do
     for _, mark in ipairs(row.marks) do
       vim.api.nvim_buf_set_extmark(review.buffer, namespace, line - 1, mark[1], { end_col = mark[2], hl_group = mark[3] })
