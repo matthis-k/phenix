@@ -616,11 +616,24 @@ fn a_managed_session_continues_with_another_granted_model() {
     assert!(titles(&mut client)[0].contains("/ two"));
 
     // This provider did not opt in, so its usage is unknown rather than zero.
-    let (usage, _) = client.request(5, "_phenix/session/usage", json!({"session_id": id}));
+    // The question names an account, not a session.
+    let mut account = json!({"scope": "user", "provider_id": "ovhcloud-anonymous",
+        "connection_id": "api", "profile_id": null});
+    let (usage, _) = client.request(5, "_phenix/providers/usage", account.clone());
     let unknown = json!({"reported": false, "observed_at": null, "windows": []});
     assert_eq!(usage["result"], unknown, "{usage}");
-    let (denied, _) = client.request(6, "_phenix/session/usage", json!({"session_id": "s-0"}));
+    account["profile_id"] = json!("not-granted");
+    let (denied, _) = client.request(6, "_phenix/providers/usage", account.clone());
     assert!(denied.get("error").is_some(), "{denied}");
+    account["profile_id"] = json!(null);
+    account["provider_id"] = json!("claude-code");
+    let (denied, _) = client.request(7, "_phenix/providers/usage", account);
+    assert!(denied.get("error").is_some(), "{denied}");
+    let (listed, _) = client.request(8, "session/list", json!({"cwd": cwd}));
+    let agent = &listed["result"]["sessions"][0]["_meta"][format!("{META}/agent")];
+    let expected = json!({"provider_id": "ovhcloud-anonymous", "connection_id": "api",
+        "profile_id": null});
+    assert_eq!(agent["account"], expected, "{listed}");
     drop(client);
 
     // The new binding is durable, and the old one no longer opens the session.

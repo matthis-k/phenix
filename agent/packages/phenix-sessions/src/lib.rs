@@ -18,7 +18,7 @@ mod turn;
 pub use approval::ToolApproval;
 pub use frontend::{Frontend, Run, frontends};
 pub use host::{
-    AccountSelector, Compose, Composed, Management, Refusal, RefusalKind, SessionAction,
+    Account, AccountSelector, Compose, Composed, Management, Refusal, RefusalKind, SessionAction,
     SharedManagement, Source, StoredSessions, UsageQuery, Workspace,
 };
 pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};

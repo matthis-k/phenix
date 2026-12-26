@@ -2,7 +2,7 @@
 //! verification and authority remain in the host that `run` supplies.
 use crate::refused;
 use agent_client_protocol as acp;
-use phenix_sessions::{AccountSelector, Management};
+use phenix_sessions::{Account, AccountSelector, Management};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
@@ -36,10 +36,28 @@ pub(crate) struct ProviderModels {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
-#[request(method = "_phenix/session/usage", response = Value)]
+#[request(method = "_phenix/providers/usage", response = Value)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SessionUsage {
-    pub(crate) session_id: String,
+pub(crate) struct ProviderUsage {
+    scope: String,
+    provider_id: String,
+    connection_id: String,
+    /// Null for a connection that needs no sign-in in Phenix.
+    profile_id: Option<String>,
+}
+
+impl ProviderUsage {
+    pub(crate) fn account(self) -> acp::Result<Account> {
+        let account = Account {
+            provider_id: self.provider_id,
+            connection_id: self.connection_id,
+            profile_id: self.profile_id,
+        };
+        if self.scope != "user" || !account.valid() {
+            return Err(super::invalid("invalid account selector"));
+        }
+        Ok(account)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]

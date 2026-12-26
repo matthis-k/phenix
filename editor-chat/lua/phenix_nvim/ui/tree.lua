@@ -20,7 +20,9 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field section? integer index into `sections`, 1 if absent
 ---@field loading? boolean
 ---@field message? string shown above the entries, such as a problem
+---@field notes? string[] shown above the entries, below the message
 ---@field entries PhenixTreeEntry[]
+---@field removable? boolean whether `remove` applies to it
 
 ---@class PhenixTreeOptions
 ---@field title string
@@ -31,6 +33,7 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field on_choose fun(value: any)
 ---@field on_cancel fun()
 ---@field on_reload? fun(folder: PhenixTreeFolder?)
+---@field remove? { label: string, run: fun(folder: PhenixTreeFolder) } what "x" does to a folder
 
 local function matches(text, words)
   text = text:lower()
@@ -132,6 +135,10 @@ function M.open(options)
       end
       add("")
     end
+    if folder and folder.notes and #folder.notes > 0 and query == "" then
+      for _, line in ipairs(folder.notes) do add(" " .. line, "Comment") end
+      add("")
+    end
     local column = 0
     for _, row in ipairs(rows) do
       column = math.max(column, vim.fn.strdisplaywidth(row.label))
@@ -186,6 +193,12 @@ function M.open(options)
     vim.api.nvim_win_set_cursor(win, { placed, 0 })
     if target == 1 then show_top() end
     local footer = folder and "h back" or "l open"
+    for _, candidate in ipairs(options.remove and (folder and { folder } or folders) or {}) do
+      if candidate.removable then
+        footer = footer .. "   x " .. options.remove.label
+        break
+      end
+    end
     vim.api.nvim_win_set_config(win, {
       title = " " .. options.title .. (folder and " / " .. folder.label or "") .. " ",
       footer = prompt and " Enter choose   ↑/↓ move   Esc clear filter "
@@ -296,6 +309,11 @@ function M.open(options)
   map(buffer, "n", { "k", "<Up>", "<C-p>" }, function() move(-vim.v.count1) end)
   map(buffer, "n", { "/", "i" }, filter)
   map(buffer, "n", { "r" }, function() if options.on_reload then options.on_reload(folder) end end)
+  map(buffer, "n", { "x" }, function()
+    local row = cursor_row()
+    local target = folder or row and row.folder
+    if options.remove and target and target.removable then options.remove.run(target) end
+  end)
   map(buffer, "n", { "q", "<Esc>", "<C-c>" }, function() settle(options.on_cancel) end)
   vim.api.nvim_create_autocmd("CursorMoved", {
     buffer = buffer, callback = function() if not settled then move(0) end end,

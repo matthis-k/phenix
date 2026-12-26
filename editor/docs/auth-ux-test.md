@@ -31,8 +31,8 @@ Inside Neovim:
    with `https://api.openai.com/v1/models`.
 3. Run `:Phenix new` to create the active Basic session.
 4. Run `:Phenix model`, choose a model offered by the currently verified
-   account, and confirm the model selection. The picker needs an active
-   session; it must not create one implicitly.
+   account, and confirm the model selection. Without an active
+   session, the picker starts one first.
 5. Type a short prompt in the compose buffer and send with Enter in normal
    mode. Expect a streamed assistant response from the selected HTTP Model.
    A discovered model may still be denied for quota/billing; this is a
