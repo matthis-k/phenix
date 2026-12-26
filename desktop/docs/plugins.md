@@ -77,14 +77,18 @@ ShellPlugin {
 
 | Slot | What goes in | Where it shows |
 |---|---|---|
-| `features` | a `Feature` (`services/domains/Feature.qml`) | an icon in the bar, a dashboard page and a tile on its overview |
-| `network.links` | a `NetworkLink` (`services/domains/NetworkLink.qml`) | the network icon and its tooltip, a dashboard tile, a row and a page under Network |
+| `features` | a `Feature` (`services/domains/Feature.qml`) | an icon in the bar, a dashboard page and tiles on its overview |
+| `network.links` | a `NetworkLink` (`services/domains/NetworkLink.qml`) | with the `network` plugin: its icon and tooltip, a tile, a row and a page under Network |
 | `launcher.actions` | an object with the members listed in `DesktopActionsBackend.qml` | launcher results |
 
+The bar, the dashboard and the launcher name no feature. Their icons, pages and
+tiles are in the order of the plugin list.
+
 A slot nobody reads does nothing, so a feature needs no `requires` for the
-surfaces it adds to. Read a slot with `Shell.contributions(name)`. It has the
-entries in the order of the plugin list. `plugins/bluetooth` and `plugins/vpn`
-are small, complete examples.
+surfaces it adds to. Without the dashboard, the icons in the bar only show state
+and the launcher offers no pages. Read a slot with `Shell.contributions(name)`.
+It has the entries in the order of the plugin list. `plugins/bluetooth` and
+`plugins/vpn` are small, complete examples.
 
 ## Add a plugin to this repository
 
@@ -94,9 +98,3 @@ checked-in `Plugins.qml`; its first lines say how to update it.
 
 The `desktop-shell-plugins` check starts the shell without plugins, with one from
 outside, and without each of ours.
-
-## What is not split yet
-
-Wi-Fi and the network page are still built into the bar, the dashboard and the
-launcher. Without the dashboard, the bar's status buttons do nothing, and the
-launcher still shows a few network "Settings" actions that do nothing.

@@ -88,6 +88,13 @@
           bash tools/test-session-tools.sh
         '';
 
+        configured-programs =
+          test "configured-programs"
+            [ pkgs.bash pkgs.gnugrep pkgs.jq packages.fish packages.git packages.starship ]
+            ''
+              bash tools/test-configured-programs.sh
+            '';
+
         zen-extension-defaults = test "zen-extension-defaults" [ pkgs.bash pkgs.jq ] ''
           bash tools/test-zen-extension-defaults.sh
         '';
@@ -122,6 +129,20 @@
               ${qmlUnit "-input configs/phenix-shell/plugins/bluetooth/tests/tst_bluetooth_launcher_operations.qml"}
               python3 configs/phenix-shell/components/tests/run-active-indicator.py \
                 --qt-import-path ${qtQml}
+            '';
+
+        # What the launcher finds, ranks and does with fixtures for the services.
+        launcher-results =
+          test "launcher-results"
+            [
+              pkgs.bash
+              pkgs.kdePackages.qtdeclarative
+              pkgs.python3
+            ]
+            ''
+              export QML_IMPORT_PATH="${qtQml}:$QML_IMPORT_PATH"
+              bash configs/phenix-shell/plugins/launcher/tests/run-wifi-connect-tests.sh
+              bash configs/phenix-shell/plugins/launcher/tests/run-intent-audit.sh
             '';
 
         desktop-launch =

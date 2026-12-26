@@ -6,6 +6,7 @@ import Quickshell.Services.Mpris
 import qs.services
 import "services/domains" as Model
 import "media" as Media
+import "plugins/network" as Network
 import "plugins/vpn" as Vpn
 import "plugins/bluetooth" as Bluetooth
 import "plugins/audio" as Audio
@@ -23,7 +24,7 @@ Model.FeatureSet {
     property var intents: []
     function record(action, value) { intents = intents.concat([{ action, value }]); return true; }
 
-    network: Model.NetworkDomain {
+    readonly property Network.NetworkDomain network: Network.NetworkDomain {
         backend: networkPort
         interfaceBackend: addressPort
         trafficBackend: statsPort
@@ -52,6 +53,12 @@ Model.FeatureSet {
     }
     readonly property Stats.StatsDomain stats: Stats.StatsDomain { backend: statsPort }
     added: [
+        Model.Feature {
+            domain: fixture.network.wifi
+            tiles: [fixture.network.wifi].concat(fixture.network.links)
+            barIcon: Component { Network.NetworkIcon { networkState: fixture.network } }
+            page: Component { Network.NetworkPage { networkState: fixture.network } }
+        },
         Model.Feature {
             domain: fixture.bluetooth
             barIcon: Component { Bluetooth.BluetoothIcon { domain: fixture.bluetooth } }
@@ -82,7 +89,8 @@ Model.FeatureSet {
             page: Component { Stats.StatsPage { domain: fixture.stats } }
         }
     ]
-    readonly property var actions: [audioActions, notificationActions, brightnessActions, powerActions]
+    readonly property var actions: [networkActions, audioActions, notificationActions, brightnessActions, powerActions]
+    readonly property var networkActions: Network.NetworkActions { network: fixture.network; allowScans: false }
     readonly property var audioActions: Audio.AudioActions { audio: fixture.audio }
     readonly property var notificationActions: Notifications.NotificationActions { notifications: fixture.notifications }
     readonly property var brightnessActions: Power.BrightnessActions { brightness: fixture.energy.brightness }

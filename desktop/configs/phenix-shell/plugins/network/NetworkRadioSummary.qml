@@ -1,14 +1,13 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.components
-import "../../../services/domains" as Model
 
 import qs.services
 
 SemanticRow {
     id: root
 
-    required property Model.WifiDomain wifi
+    required property WifiDomain wifi
     required property var network
     readonly property real frequency: Number(String(network?.frequency ?? "").match(/^\s*(\d+)(?:\s+MHz)?\s*$/i)?.[1] ?? 0)
     readonly property bool hasFrequency: Number.isFinite(frequency) && frequency > 0

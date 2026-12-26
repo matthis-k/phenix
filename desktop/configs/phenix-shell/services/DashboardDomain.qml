@@ -6,6 +6,9 @@ QtObject {
     required property string label
     property string page: role
     property string pageTitle: label
+    // The page in the launcher.
+    property string pageGlyph: glyph
+    property string searchLabel: page
     property string pageSubtitle: ""
     property string status: ""
     property string glyph: ""

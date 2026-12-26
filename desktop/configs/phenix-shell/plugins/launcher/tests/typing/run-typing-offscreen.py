@@ -16,7 +16,7 @@ def run(shell, runner):
         work = Path(workdir)
         launcher = work / "qs" / "plugins" / "launcher"
         shutil.copytree(shell / "plugins" / "launcher", launcher)
-        for name in ("audio/AudioActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
+        for name in ("network/NetworkActions.qml", "network/WifiConnectQuery.js", "audio/AudioActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
             (launcher.parent / name).parent.mkdir(exist_ok=True)
             shutil.copy(shell / "plugins" / name, launcher.parent / name)
         shutil.copytree(shell / "utils", work / "qs" / "utils")

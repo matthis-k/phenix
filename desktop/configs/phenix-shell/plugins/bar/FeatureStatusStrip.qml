@@ -12,16 +12,11 @@ StatusStrip {
     required property DashboardDomain summary
     property var screenState
 
-    NetworkIcon {
-        networkState: strip.features.network
-        screenState: strip.screenState
-        leadingEdge: !strip.joinsLeft
-        stripRadius: strip.radius
-        indicatorStyle: strip.effectiveStyle
-    }
+    readonly property var icons: features.added.filter(feature => feature.barIcon)
+    readonly property var firstIcon: icons.find(feature => feature.barIconShown) ?? null
 
     Repeater {
-        model: strip.features.added.filter(feature => feature.barIcon)
+        model: strip.icons
         Loader {
             required property Model.Feature modelData
             active: modelData.barIconShown
@@ -32,14 +27,16 @@ StatusStrip {
             onLoaded: {
                 item.screenState = Qt.binding(() => strip.screenState);
                 item.indicatorStyle = Qt.binding(() => strip.effectiveStyle);
+                item.leadingEdge = Qt.binding(() => !strip.joinsLeft && modelData === strip.firstIcon);
+                item.stripRadius = Qt.binding(() => strip.radius);
             }
         }
     }
 
-
     OverviewIcon {
         iconColor: strip.summary.accent
         screenState: strip.screenState
+        leadingEdge: !strip.joinsLeft && !strip.firstIcon
         trailingEdge: true
         stripRadius: strip.radius
         indicatorStyle: strip.effectiveStyle

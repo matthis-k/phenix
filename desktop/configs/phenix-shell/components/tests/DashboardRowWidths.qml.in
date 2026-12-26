@@ -5,7 +5,7 @@ import QtTest
 import Quickshell
 import qs.components
 import "plugins/bluetooth" as Bluetooth
-import "plugins/dashboard/network" as Network
+import "plugins/network" as Network
 import "services/domains" as Model
 
 ShellRoot {

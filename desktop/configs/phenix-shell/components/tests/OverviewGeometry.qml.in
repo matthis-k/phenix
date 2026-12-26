@@ -8,7 +8,7 @@ import "plugins/audio"
 import "plugins/power"
 import "plugins/power" as Power
 import "plugins/dashboard" as Dashboard
-import "plugins/bar" as Bar
+import "plugins/network" as Network
 import "plugins/launcher/logic" as LauncherState
 
 ShellRoot {
@@ -56,8 +56,8 @@ ShellRoot {
         height: 34
         visible: root.batteryProbeVisible && PowerService.hasBattery
     }
-    Bar.NetworkIcon {
-        networkState: ShellDomains.network
+    Network.NetworkIcon {
+        networkState: Shell.contributions("launcher.actions").find(actions => actions.service === "network").network
         id: wifiStatus
         parent: dashboard.contentItem
         x: dashboard.width - 392 - width - 18

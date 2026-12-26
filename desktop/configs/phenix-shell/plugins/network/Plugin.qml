@@ -1,0 +1,32 @@
+import QtQml
+import qs.kernel
+import qs.services
+import "../../services/domains" as Model
+
+ShellPlugin {
+    slots: ({
+        "features": [feature],
+        "launcher.actions": [actions]
+    })
+
+    Model.Feature {
+        id: feature
+        domain: model.wifi
+        tiles: [model.wifi].concat(model.links)
+        barIcon: Component { NetworkIcon { networkState: model } }
+        page: Component { NetworkPage { networkState: model } }
+    }
+
+    NetworkDomain {
+        id: model
+        backend: NetworkService
+        interfaceBackend: NetworkInterfaces
+        trafficBackend: Stats
+        links: Shell.contributions("network.links")
+    }
+
+    NetworkActions {
+        id: actions
+        network: model
+    }
+}

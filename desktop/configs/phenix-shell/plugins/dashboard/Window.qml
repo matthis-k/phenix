@@ -134,14 +134,8 @@ PanelWindow {
     }
 
     function componentForPage(pageId) {
-        switch (pageId) {
-        case "overview":
-            return overviewPageComponent;
-        case "wifi":
-            return networkPageComponent;
-        default:
-            return root.features.added.find(feature => feature.domain.page === pageId)?.page ?? null;
-        }
+        return pageId === "overview" ? overviewPageComponent
+            : root.features.added.find(feature => feature.domain.page === pageId)?.page ?? null;
     }
 
     function layoutReport() {
@@ -217,15 +211,6 @@ PanelWindow {
             sections: Array.from(root.features.added).filter(feature => feature.overview)
             quickToggles: root.dashboardMode.navigation.quickToggles
             quickStatus: root.dashboardMode.navigation.quickStatus
-        }
-    }
-
-    Component {
-        id: networkPageComponent
-        Network {
-            shellScreenState: root.shellScreenState
-            networkState: root.features.network
-            traffic: root.features.network.traffic
         }
     }
 
@@ -369,6 +354,7 @@ PanelWindow {
 
                         sourceComponent: root.componentForPage(pageId)
                         onLoaded: {
+                            item.shellScreenState = Qt.binding(() => root.shellScreenState);
                             item.tabSwipeTarget = root;
                             item.modeController = root;
                             item.globalPresentationMode = Qt.binding(() => root.presentationMode);

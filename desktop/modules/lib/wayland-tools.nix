@@ -1,5 +1,7 @@
 { pkgs }:
 let
+  satty = import ./satty.nix { inherit pkgs; };
+
   screenShot = pkgs.writeShellApplication {
     name = "screen-shot";
     runtimeInputs = with pkgs; [
@@ -155,25 +157,25 @@ let
     '';
   };
 in
-{
-  inherit
-    annotate
-    readImage
-    screenEditClipboard
-    screenReadRegion
-    screenShot
-    ;
+rec {
+  inherit satty;
 
-  packages = with pkgs; [
-    grimblast
-    libnotify
-    satty
-    tesseract
-    wl-clipboard
+  # The programs of this folder. Each brings the tools it calls.
+  programs = [
     screenShot
     screenReadRegion
     screenEditClipboard
     readImage
     annotate
   ];
+
+  packages =
+    (with pkgs; [
+      grimblast
+      libnotify
+      tesseract
+      wl-clipboard
+    ])
+    ++ [ satty ]
+    ++ programs;
 }

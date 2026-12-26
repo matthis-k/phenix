@@ -30,6 +30,7 @@ in
     (plugin "windowPreview" // { requires = [ "bar" ]; })
     (plugin "radial")
     (plugin "launcher")
+    (plugin "network")
     (plugin "vpn")
     (plugin "bluetooth")
     (plugin "audio")

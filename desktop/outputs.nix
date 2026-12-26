@@ -8,6 +8,7 @@ flake-parts.lib.mkFlake { inherit inputs; } {
     ./modules/wrappers/hyprland.nix
     ./modules/outputs.nix
     ./modules/package.nix
+    ./modules/programs.nix
     ./modules/greeter.nix
     ./modules/shell-mcp.nix
     ./modules/development.nix

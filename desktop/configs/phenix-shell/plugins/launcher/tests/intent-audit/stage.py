@@ -11,7 +11,7 @@ for name in ("logic", "policies", "backends", "worker", "providers"):
     shutil.copytree(source / name, launcher / name)
 shutil.copy(source / "PolicyRegistry.qml", launcher)
 shutil.copytree(source.parents[1] / "utils", launcher.parents[1] / "utils")
-for name in ("vpn/VpnActions.qml", "vpn/VpnConnectQuery.js", "bluetooth/BluetoothActions.qml", "bluetooth/BluetoothDeviceQuery.js",
+for name in ("network/NetworkActions.qml", "network/WifiConnectQuery.js", "vpn/VpnActions.qml", "vpn/VpnConnectQuery.js", "bluetooth/BluetoothActions.qml", "bluetooth/BluetoothDeviceQuery.js",
              "audio/AudioActions.qml", "notifications/NotificationActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
     (launcher.parent / name).parent.mkdir(exist_ok=True)
     shutil.copy(source.parent / name, launcher.parent / name)

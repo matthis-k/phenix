@@ -31,6 +31,8 @@ PanelWindow {
 
     function close() { visible = false }
 
+    function hasPage(action) { return root.dashboard.dashboardTabs.includes(action.id) }
+
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -56,7 +58,7 @@ PanelWindow {
         width: placement.side
         height: width
         motion: Config.motion.palette
-        // Offers what the shell has: the launcher and the dashboard can be absent.
+        // Offers what the shell has: the launcher, the dashboard and its pages can be absent.
         actions: (root.launcher ? [
             { id: "launcher", label: qsTr("App launcher") }
         ] : []).concat(root.dashboard ? [
@@ -65,9 +67,9 @@ PanelWindow {
                 { id: "wifi", label: qsTr("Network") },
                 { id: "bluetooth", label: qsTr("Bluetooth") },
                 { id: "audio", label: qsTr("Audio") }
-            ] },
+            ].filter(root.hasPage) },
             { id: "notifications", label: qsTr("Notifications") }
-        ] : [])
+        ].filter(action => action.children ? action.children.length > 0 : root.hasPage(action)) : [])
         onDismissed: root.close()
         onChosen: actionId => {
             root.close()

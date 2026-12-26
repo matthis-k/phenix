@@ -1,14 +1,14 @@
 # Shell domain map
 
-The system backends own observations and operations. `ShellDomains` projects
-those observations to read-only QML properties, translates them to presentation
-state, and forwards named intents; it doesn't keep a second copy of system
+The system backends own observations and operations. Each feature is a
+[plugin](plugins.md). Its domain projects those observations to read-only QML
+properties, translates them to presentation state, and forwards named intents; it doesn't keep a second copy of system
 state. Domain instances keep their identity throughout the lifetime of the
 QML engine. The overview, each detail page, status strip, rich status tooltips,
 and launcher consume the same projections.
 
 ```text
-ShellDomains
+ShellDomains.added    the features of the listed plugins, by plugin
 ├─ network
 │  ├─ wifi           radio, networks, scan, connection status and intents
 │  ├─ wired          Ethernet connection and disconnect
@@ -18,7 +18,7 @@ ShellDomains
 ├─ audio            devices, mixer streams, routes and audio intents
 │  └─ playback      stable player projections: primary, list and transport
 ├─ notifications     ordered inbox, urgency, DND and actions
-├─ energy            battery, power profile and history
+├─ power             battery, power profile and history
 │  ├─ brightness     availability, value and commit
 │  └─ keyboard-backlight availability, current/maximum level and commit
 └─ stats             CPU, memory, GPU, storage, link and tunnel traffic
@@ -31,7 +31,7 @@ ShellSession         lock/logout/power session intents, separate from Energy
   intent; the domain calls the backend. The backend's next observation updates
   all consumers. Never mirror a checked flag or write a system property in a
   view.
-- **Navigation:** only `DashboardDomains` chooses tab order and which roles
+- **Navigation:** the plugin list gives the tab order, and a feature's `tiles`
   appear on Overview. The VPN role opens Network; brightness opens Power &
   Display. Overview is not a feature domain. `DashboardPresentation` retains
   dashboard-wide compact/detailed mode.
@@ -47,12 +47,12 @@ ShellSession         lock/logout/power session intents, separate from Energy
   the launcher. Flat and tree delegates share its inline control projection.
   Command ports call the same feature domains as the settings pages.
 - **Audio:** MPRIS remains the playback truth. Overview reads
-  `ShellDomains.audio.playback.primary` while Audio reads
-  `ShellDomains.audio.playback.players`. The lock screen shares the lower-level
+  the audio domain's `playback.primary` while Audio reads
+  `playback.players`. The lock screen shares the lower-level
   player projection without importing the dashboard, and still disallows
   raising apps and loading remote artwork.
 - **Other boundaries:** tray protocol, wallpaper, workspace/compositor
-  integration, theme, and authentication are independent of these six feature
+  integration, theme, and authentication are independent of these feature
   domains. Don't migrate unrelated state into the dashboard to achieve a
   single import.
 
