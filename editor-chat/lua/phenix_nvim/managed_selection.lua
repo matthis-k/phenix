@@ -1,6 +1,7 @@
 -- Accounts and their models for managed conversations. Each account or keyless
 -- connection is a folder, in which the user signs in and out and chooses one
 -- exact model. The editor stores no credentials and grants no model.
+local colors = require("phenix_nvim.ui.colors")
 local tree = require("phenix_nvim.ui.tree")
 local usage = require("phenix_nvim.usage")
 
@@ -187,7 +188,7 @@ function M.renew(client, anonymous, wanted, callback)
 end
 
 -- States by shape and color. The text beside them says the same.
-local USABLE, SIGNED_OUT = { "●", "DiagnosticOk" }, { "○", "Comment" }
+local USABLE, SIGNED_OUT = { "●", "DiagnosticOk" }, { "○", colors.MUTED }
 local FAILED = { "×", "DiagnosticError" }
 
 local METHODS = { ApiKey = "󰌆 API key", OAuthAuthorizationCode = "󰖟 OAuth" }
@@ -253,9 +254,9 @@ function M.choose(client, choice, callback)
         cell[#cell + 1] = { usage.short(report, now),
           limit.level ~= "ok" and usage.LEVELS[limit.level] or nil }
       elseif report.reported then
-        cell = { { "no limits", "Comment" } }
+        cell = { { "no limits", colors.MUTED } }
       else
-        cell = { { account.profile_id and "not reported" or "no sign-in needed", "Comment" } }
+        cell = { { account.profile_id and "not reported" or "no sign-in needed", colors.MUTED } }
       end
       -- The dot says that the account works. How much is left has its own color.
       folder.icon = USABLE
@@ -440,7 +441,7 @@ function M.choose(client, choice, callback)
       end
     end
     if #folder.routes == 0 then
-      folder.routes[1] = { cells = { { { "none", "Comment" } }, problem } }
+      folder.routes[1] = { cells = { { { "none", colors.MUTED } }, problem } }
     end
   end
 

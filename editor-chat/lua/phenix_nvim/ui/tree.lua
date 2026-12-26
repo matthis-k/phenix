@@ -4,6 +4,8 @@
 -- Folder contents may arrive later. It knows nothing about models or accounts.
 local surface = require("phenix_nvim.ui.auth").surface
 
+local colors = require("phenix_nvim.ui.colors")
+
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-tree")
 
@@ -95,7 +97,7 @@ function M.open(options)
       local heading = #words == 0 and section or nil
       for _, candidate in ipairs(folders) do
         if (candidate.section or 1) == index and matches(candidate.label, words) then
-          local routes = candidate.loading and { { cells = { { { "loading…", "Comment" } } } } }
+          local routes = candidate.loading and { { cells = { { { "loading…", colors.MUTED } } } } }
             or candidate.routes or { { cells = candidate.cells } }
           for number, route in ipairs(routes) do
             result[#result + 1] = {
@@ -141,7 +143,7 @@ function M.open(options)
     -- The winbar stays in place while a long folder scrolls.
     local bar = query ~= "" and { { "/ " .. query, "Special" } }
       or options.warning and { { options.warning, "DiagnosticWarn" } } or folder and folder.bar
-      or { { options.note or "", "Comment" } }
+      or { { options.note or "", colors.MUTED } }
     local shown = table.concat(vim.tbl_map(function(part)
       return part[1] == "" and "" or "%#" .. (part[2] or "Normal") .. "#" .. part[1]:gsub("%%", "%%%%")
     end, bar))
@@ -163,7 +165,7 @@ function M.open(options)
       return table.concat(vim.tbl_map(function(part) return part[1] end, cell))
     end
     for _, row in ipairs(rows) do
-      row.cells = row.cells or row.detail and { { { row.detail, "Comment" } } } or {}
+      row.cells = row.cells or row.detail and { { { row.detail, colors.MUTED } } } or {}
       measure(0, row.label)
       for column, cell in ipairs(row.cells) do measure(column, plain(cell)) end
       if row.heading then
@@ -197,7 +199,7 @@ function M.open(options)
         if #lines > 0 then add("") end
         local names = { { { row.heading.title, "Title" } } }
         for _, name in ipairs(row.heading.columns) do
-          names[#names + 1] = { { name, "Comment" } }
+          names[#names + 1] = { { name, colors.MUTED } }
         end
         add_row({ "   " }, names)
       end
@@ -211,9 +213,9 @@ function M.open(options)
       add_row(lead, cells)
     end
     if folder and folder.loading then
-      add("   loading…", "Comment")
+      add("   loading…", colors.MUTED)
     elseif #rows == 0 or (folder and #folder.entries == 0 and not problem) then
-      add(query ~= "" and "   nothing matches" or "   empty", "Comment")
+      add(query ~= "" and "   nothing matches" or "   empty", colors.MUTED)
     end
     vim.bo[buffer].modifiable = true
     vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)

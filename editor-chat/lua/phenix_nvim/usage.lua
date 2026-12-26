@@ -1,11 +1,11 @@
 -- Words for how much of its limits an account has left. The provider reports
 -- the numbers; an unknown one is never estimated.
+local colors = require("phenix_nvim.ui.colors")
+
 local M = {}
 
 ---Highlight group of each level.
 M.LEVELS = { ok = "DiagnosticOk", low = "DiagnosticWarn", reached = "DiagnosticError" }
--- The part of a meter that is used up.
-local TRACKS = { ok = "PhenixUsageOk", low = "PhenixUsageLow", reached = "PhenixUsageReached" }
 
 -- Share left below which a limit gets attention.
 local LOW = 0.2
@@ -125,29 +125,8 @@ function M.meter(limit, cells)
   if limit.share > 0 then full = math.max(1, full) end
   if limit.share < 1 then full = math.min(cells - 1, full) end
   return { { BLOCK:rep(full), M.LEVELS[limit.level] },
-    { BLOCK:rep(cells - full), TRACKS[limit.level] } }
+    { BLOCK:rep(cells - full), colors.TRACKS[M.LEVELS[limit.level]] } }
 end
-
-local function define_highlights()
-  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
-  local base = normal.bg or (vim.o.background == "light" and 0xffffff or 0x000000)
-  for level, group in pairs(TRACKS) do
-    local color = vim.api.nvim_get_hl(0, { name = M.LEVELS[level], link = false }).fg
-      or normal.fg or 0x808080
-    local pale = 0
-    for _, place in ipairs({ 65536, 256, 1 }) do
-      local from, to = math.floor(base / place) % 256, math.floor(color / place) % 256
-      pale = pale + math.floor(from * 0.75 + to * 0.25 + 0.5) * place
-    end
-    vim.api.nvim_set_hl(0, group, { fg = pale, ctermfg = 8 })
-  end
-end
-
-define_highlights()
-vim.api.nvim_create_autocmd("ColorScheme", {
-  group = vim.api.nvim_create_augroup("phenix.usage", {}),
-  callback = define_highlights,
-})
 
 ---Every limit of the account in one row: "5h 98% · week 92% left". A reached
 ---one also says until when.
@@ -156,8 +135,8 @@ function M.bar(usage, now)
   local parts, last = {}, nil
   for _, window in ipairs(usage.windows) do
     if known(window, now) then
-      if #parts > 0 then parts[#parts + 1] = { " · ", "Comment" } end
-      parts[#parts + 1] = { window.label .. " ", "Comment" }
+      if #parts > 0 then parts[#parts + 1] = { " · ", colors.MUTED } end
+      parts[#parts + 1] = { window.label .. " ", colors.MUTED }
       local part = share(window)
       local level = M.LEVELS[level_of(part)]
       if part == 0 then
@@ -169,7 +148,7 @@ function M.bar(usage, now)
       end
     end
   end
-  if last then table.insert(parts, last + 1, { " left", "Comment" }) end
+  if last then table.insert(parts, last + 1, { " left", colors.MUTED }) end
   return parts
 end
 

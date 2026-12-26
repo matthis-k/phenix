@@ -215,6 +215,13 @@ local function filled(share, level)
   assert(parts[1][2] ~= parts[2][2] and vim.fn.strchars(parts[1][1] .. parts[2][1]) == 10)
   return vim.fn.strchars(parts[1][1])
 end
+-- Colors come from the theme, also from what is changed right after it loads.
+vim.cmd("doautocmd ColorScheme")
+vim.api.nvim_set_hl(0, "Normal", { fg = 0xffffff, bg = 0x000000 })
+vim.api.nvim_set_hl(0, "DiagnosticWarn", { fg = 0x804000 })
+assert(vim.wait(1000, function()
+  return vim.api.nvim_get_hl(0, { name = "PhenixUsageLow" }).fg == 0x201000
+end, 5))
 assert(filled(0, "reached") == 0 and filled(0.01, "low") == 1 and filled(0.4, "ok") == 4)
 assert(filled(0.99, "ok") == 9 and filled(1, "ok") == 10)
 reported = true
