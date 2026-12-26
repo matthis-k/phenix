@@ -1128,6 +1128,8 @@ fn a_closed_session_can_be_opened_again() {
     assert!(test.service.close_session(&child).is_err());
     test.write("hang");
     test.wait(|| test.service.info(MAIN).unwrap().state == State::Running);
+    // Let the turn begin, so that the stop is not taken for one before it.
+    thread::sleep(Duration::from_millis(100));
 
     assert_eq!(test.service.close_session(MAIN).unwrap().len(), 2);
     let more = test.service.send(MAIN, Message::user("more"), |_| {});
