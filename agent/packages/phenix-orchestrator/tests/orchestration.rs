@@ -297,6 +297,43 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Load the plugins, as every start of the program does.
+fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command): (&str, &str)) {
+    let mut catalog = phenix_plugin::PluginCatalog::new();
+    let mut load = |name: &str, plugin: Box<dyn PluginInstance>| {
+        (
+            catalog
+                .register(name, Ok::<Loaded, phenix_plugin::Failure>)
+                .unwrap(),
+            Loaded(plugin),
+        )
+    };
+    let limits = r#"{"sessions": 4, "running": 2, "turns": 20, "tokens": 1000000}"#;
+    let agents = phenix_orchestrator::agents(limits).unwrap();
+    let review = phenix_orchestrator::review(r#"{"rounds": 3}"#).unwrap();
+    let loaded = [
+        load("agents", Box::new(agents)),
+        load("review", Box::new(review)),
+        load("log", Box::new(phenix_orchestrator::log().unwrap())),
+    ];
+    let mut plugins = catalog.instance();
+    for (key, plugin) in loaded {
+        plugins.load(&key, plugin).unwrap();
+    }
+    let command = ["sh", "-c", command].map(Into::into).to_vec();
+    service
+        .configure(Setup {
+            factory: Box::new(Shared(host.clone())),
+            plugins: phenix_sessions::plugins(&plugins),
+            project: Some(Project {
+                path: root.join("project"),
+                checks: BTreeMap::from([(check.into(), command)]),
+            }),
+            directory: root.into(),
+        })
+        .unwrap();
+}
+
 impl Test {
     fn new(name: &str, script: impl Fn(&str, &str) -> Act + Send + Sync + 'static) -> Self {
         Self::with_check(name, ("good", "grep -q good result"), script)
@@ -322,41 +359,9 @@ impl Test {
             script: Arc::new(script),
             exchanges: exchanges.clone(),
         });
-        let mut catalog = phenix_plugin::PluginCatalog::new();
-        let mut load = |name: &str, plugin: Box<dyn PluginInstance>| {
-            (
-                catalog
-                    .register(name, Ok::<Loaded, phenix_plugin::Failure>)
-                    .unwrap(),
-                Loaded(plugin),
-            )
-        };
-        let limits = r#"{"sessions": 4, "running": 2, "turns": 20, "tokens": 1000000}"#;
-        let agents = phenix_orchestrator::agents(limits).unwrap();
-        let review = phenix_orchestrator::review(r#"{"rounds": 3}"#).unwrap();
-        let loaded = [
-            load("agents", Box::new(agents)),
-            load("review", Box::new(review)),
-            load("log", Box::new(phenix_orchestrator::log().unwrap())),
-        ];
-        let mut plugins = catalog.instance();
-        for (key, plugin) in loaded {
-            plugins.load(&key, plugin).unwrap();
-        }
-        let command = ["sh", "-c", command].map(Into::into).to_vec();
         let (sender, turns) = mpsc::channel();
         service.listen(Arc::new(Watch(Mutex::new(sender), Mutex::default())));
-        service
-            .configure(Setup {
-                factory: Box::new(Shared(host.clone())),
-                plugins: phenix_sessions::plugins(&plugins),
-                project: Some(Project {
-                    path: project,
-                    checks: BTreeMap::from([(check.into(), command)]),
-                }),
-                directory: root.clone(),
-            })
-            .unwrap();
+        configure(&service, &host, &root, (check, command));
         let info = Info::new(MAIN);
         let agent = host.compose(&info, "test/parent");
         service.open(info, agent).unwrap();
@@ -448,6 +453,11 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
         &["branch", "--list", "phenix/helper-*"],
     );
     assert_eq!(branches.lines().count(), 1);
+    let helper = test.child("helper");
+    let change = &helper.published["change"];
+    assert_eq!(change["outcome"], "finished");
+    assert_eq!(change["reply"]["session"], helper.id);
+    assert_eq!(change["checks"], json!([{"name": "good", "passed": false}]));
 
     let helper = test.child("helper").id;
     let (sender, done) = mpsc::channel();
@@ -787,6 +797,39 @@ fn two_models_swap_until_both_approve_the_same_commit() {
     let file = format!("{}:result", branch.trim());
     assert_eq!(git(&test.root.join("project"), &["show", &file]), "good\n");
 
+    let session = test.child("fix-1-one");
+    let change = &session.published["change"];
+    let head = git(&test.root.join("project"), &["rev-parse", branch.trim()]);
+    assert_eq!(change["commit"], head.trim());
+    assert_eq!(change["branch"], branch.trim());
+    assert_eq!(change["outcome"], "agreed");
+    assert_eq!(change["running"], false);
+    assert_eq!(change["reply"]["session"], MAIN);
+    let finding = &change["findings"][0];
+    assert_eq!(
+        (&finding["id"], &finding["open"]),
+        (&json!("F1"), &json!(false))
+    );
+    assert_ne!(finding["commit"], change["commit"]);
+
+    // The next start of the program finds it again, until the user merges it.
+    let again = || {
+        let service = Service::new();
+        configure(
+            &service,
+            &test.host,
+            &test.root,
+            ("good", "grep -q good result"),
+        );
+        service.published(&session.id)
+    };
+    assert_eq!(again(), session.published);
+    git(
+        &test.root.join("project"),
+        &["merge", "--quiet", branch.trim()],
+    );
+    assert!(again().is_empty());
+
     let logs = fs::read_dir(test.root.join("log")).unwrap();
     let log = fs::read_to_string(logs.map(|e| e.unwrap().path()).next().unwrap()).unwrap();
     let records: Vec<Value> = log
@@ -847,12 +890,12 @@ fn reviewers_receive_each_others_words_only_when_it_is_their_turn() {
     };
     let (one, two) = (prompts("talk-1-one"), prompts("talk-2-two"));
     // What each prompt must contain and what it must not reveal yet.
-    type Expected<'a> = (&'a [Exchange], &'a str, [(&'a str, &'a str); 4]);
+    type Expected<'a> = (&'a [Exchange], &'a str, &'a [(&'a str, &'a str)]);
     let expected: [Expected; 2] = [
         (
             &one,
             "test/one",
-            [
+            &[
                 ("Task:\nmake it good", "two assesses"),
                 ("assessment:\n\ntwo assesses\n", "two plans"),
                 ("after seeing yours:\n\ntwo plans\n", "result is bad"),
@@ -862,7 +905,7 @@ fn reviewers_receive_each_others_words_only_when_it_is_their_turn() {
         (
             &two,
             "test/two",
-            [
+            &[
                 ("Task:\nmake it good", "one assesses"),
                 ("assessment:\n\none assesses\n", "one plans"),
                 ("+bad", "+good"),
@@ -872,7 +915,7 @@ fn reviewers_receive_each_others_words_only_when_it_is_their_turn() {
     ];
     for (exchanges, model, prompts) in expected {
         assert_eq!(exchanges.len(), prompts.len(), "{exchanges:#?}");
-        for (turn, (exchange, (contains, lacks))) in exchanges.iter().zip(prompts).enumerate() {
+        for (turn, (exchange, &(contains, lacks))) in exchanges.iter().zip(prompts).enumerate() {
             let received = &exchange.received;
             assert_eq!(exchange.model, model);
             assert!(received.contains(contains), "{contains:?}: {received}");
@@ -1074,6 +1117,8 @@ fn a_closed_session_can_be_opened_again() {
     test.wait(|| test.service.info(MAIN).unwrap().state == State::Idle);
     test.write("hang");
     test.wait(|| test.service.info(MAIN).unwrap().state == State::Running);
+    // Let the turn begin, so that the stop is not taken for one before it.
+    thread::sleep(Duration::from_millis(100));
 
     assert_eq!(test.service.close_session(MAIN).unwrap().len(), 2);
     let more = test.service.send(MAIN, Message::user("more"), |_| {});
@@ -1159,4 +1204,28 @@ fn a_blocked_reviewer_ends_the_review_until_the_user_acts() {
             .iter()
             .any(|m| m.prompt.text.contains("no agreement after"))
     });
+}
+
+#[test]
+fn a_chat_explains_a_diff_from_the_message() {
+    let test = Test::new("diff", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call(
+            "diff-explain",
+            json!({"diff": "d1", "segments": [{"title": "One", "text": " "}]}),
+        ),
+        (MAIN, text) if text.contains("needs a title and a text") => {
+            let parts = json!([{"hunk": 3, "from": 1, "to": 9}]);
+            let segments =
+                json!([{"title": "One", "text": "Needed", "hunks": [2, 1], "parts": parts}]);
+            Act::Call("diff-explain", json!({"diff": "d1", "segments": segments}))
+        }
+        (_, input) => Act::Say(input.into()),
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert_eq!(answer, "recorded");
+    let explained = &test.service.published(MAIN)["explained"];
+    assert_eq!(explained["diff"], "d1");
+    assert_eq!(explained["segments"][0]["hunks"], json!([2, 1]));
+    assert_eq!(explained["segments"][0]["parts"][0]["to"], 9);
 }

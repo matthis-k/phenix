@@ -1,0 +1,137 @@
+*phenix-review.txt*  Judge what an agent changed
+
+===============================================================================
+CONTENTS                                                        *phenix-review*
+
+A review is one page in a tab of its own. Read it from top to bottom:
+
+  1  What this part of the change is for
+     its diff
+     your comments on it
+  2  The next part
+     its diff
+  Not explained
+     every other diff
+
+When an agent or a review of agents ends with a change, it appears in
+|phenix-queue| until you merge it, delete it or send it back. The page then asks
+whether an agent shall explain it, like for any other diff.
+
+:PhenixReview           Review the change that waits, or choose one of them.
+                                                               *:PhenixReview*
+:PhenixReview BRANCH    Review what any branch has that HEAD does not.
+:PhenixReview A..B      Compare two commits. With three dots, compare B with where
+                        it left A. Without A or B, that is HEAD.
+:PhenixReview --uncommitted
+                        Review your files as they are, with new ones, against HEAD.
+                        Files that Git ignores are not in it.
+:PhenixReview FILE      Review a patch. `./FILE` if a branch has the same name.
+:[range]PhenixReview    Review a patch in the current buffer. This works without
+                        a file: >
+                                gh pr diff 12 | nvim - '+%PhenixReview'
+<
+
+An agent can write an explanation, if you want one, and chooses the order. It cannot leave anything
+out: the diffs come from Git, and those that the explanation does not name are
+under "Not explained". So is everything that changed after the explanation was
+written. The page shows the exact commit that you merge. An explanation can cut a long
+hunk into parts and explain each, which the page calls "part 1 of 3". Together they
+have all lines of the hunk. If the numbers of the lines are wrong, it stays whole and
+is not explained.
+
+A hunk has what was before on the left and what is there now on the right. A line
+that is too long for its side goes on below. A hunk that only adds or only removes
+has nothing to compare and gets the whole width. In a window with less than about
+120 columns, or after `s`, both sides are below each other. That is also the way to
+yank or search code, because side by side every line of the page has both.
+
+                                                             *phenix.review.review()*
+In Lua, `require("phenix.review").review({diffs}, {options})` takes such a name, the
+text of a patch, or a list of patches that become one review. `options.ai` says
+whether an agent explains it:
+
+  nil      ask, once the page is there. A patch that does not apply is only shown,
+           and what has an explanation keeps it
+  true     yes, with the model that a new chat would get
+  "ChatGPT/gpt6.3-sol"
+           yes, with this model, named like in the list of models. If there is no
+           such model or no access to it, the list opens
+  false    no, and `S` copies your comments
+
+The agent gets the diff, in a session of its own, so your open chat stays as it is.
+Of `--uncommitted` it does not get files that Git does not know, because they may
+hold secrets. The question names them and lets you share them, too. The page says
+what the agent did not get. If the agent asks to read one of them, the answer is no.
+Without the code of a patch it sees only the patch.
+
+A patch can come from anywhere. If it applies to your files, or already is in
+them, the page shows it like any other change, and `<CR>` opens whole files. This
+changes neither your files nor what you staged. Several commits in one patch are
+shown as their sum. Otherwise the page has just the lines of the patch, and you can
+still comment on them. Text around the diffs, such as the message of a commit, is at
+the top. Git says whether a patch is whole and which files it has. One that Git cannot
+read, or reads differently from this page, is refused, because something may be
+missing. So is the diff of a merge with several parents (`@@@`): it has no two sides.
+
+If `difft` (difftastic) is installed, it marks what is different inside of changed
+lines. It only adds color. To difftastic the indentation or a line break is no
+change, not even in Python, so lines without a mark differ in just that.
+
+===============================================================================
+KEYS                                                       *phenix-review-keys*
+
+  <Tab>    the hunk is seen: close its fold and go to the next one
+  <S-Tab>  go to the previous hunk
+  x        the hunk is seen, or not
+  za       close or open a hunk, or a part on its title. Every other key for
+           |folds| works, too, such as `zM`, `zR` and `zj`. A part closes by itself
+           once you have seen all of its hunks
+  c        comment, see |phenix-review-comments|
+  <CR>     on code: the whole file before and after, in another tab
+           on a comment or finding: go to its lines
+  gl       the same file with language servers
+  s        both sides beside each other, or below each other
+  S        send your comments to the agent, with the code that they name. If no
+           agent made the change, send them to the current chat, or copy them if
+           there is none or the code is not here, see |phenix.review.review()|
+  A        approve: merge the commit into your checkout, after a question
+  X        discard: delete the branch, after a question
+  <leader>pe
+           choose a model that explains the change, also a second time. The old
+           explanation stays until the new one is complete
+  R        load what changed since; the code never changes by itself
+  q        close; comments and what you have seen stay
+  g?       show the keys
+
+A hunk that you have seen stays so in later commits as long as it is the same.
+
+In the tab with the whole file, `c` comments, too. `gw` wraps long lines, `gl`
+starts language servers and `q` goes back. A line that goes on beyond the
+edge of its window ends with `›`. Language servers do not start by themselves, because some run build scripts
+of the project, and the agent may have written those.
+
+===============================================================================
+COMMENTS                                               *phenix-review-comments*
+
+`c` opens a comment below the page and writes the place of the line or of the
+selection into it, such as `src/main.lua:3-5`. It stays below that hunk. On an explanation it comments on
+that part. With both sides beside each other the comment is about the one that has
+the cursor: `0` goes to the left one, `$` to the right one. The page stays usable: go to other lines and press `c` there to add
+their place to the same comment. The agent gets the code of every place that is
+still in the text.
+
+<CR> in normal mode or <C-s> keeps the comment, `q` drops it. `c` on a comment
+changes it, and an empty one is removed.
+
+===============================================================================
+COLORS                                                   *phenix-review-colors*
+
+PhenixReviewTitle, PhenixReviewText, PhenixReviewDim, PhenixReviewNumber,
+PhenixReviewNumberCurrent, PhenixReviewPath, PhenixReviewHead,
+PhenixReviewCode, PhenixReviewSeen, PhenixReviewRest, PhenixReviewCut,
+PhenixReviewComment, PhenixReviewNote, PhenixReviewNoteText,
+PhenixReviewNoteSign, PhenixReviewFinding, PhenixReviewFindingSign,
+PhenixReviewAdded, PhenixReviewAddedText, PhenixReviewAddedSign,
+PhenixReviewRemoved, PhenixReviewRemovedText, PhenixReviewRemovedSign
+
+vim:tw=78:ts=8:noet:ft=help:norl:
