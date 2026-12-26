@@ -33,7 +33,7 @@ jobs:
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
       - name: Verify browser sign-in cancellation and keyring operations
         run: |
-          nix build --out-link plugin '.#phenix-ai-nvim'
+          nix build --out-link built '.#phenix-ai-nvim'
           # Use the system D-Bus daemon with its matching configuration.
           nix shell --inputs-from . nixpkgs#gnome-keyring nixpkgs#libsecret \
             nixpkgs#neovim .#phenix-agent -c /usr/bin/dbus-run-session \
@@ -45,7 +45,7 @@ jobs:
           mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
           printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
           gnome-keyring-daemon --start --components=secrets
-          nvim --headless -u NONE --cmd "set rtp^=$PWD/plugin" --cmd "runtime plugin/phenix.lua" \
+          nvim --headless -u NONE --cmd "set rtp^=$PWD/built" --cmd "runtime plugin/phenix.lua" \
             -l tests/keyring_product.lua
           CHECK
       - name: OpenRouter live inference and restart on trusted main
@@ -71,7 +71,7 @@ jobs:
           printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
           gnome-keyring-daemon --start --components=secrets
           cd "$HOME/project"
-          plugin="$GITHUB_WORKSPACE/editor-chat/plugin"
+          plugin="$GITHUB_WORKSPACE/editor-chat/built"
           nvim --headless -u NONE --cmd "set rtp^=$plugin" --cmd "runtime plugin/phenix.lua" \
             -l "$plugin/share/phenix-ai.nvim/${test}_live.lua"
           CHECK
