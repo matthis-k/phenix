@@ -28,7 +28,7 @@
         "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf"
         "${pkgs.nerd-fonts.symbols-only}/share/fonts/truetype/NerdFonts/Symbols/SymbolsNerdFontMono-Regular.ttf"
       ];
-      editor = lib.getExe' self'.packages.nvim-nix-fbp-advanced "nvim-nix-fbp-advanced";
+      editor = lib.getExe' self'.packages.nvim "nvim";
     in
     {
       packages.nvim-mcp = pkgs.writeShellApplication {

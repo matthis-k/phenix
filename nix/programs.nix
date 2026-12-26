@@ -45,8 +45,7 @@ let
     };
 
     editor-chat = load ../editor-chat {
-      phenix-ai = inputs.phenix-ai-legacy;
-      phenix-ai-fbp = programs.agent;
+      phenix-ai = programs.agent;
     };
 
     editor = load ../editor {
@@ -56,7 +55,7 @@ let
         nix-wrapper-modules
         plugins-pick-resession-nvim
         ;
-      phenix-ai = inputs.phenix-ai-legacy;
+      phenix-ai = programs.agent;
       phenix-ai-nvim = programs.editor-chat;
     };
   };

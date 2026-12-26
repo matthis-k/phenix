@@ -1,7 +1,7 @@
 -- Stable ACP v1 transport, independent of the Neovim presentation.
 local sent, process, killed = {}, nil, false
 vim.fn.jobstart = function(argv, opts)
-  assert(argv[1] == "phenix-basic-acp")
+  assert(argv[1] == "phenix-nvim-agent")
   process = opts
   return 21
 end
@@ -15,7 +15,7 @@ vim.fn.jobstop = function(job)
   killed = true
   return 1
 end
-local backend = require("phenix_client.acp").new({ command = "phenix-basic-acp" })
+local backend = require("phenix_client.acp").new({ command = "phenix-nvim-agent" })
 local sdk = require("phenix_client").new(backend)
 local notifications = {}
 sdk:on("session.updated", function(event)
@@ -279,7 +279,7 @@ assert(killed)
 -- ACP stderr may contain provider output, request dumps or credentials.
 -- A failing process must not forward those bytes into any UI callback.
 local exit_failure
-local leaking = require("phenix_client.acp").new({ command = "phenix-basic-acp" })
+local leaking = require("phenix_client.acp").new({ command = "phenix-nvim-agent" })
 leaking:start(function(_, err) exit_failure = err end)
 process.on_stderr(21, { "provider stderr TOKEN=secret", "" })
 process.on_exit(21, 1)

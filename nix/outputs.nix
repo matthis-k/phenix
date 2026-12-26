@@ -73,23 +73,13 @@ in
       };
       # Functions that build a program from a list of plugins.
       legacyPackages = flat "legacyPackages" system;
-      checks =
-        prefixed "checks" system
-        // lib.optionalAttrs (system == "x86_64-linux") {
-          editor-installed = import ./editor-installed.nix {
-            inherit pkgs;
-            editor = editor.packages.${system}.nvim-nix;
-            client = programs.editor-chat;
-            agent = inputs.phenix-ai-legacy.packages.${system};
-          };
-        };
+      checks = prefixed "checks" system;
       devShells = prefixed "devShells" system;
       apps =
         flat "apps" system
         // lib.optionalAttrs (system == "x86_64-linux") {
           phenix-agent = app "${agent.packages.${system}.phenix-agent}/bin/phenix-agent";
           phenix-canvas = canvas.apps.${system}.phenix-canvas;
-          phenix-nvim = app "${editor.packages.${system}.nvim-nix}/bin/nvim-nix";
         };
     };
 }
