@@ -566,7 +566,9 @@ local function explain(review, options, left_out)
       if pending[id] == wanted and not take_answer(id) then
         pending[id] = nil
         show_state(nil)
-        warn(failure and failure.message or "The agent did not explain the diff. Its session has the answer")
+        -- The chat adds where the prompt is, but nobody wrote this one.
+        warn(failure and "No explanation: " .. (failure.message or "the agent failed"):gsub(" Your prompt is still.*", "")
+          or "The agent did not explain the diff. Its session has the answer")
       end
       runtime.end_background(session)
     end)
