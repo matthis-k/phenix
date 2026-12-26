@@ -5,9 +5,10 @@ on:
   pull_request:
     paths: &paths
       - editor/modules/package.nix
-      - editor/tests/distribution_fbp*.lua
+      - editor/tests/distribution_reopen.lua
       - editor-chat/outputs.nix
-      - editor-chat/tests/fbp*.lua
+      - editor-chat/tests/keyring_product.lua
+      - editor-chat/tests/*_live.lua
       - flake.lock
       - .github/workflows/editor-live.yml
   push:
@@ -30,12 +31,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
-      - name: Verify browser sign-in cancellation and keyring operations in both presets
+      - name: Verify browser sign-in cancellation and keyring operations
         run: |
-          nix build --out-link managed '.#phenix-ai-nvim-fbp-managed'
-          nix build --out-link advanced '.#phenix-ai-nvim-fbp-advanced'
-          for preset in managed advanced; do
-          export preset
+          nix build --out-link plugin '.#phenix-ai-nvim'
           # Use the system D-Bus daemon with its matching configuration.
           nix shell --inputs-from . nixpkgs#gnome-keyring nixpkgs#libsecret \
             nixpkgs#neovim .#phenix-agent -c /usr/bin/dbus-run-session \
@@ -47,10 +45,9 @@ jobs:
           mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
           printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
           gnome-keyring-daemon --start --components=secrets
-          nvim --headless -u NONE --cmd "set rtp^=$PWD/$preset" --cmd "runtime plugin/phenix.lua" \
-            -l tests/fbp_managed_keyring.lua
+          nvim --headless -u NONE --cmd "set rtp^=$PWD/plugin" --cmd "runtime plugin/phenix.lua" \
+            -l tests/keyring_product.lua
           CHECK
-          done
       - name: OpenRouter live inference and restart on trusted main
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
@@ -61,23 +58,8 @@ jobs:
             echo 'SKIPPED — OPENROUTER_API_KEY is unset.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          nix build --out-link real '.#phenix-ai-nvim-fbp'
-          root="$(mktemp -d)"
-          status=0
-          HOME="$root" XDG_STATE_HOME="$root/state" PHENIX_FBP_STATE="$root/sessions" \
-            PHENIX_FBP_PROVIDER=openrouter PHENIX_FBP_CONNECTION=api \
-            PHENIX_FBP_PROTOCOL=chat-completions PHENIX_FBP_MODEL=openrouter/free \
-            PHENIX_FBP_CREDENTIAL=env:OPENROUTER_API_KEY \
-            nix shell --inputs-from . nixpkgs#neovim -c nvim --headless -u NONE \
-            --cmd "set rtp^=$PWD/real" --cmd "runtime plugin/phenix.lua" \
-            -l real/share/phenix-ai.nvim/fbp_live_product.lua || status=$?
-          case "$status" in
-            0) echo "Passed. Explicit OpenRouter ACP route." >> "$GITHUB_STEP_SUMMARY" ;;
-            75) echo "::warning::Upstream unavailable. No live pass recorded." ;;
-            *) exit "$status" ;;
-          esac
-          for preset in managed advanced; do
-            export preset
+          for test in chat project; do
+            export test
             status=0
             nix shell --inputs-from . nixpkgs#gnome-keyring nixpkgs#neovim -c /usr/bin/dbus-run-session \
               --dbus-daemon=/usr/bin/dbus-daemon -- bash -euo pipefail <<'CHECK' || status=$?
@@ -89,14 +71,14 @@ jobs:
           printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
           gnome-keyring-daemon --start --components=secrets
           cd "$HOME/project"
-          plugin="$GITHUB_WORKSPACE/editor-chat/$preset"
+          plugin="$GITHUB_WORKSPACE/editor-chat/plugin"
           nvim --headless -u NONE --cmd "set rtp^=$plugin" --cmd "runtime plugin/phenix.lua" \
-            -l "$plugin/share/phenix-ai.nvim/fbp_${preset}_live.lua"
+            -l "$plugin/share/phenix-ai.nvim/${test}_live.lua"
           CHECK
             case "$status" in
-              0) echo "Passed. OpenRouter $preset inference and replay." >> "$GITHUB_STEP_SUMMARY" ;;
-              75) echo "::warning::OpenRouter unavailable. No $preset live pass recorded." ;;
-              76) echo "::warning::Advanced received an answer but the model did not complete the exact file task." ;;
+              0) echo "Passed. OpenRouter $test inference and replay." >> "$GITHUB_STEP_SUMMARY" ;;
+              75) echo "::warning::OpenRouter unavailable. No $test live pass recorded." ;;
+              76) echo "::warning::There was an answer, but the model did not complete the exact file task." ;;
               *) exit "$status" ;;
             esac
           done
@@ -119,8 +101,8 @@ jobs:
             echo 'SKIPPED — OPENROUTER_API_KEY is unset.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          for preset in managed advanced; do
-            export preset
+          for test in chat project; do
+            export test
             status=0
             nix shell --inputs-from . nixpkgs#gnome-keyring -c /usr/bin/dbus-run-session \
               --dbus-daemon=/usr/bin/dbus-daemon -- bash -euo pipefail <<'CHECK' || status=$?
@@ -132,20 +114,20 @@ jobs:
           printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
           gnome-keyring-daemon --start --components=secrets
           cd "$HOME/project"
-          nix run "$GITHUB_WORKSPACE#nvim-nix-fbp-$preset" -- --headless \
-            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-$preset'); dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/fbp_${preset}_live.lua', false)[1])) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+          nix run "$GITHUB_WORKSPACE#nvim" -- --headless \
+            "+lua local ok, err = xpcall(function() dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/${test}_live.lua', false)[1])) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
             '+qa!'
           unset OPENROUTER_API_KEY
-          if [ "$preset" = managed ]; then
-            nix run "$GITHUB_WORKSPACE#nvim-nix-fbp-managed" -- --headless \
-              "+lua local ok, err = xpcall(function() dofile('$GITHUB_WORKSPACE/editor/tests/distribution_fbp_reopen.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+          if [ "$test" = chat ]; then
+            nix run "$GITHUB_WORKSPACE#nvim" -- --headless \
+              "+lua local ok, err = xpcall(function() dofile('$GITHUB_WORKSPACE/editor/tests/distribution_reopen.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
               '+qa!'
           fi
           CHECK
             case "$status" in
-              0) echo "Passed. OpenRouter $preset inference and replay." >> "$GITHUB_STEP_SUMMARY" ;;
-              75) echo "::warning::OpenRouter unavailable. No $preset live pass recorded." ;;
-              76) echo "::warning::Advanced received an answer but the model did not complete the exact file task." ;;
+              0) echo "Passed. OpenRouter $test inference and replay." >> "$GITHUB_STEP_SUMMARY" ;;
+              75) echo "::warning::OpenRouter unavailable. No $test live pass recorded." ;;
+              76) echo "::warning::There was an answer, but the model did not complete the exact file task." ;;
               *) exit "$status" ;;
             esac
           done

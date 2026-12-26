@@ -2,9 +2,8 @@
 local frontend = require("phenix_nvim")
 local runtime = require("phenix_nvim.runtime")
 local config = require("phenix_nvim.config")
-local advanced = config.get().command:match("/bin/phenix%-fbp%-advanced%-acp$") ~= nil
-assert(advanced or config.get().command:match("/bin/phenix%-fbp%-managed%-acp$"))
-assert(vim.env.OPENROUTER_API_KEY == nil and vim.env.PHENIX_FBP_CREDENTIAL == nil)
+assert(config.get().command:match("/bin/phenix%-nvim%-agent$"))
+assert(vim.env.OPENROUTER_API_KEY == nil)
 frontend.setup({ auto_connect = false })
 local function await(invoke)
   local done, result, problem = false, nil, nil
@@ -40,7 +39,7 @@ local profile = method.profile_id
 local caps, caperr = await(runtime.capabilities)
 assert(caps and not caperr and caps.management.managed_session_selection == true)
 assert(caps.session_operations.list and caps.session_operations.load)
-assert(caps.management.project_reads_ask == advanced)
+assert(caps.management.project_reads_ask)
 assert(not caps.last_turn)
 local anonymous = caps.management.anonymous_models
 assert(#anonymous == 4 and anonymous[1].provider_id == "ovhcloud-anonymous")

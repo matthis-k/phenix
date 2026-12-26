@@ -59,7 +59,7 @@ end
 
 function M.new(options)
   options = options or {}
-  local command = options.command or "phenix-basic-acp"
+  local command = options.command or "phenix-nvim-agent"
   assert(type(command) == "string" and command ~= "")
   return setmetatable({
     command = command, args = options.args or {},

@@ -1,6 +1,5 @@
--- Second invocation in the isolated state directory from the live test.
+-- Second invocation in the isolated state directory from the chat_live.lua run.
 -- No session ID or transcript is passed between editor processes.
-assert(vim.env.NVIM_APPNAME == "phenix-nvim-fbp-managed")
 local runtime = require("phenix_nvim.runtime")
 local sidebar = require("phenix_nvim.sidebar")
 assert(not runtime.active_session())
@@ -23,4 +22,4 @@ assert(vim.wait(30000, function()
 end, 20), "a new Neovim process did not render the saved exchange")
 vim.ui.select = original_select
 runtime.disconnect()
-print("PASSED managed project discovery and visible transcript in a second Neovim process")
+print("PASSED project discovery and visible transcript in a second Neovim process")

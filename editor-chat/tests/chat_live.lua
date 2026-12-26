@@ -5,13 +5,10 @@ local runtime = require("phenix_nvim.runtime")
 local sidebar = require("phenix_nvim.sidebar")
 local compose = require("phenix_nvim.compose.buffer")
 local transcript = require("phenix_nvim.transcript.model")
-assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-managed%-acp$"))
+assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-nvim%-agent$"))
 assert(vim.fn.exists(":Phenix") == 2)
-local select_account = dofile(assert(vim.api.nvim_get_runtime_file("share/phenix-ai.nvim/fbp_openrouter.lua", false)[1]))
-for _, name in ipairs({ "OPENROUTER_API_KEY", "PHENIX_FBP_PROVIDER", "PHENIX_FBP_MODEL",
-  "PHENIX_FBP_CREDENTIAL", "PHENIX_FBP_CONNECTION", "PHENIX_FBP_PROTOCOL", "PHENIX_FBP_STATE" }) do
-  assert(vim.env[name] == nil, "unexpected provider configuration")
-end
+local select_account = dofile(assert(vim.api.nvim_get_runtime_file("share/phenix-ai.nvim/live_account.lua", false)[1]))
+assert(vim.env.OPENROUTER_API_KEY == nil, "the key must come from the account")
 
 local function wait(label, condition)
   assert(vim.wait(30000, condition, 15), label .. " / " .. vim.inspect(runtime.status()))
