@@ -95,17 +95,13 @@ end
 -- the user's index change.
 ---@return { base: string, commit: string, applied: boolean }?
 local function apply(root, text, hunks)
-  local file, result = vim.fn.tempname(), nil
-  local handle = assert(io.open(file, "wb"))
-  handle:write(text)
-  handle:close()
-  local tree
-  tree = snapshot(root, function(environment)
+  local result
+  local tree = snapshot(root, function(environment)
     local now = trimmed(root, { "write-tree" }, environment)
     for _, options in ipairs({ { "-p1" }, { "-p1", "--reverse" }, { "-p0" }, { "-p0", "--reverse" } }) do
       local arguments = { "-c", "apply.ignoreWhitespace=no", "apply", "--cached", "--whitespace=nowarn" }
       vim.list_extend(arguments, options)
-      if git.run(root, vim.list_extend(arguments, { "--", file }), environment) ~= nil then
+      if git.run(root, arguments, environment, text) ~= nil then
         local other = trimmed(root, { "write-tree" }, environment)
         local applied = options[2] ~= nil
         local found = { base = applied and other or now, commit = applied and now or other, applied = applied }
@@ -118,7 +114,6 @@ local function apply(root, text, hunks)
       end
     end
   end)
-  vim.uv.fs_unlink(file)
   return tree and result
 end
 
@@ -126,6 +121,7 @@ end
 ---@param name? string of its file
 ---@return phenix.review.Change? change, string? problem
 function M.patch(text, name)
+  text = patch.clean(text)
   local hunks, prose = patch.parse(text)
   if hunks == nil then return nil, prose end
   if #hunks == 0 then return nil, (name or "This") .. " has no diff" end
@@ -171,7 +167,7 @@ local function find(directory, name)
     end
     if git.commit(root, name) ~= nil then return branch(root, name) end
   end
-  if vim.fn.filereadable(name) == 1 then 
+  if vim.fn.filereadable(name) == 1 then
     local text, failure = contents(name)
     if text == nil then return nil, failure end
     return M.patch(text, name)

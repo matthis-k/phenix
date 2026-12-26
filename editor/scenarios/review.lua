@@ -11,8 +11,14 @@ return scenario("review what an agent changed", {
   wait_for("review its change"),
   look(),
   keys("<CR>"),
-  wait_for({ type = "window", filetype = "phenix-review", current = true }),
-  wait_for("0/3 seen"),
+  wait_for({ type = "window", filetype = "phenix-review" }),
+  wait_for("Explain it with an agent?"),
+  expect("0/3 seen"),
+  keys("<CR>"),
+  -- One hunk has two parts, and each stands below its own text.
+  wait_for("0/4 seen"),
+  expect("part 1 of 2"),
+  expect("part 2 of 2"),
   expect("Build the greeting"),
   -- The explanation says nothing about the settings.
   expect("Not explained"),
@@ -45,8 +51,8 @@ return scenario("review what an agent changed", {
   keys("q"),
   wait_for("Not explained"),
 
-  keys("<Tab><Tab>"),
-  wait_for("2/3 seen"),
+  keys("<Tab><Tab><Tab>"),
+  wait_for("3/4 seen"),
   expect("color = false"),
   -- What is seen is closed, and so is a part without anything left. These are folds
   -- like any other.
@@ -86,7 +92,9 @@ return scenario("review what an agent changed", {
   look(),
   keys("<Esc><Space>pd"),
   -- What the user has seen before and is still the same needs no second look.
-  wait_for("2/2 seen"),
+  wait_for("Explain it with an agent?"),
+  keys("<Down><CR>"),
+  wait_for("3/3 seen"),
   expect("Every hunk is explained"),
   expect("Explained at"),
   look(),

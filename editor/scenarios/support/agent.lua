@@ -83,8 +83,8 @@ local function write(path, ...)
   file:close()
 end
 
--- A change for the user to judge, as an agent with a worktree publishes it. It
--- explains only a part of it. The user's remarks lead to a second commit.
+-- A change for the user to judge, as an agent with a worktree publishes it. The
+-- user's remarks lead to a second commit.
 local function work(session)
   if session.published == nil then
     vim.fn.mkdir("project/src", "p")
@@ -110,16 +110,7 @@ local function work(session)
       outcome = "agreed", checks = { { name = "test", passed = true } },
       findings = { { id = "F1", by = "greeting-2-glm", open = false, commit = commit,
         text = "src/greet.lua:5 fails without a name" } },
-      reply = { session = session.id, intro = "I reviewed the change of review greeting. Please continue it:" },
-      guide = { commit = commit,
-        overview = "The greeting no longer fails without a name. The function returns the text now, and the "
-          .. "program prints it.",
-        segments = {
-          { title = "Build the greeting", text = "Returning the text makes it testable. Look at the case "
-            .. "without a name.", hunks = { { path = "src/greet.lua", old = { 1, 7 }, new = { 1, 9 } } } },
-          { title = "Print it", text = "The caller of segment 1 now does the output.",
-            hunks = { { path = "src/main.lua", old = { 1, 3 }, new = { 1, 3 } } } },
-        } } } }
+      reply = { session = session.id, intro = "I reviewed the change of review greeting. Please continue it:" }, } }
     return "The change is ready for you."
   end
   local change = session.published.change
@@ -129,6 +120,20 @@ local function work(session)
   change.commit = git("rev-parse", "HEAD")
   git("checkout", "--quiet", "main")
   return "I took the color setting out of the change."
+end
+
+-- Only a part of it, and one hunk in two parts.
+local function explain_greeting(diff)
+  return { diff = diff,
+    overview = "The greeting no longer fails without a name. The function returns the text now, and the "
+      .. "program prints it.",
+    segments = {
+      { title = "Build the greeting", text = "Returning the text makes it testable.", hunks = {},
+        parts = { { hunk = 2, from = 1, to = 6 } } },
+      { title = "Greet nobody", text = "Look at the case without a name.", hunks = {},
+        parts = { { hunk = 2, from = 7, to = 9 } } },
+      { title = "Print it", text = "The caller of segment 1 now does the output.", hunks = { 3 } },
+    } }
 end
 
 local function turn(session, prompt, answer, origin)
@@ -155,7 +160,7 @@ local function turn(session, prompt, answer, origin)
   local diff = words:match("Call diff%-explain with the name (%x+)")
   if diff ~= nil then
     call(session, "diff-explain")
-    session.published = { explained = { diff = diff, overview = "One line changes, says " .. session.id .. ".",
+    session.published = { explained = words:find("greeting", 1, true) and explain_greeting(diff) or { diff = diff, overview = "One line changes, says " .. session.id .. ".",
       segments = { { title = "What it returns", text = "Callers get a second value.\n\nNothing else uses it.", hunks = { 1 } } } } }
     answer = "I explained it."
   elseif words:find("greeting", 1, true) then

@@ -711,7 +711,7 @@ fn models_receive_exactly_what_the_other_one_sent() {
         let seen = context(exchange);
         assert!(seen.instructions.contains("the orchestrator, started you"));
         assert!(!seen.instructions.contains("You can start agents"));
-        assert_eq!(seen.tools, ["change-explain", "run-check", CREATE, REMOVE]);
+        assert_eq!(seen.tools, ["run-check", CREATE, REMOVE]);
         assert!(!format!("{exchange:?}").contains("private goal"));
     }
     let turn = |prompt: &str, answer: &str| (prompt.to_owned(), vec![], answer.to_owned());
@@ -775,19 +775,6 @@ fn two_models_swap_until_both_approve_the_same_commit() {
             assert!(text.contains("Check good passed"), "{text}");
             verdict(json!({"approve": true}))
         }
-        ("fix-1-one", text) if text.starts_with("Prepare this change") => {
-            Act::Call("change-explain", json!({}))
-        }
-        ("fix-1-one", text) if text.starts_with("1 hunks:") => {
-            assert!(text.contains("[1] result (-0,0 +1,1)"), "{text}");
-            let segments = json!([{"title": "Result", "text": "Needed", "hunks": [2]}]);
-            Act::Call("change-explain", json!({"segments": segments}))
-        }
-        ("fix-1-one", text) if text.contains("there is no hunk 2") => {
-            let segments = json!([{"title": "Result", "text": "Needed", "hunks": [1]}]);
-            let explained = json!({"overview": "One file", "segments": segments});
-            Act::Call("change-explain", explained)
-        }
         (_, input) => Act::Say(format!(
             "noted: {}",
             input.lines().next().unwrap_or_default()
@@ -824,10 +811,6 @@ fn two_models_swap_until_both_approve_the_same_commit() {
         (&json!("F1"), &json!(false))
     );
     assert_ne!(finding["commit"], change["commit"]);
-    let guide = &change["guide"];
-    assert_eq!(guide["commit"], change["commit"]);
-    let hunk = json!({"path": "result", "old": [0, 0], "new": [1, 1]});
-    assert_eq!(guide["segments"][0]["hunks"], json!([hunk]));
 
     // The next start of the program finds it again, until the user merges it.
     let again = || {
@@ -917,8 +900,6 @@ fn reviewers_receive_each_others_words_only_when_it_is_their_turn() {
                 ("assessment:\n\ntwo assesses\n", "two plans"),
                 ("after seeing yours:\n\ntwo plans\n", "result is bad"),
                 ("+good", "result is bad"),
-                // After the end, one explains the change to the user.
-                ("Prepare this change", "result is bad"),
             ],
         ),
         (
@@ -1233,7 +1214,9 @@ fn a_chat_explains_a_diff_from_the_message() {
             json!({"diff": "d1", "segments": [{"title": "One", "text": " "}]}),
         ),
         (MAIN, text) if text.contains("needs a title and a text") => {
-            let segments = json!([{"title": "One", "text": "Needed", "hunks": [2, 1]}]);
+            let parts = json!([{"hunk": 3, "from": 1, "to": 9}]);
+            let segments =
+                json!([{"title": "One", "text": "Needed", "hunks": [2, 1], "parts": parts}]);
             Act::Call("diff-explain", json!({"diff": "d1", "segments": segments}))
         }
         (_, input) => Act::Say(input.into()),
@@ -1244,4 +1227,5 @@ fn a_chat_explains_a_diff_from_the_message() {
     let explained = &test.service.published(MAIN)["explained"];
     assert_eq!(explained["diff"], "d1");
     assert_eq!(explained["segments"][0]["hunks"], json!([2, 1]));
+    assert_eq!(explained["segments"][0]["parts"][0]["to"], 9);
 }

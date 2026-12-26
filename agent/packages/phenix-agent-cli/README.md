@@ -810,15 +810,13 @@ the reason as an error instead.
 publish a `change` when there is one for the user to judge: `project`, `directory`,
 `branch`, `base` and `commit`, `running` while somebody works on it, `outcome`,
 `findings`, `checks`, and in `reply` the session that takes the user's remarks and the
-words to put above them. `guide` explains the change in `segments` that name hunks as
-`path`, `old` and `new` (first line and number of lines). It holds for `guide.commit`
-only. A client must take the hunks from Git and show those that no segment names; the
-options to get the same ones are in `Worktree::hunks` of `phenix-orchestrator`.
+words to put above them.
 
 A session that the user opened publishes `explained` after it called `diff-explain`: the
 name of a `diff` from the user's message, an `overview` and `segments` with the numbers of
-`hunks`. The client that sent the diff gave it the name and the numbers, and must show
-hunks that no segment names, too. The tool reads no files.
+`hunks`, or with `parts`: the `hunk` and its lines `from` and `to`. The client that sent
+the diff gave it the name and the numbers, and must show hunks and lines that no segment
+names, too. The tool reads no files.
 
 A `user_message_chunk` that another session wrote has an `origin` in its `_meta`.
 Updates that `session/load` replays have `replay`.

@@ -17,6 +17,8 @@ local M = {}
 ---@class phenix.review.Review
 ---@field change phenix.review.Change
 ---@field hunks phenix.review.Hunk[]
+---@field uncut phenix.review.Hunk[] as Git has them
+---@field whole integer[] for each hunk the one there that it is a part of
 ---@field keys string[] what the user has seen is kept by these
 ---@field guide? table
 ---@field segments phenix.review.Segment[]
@@ -24,6 +26,7 @@ local M = {}
 ---@field order integer[] hunks as the page lists them
 ---@field record phenix.review.Record
 ---@field newer? phenix.review.Change what the agent did since
+---@field loaded? phenix.review.Hunk[] the hunks that the page still shows
 ---@field folds phenix.review.Fold[] where the page has them now
 ---@field closed table<string, boolean> which of them are closed, by key; the others are if the user has seen them
 ---@field asked? string who explains it now
@@ -80,7 +83,7 @@ local function decided()
   vim.api.nvim_exec_autocmds("User", { pattern = "PhenixReviewDecided", modeline = false })
 end
 
-local close, load, ask_for_explanation
+local close, load, show_first, ask_for_explanation
 
 -- Page ----------------------------------------------------------------------
 
@@ -197,9 +200,27 @@ local function make_folds(review)
   end
 end
 
+-- Where a line of the old page is now. Hunks may be cut and in another order.
+local function moved(review, before, old, number)
+  local row = old[number]
+  if row.hunk == nil then return line_of(review, row.id) end
+  local code, path = row.head and old[number + 1] or row, before[row.hunk].path
+  local head
+  for line, other in ipairs(review.rows) do
+    if other.head then
+      head = line
+      -- It may have no lines.
+      if code.hunk ~= row.hunk and review.hunks[other.hunk].path == path then return line end
+    elseif other.hunk ~= nil and review.hunks[other.hunk].path == path
+      and (code.new and code.new == other.new or code.old and code.old == other.old) then
+      return row.head and head or line
+    end
+  end
+end
+
 ---@param folds? table<string, boolean> which ones to close or open
 local function render(review, folds)
-  local win, old = review.window, review.rows
+  local win, old, before = review.window, review.rows, review.loaded
   vim.api.nvim_win_call(win, function() read_folds(review) end)
   if review.loaded then
     -- What is new must not hide in a part that was closed.
@@ -219,7 +240,8 @@ local function render(review, folds)
   vim.api.nvim_win_call(win, function() make_folds(review) end)
   -- The cursor stays on what it was on.
   local row = old and old[scroll.lnum]
-  local line = row and (line_of(review, row.id) or row.hunk and line_of(review, "hunk:" .. row.hunk))
+  local line = row and before and moved(review, before, old, scroll.lnum)
+    or row and not before and (line_of(review, row.id) or row.hunk and line_of(review, "hunk:" .. row.hunk))
   if line ~= nil then
     -- At the top, what is new above it shows.
     if scroll.topline > 1 then scroll.topline = math.max(1, scroll.topline + line - scroll.lnum) end
@@ -250,11 +272,19 @@ local function put_cursor(review, line)
   end
 end
 
+local function key_of(hunk) return vim.fn.sha256(guide.content(hunk)) end
+
 ---Note whether the user has seen a hunk. Its fold follows, and so does the part once
 ---nothing in it is left to see.
 local function set_seen(review, index, seen)
   local key = review.keys[index]
   review.record.viewed[key] = seen or nil
+  -- Another explanation may cut the hunk in other places, or not at all.
+  local whole, all = review.whole[index], true
+  for other, from in ipairs(review.whole) do
+    all = all and (from ~= whole or review.record.viewed[review.keys[other]] == true)
+  end
+  review.record.viewed[key_of(review.uncut[whole])] = all or nil
   local folds = { [key] = seen }
   for _, fold in ipairs(page.folds(review)) do
     if fold.part and vim.list_contains(fold.hunks, index) then folds[fold.key] = fold.seen end
@@ -559,7 +589,13 @@ local function take_answer(id)
       review.asked = nil
       review.record.guide = guide
       save(review)
-      if load(review, change) == nil then render(review) end
+      -- Who only waited for it begins with what it explains first.
+      local row = row_here(review)
+      local waited = row.head and row.hunk == review.order[1] and next(review.record.viewed) == nil
+      if load(review, change) == nil then
+        render(review)
+        if waited then show_first(review) end
+      end
       return true
     end
   end
@@ -581,7 +617,7 @@ end
 ---@param left_out string[] files that the agent does not get
 local function explain(review, options, left_out)
   local runtime = require("phenix_nvim.runtime")
-  local change, hunks, id = review.change, review.hunks, explain_diff.id(review.change)
+  local change, hunks, id = review.change, review.uncut, explain_diff.id(review.change)
   if pending[id] ~= nil then return say(pending[id].state) end
   local wanted = { change = change, hunks = hunks, left_out = left_out }
   pending[id] = wanted
@@ -691,19 +727,23 @@ function load(review, change)
   if hunks == nil then return problem end
   local explained
   local kept = record.read(change)
-  local found = change.guide
-  -- The user asked for this one, unless it is about something older.
-  if kept.guide ~= nil and (found == nil or guide.current(kept.guide, change)) then found = kept.guide end
+  local found = kept.guide
   if found ~= nil and not guide.current(found, change) then
     -- Without that commit nothing counts as explained.
     explained = git.hunks(change.project, found.base or change.base, found.commit) or {}
   end
+  review.loaded = review.hunks or {}
+  review.uncut = hunks
+  hunks, explained, review.whole = guide.cut(hunks, found and found.cuts or {}, explained)
   review.change, review.hunks, review.guide, review.newer = change, hunks, found, nil
   review.asked = (pending[explain_diff.id(change)] or {}).state
   review.record = kept
-  review.loaded = true
   review.segments, review.rest = guide.arrange(hunks, found and found.segments or {}, explained)
-  review.keys = vim.tbl_map(function(hunk) return vim.fn.sha256(guide.content(hunk)) end, hunks)
+  review.keys = vim.tbl_map(key_of, hunks)
+  -- Whoever has seen a hunk has seen its parts.
+  for index, whole in ipairs(review.whole) do
+    if kept.viewed[key_of(review.uncut[whole])] then kept.viewed[review.keys[index]] = true end
+  end
   review.order = {}
   local listed = {}
   local lists = vim.tbl_map(function(segment) return segment.hunks end, review.segments)
@@ -739,7 +779,7 @@ function close(review)
   forget(review)
 end
 
-local function show_first(review)
+function show_first(review)
   for _, index in ipairs(review.order) do
     if not review.record.viewed[review.keys[index]] then
       -- The first hunk has the summary of the whole change above it.
@@ -778,8 +818,6 @@ function M.refresh()
         if own.commit ~= change.commit or own.base ~= change.base then
           review.newer = change
           own.running = change.running
-        elseif not vim.deep_equal(own.guide, change.guide) then
-          if load(review, change) ~= nil then return end
         else
           review.change = change
         end
@@ -855,12 +893,12 @@ local function open_with(change, problem, options)
   if change == nil then return warn(problem) end
   local ai = (options or {}).ai
   -- Whether the current chat may get comments.
-  change.ai = change.context
-  if ai ~= nil then change.ai = ai ~= false end
-  if not has_chat() then change.ai = false end
+  if change.session == nil then
+    change.ai = has_chat() and (ai == nil and change.context or ai ~= nil and ai ~= false)
+  end
   local review = M.open(change)
   if review == nil or not review.chat or ai == false or ai == nil and not change.context then return end
-  if review.asked or review.guide ~= nil and guide.current(review.guide, review.change) then return end
+  if change.running or review.asked or review.guide ~= nil and guide.current(review.guide, review.change) then return end
   if ai ~= nil then
     explain(review, { model = type(ai) == "string" and ai or nil }, review.change.untracked or {})
   elseif review.record.declined ~= review.change.commit then
@@ -868,6 +906,10 @@ local function open_with(change, problem, options)
     vim.schedule(function() if reviews[review.tab] == review then offer_explanation(review) end end)
   end
 end
+
+---Review the change of an agent.
+---@param change phenix.review.Change
+function M.judge(change) open_with(change) end
 
 ---Review any diff.
 ---@param diffs string|string[] the text of a patch, or a name like for |:PhenixReview|;
@@ -885,17 +927,17 @@ function M.start(name, lines)
   if lines ~= nil then return open_with(sources.buffer(lines[1], lines[2])) end
   if name ~= nil then
     for _, change in ipairs(changes.all()) do
-      if change.branch == name then return M.open(change) end
+      if change.branch == name then return M.judge(change) end
     end
     return M.review(name)
   end
   changes.update(true, function()
     local waiting = changes.waiting()
     if #waiting == 0 then return say("No change of an agent waits for you. :help :PhenixReview has other diffs") end
-    if #waiting == 1 then return M.open(waiting[1]) end
+    if #waiting == 1 then return M.judge(waiting[1]) end
     vim.ui.select(waiting, { prompt = "Review", format_item = function(change)
       return table.concat({ change.name, changes.OUTCOMES[change.outcome] }, " · ")
-    end }, function(change) if change ~= nil then M.open(change) end end)
+    end }, function(change) if change ~= nil then M.judge(change) end end)
   end)
 end
 

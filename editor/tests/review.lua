@@ -205,9 +205,9 @@ end
 local plain = "--- old/x.lua\t2026-01-01\n+++ new/x.lua\t2026-01-02\n@@ -1,3 +1,3 @@\n--- a\n+++ b\n\n same\n"
 equal(vim.tbl_map(function(line) return line.sign .. line.text end, git.code(patch.parse(plain)[1])), { "--- a", "+++ b", " ", " same" })
 for text, wanted_problem in pairs({
-  ["--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a\n+b\n"] = "cut off",
-  ["--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\nb\n"] = "cut off",
-  ["@@ -1 +1 @@\n-a\n+b\n"] = "has no file",
+  ["--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n-a\n+b\n"] = "corrupt patch",
+  ["--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\nb\n"] = "corrupt patch",
+  ["@@ -1 +1 @@\n-a\n+b\n"] = "without header",
   ["diff --cc x\n@@@ -1 -1 +1 @@@\n"] = "several parents",
 }) do
   local parsed, why = patch.parse(text)
@@ -216,6 +216,137 @@ end
 local moved = patch.parse('diff --git "a/\\303\\274 1" b/two\nsimilarity index 100%\nrename from "\\303\\274 1"\nrename to two\n')
 equal(named(moved), { "two -0,0 +0,0 renamed" })
 assert(moved[1].from == "ü 1")
+
+-- What Git has names and endings for, compared with Git: it must make the new files
+-- out of the old ones and what the page shows, also after each hunk was cut into as
+-- many parts as it has lines.
+local split = require("phenix.review.split").split
+local odd = { "sp ace", " first", "last ", 'q"uote', "back\\slash", "tab\there", "new\nline", "ünï", "b/x", "a/b/x", "x → y", "-", "@@ -1 +1 @@" }
+vim.fn.mkdir(project .. "/b", "p")
+vim.fn.mkdir(project .. "/a/b", "p")
+for _, name in ipairs(odd) do write(name, "one\ntwo\n") end
+local contents = {
+  ["no newline"] = { "a\nb", "a\nc" }, ["newline gone"] = { "a\nb\n", "a\nb" }, ["newline new"] = { "a\nb", "a\nb\n" },
+  ["more at the end"] = { "a\nb", "a\nb\nc" }, ["less at the end"] = { "a\nb\nc", "a\nb" },
+  ["windows"] = { "a\r\nb\r\n", "a\r\nc\r\n" }, ["to unix"] = { "a\r\nb\r\n", "a\nb\n" }, ["one return"] = { "a\nb\n", "a\r\nb\n" },
+  ["block"] = { "k\n1\n2\n3\nk\n", "k\nx\n2\ny\nz\n3\nk\nend\n" }, ["emptied"] = { "a\n", "" }, ["filled"] = { "", "a\n\n" },
+  ["blank"] = { "\n\n\n", "\n \n\n\n" }, ["signs"] = { "-- a\n++ b\n", "--- a\n+++ b\n@@ -1 +1 @@\ndiff --git a/x b/x\n\\ No\n" },
+  ["far"] = { numbered("one", "two"), numbered("1\n2", "3") }, ["bytes"] = { "\255\n", "\254\r\n" }, ["form"] = { "a\fb\n", "a\fc\27[0m\n" },
+}
+for name, sides_of in pairs(contents) do write(name, sides_of[1]) end
+write("gone", "x\n")
+write("gone empty", "")
+write("data", "\0\1")
+write("moved from", numbered("one", "two"))
+write("mode", "x\n")
+before = commit("odd")
+for _, name in ipairs(odd) do write(name, "one\n2\nthree\n") end
+for name, sides_of in pairs(contents) do write(name, sides_of[2]) end
+for _, name in ipairs({ "gone", "gone empty" }) do assert(vim.uv.fs_unlink(project .. "/" .. name)) end
+write("data", "\0\2")
+write("fresh", "x\ny")
+write("fresh empty", "")
+assert(vim.uv.fs_rename(project .. "/moved from", project .. "/moved to"))
+write("moved to", numbered("one", "zwei"))
+assert(vim.uv.fs_chmod(project .. "/mode", 493))
+local after = commit("odder")
+local many = hunks(before, after)
+
+-- The tree that Git makes of these hunks. It cannot know bytes that no diff shows.
+local function made(list, project_text)
+  local own = { GIT_INDEX_FILE = vim.fn.tempname() }
+  local function git_with(arguments, text) return assert(git.run(project, arguments, own, text)) end
+  git_with({ "read-tree", before })
+  local texts = vim.tbl_map(function(hunk) return hunk.path == "data" and "" or hunk.text end, list)
+  git_with({ "apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-p1" }, project_text or table.concat(texts))
+  git_with({ "update-index", "--cacheinfo", "100644," .. run("rev-parse", after .. ":data") .. ",data" })
+  local tree = vim.trim(git_with({ "write-tree" }))
+  vim.uv.fs_unlink(own.GIT_INDEX_FILE)
+  return tree
+end
+local tree = run("rev-parse", after .. "^{tree}")
+equal(run("diff", "--no-ext-diff", "--name-status", made(many), tree), "")
+local parts = {}
+for _, hunk in ipairs(many) do
+  local count = #git.code(hunk)
+  local pieces = split(hunk, vim.fn.range(1, count))
+  local joined = {}
+  for _, piece in ipairs(pieces) do
+    assert(#pieces == 1 or piece.added + piece.removed > 0, "a part without a change")
+    vim.list_extend(joined, git.code(piece))
+    -- Git puts every hunk of an empty file at its beginning, so it cannot check these.
+    if hunk.old[2] > 0 then parts[#parts + 1] = piece end
+  end
+  equal(joined, git.code(hunk))
+  if hunk.old[2] == 0 then parts[#parts + 1] = hunk end
+  -- Numbers that are no lines cut nothing.
+  equal(split(hunk, { 0, -1, count, count + 1, 0.5 }), { hunk })
+end
+assert(#parts > #many + 10)
+equal(run("diff", "--no-ext-diff", "--name-status", made(parts), tree), "")
+
+-- A patch with all of this says the same, with any kind of names, from any system.
+for _, options in ipairs({ {}, { "--no-prefix" }, { "--src-prefix=i/", "--dst-prefix=w/" }, { "--binary" }, { "--unified=0" } }) do
+  local text = assert(git.run(project, vim.list_extend(vim.list_extend({ "-c", "diff.noprefix=false", "diff", "--no-ext-diff",
+    "--find-renames=50%", "--histogram", "-O/dev/null", "--unified=3" }, options), { before, after })))
+  local parsed = assert(patch.parse(text))
+  if options[1] == "--unified=0" then
+    -- Other hunks, but the same lines at the same places.
+    local function changed_lines(list)
+      return vim.iter(list):map(function(hunk)
+        return vim.tbl_map(function(line) return { hunk.path, hunk.from or "", line } end,
+          vim.tbl_filter(function(line) return line.sign ~= " " end, git.code(hunk)))
+      end):flatten(1):totable()
+    end
+    equal(changed_lines(parsed), changed_lines(many))
+  else
+    equal(named(parsed), named(many))
+    equal(vim.tbl_map(git.code, parsed), vim.tbl_map(git.code, many))
+    for index, hunk in ipairs(parsed) do assert(hunk.from == many[index].from, hunk.path) end
+  end
+end
+local windows = patch.parse(("--- a/x y\n+++ b/x y\n@@ -1,2 +1,2 @@\n\n-a\n+b\n"):gsub("\n", "\r\n"))
+equal(named(windows), { "x y -1,2 +1,2" })
+equal(vim.tbl_map(function(line) return line.sign .. line.text end, git.code(windows[1])), { " ", "-a", "+b" })
+equal(named(patch.parse("diff --git a/x b/x\nold mode 100644\nnew mode 100755")), { "x -0,0 +0,0 mode 100644 to 100755" })
+equal(patch.parse("Only words\n"), {})
+
+-- An explanation can name parts of a hunk. What none of them names stays unexplained,
+-- and with one wrong number the hunk stays whole.
+local block
+for _, hunk in ipairs(many) do block = hunk.path == "block" and hunk or block end
+equal(#git.code(block), 9)
+local function explained_by(...)
+  local published = { diff = explain.id({ base = before, commit = after }), segments = {} }
+  for index, item in ipairs({ ... }) do published.segments[index] = vim.tbl_extend("force", { title = "", text = "" }, item) end
+  local made_of = assert(explain.guide({ base = before, commit = after }, { block }, published, {}))
+  -- The page reads it from a file later.
+  made_of = vim.json.decode(vim.json.encode(made_of))
+  local cut = guide.cut({ block }, made_of.cuts)
+  local all_lines, segments_of, left = {}, guide.arrange(cut, made_of.segments)
+  for _, piece in ipairs(cut) do vim.list_extend(all_lines, git.code(piece)) end
+  equal(all_lines, git.code(block))
+  local function lines_in(list)
+    return table.concat(vim.tbl_map(function(index)
+      return table.concat(vim.tbl_map(function(line) return line.sign .. line.text end, git.code(cut[index])), ",")
+    end, list), " | ")
+  end
+  return vim.tbl_map(function(segment) return lines_in(segment.hunks) end, segments_of), lines_in(left)
+end
+local everything = table.concat(vim.tbl_map(function(line) return line.sign .. line.text end, git.code(block)), ",")
+local function split_as(wanted_segments, wanted_rest, ...)
+  local segments_of, left = explained_by(...)
+  equal({ segments_of, left }, { wanted_segments, wanted_rest })
+end
+split_as({ " k,-1,+x", " 2,+y,+z, 3, k,+end" }, "", { parts = { { hunk = 1, from = 1, to = 3 } } }, { parts = { { hunk = 1, from = 4, to = 9 } } })
+split_as({ " k,-1,+x" }, " 2,+y,+z |  3, k,+end", { parts = { { hunk = 1, from = 1, to = 3 }, { hunk = 1, from = 7, to = 7 } } })
+-- Lines between two parts, lines in both, and whatever numbers are wrong.
+split_as({ " k,-1", " 2,+y | +z", "+z |  3, k,+end" }, "+x", { parts = { { hunk = 1, from = 1, to = 2 } } },
+  { parts = { { hunk = 1, from = 4, to = 6 } } }, { parts = { { hunk = 1, from = 6, to = 9 } } })
+for _, wrong in ipairs({ { 4, 10 }, { 0, 3 }, { 5, 4 }, { 1.5, 3 }, { "1", 3 }, {} }) do
+  split_as({ "", "" }, everything, { parts = { { hunk = 1, from = 1, to = 9 } } }, { parts = { { hunk = 1, from = wrong[1], to = wrong[2] } } })
+end
+split_as({ " k,-1,+x", " k,-1,+x |  2,+y,+z, 3, k,+end" }, "", { parts = { { hunk = 1, from = 1, to = 3 } } }, { hunks = { 1 } })
 
 -- Sources only read: the files, the index and the branches stay as they are.
 vim.cmd.cd(project)
@@ -256,8 +387,14 @@ equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 }
 assert(guide.current(told, found) and not guide.current(told, { base = "other", commit = found.commit }))
 assert(explain.guide(found, {}, { diff = "other", segments = {} }, {}) == nil)
 assert(#explain.guide(found, hunks(found.base, found.commit), answer, { "a new" }).segments[1].hunks == 0)
-local huge = { path = "x", text = ("ä"):rep(100000) }
+local huge = { path = "x", old = { 0, 0 }, new = { 1, 1 }, text = "@@ -0,0 +1 @@\n+" .. ("ä"):rep(100000) .. "\n" }
 assert(#explain.prompt(found, { huge, huge }, {}) < 100 * 1024 and explain.prompt(found, { huge, huge }, {}):find("bytes left out", 1, true))
+
+-- Only long hunks have numbers, those that an explanation can name.
+local long = patch.parse("--- a/x\n+++ b/x\n@@ -0,0 +1,21 @@\n" .. ("+same\n"):rep(21) .. "\\ No newline at end of file\n")
+prompt = explain.prompt(found, long, {})
+assert(prompt:find("\n@@ -0,0 +1,21 @@\n1 +same\n2 +same\n", 1, true) and prompt:find("\n21 +same\n\\ No newline", 1, true), prompt)
+assert(prompt:find("first and last numbers", 1, true) and not secret:find("first and last numbers", 1, true))
 
 -- A renamed file shows its edits, and its old lines have the old name.
 write("ünï", ("same\n"):rep(12) .. "old\n")

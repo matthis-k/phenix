@@ -14,7 +14,8 @@ A review is one page in a tab of its own. Read it from top to bottom:
      every other diff
 
 When an agent or a review of agents ends with a change, it appears in
-|phenix-queue| until you merge it, delete it or send it back.
+|phenix-queue| until you merge it, delete it or send it back. The page then asks
+whether an agent shall explain it, like for any other diff.
 
 :PhenixReview           Review the change that waits, or choose one of them.
                                                                *:PhenixReview*
@@ -30,10 +31,13 @@ When an agent or a review of agents ends with a change, it appears in
                                 gh pr diff 12 | nvim - '+%PhenixReview'
 <
 
-The agent writes the explanation and chooses the order. It cannot leave anything
+An agent can write an explanation, if you want one, and chooses the order. It cannot leave anything
 out: the diffs come from Git, and those that the explanation does not name are
 under "Not explained". So is everything that changed after the explanation was
-written. The page shows the exact commit that you merge.
+written. The page shows the exact commit that you merge. An explanation can cut a long
+hunk into parts and explain each, which the page calls "part 1 of 3". Together they
+have all lines of the hunk. If the numbers of the lines are wrong, it stays whole and
+is not explained.
 
 A hunk has what was before on the left and what is there now on the right. A line
 that is too long for its side goes on below. A hunk that only adds or only removes
@@ -65,7 +69,9 @@ them, the page shows it like any other change, and `<CR>` opens whole files. Thi
 changes neither your files nor what you staged. Several commits in one patch are
 shown as their sum. Otherwise the page has just the lines of the patch, and you can
 still comment on them. Text around the diffs, such as the message of a commit, is at
-the top. A patch that does not add up is refused, because some of it may be missing.
+the top. Git says whether a patch is whole and which files it has. One that Git cannot
+read, or reads differently from this page, is refused, because something may be
+missing. So is the diff of a merge with several parents (`@@@`): it has no two sides.
 
 If `difft` (difftastic) is installed, it marks what is different inside of changed
 lines. It only adds color. To difftastic the indentation or a line break is no
@@ -100,9 +106,8 @@ KEYS                                                       *phenix-review-keys*
 A hunk that you have seen stays so in later commits as long as it is the same.
 
 In the tab with the whole file, `c` comments, too. `gw` wraps long lines, `gl`
-starts language servers and `q` goes back. A changed line that goes on beyond the
-edge of its window ends with a mark such as " +25 ›": so many columns are out of
-sight. Language servers do not start by themselves, because some run build scripts
+starts language servers and `q` goes back. A line that goes on beyond the
+edge of its window ends with `›`. Language servers do not start by themselves, because some run build scripts
 of the project, and the agent may have written those.
 
 ===============================================================================

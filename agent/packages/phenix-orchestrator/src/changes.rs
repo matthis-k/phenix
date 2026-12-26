@@ -3,23 +3,20 @@
 //! worktree. Whether the user merged or dropped the branch is up to Git.
 use crate::{
     checks::Check,
-    git::{Hunk, Worktree},
-    tools::{offer, shorten, text},
+    git::Worktree,
+    tools::{offer, text},
 };
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
 use phenix_sessions::{Context, Parts, Service};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fmt::Write as _, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 const KEY: &str = "change";
 const DIRECTORY: &str = "changes";
-const EXPLAIN: &str = "change-explain";
 const EXPLAIN_DIFF: &str = "diff-explain";
 const EXPLAINED: &str = "explained";
-/// Of all hunks together, as the tool shows them.
-const SHOWN: usize = 96 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Change {
@@ -37,7 +34,6 @@ pub struct Change {
     pub findings: Vec<Finding>,
     pub checks: Vec<Passed>,
     pub reply: Reply,
-    pub guide: Option<Guide>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,22 +59,6 @@ pub struct Reply {
     pub intro: String,
 }
 
-/// A model's explanation of the change. It cannot hide anything: whoever shows
-/// it takes the hunks from Git and lists those that no segment names.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Guide {
-    commit: String,
-    overview: String,
-    segments: Vec<Segment>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Segment {
-    title: String,
-    text: String,
-    hunks: Vec<Hunk>,
-}
-
 impl Change {
     pub fn new(name: &str, tree: &Worktree, base: &str, reply: Reply) -> Self {
         Self {
@@ -93,7 +73,6 @@ impl Change {
             findings: Vec::new(),
             checks: Vec::new(),
             reply,
-            guide: None,
         }
     }
 
@@ -112,7 +91,7 @@ impl Change {
     }
 
     /// Tell clients, and keep it for the next start. A lost file costs the
-    /// findings and the explanation, never the change itself.
+    /// findings, never the change itself.
     pub fn publish(&self, service: &Service, session: &str) {
         let value = json!(self);
         if let Some(file) = self.file(service) {
@@ -170,11 +149,6 @@ pub fn restore(service: &Service) {
     }
 }
 
-/// Asks a session that may use the tool to explain its change.
-pub const ASK: &str = "\
-Prepare this change for the user's review. Call change-explain without arguments to see \
-all hunks with their numbers, then call it with your explanation.";
-
 #[derive(ContractValue, Serialize, Deserialize)]
 #[contract(schema = "agent.session.change-segment")]
 struct Part {
@@ -184,89 +158,17 @@ struct Part {
     text: String,
     #[serde(default)]
     hunks: Vec<i64>,
+    #[serde(default)]
+    parts: Vec<Lines>,
 }
 
+/// Some lines of a hunk.
 #[derive(ContractValue, Serialize, Deserialize)]
-#[contract(schema = "agent.session.change-explain")]
-struct Explain {
-    #[serde(default)]
-    overview: String,
-    #[serde(default)]
-    segments: Vec<Part>,
-}
-
-fn sides(hunk: &Hunk) -> String {
-    let (old, new) = (hunk.old, hunk.new);
-    if (old, new) == ((0, 0), (0, 0)) {
-        return "no lines".into();
-    }
-    format!("-{},{} +{},{}", old.0, old.1, new.0, new.1)
-}
-
-fn listing(hunks: &[Hunk]) -> String {
-    // Every hunk is listed, however long the change is.
-    let limit = (SHOWN / hunks.len().max(1)).max(200);
-    let long = hunks.iter().map(|hunk| hunk.text.len()).sum::<usize>() > SHOWN;
-    let mut text = format!("{} hunks:", hunks.len());
-    for (index, hunk) in hunks.iter().enumerate() {
-        let shown = if long {
-            shorten(&hunk.text, limit)
-        } else {
-            hunk.text.clone()
-        };
-        let _ = write!(
-            text,
-            "\n\n[{}] {} ({})\n{}",
-            index + 1,
-            hunk.path,
-            sides(hunk),
-            shown.trim_end()
-        );
-    }
-    text
-}
-
-fn explain(service: &Service, session: &str, arguments: Explain) -> Result<Value, String> {
-    let mut change = of(service, session).ok_or("this session has no change to explain")?;
-    let project = service.project().ok_or("no project")?;
-    let tree = Worktree::open(&project.path, &change.directory)?;
-    let hunks = tree.hunks(&change.base, &change.commit)?;
-    if arguments.segments.is_empty() {
-        return Ok(listing(&hunks).into());
-    }
-    let mut named = vec![false; hunks.len()];
-    let mut segments = Vec::new();
-    for part in arguments.segments {
-        if part.title.trim().is_empty() || part.text.trim().is_empty() {
-            return Err("every segment needs a title and a text".into());
-        }
-        let mut own = Vec::new();
-        for number in part.hunks {
-            let index = usize::try_from(number - 1).ok();
-            let index = index.filter(|index| *index < hunks.len());
-            let index = index.ok_or_else(|| format!("there is no hunk {number}"))?;
-            named[index] = true;
-            own.push(hunks[index].clone());
-        }
-        segments.push(Segment {
-            title: part.title,
-            text: part.text,
-            hunks: own,
-        });
-    }
-    change.guide = Some(Guide {
-        commit: change.commit.clone(),
-        overview: arguments.overview,
-        segments,
-    });
-    change.publish(service, session);
-    let left: Vec<_> = named
-        .iter()
-        .enumerate()
-        .filter(|(_, named)| !**named)
-        .map(|(index, _)| index + 1)
-        .collect();
-    Ok(json!({"recorded": true, "shown_as_not_explained": left}))
+#[contract(schema = "agent.session.change-lines")]
+struct Lines {
+    hunk: i64,
+    from: i64,
+    to: i64,
 }
 
 /// How a model groups the hunks of a diff.
@@ -290,6 +192,21 @@ fn segments() -> Value {
                     "type": "array", "items": {"type": "integer"},
                     "description": "Numbers of its hunks",
                 },
+                "parts": {
+                    "type": "array",
+                    "description": "Instead of a whole hunk, lines of one that does several \
+                        things. Only for hunks whose lines have numbers",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "hunk": {"type": "integer"},
+                            "from": {"type": "integer", "description": "First line"},
+                            "to": {"type": "integer", "description": "Last line"},
+                        },
+                        "required": ["hunk", "from", "to"],
+                        "additionalProperties": false,
+                    },
+                },
             },
             "required": ["title", "text", "hunks"],
             "additionalProperties": false,
@@ -301,24 +218,6 @@ fn overview() -> Value {
     text(
         "What the whole change does and how its segments fit together: one sentence for a \
           small change, a few for a large one",
-    )
-}
-
-/// Offer the tool in a session that works on a change.
-pub fn offer_explain(context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
-    let (service, id) = (context.service.clone(), context.session.id.clone());
-    offer(
-        parts,
-        EXPLAIN,
-        "Explain your change to the user, who reviews it with your text beside the code. \
-         Without arguments it lists all hunks with their numbers. The user sees every hunk; \
-         those that no segment names are shown as not explained. A new call replaces the \
-         earlier explanation.",
-        &[
-            ("overview", overview(), false),
-            ("segments", segments(), false),
-        ],
-        move |arguments, _| explain(&service, &id, arguments),
     )
 }
 

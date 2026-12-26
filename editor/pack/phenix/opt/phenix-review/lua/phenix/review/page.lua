@@ -145,6 +145,7 @@ function M.compose(review, width)
     local chunks = { { (hunk.from and hunk.from .. " → " or "") .. hunk.path .. ":" .. math.max(1, hunk.at[2]), seen and "PhenixReviewDim" or "PhenixReviewPath" } }
     if hunk.added > 0 then chunks[#chunks + 1] = { " +" .. hunk.added, "Added" } end
     if hunk.removed > 0 then chunks[#chunks + 1] = { " -" .. hunk.removed, "Removed" } end
+    if hunk.part ~= nil then chunks[#chunks + 1] = { (" part %d of %d"):format(unpack(hunk.part)), "PhenixReviewDim" } end
     if hunk.about ~= nil then chunks[#chunks + 1] = { " " .. hunk.about, "PhenixReviewRest" } end
     if first_shown[index] ~= nil then
       chunks[#chunks + 1] = { "  shown above in " .. first_shown[index], "PhenixReviewDim" }

@@ -1,6 +1,7 @@
--- A patch from anywhere: of Git, `diff -u`, a mail or a web page. The numbers of
--- lines in each hunk decide what is code. Whatever else is in the patch is text
--- that the page shows, and a patch that does not add up is refused.
+-- A patch from anywhere: of Git, `diff -u`, a mail or a web page. `git apply` says
+-- whether it is whole, which files it has and how many lines change in each. Here
+-- it is only cut into hunks, and what does not match Git's numbers is refused.
+-- Whatever else is in the patch is text that the page shows.
 local git = require("phenix.review.git")
 
 local M = {}
@@ -13,42 +14,49 @@ local HEADERS = { "^index %x+%.%.%x+", "^old mode ", "^new mode ", "^new file mo
 -- Colors need a table with every line up to the last one of a file.
 local LAST_LINE = 200000
 
-local ESCAPES = { a = "\a", b = "\b", t = "\t", n = "\n", v = "\v", f = "\f", r = "\r" }
-
--- Git quotes names with special characters.
-local function unquote(name)
-  local inside = name:match('^"(.*)"$')
-  if inside == nil then return name end
-  return (inside:gsub("\\(.)(%d?%d?)", function(char, digits)
-    local octal = char:find("[0-3]") and #digits == 2 and tonumber(char .. digits, 8)
-    return octal and string.char(octal) or (ESCAPES[char] or char) .. digits
-  end))
-end
-
--- `a/` and `b/`, or what a setting made of them. Without them names stay whole.
-local function strip(old, new)
-  local first, second = old and old:match("^(%w)/"), new and new:match("^(%w)/")
-  if old ~= nil and new ~= nil and (first == nil or second == nil or first == second) then return old, new end
-  return first and old:sub(3) or old, second and new:sub(3) or new
-end
-
--- The name in `--- a/name<Tab>date`.
-local function name_of(line)
-  local name = unquote((line:sub(5):gsub("\t.*$", "")))
-  return name ~= "/dev/null" and name or nil
-end
-
--- `diff --git` separates two names with a space, and names can have spaces.
-local function names_of(line)
-  local rest = line:sub(#"diff --git " + 1)
-  local old, new = rest:match('^(".-[^\\]") (.+)$')
-  if old == nil then old, new = rest:match('^(.+) (".+")$') end
-  if old == nil then
-    local half = (#rest - 1) / 2
-    old, new = rest:sub(1, half), rest:sub(half + 2)
-    if half % 1 ~= 0 or old:gsub("^%w/", "") ~= new:gsub("^%w/", "") then return nil, rest end
+---@return { added: integer?, removed: integer?, path: string }[]? files, string? problem
+local function listed(text, level, reverse)
+  -- Without a repository, so that names are not relative to one.
+  local arguments = { "apply", "--numstat", "-z", "--allow-empty", "--whitespace=nowarn", level }
+  if reverse then arguments[#arguments + 1] = "--reverse" end
+  local output, problem = git.run("/", arguments, { GIT_DIR = "/dev/null" }, text)
+  if output == nil then return nil, "Git cannot read this patch: " .. problem:gsub("^error: ", "") end
+  local files = {}
+  for _, entry in ipairs(vim.split(output, "\0", { plain = true, trimempty = true })) do
+    local added, removed, path = entry:match("^(%S+)\t(%S+)\t(.*)$")
+    if path == nil then return nil, "Git lists the files of this patch in an unknown way" end
+    files[#files + 1] = { added = tonumber(added), removed = tonumber(removed), path = path }
   end
-  return strip(unquote(old), unquote(new))
+  return files
+end
+
+-- Whether names begin with `a/` and `b/`, or with what a setting made of them.
+local function has_prefixes(text)
+  local old, new = text:match('^diff %-%-git "?(%w)/[^\n]* "?(%w)/')
+  if old == nil then old, new = text:match('\ndiff %-%-git "?(%w)/[^\n]* "?(%w)/') end
+  if old == nil then
+    local before, after = ("\n" .. text):match("\n%-%-%- ([^\n]*)\n%+%+%+ ([^\n]*)\n@@ ")
+    if before == nil then return true end
+    old, new = before:match('^"?(%w)/'), after:match('^"?(%w)/')
+    if vim.startswith(before, "/dev/null") or vim.startswith(after, "/dev/null") then return old or new end
+  end
+  return old ~= nil and new ~= nil and old ~= new
+end
+
+-- What Git finds in the patch, with the names before and after.
+local function files_of(text)
+  local levels, problem = has_prefixes(text) and { "-p1", "-p0" } or { "-p0", "-p1" }, nil
+  for _, level in ipairs(levels) do
+    local files, failure = listed(text, level)
+    local earlier = files and listed(text, level, true)
+    if earlier ~= nil and #earlier == #files then
+      -- Git takes a patch back from its end.
+      for index, file in ipairs(files) do file.from = earlier[#files + 1 - index].path end
+      return files
+    end
+    problem = problem or failure
+  end
+  return nil, problem or "Git reads this patch differently backwards"
 end
 
 local function is_header(line)
@@ -58,53 +66,39 @@ local function is_header(line)
   return false
 end
 
----@param text string
----@return phenix.review.Hunk[]? hunks, string problem_or_prose what is no diff
-function M.parse(text)
+-- Cut a patch that Git can read into the hunks of each file.
+---@return phenix.review.Hunk[][] files, string prose what is no diff
+local function cut(text)
   local lines = vim.split(text, "\n", { plain = true })
   if lines[#lines] == "" then lines[#lines] = nil end
-  local hunks, prose = {}, {}
-  -- The file whose headers are read, and the lines of them that no hunk has yet.
-  local path, from, headers, wanted, literal = nil, nil, {}, false, false
+  local files, prose = {}, {}
+  -- The hunks of this file, and lines about it that no hunk has yet.
+  local hunks, headers, literal = nil, {}, false
   local function add(old, new, body)
-    local hunk = { path = path or "unknown file", from = from, old = old, new = new,
-      text = table.concat(headers, "\n") .. (#headers > 0 and "\n" or "") .. table.concat(body) }
-    headers, wanted = {}, false
-    hunks[#hunks + 1] = git.finish(hunk)
+    local before = #headers > 0 and table.concat(headers, "\n") .. "\n" or ""
+    headers = {}
+    hunks[#hunks + 1] = { old = old, new = new, text = before .. table.concat(body) }
   end
-  -- A file without lines, such as a new mode, is a change too.
-  local function finish_file()
-    if wanted then add({ 0, 0 }, { 0, 0 }, {}) end
-    path, from, headers, wanted, literal = nil, nil, {}, false, false
+  local function start(first)
+    -- A file without lines, such as a new mode, is a change too.
+    if #headers > 0 then add({ 0, 0 }, { 0, 0 }, {}) end
+    hunks, headers, literal = first and {}, first or {}, false
+    if first ~= nil then files[#files + 1] = hunks end
   end
   local index = 1
   while index <= #lines do
-    local line = lines[index]
-    local bare = line:gsub("\r$", "")
+    local line, following = lines[index], lines[index + 1] or ""
     local old, new = git.sides(line)
-    if bare:find("^@@@+ %-") then
-      return nil, ("Line %d: this is the diff of a merge with several parents, which has no two sides"):format(index)
-    elseif old ~= nil then
-      if path == nil then return nil, ("Line %d: this hunk has no file"):format(index) end
-      local body, left, right, start = { line .. "\n" }, old[2], new[2], index
-      while left > 0 or right > 0 do
+    if old ~= nil and hunks ~= nil then
+      local body, left, right = { line .. "\n" }, old[2], new[2]
+      while (left > 0 or right > 0) and index < #lines do
         index = index + 1
         line = lines[index]
         -- Mail programs and editors remove the space of an empty line.
-        if line == "" or line == "\r" then line = " " .. line end
-        local sign = line and line:sub(1, 1)
-        if sign == " " then
-          left, right = left - 1, right - 1
-        elseif sign == "-" then
-          left = left - 1
-        elseif sign == "+" then
-          right = right - 1
-        elseif sign ~= "\\" then
-          left = -1
-        end
-        if left < 0 or right < 0 then
-          return nil, ("Line %d: this hunk has other lines than it says, so the patch is damaged or cut off"):format(start)
-        end
+        if line == "" then line = " " end
+        local sign = line:sub(1, 1)
+        if sign == " " or sign == "-" then left = left - 1 end
+        if sign == " " or sign == "+" then right = right - 1 end
         body[#body + 1] = line .. "\n"
       end
       if (lines[index + 1] or ""):sub(1, 1) == "\\" then
@@ -112,39 +106,65 @@ function M.parse(text)
         body[#body + 1] = lines[index] .. "\n"
       end
       add(old, new, body)
-    elseif vim.startswith(bare, "diff --git ") then
-      finish_file()
-      local before, after = names_of(bare)
-      path, headers, wanted = after or before, { bare }, true
-    elseif vim.startswith(bare, "--- ") and vim.startswith(lines[index + 1] or "", "+++ ")
-      and git.sides(lines[index + 2] or "") then
+    elseif vim.startswith(line, "diff --git ") then
+      start({ line })
+    elseif vim.startswith(line, "--- ") and vim.startswith(following, "+++ ") and git.sides(lines[index + 2] or "") then
       -- Without `diff --git` this is where a file begins.
-      if not wanted then finish_file() end
-      local following = lines[index + 1]:gsub("\r$", "")
-      local before, after = strip(name_of(bare), name_of(following))
-      path, wanted = after or before, true
-      vim.list_extend(headers, { bare, following })
-      if before == nil and not table.concat(headers, "\n"):find("\nnew file mode ") then
+      if #headers == 0 then start({ ("diff %s %s"):format(line:sub(5), following:sub(5)) }) end
+      local known = table.concat(headers, "\n")
+      if vim.startswith(line, "--- /dev/null") and not known:find("\nnew file mode ") then
         table.insert(headers, 2, "new file mode 100644")
-      elseif after == nil and not table.concat(headers, "\n"):find("\ndeleted file mode ") then
+      elseif vim.startswith(following, "+++ /dev/null") and not known:find("\ndeleted file mode ") then
         table.insert(headers, 2, "deleted file mode 100644")
       end
+      vim.list_extend(headers, { line, following })
       index = index + 1
-    elseif wanted and (literal and bare ~= "" or bare == "GIT binary patch") then
-      headers[#headers + 1], literal = bare, true
-    elseif wanted and is_header(bare) then
-      headers[#headers + 1] = bare
-      local renamed = bare:match("^rename to (.*)$") or bare:match("^copy to (.*)$")
-      if renamed ~= nil then path = unquote(renamed) end
-      local earlier = bare:match("^rename from (.*)$") or bare:match("^copy from (.*)$")
-      if earlier ~= nil then from = unquote(earlier) end
-    elseif not (literal and bare == "") then
-      prose[#prose + 1] = bare
+    elseif #headers > 0 and (literal and line ~= "" or line == "GIT binary patch") then
+      headers[#headers + 1], literal = line, true
+    elseif #headers > 0 and is_header(line) then
+      headers[#headers + 1] = line
+    elseif not (literal and line == "") then
+      prose[#prose + 1] = line
     end
     index = index + 1
   end
-  finish_file()
-  return hunks, vim.trim(table.concat(prose, "\n"))
+  start()
+  return files, vim.trim(table.concat(prose, "\n"))
+end
+
+---Windows programs change the ends of all lines, also of those that are not code.
+function M.clean(text)
+  if not vim.endswith(text, "\n") then text = text .. "\n" end
+  local _, all = text:gsub("\n", "")
+  local _, windows = text:gsub("\r\n", "")
+  return all == windows and text:gsub("\r\n", "\n") or text
+end
+
+---@param text string
+---@return phenix.review.Hunk[]? hunks, string problem_or_prose what is no diff
+function M.parse(text)
+  text = M.clean(text)
+  if ("\n" .. text):find("\n@@@+ %-") then
+    return nil, "This is the diff of a merge with several parents, which has no two sides"
+  end
+  local files, problem = files_of(text)
+  if files == nil then return nil, problem end
+  local found, prose = cut(text)
+  local hunks = {}
+  for index, file in ipairs(files) do
+    local added, removed = 0, 0
+    -- `diff -u` may compare any two names, such as `x.orig` and `x`.
+    local first = found[index] and found[index][1].text or ""
+    local renamed = first:find("\nrename from ") or first:find("\ncopy from ")
+    for _, hunk in ipairs(found[index] or {}) do
+      hunk.path, hunk.from = file.path, renamed and file.from or nil
+      hunks[#hunks + 1] = git.finish(hunk)
+      added, removed = added + hunk.added, removed + hunk.removed
+    end
+    if (file.added or added) ~= added or (file.removed or removed) ~= removed then found = {} end
+  end
+  if #files ~= #found then return nil, "Git finds other changes in this patch than this page would show" end
+  return hunks, prose
 end
 
 ---What the patch tells about its files, with empty lines where it tells nothing.

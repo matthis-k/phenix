@@ -28,7 +28,6 @@ local M = {}
 ---@field hunks? phenix.review.Hunk[] of a patch
 ---@field texts? { old: table<string, string[]>, new: table<string, string[]> } the same
 ---@field text? string what a patch has besides diffs
----@field guide? { commit: string, overview: string, segments: table[] }
 
 -- Why the work on it ended, for the queue.
 M.OUTCOMES = {
@@ -55,6 +54,8 @@ local function read(session, agent)
   end
   if not change.base:match("^%x+$") or not change.commit:match("^%x+$") then return nil end
   change.session, change.running = session, change.running == true
+  -- Its worktree has the code.
+  change.context = true
   change.findings, change.checks = change.findings or {}, change.checks or {}
   return change
 end
@@ -130,7 +131,7 @@ function M.items()
       key = ("change/%s/%s"):format(change.branch, change.commit),
       rank = 30, since = entry.since, glyph = "±", highlight = "DiagnosticWarn", title = change.name,
       reason = table.concat({ "review its change", M.OUTCOMES[change.outcome] }, " · "),
-      open = function() require("phenix.review").open(change) end,
+      open = function() require("phenix.review").judge(change) end,
     }
   end
   return items

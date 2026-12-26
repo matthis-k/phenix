@@ -536,7 +536,6 @@ impl Run {
             ),
         };
         let mut change = Change::new(&self.name, &self.tree, &self.base, reply);
-        change.guide = changes::of(&self.service, &self.sessions[0]).and_then(|old| old.guide);
         change.commit = progress.commit.clone();
         change.running = outcome.is_none();
         change.outcome = outcome.map(Into::into);
@@ -589,11 +588,6 @@ impl Run {
             self.publish(None);
             let end = self.drive(decision);
             self.publish(None);
-            if matches!(end, End::Agreed | End::Undecided) && self.progress().commit != self.base {
-                self.enter("the change is prepared for the user".into());
-                // The user can review it without an explanation, too.
-                let _ = self.ask(0, changes::ASK);
-            }
             let (phase, detail) = match &end {
                 End::Agreed => ("agreed", None),
                 End::Undecided => ("undecided", None),
@@ -845,7 +839,6 @@ impl SessionPlugin for Reviews {
                 instructions: REVIEWER.into(),
             });
             parts = checks::offer_checks(context, parts)?;
-            parts = changes::offer_explain(context, parts)?;
             return offer(
                 parts,
                 VERDICT,

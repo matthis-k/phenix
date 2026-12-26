@@ -277,7 +277,6 @@ impl SessionPlugin for Agents {
                 context.service.set_writer(&id, true);
                 instructions.push_str(COMMITTED);
                 parts = checks::offer_checks(context, parts)?;
-                parts = changes::offer_explain(context, parts)?;
             }
             parts.skills.push(Skill {
                 id: AGENT.into(),

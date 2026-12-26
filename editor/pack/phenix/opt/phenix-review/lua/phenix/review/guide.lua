@@ -1,5 +1,7 @@
 -- Arranges the hunks of a change by its explanation. Every hunk is in a segment
 -- or in the rest, whatever the explanation says.
+local split = require("phenix.review.split").split
+
 local M = {}
 
 ---Whether an explanation is about exactly this diff. Equal files can still have
@@ -24,6 +26,33 @@ end
 
 local function place(hunk)
   return table.concat({ hunk.path, hunk.old[1], hunk.old[2], hunk.new[1], hunk.new[2] }, "\0")
+end
+
+---Cut the hunks of which an explanation names parts.
+---@param hunks phenix.review.Hunk[]
+---@param cuts { path: string, old: integer[], new: integer[], after: integer[] }[]
+---@param explained? phenix.review.Hunk[] see `arrange`; they are cut, too
+---@return phenix.review.Hunk[] hunks, phenix.review.Hunk[]? explained, integer[] whole for each hunk the one that it was cut from
+function M.cut(hunks, cuts, explained)
+  local by_place, by_content = {}, {}
+  for _, cut in ipairs(cuts) do by_place[place(cut)] = cut.after end
+  local function apply(list, find)
+    local result, whole = {}, {}
+    for index, hunk in ipairs(list) do
+      for _, part in ipairs(split(hunk, find(hunk) or {})) do
+        result[#result + 1], whole[#whole + 1] = part, index
+      end
+    end
+    return result, whole
+  end
+  local function here(hunk) return by_place[place(hunk)] end
+  if explained == nil then
+    local result, whole = apply(hunks, here)
+    return result, nil, whole
+  end
+  for _, hunk in ipairs(explained) do by_content[M.content(hunk)] = here(hunk) end
+  local result, whole = apply(hunks, function(hunk) return by_content[M.content(hunk)] end)
+  return result, (apply(explained, here)), whole
 end
 
 ---@param hunks phenix.review.Hunk[]

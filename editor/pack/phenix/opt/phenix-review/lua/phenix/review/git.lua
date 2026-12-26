@@ -15,10 +15,11 @@ local M = {}
 ---@field about? string a change that the lines do not show
 
 ---@param environment? table<string, string>
+---@param input? string
 ---@return string? output, string? problem
-function M.run(project, arguments, environment)
+function M.run(project, arguments, environment, input)
   local command = vim.list_extend({ "git", "-C", project }, arguments)
-  local result = vim.system(command, { env = vim.tbl_extend("force", { LC_ALL = "C", GIT_TERMINAL_PROMPT = "0" },
+  local result = vim.system(command, { stdin = input, env = vim.tbl_extend("force", { LC_ALL = "C", GIT_TERMINAL_PROMPT = "0" },
     environment or {}) }):wait()
   if result.code ~= 0 then
     local problem = vim.trim(result.stderr ~= "" and result.stderr or result.stdout)
@@ -160,9 +161,8 @@ function M.parse(names, patch)
   return hunks
 end
 
----Every part of a change, in Git's order. The options are those of
----`Worktree::hunks` in phenix-orchestrator, so an explanation finds its hunks.
----They also keep settings of the user or the project from hiding something.
+---Every part of a change, in Git's order. The options keep settings of the user or
+---the project from hiding something, and an explanation finds its hunks again.
 function M.hunks(project, base, commit)
   local function diff(option)
     local arguments = { "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff",
