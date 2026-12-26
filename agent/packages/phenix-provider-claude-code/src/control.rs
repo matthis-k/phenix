@@ -34,15 +34,17 @@ pub(crate) fn ask(
     context: &ObservationContext<'_>,
 ) -> Result<Value, Failure> {
     let timeout = context.limits.timeout.unwrap_or(TIMEOUT).min(TIMEOUT);
-    answer_from(executable, request, timeout, context.cancelled)
+    answer_from(executable, request, timeout, context.cancelled)?
+        .map_err(|_| fail("this Claude Code version does not support this request"))
 }
 
+/// The inner error is Claude Code's reason to refuse the request.
 pub(crate) fn answer_from(
     executable: &Path,
     request: Value,
     timeout: Duration,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Value, Failure> {
+) -> Result<Result<Value, String>, Failure> {
     let deadline = Instant::now() + timeout;
     let child = Command::new(executable)
         .args(ARGUMENTS)
@@ -81,7 +83,7 @@ fn answer(
     lines: &Receiver<String>,
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Value, Failure> {
+) -> Result<Result<Value, String>, Failure> {
     loop {
         if cancelled() {
             return Err(fail("Claude Code request cancelled"));
@@ -101,13 +103,11 @@ fn answer(
         };
         let response = &mut event["response"];
         if response["request_id"] == REQUEST {
-            return if response["subtype"] == "success" {
+            return Ok(if response["subtype"] == "success" {
                 Ok(response["response"].take())
             } else {
-                Err(fail(
-                    "this Claude Code version does not support this request",
-                ))
-            };
+                Err(response["error"].as_str().unwrap_or_default().to_owned())
+            });
         }
     }
 }

@@ -109,12 +109,13 @@ end
 -- Read every page before offering a catalog. A revision change means that the
 -- offered models no longer belong together.
 ---@param unlock? boolean let the desktop ask for the password of a locked keyring
-local function fetch(client, account, callback, unlock)
+---@param name? string a model to add that the connection does not list
+local function fetch(client, account, callback, unlock, name)
   local models, revision, cursors = {}, nil, {}
   local function page(cursor)
     client:get_provider_models(account.provider_id, account.connection_id, {
       profile_id = account.profile_id, cursor = cursor, limit = 256,
-      unlock = cursor == nil and unlock or nil,
+      unlock = cursor == nil and unlock or nil, name = name,
     }, function(value, failure)
       if failure then callback(nil, failure); return end
       if type(value) ~= "table" or (value.profile_id or vim.NIL) ~= (account.profile_id or vim.NIL)
@@ -134,7 +135,7 @@ local function fetch(client, account, callback, unlock)
       end
       local next_cursor = value.next_cursor
       if type(next_cursor) ~= "string" or next_cursor == "" then
-        callback({ models = models, revision = revision }, nil)
+        callback({ models = models, revision = revision, example = value.unlisted_example }, nil)
       elseif cursors[next_cursor] then
         callback(nil, problem("protocol", "Repeated model catalog cursor"))
       else
@@ -191,8 +192,12 @@ local FAILED = { "×", "DiagnosticError" }
 
 local METHODS = { ApiKey = "󰌆 API key", OAuthAuthorizationCode = "󰖟 OAuth" }
 
-local function count(entries)
-  return #entries == 1 and "1 model" or #entries .. " models"
+local function model_count(folder)
+  return #vim.tbl_filter(function(entry) return entry.value ~= nil end, folder.entries)
+end
+
+local function count(number)
+  return number == 1 and "1 model" or number .. " models"
 end
 
 ---@class PhenixManagedChoice
@@ -228,7 +233,7 @@ function M.choose(client, choice, callback)
       label = offer.model_id, value = { selection = vim.deepcopy(offer), label = offer.model_id },
       current = same_model(offer, choice.current),
     }
-    folder.icon, folder.cells = USABLE, { { { count(folder.entries) } } }
+    folder.icon, folder.cells = USABLE, { { { count(model_count(folder)) } } }
   end
 
   local function refresh() if view then view.refresh() end end
@@ -254,18 +259,53 @@ function M.choose(client, choice, callback)
       end
       -- The dot says that the account works. How much is left has its own color.
       folder.icon = USABLE
-      folder.cells = { { { count(folder.entries) } }, cell }
+      folder.cells = { { { count(model_count(folder)) } }, cell }
       local bar = report.reported and usage.bar(report, now) or {}
       folder.bar = #bar > 0 and bar or nil
       refresh()
     end)
   end
 
+  local show_reported
+  -- The connection decides whether it runs a model that it does not list. The
+  -- runtime remembers the ones that it does.
+  local function add_model(connection, example)
+    local folder = connection.folder
+    local function say(message)
+      if not view.valid() then return end
+      folder.message = message
+      refresh()
+    end
+    vim.ui.input({ prompt = "Model of " .. folder.label .. ", such as " .. example .. ": " }, function(name)
+      name = vim.trim(name or "")
+      if name == "" or not view.valid() then return end
+      say("Checking " .. name .. "…")
+      fetch(client, connection, function(catalog, failure)
+        if failure then say(name .. ": " .. failure.message) return end
+        local known, added = {}, nil
+        for _, entry in ipairs(connection.entries) do
+          if entry.value then known[entry.value.selection.model_id] = true end
+        end
+        for _, model in ipairs(catalog.models) do
+          if not known[model.id] then added = model end
+        end
+        cached[folder.id] = catalog
+        folder.message = nil
+        if added then
+          view.choose({ selection = keyless_selection(connection, added), label = added.label or added.id })
+          return
+        end
+        show_reported(connection, catalog)
+        say(name .. " is in the list already.")
+      end, nil, name)
+    end)
+  end
+
   -- What the connection itself reports: every model, with its version. Without
   -- a report, the ones that the runtime always offers stay.
-  local function show_reported(connection, catalog)
+  show_reported = function(connection, catalog)
     if #catalog.models == 0 then return end
-    local entries = {}
+    local entries, models = {}, #catalog.models
     for _, model in ipairs(catalog.models) do
       local selection = keyless_selection(connection, model)
       local label = model.label or model.id
@@ -273,11 +313,15 @@ function M.choose(client, choice, callback)
         value = { selection = selection, label = label },
         current = same_model(selection, choice.current) }
     end
+    if type(catalog.example) == "string" then
+      entries[#entries + 1] = { label = "Another version…",
+        run = function() add_model(connection, catalog.example) end }
+    end
     connection.entries = entries
     local folder = connection.folder
     if (folder.section or 1) ~= 1 then return end
     folder.entries = entries
-    folder.cells[1] = { { count(entries) } }
+    folder.cells[1] = { { count(models) } }
   end
 
   local function name_models(connection)
@@ -305,7 +349,7 @@ function M.choose(client, choice, callback)
         folder.entries = missing and {} or connection.entries
         folder.icon = missing and SIGNED_OUT or USABLE
         folder.cells = missing and { { { "󰆍 its own app" } }, { { "not ready", "DiagnosticWarn" } } }
-          or { { { count(folder.entries) } } }
+          or { { { count(model_count(folder)) } } }
         folder.message = missing and type(readiness.message) == "string"
           and readiness.message or nil
         if type(readiness.draws_from) == "string" then
@@ -401,7 +445,7 @@ function M.choose(client, choice, callback)
         current = same_model(selection, choice.current),
       }
     end
-    folder.cells = { { { count(folder.entries) } } }
+    folder.cells = { { { count(model_count(folder)) } } }
     if #folder.entries == 0 then
       folder.message = folder.label .. " offers no models for this account."
     end

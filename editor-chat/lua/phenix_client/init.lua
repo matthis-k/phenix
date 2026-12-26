@@ -242,6 +242,8 @@ function Client:get_provider_models(provider_id, connection_id, options, callbac
     limit = limit,
     -- The user asked to open a locked keyring for this account.
     unlock = options.unlock == true or nil,
+    -- A model that the connection runs but does not list.
+    name = options.name,
   }, callback)
 end
 

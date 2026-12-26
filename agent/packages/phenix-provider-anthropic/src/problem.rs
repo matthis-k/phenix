@@ -1,15 +1,16 @@
 //! Failures that the user can fix or report. Provider prose never reaches them.
+//! Other providers use this protocol too, so they do not name Anthropic.
 //! <https://platform.claude.com/docs/en/api/errors>
 use phenix_agent::model::ModelProblem;
 use serde_json::Value;
 
 const KEY: ModelProblem = ModelProblem::sign_in(
-    "Anthropic did not accept this API key. Enter a new key, then send again.",
+    "The provider did not accept this API key. Enter a new key, then send again.",
 );
 const NO_MODEL: ModelProblem =
     ModelProblem::no_model("This key cannot use this model. Choose another model.");
 const BILLING: ModelProblem = ModelProblem::usage_limit(
-    "Anthropic reports a billing problem. See https://platform.claude.com/settings/billing",
+    "The provider reports a billing problem. Check the billing settings of your account there.",
 );
 const SPEND_LIMIT: ModelProblem = ModelProblem::usage_limit(
     "This organization reached its spend limit. See https://platform.claude.com/settings/limits",
@@ -17,13 +18,13 @@ const SPEND_LIMIT: ModelProblem = ModelProblem::usage_limit(
 const TOO_LARGE: ModelProblem =
     ModelProblem::new("The conversation is too large for one request. Start a new one.");
 const RETRY: ModelProblem =
-    ModelProblem::new("Anthropic could not answer right now. Send again in a moment.");
+    ModelProblem::new("The provider could not answer right now. Send again in a moment.");
 pub(crate) const TOO_LONG: ModelProblem =
     ModelProblem::new("The conversation is too long for this model. Start a new one.");
 pub(crate) const CUT_OFF: ModelProblem =
     ModelProblem::new("The answer reached the output limit. Ask for a shorter one.");
 pub(crate) const REFUSED: ModelProblem = ModelProblem::new(
-    "Anthropic's safety checks stopped this answer. Rephrase the message, or choose another model.",
+    "The provider's safety checks stopped this answer. Rephrase the message, or choose another model.",
 );
 
 fn known(error: &Value) -> Option<ModelProblem> {
@@ -51,7 +52,7 @@ pub(crate) fn refused(status: u32, body: &[u8]) -> Option<ModelProblem> {
         413 => Some(TOO_LARGE),
         429 | 500.. => None,
         _ => Some(ModelProblem::detailed(
-            "Anthropic refused the request",
+            "The provider refused the request",
             [format!("HTTP {status}").as_str()]
                 .into_iter()
                 .chain(error["type"].as_str()),
@@ -63,17 +64,17 @@ pub(crate) fn refused(status: u32, body: &[u8]) -> Option<ModelProblem> {
 pub(crate) fn failed(error: &Value) -> ModelProblem {
     known(error).unwrap_or_else(|| match error["type"].as_str() {
         Some("api_error" | "overloaded_error" | "rate_limit_error" | "timeout_error") => RETRY,
-        kind => ModelProblem::detailed("Anthropic ended the answer", kind),
+        kind => ModelProblem::detailed("The provider ended the answer", kind),
     })
 }
 
 /// `cause` must be fixed text, not provider text.
 pub(crate) fn broken(cause: &str) -> ModelProblem {
-    ModelProblem::detailed("The connection to Anthropic broke. Send again", [cause])
+    ModelProblem::detailed("The connection to the provider broke. Send again", [cause])
 }
 
 pub(crate) fn unreadable(what: &str) -> ModelProblem {
-    ModelProblem::detailed("Anthropic sent an answer that Phenix cannot read", [what])
+    ModelProblem::detailed("The provider sent an answer that Phenix cannot read", [what])
 }
 
 #[cfg(test)]
@@ -106,7 +107,7 @@ mod tests {
         let invalid = error(r#""type":"invalid_request_error""#);
         assert_eq!(
             refused(400, invalid.as_bytes()).unwrap().message(),
-            "Anthropic refused the request (HTTP 400, invalid_request_error)."
+            "The provider refused the request (HTTP 400, invalid_request_error)."
         );
     }
 
@@ -117,7 +118,7 @@ mod tests {
         assert_eq!(failed("billing_error"), BILLING);
         assert_eq!(
             failed("invalid_request_error").message(),
-            "Anthropic ended the answer (invalid_request_error)."
+            "The provider ended the answer (invalid_request_error)."
         );
     }
 }

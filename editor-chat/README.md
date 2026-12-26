@@ -117,8 +117,11 @@ account does not work, its row says why. The colors repeat what the text says.
 - **Claude plan** uses your installed Claude Code. Run `claude auth login` in a
   terminal first. Phenix does not see that sign-in; it asks Claude Code whether
   there is one, and for the models that your plan offers. `opus` always means the
-  newest Opus; the list shows which version that is now. If `ANTHROPIC_API_KEY` is set where Neovim starts, Claude Code
-  bills that key instead, and the folder says **Claude Code with API key**.
+  newest Opus; the list shows which version that is now. For an older version,
+  choose **Another version…** and type its name, such as `Opus 5.5`. Claude Code
+  checks it, and it stays in the list. If `ANTHROPIC_API_KEY` is set where Neovim
+  starts, Claude Code bills that key instead, and the folder says
+  **Claude Code with API key**.
   Claude can ask to read project files; you approve each call.
 - **OpenCode Go**: open the folder and enter a key from the OpenCode Console. It
   uses your Go subscription. After a limit, OpenCode charges your balance only if

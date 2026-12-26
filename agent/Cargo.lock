@@ -2108,6 +2108,7 @@ dependencies = [
  "phenix-provider",
  "phenix-provider-json",
  "phenix-provider-sse",
+ "serde",
  "serde_json",
  "sse-parse",
  "zeroize",

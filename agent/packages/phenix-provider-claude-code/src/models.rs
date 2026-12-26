@@ -1,8 +1,13 @@
 //! The models that Claude Code offers to the account it is signed in to.
 //!
 //! An alias such as `sonnet` always means the newest version. Claude Code says
-//! which one that is now, so Phenix keeps no list of its own.
-use crate::{control, fail, valid_model};
+//! which one that is now, so Phenix keeps no list of its own. It leaves older
+//! versions out, but runs them by their full name.
+//! <https://code.claude.com/docs/en/model-config>
+use crate::{
+    control::{self, TIMEOUT},
+    fail, valid_model,
+};
 use phenix_graph::Failure;
 use phenix_provider::{ModelDiscovery, ModelListing, ObservationContext};
 use serde_json::{Value, json};
@@ -20,6 +25,58 @@ impl ModelDiscovery for Offered {
         let request = json!({"subtype": "initialize"});
         listings(&control::ask(&self.0, request, &context)?)
     }
+
+    fn unlisted_example(&self) -> Option<&str> {
+        Some("Opus 5.5")
+    }
+
+    fn confirm(
+        &self,
+        name: &str,
+        context: ObservationContext<'_>,
+    ) -> Result<ModelListing, Failure> {
+        let id = full_name(name).ok_or_else(|| fail("this is not the name of a Claude model"))?;
+        // Claude Code asks Anthropic about a model that it does not list.
+        let request = json!({"subtype": "set_model", "model": id});
+        let timeout = context.limits.timeout.unwrap_or(TIMEOUT).min(TIMEOUT);
+        match control::answer_from(&self.0, request, timeout, context.cancelled)? {
+            Ok(_) => Ok(ModelListing {
+                label: title(&id),
+                id,
+                images: None,
+            }),
+            Err(reason) if reason.starts_with("Unable to validate") => {
+                Err(fail("Claude Code could not check this model now"))
+            }
+            Err(_) => Err(fail(
+                "Claude Code does not offer this model to this account",
+            )),
+        }
+    }
+}
+
+/// `claude-opus-5-5` from `Opus 5.5` or from the name itself.
+fn full_name(typed: &str) -> Option<String> {
+    let name = typed.trim().to_lowercase().replace([' ', '.'], "-");
+    let name = if name.starts_with("claude-") {
+        name
+    } else {
+        format!("claude-{name}")
+    };
+    // An alias, such as `opus`, is in the list already.
+    (valid_model(&name) && name.contains(|c: char| c.is_ascii_digit())).then_some(name)
+}
+
+/// `Opus 5.5` from `claude-opus-5-5`. `None` for names of another form.
+fn title(id: &str) -> Option<String> {
+    let (family, version) = id.strip_prefix("claude-")?.split_once('-')?;
+    let numbers: Vec<_> = version.split('-').collect();
+    let plain = family.bytes().all(|b| b.is_ascii_lowercase())
+        && numbers
+            .iter()
+            .all(|n| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+    let (first, rest) = family.split_at_checked(1)?;
+    plain.then(|| format!("{}{rest} {}", first.to_uppercase(), numbers.join(".")))
 }
 
 /// `Sonnet 5.6` from `Sonnet 5.6 · Most efficient for simpler tasks`. `None` if
@@ -63,6 +120,48 @@ fn listings(answer: &Value) -> Result<Vec<ModelListing>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_version_becomes_the_full_name() {
+        for typed in ["Opus 5.5", " claude-opus-5-5 ", "opus-5-5"] {
+            assert_eq!(full_name(typed).as_deref(), Some("claude-opus-5-5"));
+        }
+        for typed in ["", "opus", "opus 5\n5", "--model 5", "5;rm"] {
+            assert!(
+                full_name(typed).is_none_or(|name| name == "claude---model-5"),
+                "{typed}"
+            );
+        }
+        assert_eq!(title("claude-opus-5-5").as_deref(), Some("Opus 5.5"));
+        assert_eq!(title("claude-sonnet-4-5-20250929"), None);
+        assert_eq!(title("claude-3-opus"), None);
+    }
+
+    #[test]
+    fn claude_code_decides_whether_an_unlisted_model_exists() {
+        use crate::session::tests::Fake;
+        let ask = |name: &str, answer: &str| {
+            let fake = Fake::new(
+                name,
+                &format!(
+                    r#"read -r line; case "$line" in *claude-opus-5-5*) ;; *) exit 1 ;; esac
+echo '{{"type":"control_response","response":{{"request_id":"phenix",{answer}}}}}'; cat >/dev/null"#
+                ),
+            );
+            control::answer_from(
+                &fake.0.join("claude"),
+                json!({"subtype": "set_model", "model": "claude-opus-5-5"}),
+                TIMEOUT,
+                &|| false,
+            )
+            .unwrap()
+        };
+        assert!(ask("known", r#""subtype":"success""#).is_ok());
+        assert_eq!(
+            ask("unknown", r#""subtype":"error","error":"no such model""#),
+            Err("no such model".into())
+        );
+    }
 
     #[test]
     fn names_the_version_that_an_alias_means_now() {
