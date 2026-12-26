@@ -4,6 +4,7 @@ local M = {}
 
 ---@class phenix.review.Hunk
 ---@field path string
+---@field from? string its name before, if it was renamed
 ---@field old integer[] first line and number of lines
 ---@field new integer[]
 ---@field text string with the headers of the file if it is its first hunk
@@ -42,10 +43,10 @@ local HEADERS = {
   { "\nnew file mode 100644\n", "new file" },
   { "\ndeleted file mode ", "deleted file" },
   { "\nBinary files ", "binary file" },
-  -- Only patches from elsewhere have these.
+  -- Only patches from elsewhere have binary patches and copies.
   { "\nGIT binary patch\n", "binary file" },
-  { "\nrename from ([^\n]*)\n", "renamed from %s" },
-  { "\ncopy from ([^\n]*)\n", "copy of %s" },
+  { "\nrename from ", "renamed" },
+  { "\ncopy from ", "copied" },
 }
 
 -- What changed apart from lines. `ends` has which sides lack the last newline;
@@ -55,8 +56,7 @@ local function about(headers, ends)
   local before, after = headers:match("\nold mode (%d+)\nnew mode (%d+)\n")
   if before ~= nil then found[1] = ("mode %s to %s"):format(before, after) end
   for _, header in ipairs(HEADERS) do
-    local value = headers:match(header[1])
-    if value ~= nil then found[#found + 1] = header[2]:format(value) end
+    if headers:find(header[1]) then found[#found + 1] = header[2] end
   end
   if ends["+"] and not ends["-"] then found[#found + 1] = "no newline at the end" end
   if ends["-"] and not ends["+"] then found[#found + 1] = "newline at the end added" end
@@ -120,16 +120,20 @@ end
 ---@return phenix.review.Hunk[]? hunks, string? problem
 function M.parse(names, patch)
   local fields = vim.split(names, "\0", { plain = true, trimempty = true })
-  local paths = {}
-  for index = 1, #fields, 2 do
-    paths[#paths + 1] = fields[index + 1]
+  local paths, before = {}, {}
+  local index = 1
+  while index < #fields do
+    local status, renamed = fields[index], fields[index]:find("^R")
+    paths[#paths + 1] = fields[index + (renamed and 2 or 1)]
+    if renamed then before[#paths] = fields[index + 1] end
     -- Git shows a file that became a link as removed and added.
-    if fields[index] == "T" then paths[#paths + 1] = fields[index + 1] end
+    if status == "T" then paths[#paths + 1] = fields[index + 1] end
+    index = index + (renamed and 3 or 2)
   end
   local hunks, texts, file, open = {}, nil, 0, false
   local function start(path, old, new)
     texts = {}
-    hunks[#hunks + 1] = { path = path, old = old, new = new, texts = texts }
+    hunks[#hunks + 1] = { path = path, from = before[file], old = old, new = new, texts = texts }
   end
   for line in patch:gmatch("[^\n]*\n?") do
     if line == "" then break end
@@ -162,7 +166,7 @@ end
 function M.hunks(project, base, commit)
   local function diff(option)
     local arguments = { "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff",
-      "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short",
+      "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames=50%", "-l1000", "--submodule=short",
       "--ignore-submodules=none", "--unified=3", "--inter-hunk-context=0",
       "--diff-algorithm=histogram", "--indent-heuristic", "--no-relative", "-O/dev/null" }
     vim.list_extend(arguments, option)

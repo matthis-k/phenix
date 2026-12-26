@@ -7,8 +7,8 @@ M.WHOLE = "The whole change"
 ---@class phenix.review.Ref
 ---@field path string
 ---@field side "old"|"new"
----@field first integer
----@field last integer
+---@field first? integer without lines it is about the file
+---@field last? integer
 ---@field commit string the change, also for the old side
 ---@field code string[]
 
@@ -20,6 +20,7 @@ M.WHOLE = "The whole change"
 
 ---@param ref phenix.review.Ref
 function M.place(ref)
+  if ref.first == nil then return ref.path end
   local lines = ref.first == ref.last and tostring(ref.first) or ref.first .. "-" .. ref.last
   return ("%s:%s%s"):format(ref.path, lines, ref.side == "old" and " (before)" or "")
 end
@@ -31,14 +32,15 @@ local function names(text, ref)
     local start, stop = text:find(place, from, true)
     if start == nil then return false end
     local rest = text:sub(stop + 1)
-    if ref.side == "old" or not (rest:find("^%-?%d") or vim.startswith(rest, " (before)")) then return true end
+    if ref.side == "old" and ref.first or not (rest:find("^[%-:]?%d") or vim.startswith(rest, " (before)")) then return true end
     from = stop + 1
   end
 end
 
 function M.covers(ref, hunk)
   local range = hunk[ref.side]
-  return hunk.path == ref.path and ref.first >= range[1] and ref.first < range[1] + range[2]
+  if (ref.side == "old" and hunk.from or hunk.path) ~= ref.path then return false end
+  return ref.first == nil or ref.first >= range[1] and ref.first < range[1] + range[2]
 end
 
 ---All comments as a message to the agent.
@@ -49,12 +51,15 @@ function M.message(intro, notes, nameless)
   for index, note in ipairs(notes) do
     local lines = { ("%d. On \"%s\": %s"):format(index, note.about, note.text) }
     for _, ref in ipairs(note.refs) do
-      local fence = "```"
-      while table.concat(ref.code, "\n"):find(fence, 1, true) do fence = fence .. "`" end
-      vim.list_extend(lines, { nameless and M.place(ref) .. ":"
-        or ("%s, commit %s:"):format(M.place(ref), ref.commit:sub(1, 12)), fence })
-      vim.list_extend(lines, ref.code)
-      lines[#lines + 1] = fence
+      lines[#lines + 1] = nameless and M.place(ref) or ("%s, commit %s"):format(M.place(ref), ref.commit:sub(1, 12))
+      if #ref.code > 0 then
+        local fence = "```"
+        while table.concat(ref.code, "\n"):find(fence, 1, true) do fence = fence .. "`" end
+        lines[#lines] = lines[#lines] .. ":"
+        lines[#lines + 1] = fence
+        vim.list_extend(lines, ref.code)
+        lines[#lines + 1] = fence
+      end
     end
     parts[#parts + 1] = table.concat(lines, "\n")
   end

@@ -79,6 +79,29 @@ return scenario("review any diff", {
   wait_for("About the patch fits.patch, which is not applied"),
   look(),
 
+  -- The whole file shows the exact text, whatever plugins do to such files.
+  lua([[vim.fn.writefile({ "*a.txt*", ("="):rep(78), "press `s`" }, "a.txt")
+    vim.fn.writefile({ "# Title", "", "- press `s`" }, "a.md")]]),
+  keys("<Esc>:PhenixReview --uncommitted<CR>"),
+  wait_for("a.md"),
+  lua([[require("phenix.review.code").open(require("phenix.review").at(vim.api.nvim_get_current_win()), "a.txt", "new", 1)]]),
+  wait_for("press `s`"),
+  expect(("="):rep(60)),
+  keys("q"),
+  lua([[require("phenix.review.code").open(require("phenix.review").at(vim.api.nvim_get_current_win()), "a.md", "new", 1, true)]]),
+  wait_for("After, your file"),
+  expect("- press `s`"),
+  expect("# Title"),
+  keys("q"),
+  -- A comment on the line of a file names the file.
+  wait_for("a.md"),
+  keys("ggjc"),
+  wait_for("Comment"),
+  look(),
+  keys("<Esc>q"),
+  keys("q"),
+  lua([[vim.fn.delete("a.txt") vim.fn.delete("a.md")]]),
+
   -- The files as they are now. R shows what changed after that.
   lua([[vim.fn.writefile({ "local a = 1", "return a + 1" }, "notes.lua")]]),
   keys("<Esc>:PhenixReview --uncommitted<CR>"),

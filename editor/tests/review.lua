@@ -196,7 +196,7 @@ for _, row in ipairs((composed(150, true))) do assert(row.cells == nil) end
 all = hunks(base, first)
 for _, options in ipairs({ {}, { "--no-prefix" }, { "--src-prefix=i/", "--dst-prefix=w/" } }) do
   local text = assert(git.run(project, vim.list_extend(vim.list_extend({ "-c", "diff.noprefix=false", "diff", "--no-ext-diff",
-    "--no-renames", "--histogram", "--unified=3", "-O/dev/null" }, options), { base, first })))
+    "--find-renames", "--histogram", "--unified=3", "-O/dev/null" }, options), { base, first })))
   local parsed, prose = patch.parse("From: me\n\nWhy it is so\n---\n 9 files\n\n" .. text .. "-- \n2.43\n")
   equal(prose, "From: me\n\nWhy it is so\n---\n 9 files\n\n-- \n2.43")
   equal(named(parsed), named(all))
@@ -214,7 +214,8 @@ for text, wanted_problem in pairs({
   assert(parsed == nil and why:find(wanted_problem, 1, true), why)
 end
 local moved = patch.parse('diff --git "a/\\303\\274 1" b/two\nsimilarity index 100%\nrename from "\\303\\274 1"\nrename to two\n')
-equal(named(moved), { 'two -0,0 +0,0 renamed from "\\303\\274 1"' })
+equal(named(moved), { "two -0,0 +0,0 renamed" })
+assert(moved[1].from == "ü 1")
 
 -- Sources only read: the files, the index and the branches stay as they are.
 vim.cmd.cd(project)
@@ -252,6 +253,21 @@ equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 }
 assert(explain.guide(found, {}, { diff = "other", segments = {} }) == nil)
 local huge = { path = "x", text = ("ä"):rep(100000) }
 assert(#explain.prompt(found, { huge, huge }) < 100 * 1024 and explain.prompt(found, { huge, huge }):find("bytes left out", 1, true))
+
+-- A renamed file shows its edits, and its old lines have the old name.
+write("ünï", ("same\n"):rep(12) .. "old\n")
+run("add", "--all")
+before = commit("long")
+run("mv", "ünï", "new name")
+write("new name", ("same\n"):rep(12) .. "new\n")
+local renamed = hunks(before, commit("rename"))
+equal(named(renamed), { "new name -10,4 +10,4 renamed" })
+assert(renamed[1].from == "ünï")
+equal(patch.parse(renamed[1].text)[1].from, "ünï")
+assert(comment.covers({ path = "ünï", side = "old", first = 13 }, renamed[1]))
+assert(not comment.covers({ path = "new name", side = "old", first = 13 }, renamed[1]))
+equal(comment.message("", { { text = "new name Why?", about = "Changes", refs = {
+  { path = "new name", side = "new", commit = before, code = {} } } } }, true), '\n\n1. On "Changes": new name Why?\nnew name')
 
 -- Several patches are one review, and what they do to a line one after the other
 -- is one change.

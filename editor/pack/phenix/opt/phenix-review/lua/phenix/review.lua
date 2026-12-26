@@ -273,11 +273,28 @@ local function toggle_sides(review)
   render(review)
 end
 
+-- The line with the name of the file stands for its hunk. A long one is only
+-- named, unless nobody can look it up.
+local function whole_hunk(review, hunk)
+  local side = hunk.new[2] == 0 and hunk.old[2] > 0 and "old" or "new"
+  local ref = { path = side == "old" and hunk.from or hunk.path, side = side, commit = review.change.commit, code = {} }
+  if hunk[side][2] == 0 then return ref end
+  ref.first, ref.last = hunk[side][1], hunk[side][1] + hunk[side][2] - 1
+  if hunk[side][2] <= 40 or review.change.texts ~= nil then
+    for _, line in ipairs(git.code(hunk)) do
+      if line[side] ~= nil then ref.code[#ref.code + 1] = line.text end
+    end
+  end
+  return ref
+end
+
 ---The selected code as references, one for each hunk and side. Two sides beside
 ---each other give only the one that has the cursor.
 ---@return phenix.review.Ref[]
 local function selection(review, first, last, column)
   local refs, by_place = {}, {}
+  local only = first == last and review.rows[first] or {}
+  if only.head or only.to then return { whole_hunk(review, review.hunks[only.hunk or only.to]) } end
   -- What is on the other side counts only if this one has no change.
   local chosen = {}
   for line = first, last do
@@ -294,7 +311,8 @@ local function selection(review, first, last, column)
     if side ~= nil and row[side] ~= nil then
       local ref = by_place[side .. row.hunk]
       if ref == nil then
-        ref = { path = review.hunks[row.hunk].path, side = side, first = row[side], commit = review.change.commit, code = {} }
+        local hunk = review.hunks[row.hunk]
+        ref = { path = side == "old" and hunk.from or hunk.path, side = side, first = row[side], commit = review.change.commit, code = {} }
         by_place[side .. row.hunk], refs[#refs + 1] = ref, ref
       end
       -- A long line can have several lines of the page.
@@ -345,7 +363,7 @@ local function go_to(review, path, side, number)
         changed(review)
       end
       for line, row in ipairs(review.rows) do
-        if row.hunk == index and row[side] == number then
+        if row.hunk == index and (number == nil and row.head or number ~= nil and row[side] == number) then
           vim.cmd("normal! m'")
           return vim.api.nvim_win_set_cursor(review.window, { line, side == "new" and row.cells and right(row) or 0 })
         end
@@ -353,7 +371,7 @@ local function go_to(review, path, side, number)
     end
   end
   -- A comment can be on lines around the hunks, too.
-  code.open(review, path, side, number)
+  code.open(review, path, side, number or 1)
 end
 
 local function open_code(review, servers)
@@ -361,7 +379,7 @@ local function open_code(review, servers)
   if row.hunk == nil then return end
   local hunk = review.hunks[row.hunk]
   local side = page.side(row, vim.api.nvim_win_get_cursor(review.window)[2]) or "new"
-  code.open(review, hunk.path, side, row[side] or hunk.at[2], servers)
+  code.open(review, side == "old" and hunk.from or hunk.path, side, row[side] or hunk.at[2], servers)
 end
 
 local function go(review)
@@ -379,6 +397,9 @@ local function go(review)
   if ref.commit ~= review.change.commit then return say("It is about an earlier commit, so its lines may have moved") end
   go_to(review, ref.path, ref.side, ref.first)
 end
+
+-- The chat is another plugin. Without it a diff is only shown.
+local function has_chat() return (pcall(require, "phenix_nvim.runtime")) end
 
 ---@return string? session
 local function current_chat()
@@ -505,6 +526,7 @@ end
 
 local function ask_chat(review)
   local change, id = review.change, explain_diff.id(review.change)
+  if not has_chat() then return warn("Only the Phenix chat plugin can explain a diff") end
   if not change.ai then
     return warn(change.context == false and "The code of this diff is not here, so no agent is asked. :help phenix.review.review()"
       or "This review was opened without agents")
@@ -748,6 +770,7 @@ end
 local function open_with(change, problem, options)
   if change == nil then return warn(problem) end
   change.ai = (options or {}).ai
+  if not has_chat() then change.ai = false end
   if change.ai == nil then change.ai = change.context end
   M.open(change)
 end

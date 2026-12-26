@@ -314,7 +314,8 @@ impl Worktree {
             command
                 .args(["diff", "--no-color", "--no-ext-diff", "--no-textconv"])
                 .args([
-                    "--no-renames",
+                    "--find-renames=50%",
+                    "-l1000",
                     "--submodule=short",
                     "--ignore-submodules=none",
                     "--unified=3",
@@ -329,6 +330,10 @@ impl Worktree {
         let mut names = names.split_terminator('\0');
         let mut paths = Vec::new();
         while let (Some(status), Some(path)) = (names.next(), names.next()) {
+            if status.starts_with('R') {
+                paths.push(names.next().ok_or("git: unexpected names")?);
+                continue;
+            }
             paths.push(path);
             // Git shows a file that became a link as removed and added.
             if status == "T" {
@@ -543,6 +548,11 @@ pub(crate) mod tests {
                 named("link", none, (1, 1)),
             ]
         );
+        fs::rename(tree.path.join("a b"), tree.path.join("c")).unwrap();
+        let third = tree.commit("a", "third").unwrap().unwrap();
+        let hunks = tree.hunks(&second, &third).unwrap();
+        assert!(hunks[0].text.contains("\nrename from a b\n"));
+        assert_eq!(of(hunks), [named("c", none, none)]);
         assert!(!tree.is_merged(&first) && tree.is_merged(&base));
         fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }

@@ -100,7 +100,7 @@ of the project, and the agent may have written those.
 COMMENTS                                               *phenix-review-comments*
 
 `c` opens a comment below the page and writes the place of the line or of the
-selection into it, such as `src/main.lua:3-5`. On an explanation it comments on
+selection into it, such as `src/main.lua:3-5`. It stays below that hunk. On an explanation it comments on
 that part. With both sides beside each other the comment is about the one that has
 the cursor: `0` goes to the left one, `$` to the right one. The page stays usable: go to other lines and press `c` there to add
 their place to the same comment. The agent gets the code of every place that is

@@ -7,6 +7,7 @@ local M = {}
 ---@class phenix.review.View
 ---@field review phenix.review.Review
 ---@field path string
+---@field paths { old: string, new: string } two names if it was renamed
 ---@field tab integer
 ---@field windows { old: integer, new: integer }
 ---@field files { old: integer, new: integer }
@@ -30,7 +31,7 @@ local function decorate(view)
     vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
     for _, note in ipairs(view.review.record.notes) do
       for _, ref in ipairs(note.refs) do
-        if ref.path == view.path and ref.side == side and ref.commit == view.review.change.commit then
+        if ref.first and ref.path == view.paths[side] and ref.side == side and ref.commit == view.review.change.commit then
           for line = ref.first, math.min(ref.last, vim.api.nvim_buf_line_count(buffer)) do
             vim.api.nvim_buf_set_extmark(buffer, namespace, line - 1, 0,
               { sign_text = "●", sign_hl_group = "PhenixReviewNote" })
@@ -77,7 +78,7 @@ end
 local map_keys
 
 local function code_buffer(view, side)
-  local change, path = view.review.change, view.path
+  local change, path = view.review.change, view.paths[side]
   local commit = side == "old" and change.base or change.commit
   local buffer = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, git.lines(change.project, commit, path))
@@ -86,8 +87,12 @@ local function code_buffer(view, side)
   vim.bo[buffer].modifiable = false
   -- Language servers ignore buffers that are no files. They could run build
   -- scripts that the agent wrote, so the user starts them with `gl`.
+  -- Plugins that draw something nicer than the text look at 'filetype', so the
+  -- buffer has only colors.
   local filetype = vim.filetype.match({ filename = path, buf = buffer })
-  if filetype ~= nil then vim.bo[buffer].filetype = filetype end
+  if filetype ~= nil and not pcall(vim.treesitter.start, buffer, vim.treesitter.language.get_lang(filetype)) then
+    vim.bo[buffer].syntax = filetype
+  end
   map_keys(view, buffer)
   return buffer
 end
@@ -103,7 +108,7 @@ local function put(view, side, buffer)
     -- Text may not hide beyond the edge.
     listchars = "tab:  ,extends:›,precedes:‹,nbsp:␣", foldcolumn = "0", spell = false,
     conceallevel = 0, statuscolumn = "",
-    winbar = ("%%#Title# %s%%#WinBar# · %s"):format(name, (view.path:gsub("%%", "%%%%"))) }
+    winbar = ("%%#Title# %s%%#WinBar# · %s"):format(name, (view.paths[side]:gsub("%%", "%%%%"))) }
   for option, value in pairs(options) do vim.wo[win][0][option] = value end
 end
 
@@ -135,6 +140,8 @@ local function use_servers(view)
   if vim.bo[buffer].filetype == "" then
     vim.api.nvim_win_call(view.windows.new, function() vim.cmd.filetype("detect") end)
   end
+  -- The configuration stops plugins that draw something nicer than the text.
+  vim.api.nvim_exec_autocmds("User", { pattern = "PhenixReviewFile", modeline = false, data = { buffer = buffer } })
   vim.api.nvim_win_call(view.windows.new, function() vim.fn.winrestview(scroll) end)
   decorate(view)
   mark_cut(view)
@@ -146,7 +153,7 @@ local function write_comment(view)
   if first > last then first, last = last, first end
   if vim.fn.mode() ~= "n" then vim.cmd.normal({ vim.keycode("<Esc>"), bang = true }) end
   view.review.comment({ {
-    path = view.path, side = buffer == view.files.old and "old" or "new", first = first, last = last,
+    path = view.paths[buffer == view.files.old and "old" or "new"], side = buffer == view.files.old and "old" or "new", first = first, last = last,
     commit = view.review.change.commit, code = vim.api.nvim_buf_get_lines(buffer, first - 1, last, false),
   } })
 end
@@ -198,7 +205,13 @@ function M.open(review, path, side, line, servers)
   local empty = vim.api.nvim_get_current_buf()
   vim.bo[empty].bufhidden = "wipe"
   local old = vim.api.nvim_get_current_win()
-  local view = { review = review, path = path, wrap = false, tab = vim.api.nvim_get_current_tabpage(),
+  local paths = { old = path, new = path }
+  for _, hunk in ipairs(review.hunks) do
+    if hunk.from ~= nil and path == (side == "old" and hunk.from or hunk.path) then
+      paths = { old = hunk.from, new = hunk.path }
+    end
+  end
+  local view = { review = review, path = paths.new, paths = paths, wrap = false, tab = vim.api.nvim_get_current_tabpage(),
     windows = { old = old, new = vim.api.nvim_open_win(empty, false, { split = "right", win = old }) } }
   view.files = {}
   view.files.old, view.files.new = code_buffer(view, "old"), code_buffer(view, "new")

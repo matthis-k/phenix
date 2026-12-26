@@ -65,9 +65,9 @@ function M.parse(text)
   if lines[#lines] == "" then lines[#lines] = nil end
   local hunks, prose = {}, {}
   -- The file whose headers are read, and the lines of them that no hunk has yet.
-  local path, headers, wanted, literal = nil, {}, false, false
+  local path, from, headers, wanted, literal = nil, nil, {}, false, false
   local function add(old, new, body)
-    local hunk = { path = path or "unknown file", old = old, new = new,
+    local hunk = { path = path or "unknown file", from = from, old = old, new = new,
       text = table.concat(headers, "\n") .. (#headers > 0 and "\n" or "") .. table.concat(body) }
     headers, wanted = {}, false
     hunks[#hunks + 1] = git.finish(hunk)
@@ -75,7 +75,7 @@ function M.parse(text)
   -- A file without lines, such as a new mode, is a change too.
   local function finish_file()
     if wanted then add({ 0, 0 }, { 0, 0 }, {}) end
-    path, headers, wanted, literal = nil, {}, false, false
+    path, from, headers, wanted, literal = nil, nil, {}, false, false
   end
   local index = 1
   while index <= #lines do
@@ -136,6 +136,8 @@ function M.parse(text)
       headers[#headers + 1] = bare
       local renamed = bare:match("^rename to (.*)$") or bare:match("^copy to (.*)$")
       if renamed ~= nil then path = unquote(renamed) end
+      local earlier = bare:match("^rename from (.*)$") or bare:match("^copy from (.*)$")
+      if earlier ~= nil then from = unquote(earlier) end
     elseif not (literal and bare == "") then
       prose[#prose + 1] = bare
     end
@@ -164,8 +166,9 @@ function M.texts(hunks)
   for _, hunk in ipairs(hunks) do
     if not twice[hunk.path] then
       for side, files in pairs(texts) do
-        local file = files[hunk.path] or {}
-        files[hunk.path] = file
+        local name = side == "old" and hunk.from or hunk.path
+        local file = files[name] or {}
+        files[name] = file
         for line = #file + 1, hunk[side][1] - 1 do file[line] = "" end
         for _, line in ipairs(git.code(hunk)) do
           if line[side] ~= nil then file[line[side]] = line.text end

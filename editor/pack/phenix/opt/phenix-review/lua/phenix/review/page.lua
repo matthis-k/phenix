@@ -90,7 +90,7 @@ function M.compose(review, width)
   for _, note in ipairs(review.record.notes) do
     for _, ref in ipairs(note.refs) do
       if ref.commit == change.commit then
-        for line = ref.first, ref.last do
+        for line = ref.first or 1, ref.last or 0 do
           marked[("%s:%s:%d"):format(ref.side, ref.path, line)] = "%#PhenixReviewNoteSign#●"
         end
       end
@@ -101,7 +101,7 @@ function M.compose(review, width)
   local function hunk_rows(part, index)
     local hunk = review.hunks[index]
     local seen = review.record.viewed[review.keys[index]]
-    local chunks = { { hunk.path .. ":" .. math.max(1, hunk.at[2]), seen and "PhenixReviewDim" or "PhenixReviewPath" } }
+    local chunks = { { (hunk.from and hunk.from .. " → " or "") .. hunk.path .. ":" .. math.max(1, hunk.at[2]), seen and "PhenixReviewDim" or "PhenixReviewPath" } }
     if hunk.added > 0 then chunks[#chunks + 1] = { " +" .. hunk.added, "Added" } end
     if hunk.removed > 0 then chunks[#chunks + 1] = { " -" .. hunk.removed, "Removed" } end
     if hunk.about ~= nil then chunks[#chunks + 1] = { " " .. hunk.about, "PhenixReviewRest" } end
@@ -119,7 +119,7 @@ function M.compose(review, width)
       column = "%#PhenixReviewHead#" .. (" "):rep(2 * digits + 5) })
     if seen then return end
     local function mark(side, number)
-      return number and marked[("%s:%s:%d"):format(side, hunk.path, number)]
+      return number and marked[("%s:%s:%d"):format(side, side == "old" and hunk.from or hunk.path, number)]
     end
     -- The left edge of a line: a mark, both numbers and the sign.
     local function columns(sign, note, old, new)
@@ -178,8 +178,9 @@ function M.compose(review, width)
         end
       end
     end
-    -- Nothing is there to compare if a hunk only adds or only removes.
-    if split and hunk.added > 0 and hunk.removed > 0 then split_rows() else stacked_rows() end
+    -- Little is there to compare if a hunk almost only adds or removes.
+    local less, more = math.min(hunk.added, hunk.removed), math.max(hunk.added, hunk.removed)
+    if split and less > 0 and (more < 16 or less * 8 >= more) then split_rows() else stacked_rows() end
     if #code == 0 and (hunk.about or ""):find("binary", 1, true) then
       add("binary:" .. index, { { change.texts and "The patch shows no lines of it."
         or "Git shows no lines of it. <CR> opens both sides.", "PhenixReviewRest" } },
@@ -187,7 +188,7 @@ function M.compose(review, width)
     end
   end
 
-  -- Comments stand in the part that has their first line.
+  -- Comments stand below the hunk that has their first line, or at the end of the part.
   local placed = {}
   local function note_rows(note)
     placed[note] = true
@@ -196,9 +197,9 @@ function M.compose(review, width)
         { line, "PhenixReviewNoteText" } }, { note = note })
     end
   end
-  local function notes_of(part, hunks)
+  local function notes_of(part, hunks, whole)
     for _, note in ipairs(review.record.notes) do
-      local here = note.about == part
+      local here = whole and note.about == part
       local ref = note.refs[1]
       if ref ~= nil and ref.commit == change.commit then
         here = false
@@ -213,8 +214,11 @@ function M.compose(review, width)
     add("gap:" .. name, {})
     add("part:" .. name, { { title, group } }, { about = name, part = true })
     if text ~= nil then paragraph("text:" .. name .. ":", "   ", text, "PhenixReviewText", { about = name }) end
-    for _, index in ipairs(hunks) do hunk_rows(name, index) end
-    notes_of(name, hunks)
+    for _, index in ipairs(hunks) do
+      hunk_rows(name, index)
+      notes_of(name, { index }, false)
+    end
+    notes_of(name, hunks, true)
   end
 
   local added, removed, paths = 0, 0, {}
@@ -257,7 +261,7 @@ function M.compose(review, width)
       or change.session and "E asks the agent for an explanation." or "E asks the current chat for an explanation.",
       "PhenixReviewDim" } })
   end
-  notes_of(comment.WHOLE, {})
+  notes_of(comment.WHOLE, {}, true)
 
   for index, item in ipairs(review.segments) do
     part_rows(index .. "  " .. item.title, item.title, "PhenixReviewTitle", item.text, item.hunks)
@@ -278,7 +282,7 @@ function M.compose(review, width)
         finding.id, finding.by, finding.open and "" or ", closed", finding.text),
         finding.open and "PhenixReviewFinding" or "PhenixReviewDim", { finding = finding, about = "Finding " .. finding.id })
     end
-    for _, finding in ipairs(change.findings) do notes_of("Finding " .. finding.id, {}) end
+    for _, finding in ipairs(change.findings) do notes_of("Finding " .. finding.id, {}, true) end
   end
   local left = vim.tbl_filter(function(note) return not placed[note] end, review.record.notes)
   if #left > 0 then

@@ -119,7 +119,7 @@ function M.start(review, painted)
     local hunk = review.hunks[index]
     local file = files[hunk.path]
     if file == nil then
-      file = { removed = 0, added = 0, old = {}, new = {} }
+      file = { from = hunk.from or hunk.path, removed = 0, added = 0, old = {}, new = {} }
       paths[#paths + 1], files[hunk.path] = hunk.path, file
     end
     file.removed, file.added = file.removed + hunk.removed, file.added + hunk.added
@@ -145,7 +145,7 @@ function M.start(review, painted)
     local path = paths[position]
     if path == nil or not current() then return end
     local file = files[path]
-    local texts = { old = before[path] or {}, new = after[path] or {} }
+    local texts = { old = before[file.from] or {}, new = after[path] or {} }
     colors[path] = { old = syntax(path, texts.old, file.old), new = syntax(path, texts.new, file.new) }
     painted()
     -- Everything is different in a new file.
@@ -161,7 +161,8 @@ function M.start(review, painted)
     before, after = change.texts.old, change.texts.new
     return next_file(1)
   end
-  git.texts(change.project, change.base, paths, function(old)
+  local earlier = vim.tbl_map(function(path) return files[path].from end, paths)
+  git.texts(change.project, change.base, earlier, function(old)
     git.texts(change.project, change.commit, paths, function(new)
       before, after = old, new
       next_file(1)
