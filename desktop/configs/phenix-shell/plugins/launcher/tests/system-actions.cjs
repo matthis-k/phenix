@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const {groupStreams} = require("../../../services/audio/AudioApplications.js");
+const {groupStreams} = require("../../audio/AudioApplications.js");
 const commands = require("../logic/SystemActionCommands.js");
 
 test("matching streams from one app share an identity; media name and labels alone never merge apps", () => {
@@ -28,9 +28,7 @@ test("binary fallback groups only current streams with real audio", () => {
     assert.deepEqual(groups[0].streams.map(s => s.id), [2]);
 });
 test("only typed system commands map to a fixed handler", () => {
-    assert.equal(commands.payload({ verb:"brightness", target:"101" }), null);
     assert.equal(commands.payload({ verb:"screenshot", target:"--invalid" }), null);
     assert.equal(commands.payload({ verb:"session", target:"arbitrary-command" }), null);
-    assert.deepEqual(commands.payload({ verb:"brightness", target:"70" }), { service:"brightness", op:"set", value:70 });
     assert.deepEqual(commands.screenshotCommand("screen"), ["grimblast","--notify","copysave","output"]);
 });

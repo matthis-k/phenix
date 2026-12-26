@@ -64,9 +64,14 @@ while (( $# )); do
         call launcher close
     fi
     if listed dashboard; then
-        call dashboard open wifi
-        call dashboard open audio
-        call dashboard layout | jq -e '.[0].activeTab == "audio"' >/dev/null
+        # Each feature brings its page. Without it, the overview opens.
+        for page in wifi bluetooth audio notifications power:energy stats; do
+            tab="${page#*:}"
+            call dashboard open "$tab"
+            [[ "$page" == wifi ]] || listed "${page%:*}" || tab=overview
+            call dashboard layout | jq -e --arg tab "$tab" \
+                '.[0] | .activeTab == $tab and (.panel.pages | any(.tab == $tab and .loaded))' >/dev/null
+        done
         call dashboard close
     fi
     if listed sample; then

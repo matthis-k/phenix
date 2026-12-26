@@ -4,8 +4,4 @@ import QtQml
 QtObject {
     required property QtObject network
     property var added: []
-    required property QtObject notifications
-    required property QtObject audio
-    required property QtObject energy
-    required property QtObject stats
 }

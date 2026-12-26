@@ -5,6 +5,7 @@ import Quickshell.Services.Mpris
 import QtTest
 import qs.kernel
 import qs.services
+import "plugins/audio"
 import "plugins/dashboard" as Dashboard
 import "media" as Media
 
@@ -369,18 +370,18 @@ ShellRoot {
             const item = dashboard.contentItem;
             const row = root.walk(item, i => i.objectName === "quickSettingsNowPlaying")[0];
             const volume = root.walk(item, i => i.objectName === "quickSettingsSlider:audio")[0];
-            const brightness = root.walk(item, i => i.objectName === "quickSettingsSlider:energy")[0];
+            const below = root.walk(item, i => i.objectName === "quickSettingsSwitch:wifi")[0];
             const overview = root.walk(item, i => i.title === "Quick Settings" && typeof i.openDetails === "function")[0];
             const names = ["empty-1080", "playing-1080", "playing-480", "playing-360", "audio-1080", "removed-1080"];
             if (root.step === 0 || root.step === 5) {
-                const delta = brightness.mapToItem(item, 0, 0).y - volume.mapToItem(item, 0, 0).y;
+                const delta = below.mapToItem(item, 0, 0).y - volume.mapToItem(item, 0, 0).y;
                 if (root.step === 0) root.emptyDelta = delta;
                 if (!root.check(row && !row.visible && delta === root.emptyDelta, "Empty row occupies space")) return;
             } else if (root.step === 4) {
                 const cards = root.walk(item, i => i.objectName !== "quickSettingsNowPlaying"
                     && (i.playback?.source === playing || i.playback?.source === paused));
                 if (!root.check(state.activeTab === "audio" && cards.length === 2, "Audio route/cards missing: " + cards.length)) return;
-                if (!root.check(cards.find(card => card.playback?.source === playing)?.playback === ShellDomains.audio.playback.primary,
+                if (!root.check(cards.find(card => card.playback?.source === playing)?.playback === ShellDomains.feature("audio").playback.primary,
                     "Audio and Overview must share the same playback state")) return;
                 if (!root.exerciseCards(cards)) return;
                 // Render the reduced Audio card by default, not its optional controls.
@@ -392,19 +393,19 @@ ShellRoot {
                                 "Overview did not choose playing player")) return;
                 const volumeTile = root.walk(item, i => i.objectName === "quickSettingsLevel:audio")[0];
                 const brightnessTile = root.walk(item, i => i.objectName === "quickSettingsLevel:energy")[0];
-                if (!root.check(row.height === volumeTile?.height && row.height === brightnessTile?.height,
+                if (!root.check(row.height === volumeTile?.height && (!brightnessTile || row.height === brightnessTile.height),
                     "Volume, playback and brightness tile heights differ")) return;
                 console.log("MEDIA_MATCHED_TILE_HEIGHT", dashboard.height, row.height);
                 const y = row.mapToItem(item, 0, 0).y;
                 if (!root.check(volume.mapToItem(item, 0, volume.height).y <= y
-                            && y + row.height <= brightness.mapToItem(item, 0, 0).y,
+                            && y + row.height <= below.mapToItem(item, 0, 0).y,
                             "Media row overlaps its adjacent sliders")) return;
                 if (!root.check(root.step === 3 || !overview.scrollable, "Unexpected scrolling at " + dashboard.height)) return;
                 if (root.step === 1) {
-                    const primary = ShellDomains.audio.playback.primary;
+                    const primary = ShellDomains.feature("audio").playback.primary;
                     Media.PrimaryMprisPlayer.players = [playing];
-                    if (!root.check(ShellDomains.audio.playback.primary === primary
-                        && ShellDomains.audio.playback.extraPlayers === 0,
+                    if (!root.check(ShellDomains.feature("audio").playback.primary === primary
+                        && ShellDomains.feature("audio").playback.extraPlayers === 0,
                         "Removing a secondary player replaced primary state")) return;
                     Media.PrimaryMprisPlayer.players = [paused, playing];
                     if (!root.check(row.playback === primary && row.extraPlayers === 1,

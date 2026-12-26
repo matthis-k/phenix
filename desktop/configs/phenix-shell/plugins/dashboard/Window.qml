@@ -134,19 +134,11 @@ PanelWindow {
     }
 
     function componentForPage(pageId) {
-        switch (String(pageId || "")) {
+        switch (pageId) {
         case "overview":
             return overviewPageComponent;
-        case "audio":
-            return audioPageComponent;
-        case "notifications":
-            return notificationsPageComponent;
         case "wifi":
             return networkPageComponent;
-        case "energy":
-            return energyPageComponent;
-        case "stats":
-            return statsPageComponent;
         default:
             return root.features.added.find(feature => feature.domain.page === pageId)?.page ?? null;
         }
@@ -156,20 +148,18 @@ PanelWindow {
         const pages = [];
         for (let i = 0; i < root.dashboardTabs.length; ++i) {
             const tab = root.dashboardTabs[i];
-            const showsPlayback = tab === root.features.audio.page || tab === root.dashboardMode.navigation.overview.page;
-            const playback = showsPlayback ? root.features.audio.playback : null;
             const loader = selection.itemAt(i);
             const page = loader?.item;
-            pages.push({
+            pages.push(Object.assign({
                 tab,
                 loaded: !!page,
                 width: page?.width || 0,
                 height: page?.height || 0,
                 contentHeight: page?.implicitHeight || 0,
-                mediaPlayerCount: page ? (playback?.players.length ?? 0) : 0,
-                activeMediaTitle: page ? (playback?.primary?.title ?? "") : "",
+                mediaPlayerCount: 0,
+                activeMediaTitle: "",
                 sessionActions: page?.sessionActionLayout?.() || []
-            });
+            }, page?.layoutReport?.()));
         }
         // A missing theme used to render rectangles instead of actual status glyphs.
         const missingOverviewIcons = TestMode.isActive ? [
@@ -224,26 +214,9 @@ PanelWindow {
             session: root.sessionState
             onSessionOperationRequested: operation => root.sessionOperationRequested(operation)
             pageSummary: root.dashboardMode.navigation.overview
-            volume: root.features.audio
-            nowPlaying: root.features.audio.playback.primary
-            extraPlayers: root.features.audio.playback.extraPlayers
-            brightness: root.features.energy.brightness
+            sections: Array.from(root.features.added).filter(feature => feature.overview)
             quickToggles: root.dashboardMode.navigation.quickToggles
             quickStatus: root.dashboardMode.navigation.quickStatus
-        }
-    }
-
-    Component {
-        id: audioPageComponent
-        Audio {
-            domain: root.features.audio
-        }
-    }
-
-    Component {
-        id: notificationsPageComponent
-        Notifications {
-            domain: root.features.notifications
         }
     }
 
@@ -252,21 +225,7 @@ PanelWindow {
         Network {
             shellScreenState: root.shellScreenState
             networkState: root.features.network
-            traffic: root.features.stats.traffic
-        }
-    }
-
-    Component {
-        id: energyPageComponent
-        Energy {
-            domain: root.features.energy
-        }
-    }
-
-    Component {
-        id: statsPageComponent
-        SystemStats {
-            domain: root.features.stats
+            traffic: root.features.network.traffic
         }
     }
 

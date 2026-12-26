@@ -27,13 +27,13 @@ ShellRoot {
         id: launcherDesktopActions
         features: fixture
         dashboardNavigation: navigation
+        extensions: fixture.actions
         shellScreenState: screen
         prewarmCompositeRootCache: false
     }
     LauncherView.LauncherControlPresentation {
         id: launcherBrightness
-        audio: fixture.audio
-        energy: fixture.energy
+        extensions: fixture.actions
         control: ({ kind: "slider", target: "brightness" })
     }
 

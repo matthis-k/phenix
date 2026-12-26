@@ -79,19 +79,13 @@ Item {
 
     LauncherControlPort {
         id: controlPort
-        brightness: root.features.energy.brightness
-        audio: root.features.audio
-        power: root.features.energy
+        extensions: root.actionExtensions
     }
 
     LauncherServiceCommands {
         id: serviceCommands
-        brightness: root.features.energy.brightness
-        audio: root.features.audio
-        power: root.features.energy
         network: root.features.network
         extensions: root.actionExtensions
-        notifications: root.features.notifications
         session: root.sessionCommands
         dashboard: root.dashboardCommands
         runScreenshot: root.runScreenshot

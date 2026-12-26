@@ -93,7 +93,7 @@
         '';
 
         qml-services = test "qml-services" [ pkgs.bash pkgs.kdePackages.qtdeclarative ] ''
-          for tests in plugins/vpn/tests services/tests/{brightness,keyboard-backlight}; do
+          for tests in plugins/vpn/tests plugins/power/tests/{brightness,keyboard-backlight}; do
             QMLTEST_IMPORT=${qtQml} bash configs/phenix-shell/$tests/run.sh
           done
         '';

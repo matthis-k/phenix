@@ -10,6 +10,10 @@ import "plugins/radial" as Radial
 import "plugins/launcher" as Launcher
 import "plugins/vpn" as Vpn
 import "plugins/bluetooth" as Bluetooth
+import "plugins/audio" as Audio
+import "plugins/notifications" as Notifications
+import "plugins/power" as Power
+import "plugins/stats" as Stats
 
 QtObject {
     readonly property list<ShellPlugin> list: [
@@ -20,6 +24,10 @@ QtObject {
         Radial.Plugin { pluginId: "radial" },
         Launcher.Plugin { pluginId: "launcher" },
         Vpn.Plugin { pluginId: "vpn" },
-        Bluetooth.Plugin { pluginId: "bluetooth" }
+        Bluetooth.Plugin { pluginId: "bluetooth" },
+        Audio.Plugin { pluginId: "audio" },
+        Notifications.Plugin { pluginId: "notifications" },
+        Power.Plugin { pluginId: "power" },
+        Stats.Plugin { pluginId: "stats" }
     ]
 }

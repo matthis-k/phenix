@@ -8,8 +8,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = frozenset("""
-    NetworkService NetworkInterfaces AudioService
-    Brightness KeyboardBacklight PowerService PowerProfiles NotificationCenter SessionController Stats MediaPlayback
+    NetworkService NetworkInterfaces SessionController Stats
 """.split())
 # Only composition roots may look up feature or navigation state in these view trees.
 GLOBAL_LOOKUPS = {"ShellDomains", "DashboardDomains", "DashboardPresentation", "ShellSession"}
@@ -19,8 +18,8 @@ COMPOSITION_ROOTS = {
     "plugins/dashboard/LiveWindow.qml", "plugins/launcher/LiveLauncher.qml",
 }
 SHARED_COMPONENTS = {
-    "components/AudioDeviceCard.qml", "components/DashboardPage.qml",
-    "components/DashboardSection.qml", "components/NotificationFeed.qml",
+    "components/DashboardPage.qml",
+    "components/DashboardSection.qml",
     "components/SessionActionsGrid.qml",
 }
 
@@ -53,7 +52,7 @@ def findings(root):
             code = COMMENTS_AND_QUOTES.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), path.read_text())
             for line_number, line in enumerate(code.splitlines(), 1):
                 tokens = set(re.findall(r"\b[A-Za-z_]\w*\b", line))
-                for token in sorted(BACKENDS & tokens):
+                for token in sorted(BACKENDS & tokens if path.name != "Plugin.qml" else ()):
                     yield f"{relative}:{line_number}: use ShellDomains or ShellSession, not {token}"
                 if is_typed_surface(relative):
                     forbidden = GLOBAL_LOOKUPS

@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Services.Notifications
 import qs.kernel
 import qs.services
+import "plugins/audio"
 import "plugins/dashboard" as Dashboard
 import "plugins/launcher" as Launcher
 

@@ -10,19 +10,8 @@ Model.FeatureSet {
     network: Model.NetworkDomain {
         backend: NetworkService
         interfaceBackend: NetworkInterfaces
+        trafficBackend: Stats
         links: Shell.contributions("network.links")
     }
     added: Shell.contributions("features")
-    notifications: Model.NotificationsDomain { backend: NotificationCenter }
-    audio: Model.AudioDomain {
-        audioBackend: AudioService
-        mediaBackend: MediaPlayback
-    }
-    energy: Model.EnergyDomain {
-        powerBackend: PowerService
-        brightnessBackend: Brightness
-        keyboardBacklightBackend: KeyboardBacklight
-        historyBackend: Stats
-    }
-    stats: Model.StatsDomain { backend: Stats }
 }

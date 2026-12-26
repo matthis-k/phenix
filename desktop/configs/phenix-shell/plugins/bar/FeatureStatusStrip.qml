@@ -24,6 +24,8 @@ StatusStrip {
         model: strip.features.added.filter(feature => feature.barIcon)
         Loader {
             required property Model.Feature modelData
+            active: modelData.barIconShown
+            visible: active
             sourceComponent: modelData.barIcon
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -34,10 +36,6 @@ StatusStrip {
         }
     }
 
-    AudioIcon        { domain: strip.features.audio; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    NotificationIcon { domain: strip.features.notifications; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    EnergyIcon       { domain: strip.features.energy; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
-    StatsIcon        { domain: strip.features.stats; screenState: strip.screenState; indicatorStyle: strip.effectiveStyle }
 
     OverviewIcon {
         iconColor: strip.summary.accent

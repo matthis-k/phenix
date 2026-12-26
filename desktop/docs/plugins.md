@@ -64,7 +64,7 @@ ShellPlugin {
 
 ## Add to another plugin
 
-A feature such as VPN shows up in the bar, the dashboard and the launcher. It
+A feature such as VPN or audio shows up in the bar, the dashboard and the launcher. It
 puts objects in slots, and whoever reads a slot shows what is there:
 
 ```qml
@@ -84,7 +84,7 @@ ShellPlugin {
 A slot nobody reads does nothing, so a feature needs no `requires` for the
 surfaces it adds to. Read a slot with `Shell.contributions(name)`. It has the
 entries in the order of the plugin list. `plugins/bluetooth` and `plugins/vpn`
-are complete examples.
+are small, complete examples.
 
 ## Add a plugin to this repository
 
@@ -97,8 +97,6 @@ outside, and without each of ours.
 
 ## What is not split yet
 
-VPN and Bluetooth are the feature plugins so far. Wi-Fi, audio, notifications,
-power and the system monitor are still built into the bar, the dashboard and the
-launcher. Without the dashboard,
-the bar's status buttons do nothing, and the launcher still shows a few
-"Settings" actions that do nothing.
+Wi-Fi and the network page are still built into the bar, the dashboard and the
+launcher. Without the dashboard, the bar's status buttons do nothing, and the
+launcher still shows a few network "Settings" actions that do nothing.

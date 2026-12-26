@@ -6,6 +6,8 @@ import QtTest
 import Quickshell
 import qs.kernel
 import qs.services
+import "plugins/audio"
+import "plugins/power"
 import qs.components as ShellUi
 import "plugins/bar" as Bar
 import "plugins/vpn"

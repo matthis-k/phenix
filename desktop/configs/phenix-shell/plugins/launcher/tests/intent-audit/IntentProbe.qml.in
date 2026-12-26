@@ -7,6 +7,9 @@ import "../policies" as P
 import "../" as Launcher
 import "../../vpn" as Vpn
 import "../../bluetooth" as Bluetooth
+import "../../audio" as Audio
+import "../../notifications" as Notifications
+import "../../power" as Power
 import "../../../services/domains" as Model
 import "../logic/RoutingTree.js" as Routes
 
@@ -29,10 +32,14 @@ TestCase {
         controller: session; id: actions; features: mockFeatures
         dashboardNavigation: mockNavigation
         shellScreenState: screen
-        extensions: [vpnActions, bluetoothActions]
+        extensions: [vpnActions, bluetoothActions, audioActions, notificationActions, brightnessActions, powerActions]
     }
     Vpn.VpnActions { id: vpnActions; vpn: mockFeatures.network.vpn }
     Bluetooth.BluetoothActions { id: bluetoothActions; bluetooth: mockFeatures.bluetooth }
+    Audio.AudioActions { id: audioActions; audio: mockFeatures.audio }
+    Notifications.NotificationActions { id: notificationActions; notifications: mockFeatures.notifications }
+    Power.BrightnessActions { id: brightnessActions; brightness: mockFeatures.energy.brightness }
+    Power.PowerActions { id: powerActions; energy: mockFeatures.energy }
     B.DesktopAppsBackend { controller: session; id: apps; applicationEntries: DesktopApplications.entries }
     B.WifiConnectBackend { controller: session; id: wifi; allowNetworkAccess: false; network: fixtureWifi }
     B.CalculatorBackend { controller: session; id: calc }
@@ -79,8 +86,7 @@ TestCase {
         serviceCommands: L.LauncherServiceCommands {
             extensions: [{ service: "vpn", execute: payload => vpnCalls.executePayload(payload) },
                 { service: "bluetooth", execute: payload => bluetoothCalls.executePayload(payload) }]
-            brightness: null; audio: null; power: null; network: null
-            notifications: null; session: null
+            network: null; session: null
             dashboard: screen
         }
     }
@@ -154,9 +160,11 @@ TestCase {
         controlPort: null
         serviceCommands: L.LauncherServiceCommands {
             runScreenshot: command => commandRecorder.calls = commandRecorder.calls.concat([{ screenshot: command }])
-            brightness: commandRecorder; audio: commandRecorder; session: commandRecorder
+            session: commandRecorder
+            extensions: ["audio", "brightness"].map(service => ({ service,
+                execute: payload => commandRecorder.available && commandRecorder.executePayload(payload) }))
             dashboard: commandRecorder
-            power: null; network: null; notifications: null
+            network: null
         }
     }
 

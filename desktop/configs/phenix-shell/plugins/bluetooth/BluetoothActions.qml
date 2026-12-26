@@ -152,13 +152,7 @@ QtObject {
             match: { aliases: ["bt", "bluetooth"] },
             template: "switch",
             behavior: { requireSwitchSubject: true },
-            interactions: !host.shellScreenState ? {} : {
-                settings: {
-                    label: qsTr("Bluetooth Settings"),
-                    recipe: [["run-service", settingsPayload]],
-                    dismiss: "dismiss"
-                }
-            },
+            interactions: host.pageInteractions(qsTr("Bluetooth Settings"), settingsPayload),
             switchState: bluetooth.checked,
             switchActions: {
                 toggle: switchAction("toggle", qsTr("Toggle"), null,

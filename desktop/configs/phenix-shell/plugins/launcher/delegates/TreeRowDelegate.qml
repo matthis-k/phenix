@@ -12,8 +12,8 @@ import Phenix.Style as UI
 Rectangle {
     id: root
 
-    required property Model.AudioDomain audioDomain
-    required property Model.EnergyDomain energyDomain
+    // DesktopActionsBackend.extensions, the owners of inline controls.
+    required property var extensions
 
     required property TreeView treeView
     required property bool isTreeNode
@@ -46,18 +46,16 @@ Rectangle {
     readonly property var subtitleMatches: cell(16) || []
     State.LauncherControlPresentation {
         id: inlineControl
-        audio: root.audioDomain
-        energy: root.energyDomain
+        extensions: root.extensions
         control: root.control
         fallbackChecked: root.switchState === true
-        acceptsLegacyMute: true
         fallbackIcon: root.iconName
         fallbackTint: root.iconColor
     }
 
     readonly property bool hasSlider: inlineControl.isSlider
     readonly property real sliderValue: inlineControl.value
-    readonly property var controlNodeId: inlineControl.audioNode?.id
+    readonly property var controlNodeId: inlineControl.state?.nodeId
     readonly property bool liveSwitchState: inlineControl.checked
     readonly property string effectiveIconName: inlineControl.icon
     readonly property var effectiveIconColor: inlineControl.tint
@@ -338,7 +336,7 @@ Rectangle {
                     value: root.sliderValue
                     valueText: Math.round(root.sliderValue) + "%"
                     showIcon: false
-                    muted: !!inlineControl.audioNode?.audio?.muted
+                    muted: inlineControl.muted
                     accentColor: inlineControl.sliderTint
                     valueTextWidth: 34
                     iconSize: 18

@@ -6,6 +6,9 @@ import Quickshell
 import Quickshell.Services.Mpris
 import qs.kernel
 import qs.services
+import "plugins/audio"
+import "plugins/power"
+import "plugins/notifications"
 import "media" as Media
 import "plugins/wallpaper" as Background
 import "plugins/bar" as Bar
