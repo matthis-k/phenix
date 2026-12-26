@@ -11,7 +11,6 @@ Configuration is optional and does not initialize the plugin:
 
 >lua
   require("phenix.color_preview").configure({
-    border = "rounded",
     palette = function()
       return {
         accent = "#89b4fa",
@@ -20,6 +19,8 @@ Configuration is optional and does not initialize the plugin:
     end,
   })
 <
+
+The window has the border of 'winborder'. `border` sets another one.
 
 Public functions are configure(), toggle(), close(), and is_open().
 

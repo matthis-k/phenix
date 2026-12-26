@@ -689,8 +689,10 @@ local function help()
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, HELP)
   local width = 0
   for _, line in ipairs(HELP) do width = math.max(width, #line) end
-  local win = vim.api.nvim_open_win(buffer, true, { relative = "editor", style = "minimal", border = "rounded",
-    title = " Review ", width = width, height = #HELP, row = 3, col = math.max(0, (vim.o.columns - width) / 2) })
+  -- The border is the user's 'winborder'; a title needs one.
+  local bordered = vim.o.winborder ~= "" and vim.o.winborder ~= "none"
+  local win = vim.api.nvim_open_win(buffer, true, { relative = "editor", style = "minimal",
+    title = bordered and " Review " or nil, width = width, height = #HELP, row = 3, col = math.max(0, (vim.o.columns - width) / 2) })
   for _, lhs in ipairs({ "q", "<Esc>", "g?" }) do
     vim.keymap.set("n", lhs, function() vim.api.nvim_win_close(win, true) end, { buf = buffer, nowait = true })
   end

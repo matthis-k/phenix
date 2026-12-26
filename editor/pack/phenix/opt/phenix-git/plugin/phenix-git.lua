@@ -41,7 +41,7 @@ vim.api.nvim_create_autocmd("UIEnter", {
                 status_formatter = nil,
                 max_file_length = 40000,
                 preview_config = {
-                    border = "single",
+                    border = require("constants").wins.border,
                     style = "minimal",
                     relative = "cursor",
                     row = 0,

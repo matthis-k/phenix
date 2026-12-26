@@ -1,5 +1,5 @@
 ---@class PhenixColorPreviewConfig
----@field border? string|string[]
+---@field border? string|string[] Nil follows 'winborder'
 ---@field palette? fun(): table<string, string|integer>
 
 local M = {}
@@ -29,7 +29,6 @@ local function highlight_palette()
 end
 
 local config = {
-  border = "rounded",
   palette = highlight_palette,
 }
 
