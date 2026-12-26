@@ -105,10 +105,18 @@ fn chat_kernel(
     )
 }
 
-/// Exclusive launcher ownership prevents two processes executing tools
-/// against the same history. The OS releases the lock on process exit.
+/// Whether other launchers may use the same session root. Those that share it
+/// lock each session they open instead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ownership {
+    Exclusive,
+    Shared,
+}
+
+/// Prevents two processes from executing tools against the same history. The OS
+/// releases the lock on process exit.
 #[cfg(unix)]
-fn lock_session_root(root: &Path) -> io::Result<File> {
+fn lock_session_root(root: &Path, ownership: Ownership) -> io::Result<File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let metadata = std::fs::symlink_metadata(root)?;
     if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
@@ -121,12 +129,16 @@ fn lock_session_root(root: &Path) -> io::Result<File> {
         .write(true)
         .mode(0o600)
         .open(root.join(".owner"))?;
-    file.try_lock().map_err(io::Error::other)?;
+    match ownership {
+        Ownership::Exclusive => file.try_lock(),
+        Ownership::Shared => file.try_lock_shared(),
+    }
+    .map_err(|_| io::Error::other("another Phenix process uses this session root alone"))?;
     Ok(file)
 }
 
 #[cfg(not(unix))]
-fn lock_session_root(_: &Path) -> io::Result<File> {
+fn lock_session_root(_: &Path, _: Ownership) -> io::Result<File> {
     Err(io::Error::other("private session storage requires Unix"))
 }
 
@@ -192,7 +204,7 @@ fn host_chat(
     limits: TurnLimits,
     identity: &options::SessionIdentityArgs,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let _lock = lock_session_root(root)?;
+    let _lock = lock_session_root(root, Ownership::Exclusive)?;
     serve(
         &Service::new(),
         true,
@@ -462,7 +474,10 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
             }
         }
         let root = args.session_root.as_deref().map(PathBuf::from);
-        let _lock = root.as_deref().map(lock_session_root).transpose()?;
+        let _lock = root
+            .as_deref()
+            .map(|root| lock_session_root(root, Ownership::Shared))
+            .transpose()?;
         if !args.grant_provider.is_empty() {
             let root = root.as_deref().ok_or_else(|| {
                 io::Error::other("provider provisioning requires a private session root")
@@ -693,7 +708,9 @@ fn upstream_unavailable(mut error: &(dyn Error + 'static)) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{Binding, Grants, SessionAction, lock_session_root, offline, session_history};
+    use super::{
+        Binding, Grants, Ownership, SessionAction, lock_session_root, offline, session_history,
+    };
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
@@ -719,8 +736,9 @@ mod tests {
             .mode(0o700)
             .create(&root)
             .unwrap();
-        let lock = lock_session_root(&root).unwrap();
-        assert!(lock_session_root(&root).is_err());
+        let lock = lock_session_root(&root, Ownership::Exclusive).unwrap();
+        assert!(lock_session_root(&root, Ownership::Exclusive).is_err());
+        assert!(lock_session_root(&root, Ownership::Shared).is_err());
         let session_history = |root: &std::path::Path, action, id: &str| {
             let binding = Binding::new(
                 id,
@@ -737,9 +755,9 @@ mod tests {
         assert!(session_history(&root, SessionAction::Create, "s-1").is_err());
         assert!(session_history(&root, SessionAction::Load, "s-1").is_ok());
         drop(lock);
-        assert!(lock_session_root(&root).is_ok());
+        assert!(lock_session_root(&root, Ownership::Exclusive).is_ok());
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(lock_session_root(&root).is_err());
+        assert!(lock_session_root(&root, Ownership::Exclusive).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

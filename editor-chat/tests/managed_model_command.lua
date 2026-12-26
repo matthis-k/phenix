@@ -202,6 +202,11 @@ tree.enter("haiku")
 assert(surface.session_id and vim.deep_equal(calls.created, haiku))
 answer({ stop_reason = "end_turn" })
 
+-- Another model does not help with a chat that is open somewhere else.
+refuse_load, notices = { kind = "remote", code = -32602, message = "open elsewhere", in_use = true }, {}
+require("phenix_nvim.actions").load_session("saved")
+assert(not tree.open() and #notices == 1 and notices[1] == "open elsewhere", vim.inspect(notices))
+
 -- A saved chat whose model is gone goes on with another one.
 refuse_load, notices = { kind = "remote", code = -32602, message = "refused" }, {}
 require("phenix_nvim.actions").load_session("saved")

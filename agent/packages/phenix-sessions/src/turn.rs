@@ -167,6 +167,7 @@ pub struct Agent {
     approval: Option<ToolApproval>,
     unavailable: fn(&(dyn std::error::Error + 'static)) -> bool,
     confined: bool,
+    _lease: Option<Arc<std::fs::File>>,
 }
 
 /// Distinguishes tool calls of this process from replayed ones.
@@ -184,6 +185,7 @@ impl Agent {
             approval: None,
             unavailable: |_| false,
             confined: false,
+            _lease: None,
         }
     }
 
@@ -208,6 +210,12 @@ impl Agent {
     /// as other sessions or a private worktree. The model is told what is unknown.
     pub fn with_confined_effects(mut self) -> Self {
         self.confined = true;
+        self
+    }
+
+    /// Keep a file lock for as long as this composition exists.
+    pub fn with_lease(mut self, lease: Arc<std::fs::File>) -> Self {
+        self._lease = Some(lease);
         self
     }
 

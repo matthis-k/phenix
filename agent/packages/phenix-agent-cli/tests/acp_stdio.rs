@@ -634,6 +634,28 @@ fn a_managed_session_continues_with_another_granted_model() {
     let expected = json!({"provider_id": "ovhcloud-anonymous", "connection_id": "api",
         "profile_id": null});
     assert_eq!(agent["account"], expected, "{listed}");
+
+    // A second launcher works at the same time, but not on the same session.
+    let (mut second, _) = start(&["two"]);
+    assert_eq!(titles(&mut second).len(), 1);
+    let new = json!({"cwd": cwd, "mcpServers": []});
+    let (own, _) = second.request(2, "session/new", with(new, &offers[1]));
+    assert!(own["result"]["sessionId"].is_string(), "{own}");
+    for selection in [None, Some(&offers[1])] {
+        let load = match selection {
+            Some(selection) => with(load.clone(), selection),
+            None => load.clone(),
+        };
+        let (denied, _) = second.request(3, "session/load", load);
+        assert_eq!(denied["error"]["data"]["code"], "InUse", "{denied}");
+    }
+    let (closed, _) = client.request(10, "session/close", json!({"sessionId": id}));
+    assert!(closed.get("result").is_some(), "{closed}");
+    let (loaded, _) = second.request(4, "session/load", load.clone());
+    assert!(loaded.get("result").is_some(), "{loaded}");
+    let (denied, _) = client.request(11, "session/load", load.clone());
+    assert_eq!(denied["error"]["data"]["code"], "InUse", "{denied}");
+    drop(second);
     drop(client);
 
     // The new binding is durable, and the old one no longer opens the session.

@@ -234,8 +234,9 @@ chat with another model. Use `:Phenix cancel` to interrupt a reply.
 Use `:Phenix session select` or `:Phenix session load` in the same project
 to choose a saved chat by its title (`session 1`, `session 2`, and so on) and reopen it.
 The launcher stores plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`
-or `~/.local/state/phenix/fbp-managed`. Only one process can own this
-directory at a time. Sign-ins and keys stay in your desktop keyring, or in
+or `~/.local/state/phenix/fbp-managed`. Several
+Neovim windows can use it at once, but each chat is open in one window at a
+time. Sign-ins and keys stay in your desktop keyring, or in
 private unencrypted files if there is none. After you clear or replace a
 key, its chats ask for another model when you open them. Re-enter keys
 from earlier previews. Old unbound chats cannot be resumed.
@@ -265,5 +266,5 @@ shell commands.
 
 Use `:Phenix usage` to see tool counts and the last token report. A question mark means the
 provider omitted a count. Managed and Advanced use separate Neovim app
-names and session lists. Close one before starting the other because they
-share the account store and launcher lock.
+names and session lists. They share the accounts and can run
+at the same time.

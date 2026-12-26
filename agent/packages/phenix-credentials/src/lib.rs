@@ -7,9 +7,11 @@ use std::{error::Error, fmt, sync::RwLock};
 use zeroize::Zeroizing;
 
 mod fallback;
+mod held;
 pub mod oauth;
 
 pub use fallback::FallbackSecret;
+pub use held::HeldSecret;
 
 #[cfg(unix)]
 mod private_file;
@@ -64,6 +66,12 @@ pub trait SecretStore: SecretSource {
     }
     fn save(&self, secret: Zeroizing<String>) -> Result<(), SecretError>;
     fn clear(&self) -> Result<(), SecretError>;
+    /// Keeps other processes from renewing or replacing the secret until the
+    /// result is dropped. Hold it from reading a secret to saving the one
+    /// derived from it. `None` if the store belongs to this process alone.
+    fn hold(&self) -> Result<Option<std::fs::File>, SecretError> {
+        Ok(None)
+    }
 }
 
 /// Explicitly selected environment variable. Read on every request, without

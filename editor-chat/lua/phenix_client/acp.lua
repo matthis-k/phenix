@@ -331,7 +331,11 @@ function Backend:_response(frame)
         AuthenticationRequired = "The selected account is not authenticated; use :Phenix auth",
         RemoteRevocationUnconfirmed = "Credentials removed locally; remote sign-out could not be confirmed",
       }
-      if frame.error.code == -32603 and provider_code == "Unavailable" then
+      local in_use = type(detail) == "table" and detail.format == "phenix.session.error.v1"
+        and detail.code == "InUse"
+      if in_use then
+        message = "This chat is open in another window. Close it there first."
+      elseif frame.error.code == -32603 and provider_code == "Unavailable" then
         message = "Provider unavailable, rate limited or timed out. Your prompt is still in the compose buffer."
       elseif frame.error.code == -32602 and provider_code ~= nil then
         message = safe_provider_messages[provider_code]
@@ -341,7 +345,7 @@ function Backend:_response(frame)
       finish(callback, nil, {
         kind = "remote", message = message,
         code = frame.error.code, basic_code = basic_code,
-        provider_code = provider_code,
+        provider_code = provider_code, in_use = in_use or nil,
         usage_limit = basic_code == "ModelFailed" and detail.usage_limit == true or nil,
         reason = provider_code and provider_reasons[detail.reason] and detail.reason or nil,
         status = provider_code and type(detail.status) == "number" and detail.status or nil,
