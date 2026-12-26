@@ -56,7 +56,8 @@ return scenario("see how much usage is left", {
   click("+ "),
   wait_for("2 new chat"),
   expect("glm-5.3-flash · OpenCode Go"),
-  expect("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
+  -- The popup from before covers this corner for a moment.
+  wait_for("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
   chat.ask("And in short?"),
   expect_no({ type = "window", filetype = "phenix-tree" }),
   look(),
@@ -65,7 +66,7 @@ return scenario("see how much usage is left", {
   chat.ask("Rewrite the whole repository"),
   wait_for("month limit reached · resets"),
   wait_for("× blocked"),
-  -- Popups cover this corner for a moment.
+  -- Popups cover this corner again.
   wait_for("▱▱▱▱▱▱▱▱▱▱ month 0% left"),
   look(),
 }, chat.open)
