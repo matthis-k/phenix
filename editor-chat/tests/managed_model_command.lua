@@ -180,7 +180,7 @@ tree.press("x")
 profiles = {}
 reply("Sign out")
 assert(count("credentials.revoke") == 1)
-assert(text():match("OpenRouter +│ 󰌆 API key"), text())
+assert(text():match("OpenRouter +󰌆 API key"), text())
 tree.press("q")
 
 -- Its model cannot be used now. The next chat asks and says why.

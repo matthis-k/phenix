@@ -107,7 +107,7 @@ for _ = 1, 9 do tree.press("j") end
 assert(vim.api.nvim_get_current_line():find("ChatGPT", 1, true))
 tree.press("k")
 assert(vim.api.nvim_get_current_line():find("unknown", 1, true))
-assert(text():match("ChatGPT plan +│ 󰖟 OAuth"), text())
+assert(text():match("ChatGPT plan +󰖟 OAuth"), text())
 shows("2 models")
 
 -- Enter a folder, go back to the same row, cancel.
@@ -154,8 +154,8 @@ end
 left = { ["claude-code"] = report(40), openrouter = report(0), openai = report(50) }
 again = {}
 open()
-assert(text():match("Claude plan +│ 2 models +│ ▰▰▰▱▱▱▱▱ week 40%% left"), text())
-assert(text():match("OpenRouter +│ 2 models +│ ▱▱▱▱▱▱▱▱ week limit reached"), text())
+assert(text():match("Claude plan +2 models +▰▰▰▱▱▱▱▱ week 40%% left"), text())
+assert(text():match("OpenRouter +2 models +▱▱▱▱▱▱▱▱ week limit reached"), text())
 hides("50% left")
 assert(#again == 0)
 tree.enter("OpenRouter")
@@ -200,7 +200,7 @@ for _, case in ipairs({
 }) do
   problems.openai = case[1]
   open()
-  assert(text():match("× ChatGPT plan +│ 󰖟 OAuth +│ " .. vim.pesc(case[3])), text())
+  assert(text():match("× ChatGPT plan +󰖟 OAuth +" .. vim.pesc(case[3])), text())
   tree.enter("ChatGPT plan")
   shows(case[2])
   shows("Sign in with ChatGPT")
@@ -214,12 +214,12 @@ picker.forget(client)
 local locked = { provider_code = "Unavailable", reason = "Locked" }
 problems = { openai = locked, openrouter = locked }
 open()
-assert(text():match("ChatGPT plan +│ 󰌾 saved +│ keyring locked, Enter unlocks"), text())
+assert(text():match("ChatGPT plan +󰌾 saved +keyring locked, Enter unlocks"), text())
 unlocks = {}
 on_unlock = function() problems = {} end
 tree.enter("ChatGPT plan")
 assert(vim.deep_equal(unlocks, { "openai" }), vim.inspect(unlocks))
-assert(text():match("Authenticated .*ChatGPT plan +│ 2 models.*OpenRouter +│ 2 models"), text())
+assert(text():match("Authenticated .*ChatGPT plan +2 models.*OpenRouter +2 models"), text())
 hides("Supported")
 tree.press("q")
 on_unlock = nil
@@ -229,12 +229,12 @@ picker.forget(client)
 problems = { openrouter = { provider_code = "AuthenticationRequired" } }
 signed_in = {}
 open({ accounts = true })
-assert(text():match("OpenRouter +│ 󰖟 OAuth.-\n.-OpenRouter +│ 󰌆 API key"), text())
+assert(text():match("OpenRouter +󰖟 OAuth.-\n.-OpenRouter +󰌆 API key"), text())
 for _ = 1, 9 do tree.press("j") end
 tree.press("<CR>")
 assert(signed_in[1].method_id == "api-key", vim.inspect(signed_in))
 -- The list of accounts stays open afterwards.
-assert(text():match("Authenticated .*OpenRouter +│ 2 models"), text())
+assert(text():match("Authenticated .*OpenRouter +2 models"), text())
 tree.press("q")
 
 -- A connection that reports its models shows them with their versions. One
@@ -304,7 +304,7 @@ for _, win in ipairs(vim.api.nvim_list_wins()) do
   if vim.bo[buffer].filetype == "phenix-tree" then list = buffer end
 end
 assert(vim.deep_equal(vim.tbl_map(vim.trim, vim.api.nvim_buf_get_lines(list, 0, -1, false)),
-  { "OpenRouter/Model Two │ m-2" }), vim.inspect(vim.api.nvim_buf_get_lines(list, 0, -1, false)))
+  { "OpenRouter/Model Two   m-2" }), vim.inspect(vim.api.nvim_buf_get_lines(list, 0, -1, false)))
 tree.press("<Esc>")
 assert(tree.open())
 shows("Claude plan ")

@@ -96,7 +96,7 @@ with `x`, and choose a model in either.
 
 The picker works like a file browser. Each folder is one way to pay, with its
 own sign-in and models. Phenix never replaces one with another.
-The table "Authenticated" lists what you can use now, with what is left of its
+"Authenticated" lists what you can use now, with what is left of its
 limits. "Supported" has a row for every way to sign in to another provider. If an
 account does not work, its row says why. The colors repeat what the text says.
 

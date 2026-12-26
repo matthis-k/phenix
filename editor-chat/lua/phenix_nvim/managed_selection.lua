@@ -252,7 +252,8 @@ function M.choose(client, choice, callback)
       else
         cell = { { account.profile_id and "not reported" or "no sign-in needed", "Comment" } }
       end
-      folder.icon = { "●", usage.LEVELS[limit and limit.level or "ok"] }
+      -- The dot says that the account works. How much is left has its own color.
+      folder.icon = USABLE
       folder.cells = { { { count(folder.entries) } }, cell }
       local bar = report.reported and usage.bar(report, now) or {}
       folder.bar = #bar > 0 and bar or nil

@@ -1,4 +1,4 @@
--- A picker that works like choosing a file in a set of folders: a table of
+-- A picker that works like choosing a file in a set of folders: aligned
 -- folders at the top, entries inside, one key to go in, one to go back and one
 -- to filter.
 -- Folder contents may arrive later. It knows nothing about models or accounts.
@@ -36,7 +36,7 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field note? string
 ---@field warning? string shown instead of the note and of every `bar`
 ---@field folders PhenixTreeFolder[]
----@field sections? { title: string, columns: string[] }[] tables that group the folders
+---@field sections? { title: string, columns: string[] }[] headings that group the folders
 ---@field open? string folder to start in
 ---@field on_choose fun(value: any)
 ---@field on_cancel fun()
@@ -142,9 +142,10 @@ function M.open(options)
     local bar = query ~= "" and { { "/ " .. query, "Special" } }
       or options.warning and { { options.warning, "DiagnosticWarn" } } or folder and folder.bar
       or { { options.note or "", "Comment" } }
-    vim.wo[win].winbar = " " .. table.concat(vim.tbl_map(function(part)
-      return "%#" .. (part[2] or "Normal") .. "#" .. part[1]:gsub("%%", "%%%%")
+    local shown = table.concat(vim.tbl_map(function(part)
+      return part[1] == "" and "" or "%#" .. (part[2] or "Normal") .. "#" .. part[1]:gsub("%%", "%%%%")
     end, bar))
+    vim.wo[win].winbar = shown ~= "" and " " .. shown or ""
     local problem = folder and not folder.loading and folder.message
     if problem then
       for _, line in ipairs(vim.split(problem, "\n", { plain = true })) do
@@ -153,7 +154,7 @@ function M.open(options)
       add("")
     end
 
-    -- One grid for all tables, so that their columns line up.
+    -- One grid for all groups, so that their columns line up.
     local widths = {}
     local function measure(column, text)
       widths[column] = math.max(widths[column] or 0, vim.fn.strdisplaywidth(text))
@@ -177,10 +178,7 @@ function M.open(options)
       local text = lead[1]
       local parts = { { 0, #text, lead[2] } }
       for index, cell in ipairs(cells) do
-        if index > 1 then
-          parts[#parts + 1] = { #text, #text + #" │ ", "Comment" }
-          text = text .. " │ "
-        end
+        if index > 1 then text = text .. "   " end
         for _, part in ipairs(cell) do
           parts[#parts + 1] = { #text, #text + #part[1], part[2] }
           text = text .. part[1]
@@ -198,14 +196,10 @@ function M.open(options)
       if row.heading then
         if #lines > 0 then add("") end
         local names = { { { row.heading.title, "Title" } } }
-        local rule = ("─"):rep(widths[0] + 3)
-        for column, name in ipairs(row.heading.columns) do
+        for _, name in ipairs(row.heading.columns) do
           names[#names + 1] = { { name, "Comment" } }
-          rule = rule .. "─┼─" .. ("─"):rep(widths[column])
         end
         add_row({ "   " }, names)
-        local rest = vim.api.nvim_win_get_width(win) - vim.fn.strdisplaywidth(rule)
-        add(rule .. ("─"):rep(math.max(0, rest)), "Comment")
       end
       row.line = #lines + 1
       local lead = row.current and { " ✓ ", "DiagnosticOk" }
