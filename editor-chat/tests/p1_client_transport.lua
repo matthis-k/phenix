@@ -262,6 +262,14 @@ receive({ jsonrpc = "2.0", id = sent[#sent].id, error = {
   code = -32602, message = "Invalid params",
   data = { format = "phenix.provider.error.v1", code = "ForgedRevocationSucceeded" },
 } })
+local elsewhere
+sdk:send("s1", "open elsewhere", function(_, err) elsewhere = err end)
+receive({ jsonrpc = "2.0", id = sent[#sent].id, error = {
+  code = -32602, message = "Invalid params",
+  data = { format = "phenix.session.error.v1", code = "InUse" },
+} })
+assert(elsewhere and elsewhere.in_use and elsewhere.message:find("open in another window", 1, true),
+  vim.inspect(elsewhere))
 assert(forged_provider_error and forged_provider_error.provider_code == nil,
   "undocumented provider error must not become an authoritative state")
 

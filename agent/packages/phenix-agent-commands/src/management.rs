@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::{
     collections::{BTreeMap, HashSet},
     error::Error,
-    io,
-    sync::{Arc, Mutex, MutexGuard},
+    fs, io,
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -112,6 +112,8 @@ pub struct Host {
     project: Option<std::fs::File>,
     anonymous: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
+    /// The locks of the open sessions. Their compositions own them.
+    leases: BTreeMap<String, Weak<fs::File>>,
 }
 
 // Save the random enrollment ID and key together in the same
@@ -274,6 +276,11 @@ fn denied() -> Refusal {
     Refusal::invalid("account not authorized by launcher")
 }
 
+/// Another process has the session open.
+fn in_use() -> Refusal {
+    Refusal::invalid(json!({"format": "phenix.session.error.v1", "code": "InUse"}))
+}
+
 fn unavailable() -> Refusal {
     Refusal::invalid(json!({
         "format": "phenix.provider.error.v1", "code": "Unavailable",
@@ -361,8 +368,8 @@ fn provider_problem(mut error: &(dyn Error + 'static)) -> Refusal {
     }
 }
 
-/// Called only under the private launcher root lock. Persist non-secret UUID
-/// metadata; secrets belong in the granted credential store.
+/// Persist non-secret UUID metadata under the registry's own lock; secrets belong
+/// in the granted credential store.
 #[cfg(unix)]
 pub fn provision_accounts(
     plugins: Plugins,
@@ -370,7 +377,7 @@ pub fn provision_accounts(
     specs: &[String],
 ) -> Result<Vec<String>, LaunchError> {
     use std::{
-        fs::{self, DirBuilder, OpenOptions},
+        fs::{DirBuilder, OpenOptions},
         io::{Read, Write},
         os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     };
@@ -385,6 +392,9 @@ pub fn provision_accounts(
     if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::other("account registry must be private").into());
     }
+    // Another launcher may be creating the same accounts.
+    let registry = fs::File::open(&directory)?;
+    registry.lock()?;
     let mut accounts = Vec::new();
     let mut seen = HashSet::new();
     for spec in specs {
@@ -543,6 +553,7 @@ impl Host {
             sessions: None,
             project: None,
             instances: BTreeMap::new(),
+            leases: BTreeMap::new(),
             anonymous,
         })
     }
@@ -768,10 +779,29 @@ impl Host {
         conversation: phenix_agent::conversation::Conversation,
         binding: &Binding,
         instance: ProviderInstance,
+        lease: Arc<fs::File>,
     ) -> Granted<Composed> {
-        let composed = self.build(id, conversation, binding, &instance)?;
+        let composed = self.build(id, conversation, binding, &instance, lease)?;
         self.activate(id, instance);
         Ok(composed)
+    }
+
+    /// Keep other processes from opening a stored session while it is open here.
+    /// A composition that replaces another one of the session shares its lock.
+    fn lease(&mut self, id: &str) -> Granted<Arc<fs::File>> {
+        if let Some(lease) = self.leases.get(id).and_then(Weak::upgrade) {
+            return Ok(lease);
+        }
+        let directory = self.sessions()?.root.join(id);
+        let directory = fs::File::open(directory).map_err(|_| denied())?;
+        directory.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => in_use(),
+            fs::TryLockError::Error(_) => unavailable(),
+        })?;
+        let lease = Arc::new(directory);
+        self.leases.retain(|_, lease| lease.strong_count() > 0);
+        self.leases.insert(id.into(), Arc::downgrade(&lease));
+        Ok(lease)
     }
 
     /// Withdraw the authority of the session's previous composition.
@@ -787,6 +817,7 @@ impl Host {
         conversation: phenix_agent::conversation::Conversation,
         binding: &Binding,
         instance: &ProviderInstance,
+        lease: Arc<fs::File>,
     ) -> Granted<Composed> {
         let sessions = self.sessions()?;
         let model = &binding.model;
@@ -837,7 +868,8 @@ impl Host {
         )
         .map_err(failed)?;
         let agent = Agent::new(kernel, conversation, limits)
-            .with_unavailability_check(crate::upstream_unavailable);
+            .with_unavailability_check(crate::upstream_unavailable)
+            .with_lease(lease);
         let agent = match approval {
             Some(gate) => agent.with_read_only_approval(gate),
             None if confined => agent.with_confined_effects(),
@@ -855,9 +887,10 @@ impl Host {
     ) -> Granted<Composed> {
         let path = session_database(&self.sessions()?.root, SessionAction::Create, id)
             .map_err(|_| unavailable())?;
+        let lease = self.lease(id)?;
         let (registry, conversation) = open_history(&path).map_err(|_| unavailable())?;
         binding::create(&registry, binding).map_err(|_| unavailable())?;
-        self.compose(id, conversation, binding, instance)
+        self.compose(id, conversation, binding, instance, lease)
     }
 
     /// Describe a stored session and give it a title, if this host may open it.
@@ -1442,13 +1475,14 @@ impl Management for Host {
     fn load_session(&mut self, id: &str, cwd: &Path) -> Granted<Composed> {
         let root = &self.sessions()?.root;
         let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
+        let lease = self.lease(id)?;
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let binding = binding::read(&registry)
             .map_err(|_| denied())?
             .filter(|value| value.matches(id, cwd, self.project_access()))
             .ok_or_else(denied)?;
         let instance = self.bound_instance(&binding)?;
-        self.compose(id, conversation, &binding, instance)
+        self.compose(id, conversation, &binding, instance, lease)
     }
 
     fn session_closed(&mut self, id: &str) {
@@ -1498,6 +1532,7 @@ impl Management for Host {
     fn switch_session(&mut self, id: &str, cwd: &Path, selection: Value) -> Granted<Composed> {
         let root = &self.sessions()?.root;
         let path = session_database(root, SessionAction::Load, id).map_err(|_| denied())?;
+        let lease = self.lease(id)?;
         let (registry, conversation) = open_history(&path).map_err(|_| denied())?;
         let stored = binding::edit(&registry)
             .map_err(|_| denied())?
@@ -1506,7 +1541,7 @@ impl Management for Host {
         let (model, access, instance) = self.select(selection)?;
         let binding = stored.rebound(model, access);
         // A failure up to the stored change leaves the old model usable.
-        let composed = self.build(id, conversation, &binding, &instance)?;
+        let composed = self.build(id, conversation, &binding, &instance, lease)?;
         stored.store(&binding).map_err(|_| unavailable())?;
         self.activate(id, instance);
         Ok(composed)
@@ -1586,7 +1621,7 @@ mod tests {
             .mode(0o700)
             .create(&root)
             .unwrap();
-        let _lock = crate::lock_session_root(&root).unwrap();
+        let _lock = crate::lock_session_root(&root, crate::Ownership::Shared).unwrap();
         let specs = vec!["openrouter/api".into()];
         let first = provision_accounts(providers::fixture(), &root, &specs).unwrap();
         let second = provision_accounts(providers::fixture(), &root, &specs).unwrap();
@@ -1611,7 +1646,7 @@ fn project_access_keeps_granted_authentication_and_rejects_key_import_for_browse
         .collect();
     let mut host = Host::new(
         providers::fixture(),
-        Some(&AccountStore::Keyring),
+        Some(&AccountStore::new("keyring", None).unwrap()),
         &accounts,
         &[],
         Limits::default(),

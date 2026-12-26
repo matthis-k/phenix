@@ -52,7 +52,9 @@ pub fn host(
     limits: TurnLimits,
     identity: &super::options::SessionIdentityArgs,
 ) -> Result<(), LaunchError> {
-    let _lock = root.map(super::lock_session_root).transpose()?;
+    let _lock = root
+        .map(|root| super::lock_session_root(root, super::Ownership::Exclusive))
+        .transpose()?;
     let grants = Grants::default();
     let named = identity.workspace_id.as_deref();
     serve(
