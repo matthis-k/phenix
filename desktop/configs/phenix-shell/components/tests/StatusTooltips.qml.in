@@ -6,8 +6,8 @@ import QtTest
 import Quickshell
 import qs.services
 import qs.components as ShellUi
-import "modules/bar" as Bar
-import "launcher" as Launcher
+import "plugins/bar" as Bar
+import "plugins/launcher" as Launcher
 import Phenix.Style as Style
 
 ShellRoot {

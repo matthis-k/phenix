@@ -4,8 +4,8 @@ import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
 import qs.components
-import "modules/quickmenu/bluetooth" as Bluetooth
-import "modules/quickmenu/network" as Network
+import "plugins/dashboard/bluetooth" as Bluetooth
+import "plugins/dashboard/network" as Network
 import "services/domains" as Model
 
 ShellRoot {

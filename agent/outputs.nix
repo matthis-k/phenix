@@ -1,6 +1,7 @@
 {
   self,
   nixpkgs,
+  pluginList,
   ...
 }:
 let
@@ -74,7 +75,7 @@ let
     map (plugin: lib.setAttrByPath (lib.splitString "." plugin.id) plugin) agentPluginList
   );
   selectPlugins = import ./nix/agent-plugins.nix {
-    inherit lib pkgs;
+    inherit lib pkgs pluginList;
     manifests = workspaceManifests;
     lock = lib.importTOML ./Cargo.lock;
     launcher = "packages/phenix-agent-cli";

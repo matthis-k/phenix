@@ -5,9 +5,9 @@ import QtTest
 import Quickshell
 import qs.services
 import "media" as Media
-import "modules/background" as Background
-import "modules/bar" as Bar
-import "modules/quickmenu" as Dashboard
+import "plugins/wallpaper" as Background
+import "plugins/bar" as Bar
+import "plugins/dashboard" as Dashboard
 
 ShellRoot {
     id: root

@@ -5,14 +5,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 services=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-ui="$tmp/qs/modules/quickmenu/network"
+ui="$tmp/qs/plugins/dashboard/network"
 components="$tmp/qs/components"
 mkdir -p "$tmp"/{Quickshell/Io,qs/services/domains,tests} "$ui" "$components"
 cp "$services"/{NordVPN,VpnService,DashboardDomain,VpnCityDirectory}.qml "$tmp/qs/services/"
+cp "$services"/{VpnCountryCode,VpnMapData}.js "$tmp/qs/services/"
 cp "$services/domains"/{ToggleDomain,VpnDomain,TrafficState}.qml "$tmp/qs/services/domains/"
 cp "$here"/{Process,StdioCollector}.qml "$tmp/Quickshell/Io/"
 cp "$here"/Fixture.qml "$tmp/qs/services/"
-cp "$services/../launcher/tests/wifi-connect/stubs/"{Logger,Profiler}.qml "$tmp/qs/services/"
+cp "$services/../plugins/launcher/tests/wifi-connect/stubs/"{Logger,Profiler}.qml "$tmp/qs/services/"
 cat > "$tmp/qs/services/Config.qml" <<'QML'
 pragma Singleton
 import QtQml
@@ -30,7 +31,7 @@ QtObject {
 QML
 
 # Preserve VpnSection's relative domain import and use Qt layouts and buttons for shell controls.
-cp "$services/../modules/quickmenu/network"/{NetworkMetricsRow.qml,Vpn*.qml,Vpn*.js} "$ui/"
+cp "$services/../plugins/dashboard/network"/{NetworkMetricsRow.qml,Vpn*.qml,Vpn*.js} "$ui/"
 cp "$services/../components/SemanticLabel.qml" "$components/"
 printf 'module qs.components\nSemanticLabel 1.0 SemanticLabel.qml\n' > "$components/qmldir"
 stub() {

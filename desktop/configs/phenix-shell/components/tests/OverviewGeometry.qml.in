@@ -3,9 +3,9 @@ import QtQuick
 import Quickshell
 import QtTest
 import qs.services
-import "modules/quickmenu" as Dashboard
-import "modules/bar" as Bar
-import "launcher/logic" as LauncherState
+import "plugins/dashboard" as Dashboard
+import "plugins/bar" as Bar
+import "plugins/launcher/logic" as LauncherState
 
 ShellRoot {
     id: root

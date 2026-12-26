@@ -5,8 +5,8 @@ import QtTest
 import Quickshell
 import Quickshell.Services.SystemTray as Sni
 import qs.services
-import "modules/background" as Background
-import "modules/bar" as Bar
+import "plugins/wallpaper" as Background
+import "plugins/bar" as Bar
 
 ShellRoot {
     id: root

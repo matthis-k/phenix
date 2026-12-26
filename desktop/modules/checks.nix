@@ -170,6 +170,57 @@
                 bash configs/phenix-shell/tests/run-headless-overview.sh ${packages.phenix-shell-profiled}
             '';
 
+        shell-plugins =
+          let
+            inherit (config.legacyPackages) mkPhenixShell shellPlugins;
+            all = packages.phenix-shell.plugins;
+            ids = map (plugin: plugin.id);
+            # Leaves out a plugin and those that require it.
+            without = id: lib.filter (plugin: plugin.id != id && !(lib.elem id (plugin.requires or [ ]))) all;
+            sample = {
+              id = "sample";
+              parts.shell = ../configs/phenix-shell/tests/sample-plugin;
+            };
+            selections = [
+              [ ]
+              [ sample ]
+            ]
+            ++ map without (ids all);
+            evaluates = plugins: (builtins.tryEval (mkPhenixShell { inherit plugins; }).drvPath).success;
+          in
+          # A missing requirement and a repeated plugin fail before anything builds.
+          assert !evaluates [ shellPlugins.windowPreview ];
+          assert
+            !evaluates [
+              shellPlugins.bar
+              shellPlugins.bar
+            ];
+          test "shell-plugins"
+            [
+              pkgs.bash
+              pkgs.dbus
+              pkgs.sway
+              pkgs.jq
+            ]
+            ''
+              if ! diff configs/phenix-shell/Plugins.qml ${packages.phenix-shell-config}/Plugins.qml; then
+                echo "Plugins.qml differs from the plugin list. Its first lines say how to update it." >&2
+                exit 1
+              fi
+              if grep -rnwE '${lib.concatStringsSep "|" (ids all)}' configs/phenix-shell/kernel; then
+                echo "The kernel names a plugin." >&2
+                exit 1
+              fi
+              ${dbusSession} bash configs/phenix-shell/tests/run-plugin-selections.sh ${
+                lib.escapeShellArgs (
+                  lib.concatMap (plugins: [
+                    (mkPhenixShell { inherit plugins; })
+                    (lib.concatStringsSep "," (ids plugins))
+                  ]) selections
+                )
+              }
+            '';
+
         secret-prompt =
           test "secret-prompt"
             [

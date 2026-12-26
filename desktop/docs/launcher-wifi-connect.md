@@ -31,7 +31,7 @@ usage history or added to global search.
 Run the focused Qt tests with the shell development dependencies:
 
 ```sh
-nix develop .#launcher-visual --command bash configs/phenix-shell/launcher/tests/run-wifi-connect-tests.sh
+nix develop .#launcher-visual --command bash configs/phenix-shell/plugins/launcher/tests/run-wifi-connect-tests.sh
 ```
 
 The test uses the real launcher search engine and Wi-Fi backend with a

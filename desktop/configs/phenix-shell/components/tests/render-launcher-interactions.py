@@ -40,7 +40,7 @@ def main():
             (config / "services" / f"{backend}.qml").unlink()
         if args.icon_root:
             BASE["BASE"]["add_preview_icons"](config, args.icon_root)
-        BASE["BASE"]["adapt_window"](config / "launcher/Launcher.qml", launcher=True)
+        BASE["BASE"]["adapt_window"](config / "plugins/launcher/Launcher.qml", launcher=True)
         shutil.copyfile(HERE / "MockFeatureSet.qml", config / "MockFeatureSet.qml")
         shutil.copyfile(HERE / "LauncherInteractionReplay.qml.in", config / "shell.qml")
         runtime = tmp / "run"

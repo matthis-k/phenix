@@ -9,6 +9,12 @@
       };
 
       phenixStyle = inputs.phenix-qt-lib.packages.${system}.phenix-qml-style;
+      shellPlugins = import ./shell-plugins.nix {
+        inherit (pkgs) lib;
+        inherit (inputs) pluginList;
+      };
+
+      # The shell without its plugins and without the list that loads them.
       mkShellSources =
         profiling:
         builtins.path {
@@ -17,6 +23,10 @@
           filter =
             path: type:
             !(type == "regular" && builtins.baseNameOf path == ".qmlls.ini")
+            && !(builtins.elem path [
+              (toString ../configs/phenix-shell/plugins)
+              (toString ../configs/phenix-shell/Plugins.qml)
+            ])
             && (
               profiling
               || !(builtins.elem path (
@@ -30,17 +40,27 @@
             );
         };
       mkShellConfig =
-        profiling:
+        { plugins, profiling }:
+        let
+          selected = shellPlugins.check plugins;
+        in
         pkgs.runCommand "phenix-shell-config${if profiling then "-profiled" else ""}" { } ''
           mkdir -p "$out"
           cp -R --no-preserve=mode "${mkShellSources profiling}/." "$out/"
+          cp ${pkgs.writeText "Plugins.qml" (shellPlugins.loader selected)} "$out/Plugins.qml"
+          mkdir "$out/plugins"
+          ${pkgs.lib.concatMapStrings (plugin: ''
+            cp -R --no-preserve=mode ${
+              builtins.path {
+                name = "phenix-shell-plugin-${plugin.id}";
+                path = plugin.parts.shell;
+              }
+            } "$out/plugins/${plugin.id}"
+          '') selected}
           ${pkgs.lib.optionalString (!profiling) ''
             cp ${../tools/profiler-disabled.qml} "$out/services/Profiler.qml"
           ''}
         '';
-
-      shellConfig = mkShellConfig false;
-      profiledShellConfig = mkShellConfig true;
 
       configuredHyprland = inputs.self.lib.phenixHyprlandWrapper.wrap {
         pkgs = inputs.nixpkgs.legacyPackages.${system};
@@ -240,12 +260,19 @@
           '';
         };
 
-      mkPhenixShell =
-        profiling:
+      # Only the listed plugins are in the shell. An empty list is the kernel alone.
+      mkPhenixShell = pkgs.lib.makeOverridable (
+        {
+          plugins,
+          profiling ? false,
+        }:
+        let
+          shellConfig = mkShellConfig { inherit plugins profiling; };
+        in
         pkgs.symlinkJoin {
           name = if profiling then "phenix-shell-profiled" else "phenix-shell";
           paths = [
-            (mkPhenixShellRunner (if profiling then profiledShellConfig else shellConfig))
+            (mkPhenixShellRunner shellConfig)
             desktopLaunch
             graphicalLaunch
             lockSession
@@ -256,11 +283,16 @@
               ${quickshell}/share/applications/org.quickshell.desktop \
               "$out/share/applications/org.quickshell.desktop"
           '';
+          passthru = {
+            inherit plugins;
+            config = shellConfig;
+          };
           meta.mainProgram = "phenix-shell";
-        };
+        }
+      );
 
-      phenixShell = mkPhenixShell false;
-      profiledShell = mkPhenixShell true;
+      phenixShell = mkPhenixShell { plugins = shellPlugins.all; };
+      profiledShell = phenixShell.override { profiling = true; };
 
       kitty = inputs.nix-wrapper-modules.wrappers.kitty.wrap {
         inherit pkgs;
@@ -295,12 +327,19 @@
       };
     in
     {
+      legacyPackages = {
+        inherit mkPhenixShell;
+        shellPlugins = pkgs.lib.listToAttrs (
+          map (plugin: pkgs.lib.nameValuePair plugin.id plugin) shellPlugins.all
+        );
+      };
+
       packages = {
         phenix-hyprland = configuredHyprland;
         phenix-shell = phenixShell;
-        phenix-shell-config = shellConfig;
+        phenix-shell-config = phenixShell.config;
         phenix-shell-profiled = profiledShell;
-        phenix-shell-config-profiled = profiledShellConfig;
+        phenix-shell-config-profiled = profiledShell.config;
         phenix-qml-style = phenixStyle;
         phenix-qt-controls-style = phenixControlsStyle;
         phenix-qml-style-test = phenixStyleTest;

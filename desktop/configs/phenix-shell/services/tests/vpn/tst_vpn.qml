@@ -1,7 +1,7 @@
 import QtQuick
 import QtTest
 import qs.services
-import "../qs/modules/quickmenu/network" as UI
+import "../qs/plugins/dashboard/network" as UI
 import "../qs/services/domains" as Model
 
 Item {

@@ -16,7 +16,7 @@ replace = base["replace_once"]
 
 def seed_atlas(config, tmp):
     """Expose mutable fixture inputs without changing production components."""
-    launcher = config / "launcher/Launcher.qml"
+    launcher = config / "plugins/launcher/Launcher.qml"
     base["adapt_window"](launcher, launcher=True)
 
     def edit(relative, old, new):
@@ -240,11 +240,11 @@ def run(args):
                               f"property int radius: {args.radius}")
             prefs.write_text(qml)
         # Render the original QML layers in a single offscreen window: no compositor.
-        quickmenu = config / "modules/quickmenu/Window.qml"
+        quickmenu = config / "plugins/dashboard/Window.qml"
         base["adapt_window"](quickmenu)
         quickmenu.write_text(replace(quickmenu.read_text(),
             "Desktop.Window {\n    width: 1920\n    height: 1080", "Rectangle {"))
-        background = config / "modules/background/Window.qml"
+        background = config / "plugins/wallpaper/Window.qml"
         qml = replace(background.read_text(), "PanelWindow {", "Rectangle {")
         qml = replace(qml, "    focusable: false\n", "")
         qml = replace(qml, "    property alias wallpaperPath: wallpaperItem.source",
@@ -253,7 +253,6 @@ def run(args):
         qml = re.sub(r"\n    (?:anchors|Component\.onCompleted) \{.*?\n    \}\n", "\n",
                      qml, flags=re.DOTALL)
         background.write_text(qml)
-        (config / "services/ShellState.qml").unlink()
         shutil.copyfile(Path(__file__).with_name("DesktopAtlas.qml.in" if args.atlas else "VpnDesign.qml.in" if args.vpn else "DesktopWallpaper.qml.in"),
                         config / "shell.qml")
         if args.viewport_height is not None:
@@ -273,7 +272,7 @@ def run(args):
             '        return [{id: 1, name: "1", toplevels: []}, {id: 2, name: "2", toplevels: []},'
             ' {id: 3, name: "3", toplevels: []}];', qml, count=1, flags=re.DOTALL)
         hyprland.write_text(qml)
-        bar = config / "modules/bar/HyprlandWidget.qml"
+        bar = config / "plugins/bar/HyprlandWidget.qml"
         bar.write_text(replace(bar.read_text(), "property bool onlyForScreen: true",
             "property bool onlyForScreen: false"))
         # No Quickshell ShellScreen is available on the offscreen backend.

@@ -2,7 +2,7 @@
 import QtQuick
 import QtTest
 import Quickshell
-import "launcher" as Launcher
+import "plugins/launcher" as Launcher
 import "services/domains" as Model
 
 ShellRoot {

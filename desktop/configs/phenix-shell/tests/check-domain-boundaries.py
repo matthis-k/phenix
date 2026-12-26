@@ -12,7 +12,10 @@ BACKENDS = frozenset("""
 # Only composition roots may look up feature or navigation state in these view trees.
 GLOBAL_LOOKUPS = {"ShellDomains", "DashboardDomains", "DashboardPresentation", "ShellSession"}
 LAUNCHER_HOST_PORTS = {"DesktopApplications", "DesktopActivation"}
-COMPOSITION_ROOTS = {"modules/bar/Bar.qml", "modules/quickmenu/LiveWindow.qml", "launcher/LiveLauncher.qml"}
+COMPOSITION_ROOTS = {
+    "plugins/bar/Bar.qml", "plugins/dashboard/DashboardSurface.qml",
+    "plugins/dashboard/LiveWindow.qml", "plugins/launcher/LiveLauncher.qml",
+}
 SHARED_COMPONENTS = {
     "components/AudioDeviceCard.qml", "components/DashboardPage.qml",
     "components/DashboardSection.qml", "components/NotificationFeed.qml",
@@ -23,7 +26,7 @@ SHARED_COMPONENTS = {
 def is_typed_surface(relative):
     return relative not in COMPOSITION_ROOTS and (
         relative.startswith("services/domains/")
-        or relative.startswith(("modules/bar/", "modules/quickmenu/", "launcher/"))
+        or relative.startswith(("plugins/bar/", "plugins/dashboard/", "plugins/launcher/"))
         or relative in SHARED_COMPONENTS
     )
 
@@ -34,7 +37,7 @@ COMMENTS_AND_QUOTES = re.compile(r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'
 
 
 def findings(root):
-    for surface in ("components", "modules", "launcher", "services/domains"):
+    for surface in ("components", "plugins", "services/domains"):
         for path in sorted((root / surface).rglob("*.qml")):
             if "tests" in path.relative_to(root).parts:
                 continue
@@ -46,7 +49,7 @@ def findings(root):
                     yield f"{relative}:{line_number}: use ShellDomains or ShellSession, not {token}"
                 if is_typed_surface(relative):
                     forbidden = GLOBAL_LOOKUPS
-                    if relative.startswith("launcher/"):
+                    if relative.startswith("plugins/launcher/"):
                         forbidden = forbidden | LAUNCHER_HOST_PORTS
                     for token in sorted(forbidden & tokens):
                         yield f"{relative}:{line_number}: inject a typed view input instead of reading {token}"

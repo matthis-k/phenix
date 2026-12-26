@@ -5,6 +5,8 @@
 {
   lib,
   pkgs,
+  # Checks a plugin list: nix/plugin-list.nix.
+  pluginList,
   # Workspace member path -> parsed Cargo.toml.
   manifests,
   # Parsed workspace Cargo.lock.
@@ -96,7 +98,11 @@ in
 # A list of `{ id; requires; parts.agent; }`.
 list:
 let
-  plugins = import ./plugin-list.nix { inherit lib; } "agent" list;
+  plugins = lib.listToAttrs (
+    map (
+      plugin: lib.nameValuePair plugin.id (plugin.parts.agent // { requires = plugin.requires or [ ]; })
+    ) (pluginList "agent" list)
+  );
   sources = lib.mapAttrsToList (_: lib.head) (
     lib.groupBy (source: source.package) (
       map outside (lib.filter (item: item ? src) (builtins.attrValues plugins))
