@@ -432,42 +432,6 @@ impl Value {
             }
         }
     }
-    /// Move a unique local leaf through reconstruction without detaching its
-    /// leases. `self` pins them while `finish` runs, including error/unwind paths.
-    pub(crate) fn map_local<T: Send + Sync + 'static>(
-        mut self,
-        finish: impl FnOnce(T) -> Result<Value, Failure>,
-    ) -> Result<Value, Failure> {
-        let actual = self.identity();
-        let result = (|| {
-            let data = self
-                .local
-                .take()
-                .ok_or_else(|| ValueError::EncodedNotLocal.failure())?;
-            let typed = Arc::downcast::<T>(data).map_err(|data| {
-                let failure = ValueError::LocalType {
-                    expected: type_name::<T>(),
-                    actual: actual.clone(),
-                }
-                .failure();
-                if drop_catching(data) {
-                    failure.with_cleanup(
-                        ValueError::DestructorPanicked { actual }
-                            .failure()
-                            .with_kind(FailureKind::Cleanup),
-                    )
-                } else {
-                    failure
-                }
-            })?;
-            let payload = Arc::try_unwrap(typed).map_err(|data| {
-                let _ = drop_catching(data);
-                ValueError::SharedInput.failure()
-            })?;
-            self.map_callback(|| finish(payload))
-        })();
-        result.map_err(|failure| failure.retain_leases(&self.leases))
-    }
     pub(crate) fn map_callback(
         &self,
         finish: impl FnOnce() -> Result<Value, Failure>,

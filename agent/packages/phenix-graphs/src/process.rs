@@ -78,11 +78,6 @@ pub fn callback_panicked(phase: CallbackPhase, payload: Box<dyn std::any::Any + 
         CallbackPhase::Readiness => "readiness policy panicked",
         CallbackPhase::Dispatch => "process dispatcher panicked",
         CallbackPhase::Prepare => "plugin preparation panicked",
-        CallbackPhase::ProducerActivate => "producer activation panicked",
-        CallbackPhase::ProducerPoll => "producer poll panicked",
-        CallbackPhase::GenerationBind => "generation binding panicked",
-        CallbackPhase::WakeRegistration => "producer wake registration panicked",
-        CallbackPhase::Event => "event callback panicked",
         CallbackPhase::Adapter => "packet preparation panicked",
         _ => "callback panicked",
     };
@@ -400,15 +395,6 @@ impl ProcessContext {
     pub(crate) fn with_correlation_lane(mut self, lane: Option<usize>) -> Self {
         self.correlation_lane = lane;
         self
-    }
-    pub(crate) fn rename_inputs(&mut self, mut rename: impl FnMut(&str) -> String) {
-        self.inputs = std::mem::take(&mut self.inputs)
-            .into_iter()
-            .map(|(name, value)| (rename(&name), value))
-            .collect();
-        for name in self.closed.iter_mut().chain(&mut self.request_closed) {
-            *name = rename(name);
-        }
     }
     pub fn with_resources(mut self, grants: ValidatedResourceSet) -> Self {
         self.grants = grants;

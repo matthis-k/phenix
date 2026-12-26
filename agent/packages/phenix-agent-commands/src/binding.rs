@@ -40,10 +40,9 @@ pub struct Binding {
     workspace: (u64, u64),
     pub model: Model,
     pub access: Access,
-    // Basic records predate selectable environments. A missing preset
-    // must never upgrade an existing session to project access.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    preset: Option<Preset>,
+    /// A session without this never gets access to the project later.
+    #[serde(default, rename = "preset", skip_serializing_if = "Option::is_none")]
+    project: Option<ProjectAccess>,
     /// Present if another session started this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<Started>,
@@ -87,8 +86,10 @@ impl From<&StartedFiles> for Files {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Preset {
-    AdvancedProjectV1,
+pub enum ProjectAccess {
+    /// Every read asks the user. The name is part of stored sessions.
+    #[serde(rename = "AdvancedProjectV1")]
+    ApprovedReads,
 }
 
 // Identify the launcher's working directory
@@ -103,11 +104,11 @@ fn workspace(cwd: &Path) -> io::Result<(u64, u64)> {
         }
         Ok((dir.dev(), dir.ino()))
     };
-    let project = identity(Path::new("."))?;
-    if identity(cwd)? != project {
+    let launcher = identity(Path::new("."))?;
+    if identity(cwd)? != launcher {
         return Err(io::Error::other("ACP project differs from launcher"));
     }
-    Ok(project)
+    Ok(launcher)
 }
 
 #[cfg(not(unix))]
@@ -121,20 +122,20 @@ impl Binding {
         cwd: &Path,
         model: Model,
         access: Access,
-        preset: Option<Preset>,
+        project: Option<ProjectAccess>,
     ) -> io::Result<Self> {
         Ok(Self {
             session_id: id.into(),
             workspace: workspace(cwd)?,
             model,
             access,
-            preset,
+            project,
             started: None,
         })
     }
 
-    pub fn matches(&self, id: &str, cwd: &Path, preset: Option<Preset>) -> bool {
-        self.preset == preset
+    pub fn matches(&self, id: &str, cwd: &Path, project: Option<ProjectAccess>) -> bool {
+        self.project == project
             && self.session_id == id
             && workspace(cwd).is_ok_and(|value| self.workspace == value)
     }

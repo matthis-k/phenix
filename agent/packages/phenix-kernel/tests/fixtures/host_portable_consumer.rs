@@ -5,7 +5,7 @@ use phenix_graph::{
     network::PortPath,
     process::{Process, ProcessContext, Step},
 };
-use phenix_kernel::{CandidateArtifacts, Contribution, Key};
+use phenix_kernel::{Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::sync::{Arc, Mutex};
 
@@ -93,10 +93,7 @@ impl PluginInstance for Plugin {
                         capacity,
                     )?);
                 }
-                Ok(CandidateArtifacts {
-                    patch: Some(NetworkPatch::new(edits)),
-                    ..Default::default()
-                })
+                Ok(NetworkPatch::new(edits))
             })
             .register(into)
     }

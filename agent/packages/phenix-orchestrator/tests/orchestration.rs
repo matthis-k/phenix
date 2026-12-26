@@ -197,7 +197,7 @@ impl Host {
             tools,
             ..Default::default()
         };
-        let parts = service.extend(info, parts).unwrap();
+        let parts = service.extend(info, &conversation, parts).unwrap();
         let mut composition = Composition {
             extensions: vec![conversation.extension()],
             ..Default::default()
@@ -220,8 +220,8 @@ impl Host {
             Ok(Model::new("scripted", profile, move || backend.clone()))
         });
         let selection = ModelSelection::default();
-        let host = compose_selected(models, selection, tools, BTreeMap::new(), composition);
-        Agent::new(host.unwrap(), conversation, Default::default()).with_confined_effects()
+        let kernel = compose_selected(models, selection, tools, BTreeMap::new(), composition);
+        Agent::new(kernel.unwrap(), conversation, Default::default()).with_confined_effects()
     }
 }
 

@@ -5,15 +5,11 @@ use phenix_graph::{
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     contract::Contract,
-    network::NetworkBuilder,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
     runtime::Readiness,
 };
-use phenix_kernel::{
-    BuildOptions, ContractDefinition, Contribution, Key,
-    host::{Generation, KernelHost, LifecycleError},
-};
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar, StagedPlugin};
+use phenix_kernel::{BuildOptions, ContractDefinition, Contribution, Kernel, Key, ResolutionError};
+use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -91,7 +87,6 @@ mod provider {
     #[derive(Clone)]
     pub struct Plugin {
         pub path: &'static str,
-        pub nested: bool,
         pub increment: i64,
         pub fault: Fault,
     }
@@ -161,36 +156,6 @@ mod provider {
                 let claim = Contract::new(definition::contract().id(), interface).unwrap();
                 component = component.claim(&claim).unwrap();
             }
-            if self.nested {
-                for name in ["worker", "inside"] {
-                    let mut child = NetworkBuilder::new();
-                    let claims = component.claims().to_vec();
-                    let node = child.add(name, Arc::new(component)).unwrap();
-                    child
-                        .expose_input_dynamic(
-                            "left",
-                            &node.input_endpoint("left").unwrap(),
-                            support::capacity(),
-                        )
-                        .unwrap();
-                    if !matches!(self.fault, Fault::MissingInput) {
-                        child
-                            .expose_input(
-                                "right",
-                                node.wire_input::<Request>("right").unwrap(),
-                                support::capacity(),
-                            )
-                            .unwrap();
-                    }
-                    child
-                        .expose_output("value", node.wire_output::<Response>("value").unwrap())
-                        .unwrap();
-                    for claim in claims {
-                        child.claim(&claim).unwrap();
-                    }
-                    component = ComponentDef::composite(child.build().unwrap());
-                }
-            }
             Contribution::new(
                 "main",
                 NetworkPatch::new([Edit::Add {
@@ -211,38 +176,43 @@ fn options(providers: &BTreeMap<&str, provider::Plugin>, owner: &str) -> BuildOp
         Key::new(owner, "service"),
     );
     for config in providers.values() {
-        let physical = if config.nested {
-            format!("{}/inside/worker", config.path)
-        } else {
-            config.path.into()
-        };
-        options.execution.readiness.insert(physical, Readiness::ALL);
+        options
+            .execution
+            .readiness
+            .insert(config.path.into(), Readiness::ALL);
     }
     options
 }
-fn prepare(
-    host: &KernelHost,
-    stages: Vec<StagedPlugin>,
+type Observed = Arc<Mutex<Vec<i64>>>;
+fn build(
     owner: &str,
-    providers: &BTreeMap<&str, provider::Plugin>,
-) -> Result<phenix_kernel::host::Candidate, LifecycleError> {
-    let options = options(providers, owner);
-    host.prepare(
-        stages,
-        options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-        "portable",
-        |_| Ok(()),
+    providers: &BTreeMap<&'static str, provider::Plugin>,
+    observed: &Observed,
+) -> Result<Kernel, ResolutionError> {
+    let snapshots = [
+        support::snapshot("consumer", consumer::Plugin(observed.clone())),
+        support::snapshot("definition", definition::Plugin),
+    ]
+    .into_iter()
+    .chain(
+        providers
+            .iter()
+            .map(|(owner, plugin)| support::snapshot(owner, plugin.clone())),
+    );
+    Kernel::build_with_options(
+        snapshots,
+        options(providers, owner).with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
 }
-fn execute(generation: &Generation, left: i64, right: i64) {
-    generation
+fn execute(kernel: &Kernel, left: i64, right: i64) {
+    kernel
         .inject("left", Value::of(consumer::Request(left)))
         .unwrap();
-    generation
+    kernel
         .inject("right", Value::of(consumer::Request(right)))
         .unwrap();
-    generation.run_steps(100).unwrap();
-    let failure = generation
+    kernel.run_steps(100).unwrap();
+    let failure = kernel
         .with_session(|session| {
             session
                 .failure()
@@ -253,156 +223,50 @@ fn execute(generation: &Generation, left: i64, right: i64) {
     assert!(failure.is_none(), "{failure:?}");
 }
 #[test]
-fn host_selects_portable_node_and_nested_module_and_preserves_active_on_bad_replacements() {
-    let mut catalog = PluginCatalog::new();
-    let a = catalog
-        .register("definition", |_: ()| Ok(definition::Plugin))
-        .unwrap();
-    let b1 = catalog
-        .register("node-provider", |plugin: provider::Plugin| Ok(plugin))
-        .unwrap();
-    let b2 = catalog
-        .register("module-provider", |plugin: provider::Plugin| Ok(plugin))
-        .unwrap();
-    let c = catalog
-        .register("consumer", |plugin: consumer::Plugin| Ok(plugin))
-        .unwrap();
-    let observed = Arc::new(Mutex::new(vec![]));
-    let mut host = KernelHost::new(catalog.instance());
-    let node = provider::Plugin {
-        path: "initial-node",
-        nested: false,
-        increment: 100,
-        fault: provider::Fault::None,
-    };
-    let module = provider::Plugin {
-        path: "initial-module",
-        nested: true,
-        increment: 200,
-        fault: provider::Fault::None,
-    };
-    let mut providers = BTreeMap::from([
-        ("node-provider", node.clone()),
-        ("module-provider", module.clone()),
+fn host_selects_a_portable_provider_and_rejects_bad_ones() {
+    let providers = BTreeMap::from([
+        (
+            "first-provider",
+            provider::Plugin {
+                path: "first",
+                increment: 100,
+                fault: provider::Fault::None,
+            },
+        ),
+        (
+            "second-provider",
+            provider::Plugin {
+                path: "second",
+                increment: 200,
+                fault: provider::Fault::None,
+            },
+        ),
     ]);
-    // The host approves its fixture configurations before any plugin registration.
-    let initial_options = options(&providers, "node-provider");
-    let stages = vec![
-        host.plugins()
-            .prepare_load(&c, consumer::Plugin(observed.clone()))
-            .unwrap(),
-        host.plugins().prepare_load(&b2, module.clone()).unwrap(),
-        host.plugins().prepare_load(&a, ()).unwrap(),
-        host.plugins().prepare_load(&b1, node.clone()).unwrap(),
-    ];
-    let candidate = host
-        .prepare(
-            stages,
-            initial_options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "portable",
-            |_| Ok(()),
-        )
-        .unwrap();
-    assert!(host.active().is_none());
-    assert_eq!(host.plugins().snapshots().count(), 0);
-    let original = host.publish(candidate).unwrap();
-    execute(&original, 2, 3);
-    assert_eq!(*observed.lock().unwrap(), [123]);
-    let switched = host
-        .publish(prepare(&host, vec![], "module-provider", &providers).unwrap())
-        .unwrap();
-    assert_eq!(switched.epoch(), 2);
-    execute(&switched, 2, 3);
-    execute(&original, 3, 2);
-    assert_eq!(*observed.lock().unwrap(), [123, 223, 132]);
-    for (handle, owner, mut replacement) in [
-        (&b1, "node-provider", node),
-        (&b2, "module-provider", module),
-    ] {
-        let active = host
-            .publish(prepare(&host, vec![], owner, &providers).unwrap())
-            .unwrap();
-        let revision = host.plugins().snapshot(handle).unwrap().revision();
+    let observed = Observed::default();
+    for (owner, expected) in [("first-provider", 123), ("second-provider", 223)] {
+        let kernel = build(owner, &providers, &observed).unwrap();
+        execute(&kernel, 2, 3);
+        assert_eq!(observed.lock().unwrap().pop(), Some(expected));
         for fault in [
             provider::Fault::MissingClaim,
             provider::Fault::Codec,
             provider::Fault::MissingInput,
         ] {
-            let mut broken = replacement.clone();
-            broken.path = "rejected-path";
-            broken.increment = 9000;
-            broken.fault = fault;
-            let mut candidate_providers = providers.clone();
-            candidate_providers.insert(owner, broken.clone());
-            let candidate_options = options(&candidate_providers, owner);
-            let stage = host.plugins().prepare_reload(handle, broken).unwrap();
-            assert!(
-                matches!(
-                    host.prepare(
-                        vec![stage],
-                        candidate_options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                        "portable",
-                        |_| Ok(())
-                    ),
-                    Err(LifecycleError::Build(_))
-                ),
-                "{fault:?}"
-            );
-            assert!(Arc::ptr_eq(&active, &host.active().unwrap()));
-            assert_eq!(
-                host.plugins().snapshot(handle).unwrap().revision(),
-                revision
-            );
-            execute(&active, 4, 5);
-            assert_eq!(
-                *observed.lock().unwrap().last().unwrap(),
-                45 + replacement.increment
-            );
+            let mut broken = providers.clone();
+            broken.get_mut(owner).unwrap().fault = fault;
+            assert!(build(owner, &broken, &observed).is_err(), "{fault:?}");
         }
-        replacement.path = if replacement.nested {
-            "renamed-module"
-        } else {
-            "renamed-node"
-        };
-        replacement.increment += 1000;
-        providers.insert(owner, replacement.clone());
-        let candidate_options = options(&providers, owner);
-        let stage = host
-            .plugins()
-            .prepare_reload(handle, replacement.clone())
-            .unwrap();
-        let candidate_revision = stage.candidate().unwrap().revision();
-        let current = host
-            .publish(
-                host.prepare(
-                    vec![stage],
-                    candidate_options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-                    "portable",
-                    |_| Ok(()),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(current.epoch(), active.epoch() + 1);
-        assert_eq!(
-            host.plugins().snapshot(handle).unwrap().revision(),
-            candidate_revision
-        );
-        execute(&current, 5, 6);
-        assert_eq!(
-            *observed.lock().unwrap().last().unwrap(),
-            56 + replacement.increment
-        );
-        execute(&active, 5, 6);
-        assert_eq!(
-            *observed.lock().unwrap().last().unwrap(),
-            56 + replacement.increment - 1000
-        );
+        // A provider's private path is not part of the contract.
+        let mut renamed = providers.clone();
+        renamed.get_mut(owner).unwrap().path = "renamed";
+        let kernel = build(owner, &renamed, &observed).unwrap();
+        execute(&kernel, 2, 3);
+        assert_eq!(observed.lock().unwrap().pop(), Some(expected));
     }
 }
 #[cfg(not(feature = "independently-compiled-consumer"))]
 #[test]
-fn independently_compiled_consumer_executes_through_host_publication() {
+fn independently_compiled_consumer_executes() {
     let output_dir = tempfile::tempdir().unwrap();
     let source = std::path::Path::new(file!());
     let fixtures = if source.is_absolute() {

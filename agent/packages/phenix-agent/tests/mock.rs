@@ -3,18 +3,18 @@ use phenix_agent::{
     mock::{self, MockModel, MockTool},
 };
 use phenix_graph::{InputKey, OutputKey, Value, runtime::RequestStatus};
-use phenix_kernel::host::Generation;
+use phenix_kernel::Kernel;
 
-fn turn(generation: &Generation, prompt: &str) -> Vec<AgentEvent> {
-    let ingress = generation
+fn turn(kernel: &Kernel, prompt: &str) -> Vec<AgentEvent> {
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
@@ -50,11 +50,10 @@ fn turn(generation: &Generation, prompt: &str) -> Vec<AgentEvent> {
 
 #[test]
 fn ordinary_plugins_execute_feedback_and_stream_ordered_events() {
-    let host = mock::host(MockModel::default(), MockTool::default()).unwrap();
-    let generation = host.active().unwrap();
+    let kernel = mock::kernel(MockModel::default(), MockTool::default()).unwrap();
     for prompt in ["first", "second"] {
         assert_eq!(
-            turn(&generation, prompt),
+            turn(&kernel, prompt),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: "lookup".into(),
@@ -71,7 +70,7 @@ fn ordinary_plugins_execute_feedback_and_stream_ordered_events() {
 
 #[test]
 fn same_loop_supports_direct_answer_without_tool_feedback() {
-    let host = mock::host(
+    let kernel = mock::kernel(
         MockModel {
             label: "direct".into(),
             use_tool: false,
@@ -81,7 +80,7 @@ fn same_loop_supports_direct_answer_without_tool_feedback() {
     )
     .unwrap();
     assert_eq!(
-        turn(&host.active().unwrap(), "hello"),
+        turn(&kernel, "hello"),
         [
             AgentEvent::Delta("direct: ".into()),
             AgentEvent::Delta("hello".into()),
@@ -130,12 +129,11 @@ fn independent_tool_failure_returns_typed_feedback_without_failing_the_graph() {
         }
     }
 
-    let host =
-        mock::host_with_options(MockModel::default(), ExternalTool, mock::options()).unwrap();
-    let generation = host.active().unwrap();
+    let kernel =
+        mock::kernel_with_options(MockModel::default(), ExternalTool, mock::options()).unwrap();
     for prompt in ["first", "second"] {
         assert_eq!(
-            turn(&generation, prompt),
+            turn(&kernel, prompt),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: "lookup".into(),
@@ -155,12 +153,12 @@ fn environment_host(
     local: impl phenix_plugin::PluginInstance + 'static,
     remote: impl phenix_plugin::PluginInstance + 'static,
     mut options: phenix_kernel::BuildOptions,
-) -> phenix_kernel::host::KernelHost {
+) -> Kernel {
     use phenix_agent::{
         AgentContracts, AgentLoop, CONTRACTS_PLUGIN, LOOP_PLUGIN,
         environment::{EnvironmentRoutes, environment_tool_import},
     };
-    use phenix_kernel::{Key, host::KernelHost};
+    use phenix_kernel::Key;
     use phenix_plugin::PluginCatalog;
 
     const REMOTE: &str = "remote-provider";
@@ -174,13 +172,13 @@ fn environment_host(
     let local_key = catalog.register(mock::TOOL_PLUGIN, Ok).unwrap();
     let remote_key = catalog.register(REMOTE, Ok).unwrap();
     let environment_key = catalog.register(ENVIRONMENT, Ok).unwrap();
-    let mut host = KernelHost::new(catalog.instance());
+    let plugins = catalog.instance();
     let stages = vec![
-        host.plugins().prepare_load(&contracts, ()).unwrap(),
-        host.plugins()
+        plugins.prepare_load(&contracts, ()).unwrap(),
+        plugins
             .prepare_load(&loop_key, AgentLoop::new(["lookup"]))
             .unwrap(),
-        host.plugins()
+        plugins
             .prepare_load(
                 &environment_key,
                 EnvironmentRoutes {
@@ -188,26 +186,23 @@ fn environment_host(
                 },
             )
             .unwrap(),
-        host.plugins().prepare_load(&model_key, model).unwrap(),
-        host.plugins().prepare_load(&local_key, local).unwrap(),
-        host.plugins().prepare_load(&remote_key, remote).unwrap(),
+        plugins.prepare_load(&model_key, model).unwrap(),
+        plugins.prepare_load(&local_key, local).unwrap(),
+        plugins.prepare_load(&remote_key, remote).unwrap(),
     ];
     options.imports.allow.as_mut().unwrap().insert((
         Key::new(ENVIRONMENT, environment_tool_import("remote", "lookup")),
         Key::new(REMOTE, "tool"),
     ));
-    let candidate = host
-        .prepare(stages, options, "advanced", |_| Ok(()))
-        .unwrap();
-    host.publish(candidate).unwrap();
-    host
+    let snapshots = plugins.candidate_snapshots(&stages).unwrap();
+    Kernel::build_with_options(snapshots, options).unwrap()
 }
 
 const TEST_REMOTE_PATH: &str = "remote-tool";
 
 #[test]
 fn independent_environment_extension_rewires_the_basic_loop() {
-    let host = environment_host(
+    let kernel = environment_host(
         MockModel {
             environment_by_prompt: [
                 ("remote".into(), "remote".into()),
@@ -223,7 +218,6 @@ fn independent_environment_extension_rewires_the_basic_loop() {
         },
         mock::options(),
     );
-    let generation = host.active().unwrap();
     for (prompt, environment, response) in [
         ("local", "local", "lookup(local)"),
         ("remote", "remote", "remote(remote)"),
@@ -235,7 +229,7 @@ fn independent_environment_extension_rewires_the_basic_loop() {
         ("local", "local", "lookup(local)"),
     ] {
         assert_eq!(
-            turn(&generation, prompt),
+            turn(&kernel, prompt),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: "lookup".into(),
@@ -262,7 +256,7 @@ fn one_turn_can_chain_tools_across_environments() {
         arguments: "third".into(),
         environment: "local".into(),
     };
-    let host = environment_host(
+    let kernel = environment_host(
         MockModel {
             follow_up_by_prompt: [
                 ("first".into(), remote.clone()),
@@ -278,10 +272,9 @@ fn one_turn_can_chain_tools_across_environments() {
         },
         mock::options(),
     );
-    let generation = host.active().unwrap();
     for _ in 0..2 {
         assert_eq!(
-            turn(&generation, "first"),
+            turn(&kernel, "first"),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: "lookup".into(),
@@ -348,7 +341,7 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
         arguments: "second".into(),
         environment: "local".into(),
     };
-    let host = mock::host_with_options(
+    let kernel = mock::kernel_with_options(
         MockModel {
             follow_up_by_prompt: [("first".into(), second.clone())].into(),
             ..MockModel::default()
@@ -357,19 +350,18 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
         mock::options(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
-    let ingress = generation
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
 
     for cancel in [false, true] {
         calls.lock().unwrap().clear();
-        generation
+        kernel
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 session
@@ -444,7 +436,7 @@ fn stalled_capture_does_not_replay_tool_effects_and_can_resume_or_cancel() {
         // Cancellation must discard the blocked emission and its continuation,
         // but must not pretend to undo the first tool's already recorded call.
         assert_eq!(
-            turn(&generation, "after"),
+            turn(&kernel, "after"),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: "lookup".into(),
@@ -582,7 +574,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
     let mut options = mock::options();
     options.execution.max_requests = NonZeroUsize::new(2).unwrap();
     options.execution.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    let host = environment_host(
+    let kernel = environment_host(
         MockModel {
             environment_by_prompt: [("slow".into(), "remote".into())].into(),
             ..MockModel::default()
@@ -591,16 +583,15 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
         Remote,
         options,
     );
-    let generation = host.active().unwrap();
-    let ingress = generation
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             let slow = session.begin_bound_request(None).unwrap();
             session
@@ -686,7 +677,7 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
         })
         .unwrap();
     assert_eq!(
-        turn(&generation, "after"),
+        turn(&kernel, "after"),
         [
             AgentEvent::ToolRequested(ToolCall {
                 name: "lookup".into(),
@@ -704,15 +695,14 @@ fn suspended_remote_request_does_not_block_or_reset_independent_local_provider()
 fn frontend_cannot_submit_internal_tool_feedback() {
     use phenix_agent::{ToolInvocation, ToolOutcome};
 
-    let host = mock::host(MockModel::default(), MockTool::default()).unwrap();
-    let generation = host.active().unwrap();
+    let kernel = mock::kernel(MockModel::default(), MockTool::default()).unwrap();
     assert!(
-        generation
+        kernel
             .compiled()
             .bind_ingress(PROMPT, InputKey::<ModelInput>::new(PROMPT))
             .is_err()
     );
-    generation
+    kernel
         .with_session(|session| {
             let request = session.begin_request(None).unwrap();
             let forged = ModelInput::ToolResult(
@@ -736,10 +726,7 @@ fn frontend_cannot_submit_internal_tool_feedback() {
             session.release_request(request).unwrap();
         })
         .unwrap();
-    assert_eq!(
-        turn(&generation, "real").last(),
-        Some(&AgentEvent::Completed)
-    );
+    assert_eq!(turn(&kernel, "real").last(), Some(&AgentEvent::Completed));
 }
 
 #[test]
@@ -750,7 +737,7 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
         compose::{Edit, NetworkPatch},
         network::{ConnectionDef, PortPath},
     };
-    use phenix_kernel::{BuildOptions, CandidateArtifacts, Contribution, Key, host::KernelHost};
+    use phenix_kernel::{BuildOptions, Contribution, Key};
     use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
     use std::{
         num::NonZeroUsize,
@@ -769,39 +756,34 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                     let model = context.bind_import("model")?;
                     let input = model.input::<ModelInput>("input")?;
                     let events = model.output::<AgentEvent>("events")?;
-                    Ok(CandidateArtifacts {
-                        patch: Some(NetworkPatch::new([
-                            Edit::Add {
-                                path: DIRECT_PROMPT.into(),
-                                definition: Arc::new(ComponentDef::map(
-                                    |prompt: phenix_agent::UserPrompt| {
-                                        ModelInput::prompt(prompt.text)
-                                    },
-                                )),
+                    Ok(NetworkPatch::new([
+                        Edit::Add {
+                            path: DIRECT_PROMPT.into(),
+                            definition: Arc::new(ComponentDef::map(
+                                |prompt: phenix_agent::UserPrompt| ModelInput::prompt(prompt.text),
+                            )),
+                        },
+                        Edit::Connect(ConnectionDef {
+                            from: PortPath {
+                                process: DIRECT_PROMPT.into(),
+                                port: "output".into(),
                             },
-                            Edit::Connect(ConnectionDef {
-                                from: PortPath {
-                                    process: DIRECT_PROMPT.into(),
-                                    port: "output".into(),
-                                },
-                                to: PortPath {
-                                    process: model.path().into(),
-                                    port: input.name().into(),
-                                },
-                                capacity: NonZeroUsize::new(1).unwrap(),
-                            }),
-                            Edit::ExposeInput {
-                                name: PROMPT.into(),
-                                targets: vec![PortPath {
-                                    process: DIRECT_PROMPT.into(),
-                                    port: "input".into(),
-                                }],
-                                capacity: NonZeroUsize::new(1).unwrap(),
+                            to: PortPath {
+                                process: model.path().into(),
+                                port: input.name().into(),
                             },
-                            context.expose_bound_output(EVENTS, &events)?,
-                        ])),
-                        ..Default::default()
-                    })
+                            capacity: NonZeroUsize::new(1).unwrap(),
+                        }),
+                        Edit::ExposeInput {
+                            name: PROMPT.into(),
+                            targets: vec![PortPath {
+                                process: DIRECT_PROMPT.into(),
+                                port: "input".into(),
+                            }],
+                            capacity: NonZeroUsize::new(1).unwrap(),
+                        },
+                        context.expose_bound_output(EVENTS, &events)?,
+                    ]))
                 })
                 .register(registrar)
         }
@@ -820,23 +802,20 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                 .prepare(move |context| {
                     let model = context.bind_import("model")?;
                     let events = model.output::<AgentEvent>("events")?;
-                    Ok(CandidateArtifacts {
-                        patch: Some(NetworkPatch::new([
-                            Edit::Add {
-                                path: OBSERVER.into(),
-                                definition: definition.clone(),
+                    Ok(NetworkPatch::new([
+                        Edit::Add {
+                            path: OBSERVER.into(),
+                            definition: definition.clone(),
+                        },
+                        context.connect_bound_output(
+                            &events,
+                            PortPath {
+                                process: OBSERVER.into(),
+                                port: "input".into(),
                             },
-                            context.connect_bound_output(
-                                &events,
-                                PortPath {
-                                    process: OBSERVER.into(),
-                                    port: "input".into(),
-                                },
-                                NonZeroUsize::new(1).unwrap(),
-                            )?,
-                        ])),
-                        ..Default::default()
-                    })
+                            NonZeroUsize::new(1).unwrap(),
+                        )?,
+                    ]))
                 })
                 .register(registrar)
         }
@@ -854,11 +833,11 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
         .register(OBSERVER, |events| Ok(Observer(events)))
         .unwrap();
     let observed = Arc::new(Mutex::new(Vec::new()));
-    let mut host = KernelHost::new(catalog.instance());
+    let plugins = catalog.instance();
     let stages = vec![
-        host.plugins().prepare_load(&contracts, ()).unwrap(),
-        host.plugins().prepare_load(&loop_key, ()).unwrap(),
-        host.plugins()
+        plugins.prepare_load(&contracts, ()).unwrap(),
+        plugins.prepare_load(&loop_key, ()).unwrap(),
+        plugins
             .prepare_load(
                 &model_key,
                 MockModel {
@@ -867,7 +846,7 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
                 },
             )
             .unwrap(),
-        host.plugins()
+        plugins
             .prepare_load(&observer_key, observed.clone())
             .unwrap(),
     ];
@@ -891,13 +870,10 @@ fn independent_observer_attaches_without_basic_preset_or_tool() {
         .execution
         .discard_outputs
         .insert((mock::MODEL_PATH.into(), "tool".into()));
-    let candidate = host
-        .prepare(stages, options, "alternate", |_| Ok(()))
-        .unwrap();
-    host.publish(candidate).unwrap();
-    let generation = host.active().unwrap();
+    let snapshots = plugins.candidate_snapshots(&stages).unwrap();
+    let kernel = Kernel::build_with_options(snapshots, options).unwrap();
     for prompt in ["first", "second"] {
-        let events = turn(&generation, prompt);
+        let events = turn(&kernel, prompt);
         assert_eq!(
             events,
             [
@@ -980,25 +956,21 @@ fn assert_invalid_tool_feedback(replay: bool) {
         }
     }
 
-    let host =
-        mock::host_with_options(MockModel::default(), WrongCallTool(replay), mock::options())
+    let kernel =
+        mock::kernel_with_options(MockModel::default(), WrongCallTool(replay), mock::options())
             .unwrap();
-    let generation = host.active().unwrap();
     if replay {
-        assert_eq!(
-            turn(&generation, "real").last(),
-            Some(&AgentEvent::Completed)
-        );
+        assert_eq!(turn(&kernel, "real").last(), Some(&AgentEvent::Completed));
     }
-    let ingress = generation
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
@@ -1138,18 +1110,17 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
         }
     }
 
-    let host =
-        mock::host_with_options(MockModel::default(), DuplicateTool, mock::options()).unwrap();
-    let generation = host.active().unwrap();
-    let ingress = generation
+    let kernel =
+        mock::kernel_with_options(MockModel::default(), DuplicateTool, mock::options()).unwrap();
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
@@ -1178,7 +1149,7 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
         })
         .unwrap();
     assert_eq!(
-        turn(&generation, "next"),
+        turn(&kernel, "next"),
         [
             AgentEvent::ToolRequested(ToolCall {
                 name: "lookup".into(),
@@ -1193,7 +1164,7 @@ fn duplicate_completion_without_next_call_fails_instead_of_stranding_request() {
 }
 
 #[test]
-fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
+fn cancel_suspended_or_missing_tool_result_and_reuse_the_kernel() {
     use phenix_agent::{
         CONTRACTS_PLUGIN, TOOL_CONTRACT, ToolInvocation, ToolOutcome, tool_contract,
     };
@@ -1267,19 +1238,18 @@ fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
         }
     }
 
-    let host =
-        mock::host_with_options(MockModel::default(), IncompleteTool, mock::options()).unwrap();
-    let generation = host.active().unwrap();
-    let ingress = generation
+    let kernel =
+        mock::kernel_with_options(MockModel::default(), IncompleteTool, mock::options()).unwrap();
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
     for prompt in ["suspend", "missing"] {
-        generation
+        kernel
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 session
@@ -1324,7 +1294,7 @@ fn cancel_suspended_or_missing_tool_result_and_reuse_same_generation() {
             })
             .unwrap();
         assert_eq!(
-            turn(&generation, "healthy"),
+            turn(&kernel, "healthy"),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: "lookup".into(),

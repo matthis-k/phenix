@@ -260,9 +260,7 @@ in
         { nativeBuildInputs = [ self.packages.${system}.phenix-agent ]; }
         ''
           phenix-agent provider list
-          for profile in local advanced; do
-            printf 'smoke\n' | phenix-agent run --frontend terminal --profile "$profile" --provider fake --database :memory:
-          done
+          printf 'smoke\n' | phenix-agent run --frontend terminal --provider fake --database :memory:
           touch $out
         '';
     # Without plugins only the launcher itself is compiled.
@@ -409,11 +407,7 @@ in
         cargo test --locked --offline -p phenix-graph --no-default-features --doc
       '';
     };
-    integration =
-      if integrationPackages == [ ] then
-        test "integration" [ "phenix-kernel" ] "--test storage"
-      else
-        test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
+    integration = test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
   };
   devShells.${system}.default = pkgs.mkShell {
     packages = [

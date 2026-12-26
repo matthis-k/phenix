@@ -13,13 +13,11 @@ struct Client {
 }
 
 impl Client {
-    fn new(profile: &str) -> Self {
+    fn new() -> Self {
         Self::with_args(&[
             "run",
             "--frontend",
             "acp",
-            "--profile",
-            profile,
             "--provider",
             "fake",
             "--ephemeral",
@@ -117,51 +115,49 @@ impl Drop for Client {
 }
 
 #[test]
-fn official_sdk_server_streams_correlated_tools_in_both_compositions() {
-    for profile in ["local", "advanced"] {
-        let mut client = Client::new(profile);
-        let (init, _) = client.request(
-            1,
-            "initialize",
-            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+fn official_sdk_server_streams_correlated_tools() {
+    let mut client = Client::new();
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], 1);
+    let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
+    let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
+    let mut previous = None;
+    for (id, text) in [(3, "ab"), (4, "cd")] {
+        let (response, notices) = client.request(
+            id,
+            "session/prompt",
+            json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}),
         );
-        assert_eq!(init["result"]["protocolVersion"], 1);
-        let (new, _) = client.request(2, "session/new", json!({"cwd": "/", "mcpServers": []}));
-        let session = new["result"]["sessionId"].as_str().unwrap().to_owned();
-        let mut previous = None;
-        for (id, text) in [(3, "ab"), (4, "cd")] {
-            let (response, notices) = client.request(
-                id,
-                "session/prompt",
-                json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}),
-            );
-            assert_eq!(response["result"]["stopReason"], "end_turn");
-            assert!(notices.iter().all(|notice| notice["sessionId"] == session));
-            let updates: Vec<_> = notices.iter().map(|notice| &notice["update"]).collect();
-            let started = updates
+        assert_eq!(response["result"]["stopReason"], "end_turn");
+        assert!(notices.iter().all(|notice| notice["sessionId"] == session));
+        let updates: Vec<_> = notices.iter().map(|notice| &notice["update"]).collect();
+        let started = updates
+            .iter()
+            .find(|update| update["sessionUpdate"] == "tool_call")
+            .unwrap();
+        let finished = updates
+            .iter()
+            .find(|update| update["sessionUpdate"] == "tool_call_update")
+            .unwrap();
+        assert_eq!(started["toolCallId"], finished["toolCallId"]);
+        assert_eq!(finished["status"], "completed");
+        assert_ne!(previous.as_ref(), Some(&started["toolCallId"]));
+        previous = Some(started["toolCallId"].clone());
+        assert!(
+            updates
                 .iter()
-                .find(|update| update["sessionUpdate"] == "tool_call")
-                .unwrap();
-            let finished = updates
-                .iter()
-                .find(|update| update["sessionUpdate"] == "tool_call_update")
-                .unwrap();
-            assert_eq!(started["toolCallId"], finished["toolCallId"]);
-            assert_eq!(finished["status"], "completed");
-            assert_ne!(previous.as_ref(), Some(&started["toolCallId"]));
-            previous = Some(started["toolCallId"].clone());
-            assert!(
-                updates
-                    .iter()
-                    .all(|update| update["sessionUpdate"] != "user_message_chunk")
-            );
-            let output = updates
-                .iter()
-                .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
-                .map(|update| update["content"]["text"].as_str().unwrap())
-                .collect::<String>();
-            assert_eq!(output, format!("fake: {text}{text}"));
-        }
+                .all(|update| update["sessionUpdate"] != "user_message_chunk")
+        );
+        let output = updates
+            .iter()
+            .filter(|update| update["sessionUpdate"] == "agent_message_chunk")
+            .map(|update| update["content"]["text"].as_str().unwrap())
+            .collect::<String>();
+        assert_eq!(output, format!("fake: {text}{text}"));
     }
 }
 
@@ -178,8 +174,6 @@ fn persistent_session_load_replays_after_process_restart() {
         "run",
         "--frontend",
         "acp",
-        "--profile",
-        "local",
         "--provider",
         "fake",
         "--session-root",
@@ -227,9 +221,7 @@ fn persistent_session_load_replays_after_process_restart() {
     );
     drop(first);
 
-    let mut changed_args = args;
-    changed_args[4] = "advanced";
-    let mut changed = Client::with_args(&changed_args);
+    let mut changed = Client::with_args(&[&args[..], &["--workspace-id", "other"]].concat());
     initialize(&mut changed);
     assert_refused(
         &mut changed,
@@ -312,18 +304,17 @@ fn acp_adoption_is_explicit_and_never_rebinds_existing_history() {
             )
             .unwrap();
     }
-    let load = |profile, adopt| {
+    let load = |workspace: &[&'static str], adopt| {
         let mut args = vec![
             "run",
             "--frontend",
             "acp",
-            "--profile",
-            profile,
             "--provider",
             "fake",
             "--session-root",
             root.to_str().unwrap(),
         ];
+        args.extend(workspace);
         if adopt {
             args.push("--adopt-unbound-session");
         }
@@ -335,13 +326,13 @@ fn acp_adoption_is_explicit_and_never_rebinds_existing_history() {
             json!({"sessionId":"s-1", "cwd":root, "mcpServers":[]}),
         )
     };
-    for (profile, adopt, allowed) in [
-        ("local", false, false),
-        ("local", true, true),
-        ("local", false, true),
-        ("advanced", true, false),
+    for (workspace, adopt, allowed) in [
+        (&[][..], false, false),
+        (&[], true, true),
+        (&[], false, true),
+        (&["--workspace-id", "other"], true, false),
     ] {
-        let (reply, updates) = load(profile, adopt);
+        let (reply, updates) = load(workspace, adopt);
         if allowed {
             assert!(reply["result"].is_object(), "{reply}");
             assert!(
@@ -366,8 +357,6 @@ fn acp_read_fixture_uses_real_granted_file_and_denies_missing_alias() {
         "run",
         "--frontend",
         "acp",
-        "--profile",
-        "read-fixture",
         "--provider",
         "fake",
         "--ephemeral",
@@ -410,8 +399,6 @@ fn launcher_turn_limits_reach_ordinary_acp_sessions() {
         "run",
         "--frontend",
         "acp",
-        "--profile",
-        "local",
         "--provider",
         "fake",
         "--ephemeral",
@@ -449,7 +436,7 @@ fn launcher_turn_limits_reach_ordinary_acp_sessions() {
 #[test]
 fn live_user_projection_is_negotiated_and_emitted_once_before_model_output() {
     const CAPABILITY: &str = "io.github.matthis-k.phenix-ai/liveUserMessage";
-    let mut client = Client::new("local");
+    let mut client = Client::new();
     let (init, _) = client.request(
         1,
         "initialize",
@@ -487,8 +474,6 @@ fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
         "run",
         "--frontend",
         "acp",
-        "--profile",
-        "managed",
         "--credential-store",
         "keyring",
         "--grant-account",
@@ -554,7 +539,7 @@ fn managed_acp_starts_without_model_and_enforces_exact_account_grants() {
 
 #[test]
 fn ordinary_acp_never_grants_account_management() {
-    let mut client = Client::new("local");
+    let mut client = Client::new();
     let (init, _) = client.request(
         1,
         "initialize",
@@ -581,8 +566,6 @@ fn a_managed_session_continues_with_another_granted_model() {
             "run",
             "--frontend",
             "acp",
-            "--profile",
-            "managed",
             "--session-root",
             root.to_str().unwrap(),
         ]
@@ -697,8 +680,6 @@ cat "$(dirname "$0")/answer"
         "run",
         "--frontend",
         "acp",
-        "--profile",
-        "managed",
         "--session-root",
         sessions.to_str().unwrap(),
         "--grant-anonymous-model",
@@ -778,20 +759,18 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         .create(&root)
         .unwrap();
     let cwd = std::env::current_dir().unwrap();
-    let start = |model: &str, advanced: bool| {
+    let start = |model: &str, project: bool| {
         let grant = format!("ovhcloud-anonymous/api/chat-completions/{model}");
         let mut args = vec![
             "run",
             "--frontend",
             "acp",
-            "--profile",
-            if advanced { "advanced" } else { "managed" },
             "--session-root",
             root.to_str().unwrap(),
             "--grant-anonymous-model",
             &grant,
         ];
-        if advanced {
+        if project {
             args.extend(["--workspace", cwd.to_str().unwrap()]);
         }
         let mut client = Client::with_args(&args);
@@ -805,11 +784,8 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         assert!(caps["sessionCapabilities"]["list"].is_object());
         let meta = &caps["_meta"];
         assert_eq!(meta[SELECTION], true);
-        let preset = &meta["io.github.matthis-k.phenix-ai/advanced"];
-        assert_eq!(preset.is_object(), advanced);
-        if advanced {
-            assert_eq!(preset["approval"], "once");
-        }
+        let reads = &meta["io.github.matthis-k.phenix-ai/projectReads"];
+        assert_eq!(*reads, if project { json!("ask") } else { Value::Null });
         let offers = meta["io.github.matthis-k.phenix-ai/anonymousModels"]
             .as_array()
             .unwrap();
@@ -853,26 +829,26 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
     drop(client);
     #[cfg(target_os = "linux")]
     {
-        let (mut advanced, _) = start("one/model", true);
-        let (listed, _) = advanced.request(2, "session/list", json!({"cwd": cwd}));
+        let (mut project, _) = start("one/model", true);
+        let (listed, _) = project.request(2, "session/list", json!({"cwd": cwd}));
         assert_eq!(listed["result"]["sessions"], json!([]));
         assert!(
-            advanced
+            project
                 .request(3, "session/load", load.clone())
                 .0
                 .get("error")
                 .is_some()
         );
-        let (created, _) = advanced.request(4, "session/new", new(&choice));
-        let advanced_id = created["result"]["sessionId"]
+        let (created, _) = project.request(4, "session/new", new(&choice));
+        let project_id = created["result"]["sessionId"]
             .as_str()
-            .expect("advanced session");
-        let advanced_load = json!({"sessionId": advanced_id, "cwd": cwd, "mcpServers": []});
-        drop(advanced);
+            .expect("project session");
+        let project_load = json!({"sessionId": project_id, "cwd": cwd, "mcpServers": []});
+        drop(project);
         let (mut fresh, _) = start("one/model", true);
         assert!(
             fresh
-                .request(2, "session/load", advanced_load.clone())
+                .request(2, "session/load", project_load.clone())
                 .0
                 .get("result")
                 .is_some()
@@ -881,7 +857,7 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         let (mut basic, _) = start("one/model", false);
         assert!(
             basic
-                .request(2, "session/load", advanced_load)
+                .request(2, "session/load", project_load)
                 .0
                 .get("error")
                 .is_some()
@@ -897,8 +873,6 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
         "run",
         "--frontend",
         "acp",
-        "--profile",
-        "local",
         "--provider",
         "fake",
         "--session-root",
@@ -964,8 +938,6 @@ fn advanced_authorizes_one_project_call_at_a_time() {
             "run",
             "--frontend",
             "acp",
-            "--profile",
-            "advanced",
             "--provider",
             "fake",
             "--ephemeral",

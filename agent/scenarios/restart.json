@@ -2,7 +2,7 @@
   "version": 1,
   "name": "restart",
   "description": "A killed process loses no finished turn",
-  "start": {"profile": "local", "durable": true},
+  "start": {"durable": true},
   "steps": [
     {"do": "prompt", "text": "ab"},
     {"do": "prompt", "text": "cd"},

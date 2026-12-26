@@ -8,13 +8,8 @@ phenix-graph = { path = "../phenix-graphs" }
 phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
 
 [dev-dependencies]
-phenix-storage = { path = "../phenix-storage" }
 tempfile = "3"
 
 [[bench]]
 name = "callback_lease"
-harness = false
-
-[[bench]]
-name = "composition_planning"
 harness = false

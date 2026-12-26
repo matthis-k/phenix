@@ -22,8 +22,11 @@ use std::{
 fn builder_and_binding_errors_preserve_interface_context() {
     let definition = Arc::new(ComponentDef::map(|value: i64| value));
     let contract = Contract::new("test/worker", definition.interface().clone()).unwrap();
-    let mut builder = NetworkBuilder::new();
-    let error = builder.claim(&contract).unwrap_err();
+    let error = ComponentDef::map(|text: String| text)
+        .claim(&contract)
+        .map_err(NetworkError::from)
+        .err()
+        .unwrap();
     let source = error
         .source()
         .unwrap()
@@ -38,10 +41,11 @@ fn builder_and_binding_errors_preserve_interface_context() {
     assert_eq!(source.path.as_ref(), "");
     assert_eq!(source.endpoint.as_deref(), Some("input input"));
     assert_eq!(source.expected, Some(Value::local(0_i64).identity()));
-    assert_eq!(source.actual, None);
-    assert_eq!(*source.reason, InterfaceReason::MissingPort);
+    assert_eq!(source.actual, Some(Value::local(String::new()).identity()));
+    assert_eq!(*source.reason, InterfaceReason::IncompatibleType);
     assert!(source.source().is_none());
 
+    let mut builder = NetworkBuilder::new();
     builder.add("worker", definition).unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
     let error = compiled
@@ -124,81 +128,20 @@ fn failure_preserves_interface_reason_and_exact_shape_context() {
     }
 }
 
-struct InvalidWire;
-impl phenix_graph::ContractValue for InvalidWire {
-    fn schema() -> phenix_graph::Schema {
-        phenix_graph::Schema {
-            name: "invalid-wire".into(),
-            revision: 0,
-            structure: "unit".into(),
-            codec: "".into(),
-        }
-    }
-    fn encode(&self) -> Vec<u8> {
-        vec![]
-    }
-    fn decode(_: &[u8]) -> Result<Self, phenix_graph::Failure> {
-        Ok(Self)
-    }
-}
-impl phenix_graph::InputRecord for InvalidWire {
-    fn input_ports() -> Result<Vec<phenix_graph::PortDef>, InterfaceError> {
-        Ok(vec![
-            phenix_graph::InputKey::<Self>::encoded("value").definition()?,
-        ])
-    }
-    fn map_inputs(
-        _: &mut phenix_graph::ProcessContext,
-        _: &str,
-        _: impl FnOnce(&mut phenix_graph::ProcessContext, Self) -> Result<Value, phenix_graph::Failure>,
-    ) -> Result<Value, phenix_graph::Failure> {
-        panic!("invalid schema must fail before reconstruction")
-    }
-}
-
-#[test]
-fn input_record_and_key_definition_failures_keep_concrete_interface_sources() {
-    use phenix_graph::interface::PortableSchemaField;
-    use phenix_graph::{FailureKind, InputKey, ProcessContext};
-
-    let mut context = ProcessContext::new([("value".into(), Value::of(7_i64))].into(), vec![]);
-    let record_failure = context.input_record::<InvalidWire>().unwrap_err();
-    let key_failure = InputKey::<InvalidWire>::encoded("value")
-        .map_input(&mut context, "", |_, value| Ok(Value::of(value)))
-        .unwrap_err();
-    for failure in [record_failure, key_failure] {
-        assert_eq!(failure.kind(), FailureKind::Framework);
-        let source = failure
-            .source()
-            .unwrap()
-            .downcast_ref::<InterfaceError>()
-            .unwrap();
-        assert_eq!(
-            *source.reason,
-            InterfaceReason::InvalidPortableSchema {
-                field: PortableSchemaField::Codec,
-                value: "".into(),
-            }
-        );
-        assert_eq!(source.phase, InterfacePhase::Definition);
-        assert_eq!(source.path.as_ref(), "");
-        assert_eq!(source.expected, None);
-        assert_eq!(source.actual, None);
-        assert!(source.source().is_none());
-    }
-    assert!(context.input("value").is_some());
-}
-
 #[test]
 fn composition_forwards_network_then_interface_without_inventing_leaf_causes() {
-    let definition = Arc::new(ComponentDef::map(|value: i64| value));
-    let contract = Contract::new("test/worker", definition.interface().clone()).unwrap();
     let mut builder = NetworkBuilder::new();
-    builder.add("worker", definition).unwrap();
-    builder.require_contract("worker", &contract).unwrap();
+    for (name, definition) in [
+        ("number", ComponentDef::map(|value: i64| value)),
+        ("text", ComponentDef::map(|value: String| value)),
+    ] {
+        let contract = Contract::new("test/worker", definition.interface().clone()).unwrap();
+        let definition = definition.claim(&contract).unwrap();
+        builder.add(name, Arc::new(definition)).unwrap();
+    }
     let error = Composer::new(builder.build().unwrap())
         .err()
-        .expect("unclaimed component");
+        .expect("conflicting definitions of one contract");
     let source = error
         .source()
         .unwrap()
@@ -213,21 +156,21 @@ fn composition_forwards_network_then_interface_without_inventing_leaf_causes() {
         .unwrap()
         .downcast_ref::<InterfaceError>()
         .unwrap();
-    assert_eq!(source.contract.as_deref(), Some("test/worker"));
-    assert_eq!(source.path.as_ref(), "worker");
-    assert_eq!(source.phase, InterfacePhase::Compiled);
+    assert!(matches!(
+        source.reason.as_ref(),
+        InterfaceReason::DifferingContractDefinition { .. }
+    ));
     assert!(source.source().is_none());
     assert!(
         ComposeError::InvalidEdit {
             registration: "diagnostic".into(),
-            reason: Box::new(phenix_graph::InvalidEditReason::MissingReplacement {
+            reason: Box::new(phenix_graph::InvalidEditReason::DuplicateSource {
                 path: "missing".into()
             }),
         }
         .source()
         .is_none()
     );
-    assert!(ComposeError::Panicked.source().is_none());
 }
 
 #[test]

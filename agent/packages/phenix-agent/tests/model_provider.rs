@@ -9,7 +9,7 @@ use phenix_agent::{
 };
 use std::collections::BTreeMap;
 
-fn fixture(advanced: bool, response_limit: usize) -> phenix_kernel::host::KernelHost {
+fn fixture(advanced: bool, response_limit: usize) -> std::sync::Arc<phenix_kernel::Kernel> {
     let backend = CommandBackend::new("cat", Vec::new(), 1024, response_limit);
     let additional = if advanced {
         BTreeMap::from([("reference".into(), Environment::new())])
@@ -34,11 +34,10 @@ fn fixture(advanced: bool, response_limit: usize) -> phenix_kernel::host::Kernel
 #[test]
 fn real_executable_streams_in_both_profiles() {
     for advanced in [false, true] {
-        let host = fixture(advanced, 128);
-        let generation = host.active().unwrap();
+        let kernel = fixture(advanced, 128);
         let mut events = Vec::new();
         run_turn(
-            &generation,
+            &kernel,
             "first\nsecond\n".into(),
             Default::default(),
             |event| events.push(event.clone()),
@@ -56,20 +55,16 @@ fn real_executable_streams_in_both_profiles() {
 }
 
 #[test]
-fn oversized_response_fails_and_next_turn_can_reuse_generation() {
-    let host = fixture(false, 4);
-    let generation = host.active().unwrap();
+fn oversized_response_fails_and_next_turn_can_reuse_the_kernel() {
+    let kernel = fixture(false, 4);
     let mut events = Vec::new();
-    let result = run_turn(
-        &generation,
-        "too long".into(),
-        Default::default(),
-        |event| events.push(event.clone()),
-    );
+    let result = run_turn(&kernel, "too long".into(), Default::default(), |event| {
+        events.push(event.clone())
+    });
     assert!(result.is_err());
     assert!(!events.contains(&AgentEvent::Completed));
     events.clear();
-    run_turn(&generation, "ok".into(), Default::default(), |event| {
+    run_turn(&kernel, "ok".into(), Default::default(), |event| {
         events.push(event.clone())
     })
     .unwrap();

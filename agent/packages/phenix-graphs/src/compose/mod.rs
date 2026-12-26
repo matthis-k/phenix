@@ -1,109 +1,29 @@
-//! Owned declarative composition, independent of plugin and execution lifecycles.
+//! Build one network from patches that independent authors contribute.
 //!
-//! Registering a patch approves its writes. The host decides what to register;
-//! there is no separate write permission. Root exports and source edits remain
-//! public-only.
-//! A composite may separately opt into internal nested Add/Connect extensions
-//! or expose specific child replacement seams.
-//! Every ancestor on a nested extension path must explicitly opt in.
-//!
-//! # Order and replay
-//! Every registration is applied, or the whole update is rejected. Dependencies
-//! must exist and form a DAG. They are the only order between writes: two
-//! registrations that overlap without one depending on the other are a conflict.
+//! A [`Composer`] applies each [`Registration`] on top of the ones before it, and
+//! rejects a registration that leaves the network invalid. A registration may
+//! only write a declaration that another registration wrote if it depends on
+//! that one, so the result never depends on the order of unrelated authors.
 //! There is no numeric priority.
-//!
-//! # Writes and origins
-//! A component write covers a single root declaration, a connection write covers
-//! both symbolic endpoints (capacity is the value, not part of the key), an
-//! export write covers one name and direction, and a source write one start name.
-//! Splices write the original anchor plus every removed/generated edge key;
-//! `Composition::footprints` exposes the fully resolved writes.
-//! `NetworkPatch::footprints` is context-free and cannot include a dependent
-//! splice's predecessor edges.
-//! Payload origins must be absent or exactly the registration origin, including
-//! inside composite definitions. Add/Replace stamp that exact origin only on the
-//! declaration being written. Claims are never inferred, copied from the old
-//! declaration; canonical compilation validates
-//! the complete candidate's contracts. Every applied Add/Replace checkpoints its
-//! claims and private requests as final-state obligations, even when a later
-//! edit in the same patch replaces that declaration again. Recomposition starts
-//! these checkpoints afresh from the frozen base and all edits.
-//!
-//! # Planning limits
-//!
-//! Composition planning has a `PlanningLimits { max_units: 1_000_000 }` default.
-//! Set the allowance with `composer.set_planning_limits(...)` before an update. Large valid registries can require a larger finite allowance.
-//!
-//! Units reserve logical planning operations/storage and symbolic query/copy/scan
-//! bytes before work. Ancestor rows reserve their full
-//! logical Boolean length, and generated paths their bytes before allocation.
-//! Explicit predicate operands and possible diagnostic copies are preflighted;
-//! internal BTree comparison multiplicity is excluded. Reservations are conservative
-//! and never refunded. First denied reservation returns `PlanningBudgetExceeded`
-//! before any later semantic error; with sufficient allowance semantic order remains
-//! unchanged. Incoming owned
-//! input construction, opaque payloads, replay/network copying/compiler work,
-//! arbitrary callbacks/destructors and allocation failure are outside this logical
-//! allowance. It is not a wall-clock/allocator-byte/total-work guarantee.
-//!
-//! For a synchronous host scope, `register_with_planning_usage(registrations,
-//! &mut used_units)` consumes an ordinary caller-owned counter, including on failed
-//! attempts. Use the same counter and configured limit on all participating
-//! Composers; the borrow is not retained. Ordinary `register`/`revoke` start fresh
-//! per-update counters. There is no public meter, cross-thread sharing, or cumulative
-//! revoke API. Kernel configures `BuildOptions::planning_limits` and shares one
-//! counter across the complete build's main prefixes and static self-import previews.
-//!
-//! Updates prepare before committing. `into_iter`, `next`, iterator Drop, and
-//! rejected candidate cleanup are caught before publication; cleanup cannot replace
-//! an established semantic/budget error. Only nondropping field replacements commit
-//! registry and composition. A catchable retired-state Drop panic after commit is
-//! suppressed and the published update remains successful. Failed attempts keep
-//! old registry/topology/generation; successful unchanged topology still refreshes
-//! generation. Abort, double panic and nontermination are outside the native boundary.
-//!
-use crate::GraphOrigin;
-use crate::network::{CompiledNetwork, NetworkDef, NetworkError, normalize_requirements};
+
+use crate::component::ComponentDef;
+use crate::interface::Interface;
+use crate::network::{
+    CompiledNetwork, ConnectionDef, InputProjection, NetworkDef, NetworkError, PortPath,
+};
+use crate::{GraphOrigin, PortDef};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 mod author;
-mod budget;
 mod edit;
-mod planning;
-mod replay;
 
 pub use author::{PatchBuilder, PatchComponent, PatchInput, PatchMap, PatchOutput};
-use budget::PlanningBudget;
 pub use edit::{ConnectionKey, Edit, Footprint, NetworkPatch};
 
-/// Finite logical composition planning allowance.
-///
-/// The default 1,000,000 units is a new host resource policy: previously valid
-/// unbounded inputs may now require a larger finite allowance. Each explicit
-/// planning visit/lookup and constructed scalar slot costs one unit; symbolic
-/// query/copy/scan bytes cost one unit each plus one operation unit. Predicate
-/// operands and possible diagnostic copies are reserved before the decision.
-/// Ancestor masks reserve their logical length
-/// as Boolean cells. Reservations are cumulative and never refunded.
-/// BTree-internal comparisons, allocation rounding/failure, opaque payloads,
-/// incoming input construction/iterator code, replay, network cloning, compiler
-/// and arbitrary native callbacks/destructors are not bounded. This is neither a
-/// wall-clock/byte cap nor a total build-work allowance. Empty planning is free.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlanningLimits {
-    pub max_units: usize,
-}
-impl Default for PlanningLimits {
-    fn default() -> Self {
-        Self {
-            max_units: 1_000_000,
-        }
-    }
-}
-
-/// Trusted host envelope, deliberately separate from the patch payload.
+/// A patch with the identity and dependencies its host gives it.
 #[derive(Clone, Debug)]
 pub struct Registration {
     id: String,
@@ -125,27 +45,12 @@ impl Registration {
             patch,
         }
     }
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-    pub fn patch(&self) -> &NetworkPatch {
-        &self.patch
-    }
-    pub fn dependencies(&self) -> &BTreeSet<String> {
-        &self.dependencies
-    }
-    pub fn origin(&self) -> &GraphOrigin {
-        &self.origin
-    }
 }
 
-/// Replay failures retain only the affected symbolic metadata, never an edit or factory.
+/// Why an edit does not apply to the network it was made for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InvalidEditReason {
     DuplicateComponent {
-        path: String,
-    },
-    MissingReplacement {
         path: String,
     },
     DuplicateConnection {
@@ -162,22 +67,22 @@ pub enum InvalidEditReason {
     },
     MissingInputComponent {
         name: String,
-        target: crate::network::PortPath,
+        target: PortPath,
     },
     MissingInputPort {
         name: String,
-        target: crate::network::PortPath,
+        target: PortPath,
     },
     DuplicateOutputExport {
         name: String,
     },
     MissingOutputComponent {
         name: String,
-        target: crate::network::PortPath,
+        target: PortPath,
     },
     MissingOutputPort {
         name: String,
-        target: crate::network::PortPath,
+        target: PortPath,
     },
     DuplicateSource {
         path: String,
@@ -186,38 +91,26 @@ pub enum InvalidEditReason {
         anchor: ConnectionKey,
         connection: ConnectionKey,
     },
-    UnknownComposite {
-        path: String,
-    },
-    UnknownNestedComponent {
-        path: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposeError {
     DuplicateRegistration(String),
+    /// Dependencies are registered before their dependents.
     MissingDependency {
         registration: String,
         dependency: String,
-    },
-    DependencyCycle,
-    PlanningBudgetExceeded {
-        limit: usize,
     },
     Conflict {
         first: String,
         second: String,
         footprint: Box<Footprint>,
     },
-    PrivateEditScope(String),
-    ForgedOrigin(String),
     InvalidEdit {
         registration: String,
         reason: Box<InvalidEditReason>,
     },
     Network(NetworkError),
-    Panicked,
 }
 impl From<NetworkError> for ComposeError {
     fn from(error: NetworkError) -> Self {
@@ -238,563 +131,286 @@ impl std::error::Error for ComposeError {
     }
 }
 
-/// Published immutable candidate and its complete compiled topology.
-#[derive(Clone, Debug)]
-pub struct Composition {
-    network: NetworkDef,
-    compiled: CompiledNetwork,
-    footprints: BTreeMap<String, BTreeSet<Footprint>>,
-}
-impl Composition {
-    pub fn network(&self) -> &NetworkDef {
-        &self.network
-    }
-    /// Native topology with authoritative contract binding and `inspect(path)`
-    /// exposing exact declared origins separately from inherited provenance.
-    pub fn compiled(&self) -> &CompiledNetwork {
-        &self.compiled
-    }
-    /// IDs of every applied registration.
-    pub fn active(&self) -> BTreeSet<String> {
-        self.footprints.keys().cloned().collect()
-    }
-    /// Fully resolved exact writes by registration, including splice edges.
-    pub fn footprints(&self) -> &BTreeMap<String, BTreeSet<Footprint>> {
-        &self.footprints
-    }
+#[derive(Clone)]
+struct Applied {
+    /// Every registration this one depends on, directly or not.
+    ancestors: BTreeSet<String>,
+    writes: BTreeSet<Footprint>,
 }
 
-/// Every update validates a full candidate plan and issues a new compilation
-/// identity. An unchanged selected topology may reuse compiled lowering, but
-/// generation-bound handles are always invalidated on successful publication.
-/// Failed updates retain the previous registry, topology, and identity. No
-/// factories are invoked or external side-effect rollback promised. Panics are
-/// converted to `Panicked` before publication. Retired-state cleanup panics after
-/// commit are suppressed: a published update remains successful. Abort, double
-/// panic and nontermination are outside the native unwind boundary.
+/// A network under composition. A failed registration changes nothing.
+#[derive(Clone)]
 pub struct Composer {
-    base: NetworkDef,
-    registrations: BTreeMap<String, Registration>,
-    current: Composition,
-    planning_limits: PlanningLimits,
+    network: NetworkDef,
+    compiled: CompiledNetwork,
+    applied: BTreeMap<String, Applied>,
+    /// The output that currently feeds each spliced connection's destination.
+    splices: BTreeMap<ConnectionKey, PortPath>,
+}
+impl Default for Composer {
+    fn default() -> Self {
+        Self::new(NetworkDef::default()).expect("an empty network is valid")
+    }
 }
 impl Composer {
     pub fn new(base: NetworkDef) -> Result<Self, ComposeError> {
-        let planning_limits = PlanningLimits::default();
-        let mut used = 0;
-        let mut budget = PlanningBudget::new(planning_limits, &mut used)?;
-        let current = match guarded(|| compose(&base, &BTreeMap::new(), None, &mut budget)) {
-            Ok(current) => current,
-            Err(error) => {
-                dispose(base);
-                return Err(error);
-            }
-        };
         Ok(Self {
-            base,
-            registrations: BTreeMap::new(),
-            current,
-            planning_limits,
+            compiled: base.compile()?,
+            network: base,
+            applied: BTreeMap::new(),
+            splices: BTreeMap::new(),
         })
     }
-    pub fn current(&self) -> &Composition {
-        &self.current
+
+    pub fn network(&self) -> &NetworkDef {
+        &self.network
     }
-    /// Apply the logical planning policy to future updates without publication.
-    pub fn set_planning_limits(&mut self, limits: PlanningLimits) {
-        self.planning_limits = limits;
+
+    /// The current network. Handles bound to an earlier one are rejected.
+    pub fn compiled(&self) -> &CompiledNetwork {
+        &self.compiled
     }
-    /// Batch admission permits dependencies to be supplied in any order.
+
     pub fn register(
         &mut self,
-        registrations: impl IntoIterator<Item = Registration>,
-    ) -> Result<&Composition, ComposeError> {
-        self.register_with_planning_usage(registrations, &mut 0)
-    }
-
-    /// Admit using a caller-owned cumulative planning counter. Consumed units
-    /// survive failure; the borrow is not retained. All Composers in one host
-    /// build (including self-previews) must use the same counter and limit.
-    /// The first denied reservation wins; with sufficient allowance semantic
-    /// error order is unchanged. Cleanup never replaces a conclusive error.
-    pub fn register_with_planning_usage(
-        &mut self,
-        registrations: impl IntoIterator<Item = Registration>,
-        used_units: &mut usize,
-    ) -> Result<&Composition, ComposeError> {
-        let mut input = Some(registrations);
-        let mut iterator = None;
-        let mut pending = None;
-        let mut candidate = BTreeMap::new();
-        // Keep user-owned cleanup outside the unwind closure. In particular,
-        // iterator Drop must finish before either published field is replaced.
-        let mut result = guarded(|| {
-            let mut budget = PlanningBudget::new(self.planning_limits, used_units)?;
-            iterator = Some(input.take().expect("input").into_iter());
-            for (id, registration) in &self.registrations {
-                budget.text(id)?;
-                budget.text(id)?;
-                budget.registration_copy(registration)?;
-                candidate.insert(id.clone(), registration.clone());
-            }
-            loop {
-                pending = iterator.as_mut().expect("iterator").next();
-                let Some(registration) = pending.as_ref() else {
-                    break;
-                };
-                // Reserve query, possible diagnostic and inserted key before
-                // deciding duplicate admission.
-                budget.text(&registration.id)?;
-                budget.text(&registration.id)?;
-                budget.text(&registration.id)?;
-                budget.charge(1)?;
-                if candidate.contains_key(&registration.id) {
-                    return Err(ComposeError::DuplicateRegistration(registration.id.clone()));
-                }
-                let registration = pending.take().expect("pending registration");
-                candidate.insert(registration.id.clone(), registration);
-            }
-            compose(&self.base, &candidate, Some(&self.current), &mut budget)
-        });
-        let clean = dispose(iterator) & dispose(input) & dispose(pending);
-        if !clean && result.is_ok() {
-            dispose(result);
-            result = Err(ComposeError::Panicked);
-        }
-        match result {
-            Ok(current) => {
-                self.commit(candidate, current);
-                Ok(&self.current)
-            }
-            Err(error) => {
-                dispose(candidate);
-                Err(error)
-            }
-        }
-    }
-    /// Remove the prerequisite and its transitive dependents, then rebuild.
-    /// Returns all explicitly deactivated registration IDs, dependents included.
-    pub fn revoke(&mut self, id: &str) -> Result<BTreeSet<String>, ComposeError> {
-        let mut candidate = BTreeMap::new();
-        let result = guarded(|| {
-            let mut used = 0;
-            let mut budget = PlanningBudget::new(self.planning_limits, &mut used)?;
-            let removed = dependent_closure(&self.registrations, id, &mut budget)?;
-            for (id, registration) in &self.registrations {
-                budget.text(id)?;
-                if !removed.contains(id) {
-                    budget.text(id)?;
-                    budget.text(id)?;
-                    budget.registration_copy(registration)?;
-                    candidate.insert(id.clone(), registration.clone());
-                }
-            }
-            let current = compose(&self.base, &candidate, Some(&self.current), &mut budget)?;
-            Ok((current, removed))
-        });
-        match result {
-            Ok((current, removed)) => {
-                self.commit(candidate, current);
-                Ok(removed)
-            }
-            Err(error) => {
-                dispose(candidate);
-                Err(error)
-            }
-        }
-    }
-
-    fn commit(&mut self, candidate: BTreeMap<String, Registration>, current: Composition) {
-        let retired_registry = std::mem::replace(&mut self.registrations, candidate);
-        let retired_current = std::mem::replace(&mut self.current, current);
-        // Publication is complete. A catchable retired Drop panic cannot turn
-        // a successful atomic update into a reported precommit failure.
-        dispose(retired_current);
-        dispose(retired_registry);
-    }
-}
-
-/// Collect exact transitive dependents with one reverse-index traversal.
-/// Only the ephemeral per-update inventory is examined; publication remains
-/// atomic under guarded_compose.
-fn dependent_closure(
-    registrations: &BTreeMap<String, Registration>,
-    root: &str,
-    budget: &mut PlanningBudget<'_>,
-) -> Result<BTreeSet<String>, ComposeError> {
-    if registrations.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    budget.text(root)?;
-    if !registrations.contains_key(root) {
-        return Ok(BTreeSet::new());
-    }
-    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (id, registration) in registrations {
-        budget.charge(1)?;
-        for dependency in &registration.dependencies {
-            budget.text(dependency)?;
-            budget.charge(2)?;
-            dependents
-                .entry(dependency.as_str())
-                .or_default()
-                .push(id.as_str());
-        }
-    }
-    let mut removed = BTreeSet::new();
-    budget.charge(1)?;
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        budget.charge(1)?;
-        budget.text(id)?;
-        budget.text(id)?;
-        budget.charge(1)?;
-        if !removed.insert(id.to_owned()) {
-            continue;
-        }
-        budget.text(id)?;
-        if let Some(children) = dependents.get(id) {
-            budget.charge(children.len())?;
-            stack.extend(children.iter().copied());
-        }
-    }
-    Ok(removed)
-}
-
-fn guarded<T>(operation: impl FnOnce() -> Result<T, ComposeError>) -> Result<T, ComposeError> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)) {
-        Ok(result) => result,
-        Err(payload) => {
-            crate::discard_panic_payload(payload);
-            Err(ComposeError::Panicked)
-        }
-    }
-}
-
-fn dispose(value: impl Sized) -> bool {
-    guarded(|| {
-        drop(value);
-        Ok(())
-    })
-    .is_ok()
-}
-
-fn compose(
-    base: &NetworkDef,
-    registrations: &BTreeMap<String, Registration>,
-    previous: Option<&Composition>,
-    budget: &mut PlanningBudget<'_>,
-) -> Result<Composition, ComposeError> {
-    let plan = planning::plan(registrations, budget)?;
-    // Composer edits are monotonic per operation: a registration can only be
-    // added under a fresh ID or removed together with its dependents; an
-    // existing registration and the frozen base cannot be replaced in place.
-    // If all *writing* registrations remain, their edits and relative
-    // dependency replay order are unchanged. Zero-edit registrations
-    // can be added/removed without changing the network or its code leases.
-    //
-    // Run the complete planner first: even an empty registration may be cyclic.
-    // Publish the *new* manifest and exact footprints with a fresh generation
-    // identity, so old bound handles become stale even when the topology is
-    // unchanged. Other write-set changes are replayed and compiled,
-    // except the strictly checked source-pruning case below.
-    if let Some(previous) = previous {
-        for id in previous.footprints.keys() {
-            budget.text(id)?;
-            budget.text(id)?;
-            budget.charge(1)?;
-        }
-        for id in plan.footprints.keys() {
-            budget.text(id)?;
-            budget.text(id)?;
-            budget.charge(1)?;
-        }
-        // Both manifests are ordered by ID, so compare their writing IDs directly.
-        let before = previous
-            .footprints
-            .iter()
-            .filter(|(_, writes)| !writes.is_empty())
-            .map(|(id, _)| id);
-        let after = plan
-            .footprints
-            .iter()
-            .filter(|(_, writes)| !writes.is_empty())
-            .map(|(id, _)| id);
-        if before.eq(after) {
-            return Ok(Composition {
-                network: previous.network.clone(),
-                compiled: previous.compiled.with_fresh_generation(),
-                footprints: plan.footprints,
-            });
-        }
-    }
-    let mut network = replay::replay(base, registrations, &plan)?;
-    network
-        .connections
-        .sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
-    network.sources.sort();
-    normalize_requirements(&mut network.requirements);
-    // A source-only removal is strictly monotone: all other validated
-    // declarations and projections are identical, and the original successful
-    // compilation already paid the compiler's work/instance/depth limits.
-    // This still publishes a *fresh* generation with stale prior bindings.
-    let compiled = match previous.and_then(|previous| {
-        previous
-            .compiled
-            .reuse_after_source_pruning(&previous.network, &network)
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_root_primitive_replacements(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_root_connection_pruning(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_root_connection_capacity_changes(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_root_connection_additions(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_isolated_root_removal(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_batch_isolated_root_removal(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_isolated_root_addition(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_connected_root_addition(&previous.network, &network)
-            })
-            .or_else(|| {
-                previous
-                    .compiled
-                    .reuse_after_connected_root_removal(&previous.network, &network)
-            })
-    }) {
-        Some(compiled) => compiled,
-        None => network.compile()?,
-    };
-    Ok(Composition {
-        network,
-        compiled,
-        footprints: plan.footprints,
-    })
-}
-
-#[cfg(test)]
-mod dependent_closure_tests {
-    use super::*;
-
-    fn dependent_closure(
-        registrations: &BTreeMap<String, Registration>,
-        root: &str,
-    ) -> BTreeSet<String> {
-        super::dependent_closure(
-            registrations,
-            root,
-            &mut PlanningBudget::new(
-                PlanningLimits {
-                    max_units: usize::MAX,
-                },
-                &mut 0,
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    }
-
-    fn registration(id: &str, dependencies: Vec<String>) -> Registration {
-        Registration::new(
+        registration: Registration,
+    ) -> Result<&CompiledNetwork, ComposeError> {
+        let Registration {
             id,
             dependencies,
-            GraphOrigin::default(),
-            NetworkPatch::new(Vec::<Edit>::new()),
-        )
-    }
-
-    #[test]
-    fn revocation_includes_transitive_diamond_and_preserves_unrelated_nodes() {
-        let registrations = BTreeMap::from([
-            ("a".into(), registration("a", Vec::new())),
-            ("b".into(), registration("b", vec!["a".into()])),
-            ("c".into(), registration("c", vec!["a".into()])),
-            ("d".into(), registration("d", vec!["b".into(), "c".into()])),
-            ("e".into(), registration("e", Vec::new())),
-            ("f".into(), registration("f", vec!["e".into()])),
-        ]);
-        assert_eq!(
-            dependent_closure(&registrations, "a"),
-            BTreeSet::from(["a".into(), "b".into(), "c".into(), "d".into()])
-        );
-        assert_eq!(
-            dependent_closure(&registrations, "e"),
-            BTreeSet::from(["e".into(), "f".into()])
-        );
-        assert!(dependent_closure(&registrations, "absent").is_empty());
-    }
-
-    #[test]
-    fn reversed_lexical_chain_needs_no_global_rescan_or_recursion() {
-        let registrations = (0..256)
-            .map(|index| {
-                let dependencies = if index == 255 {
-                    Vec::new()
-                } else {
-                    vec![format!("{:04}", index + 1)]
-                };
-                let id = format!("{index:04}");
-                (id.clone(), registration(&id, dependencies))
-            })
-            .collect();
-        let removed = dependent_closure(&registrations, "0255");
-        assert_eq!(removed.len(), 256);
-    }
-}
-
-#[cfg(test)]
-mod construction_cleanup_tests {
-    use super::*;
-    use crate::{ComponentDef, NetworkBuilder};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    #[test]
-    fn rejected_base_cleanup_cannot_replace_a_conclusive_compile_error() {
-        struct Bomb(Arc<AtomicUsize>);
-        impl Drop for Bomb {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                panic!("base cleanup");
+            origin,
+            patch,
+        } = registration;
+        if self.applied.contains_key(&id) {
+            return Err(ComposeError::DuplicateRegistration(id));
+        }
+        let mut ancestors = BTreeSet::new();
+        for dependency in dependencies {
+            let Some(applied) = self.applied.get(&dependency) else {
+                return Err(ComposeError::MissingDependency {
+                    registration: id,
+                    dependency,
+                });
+            };
+            ancestors.extend(applied.ancestors.iter().cloned());
+            ancestors.insert(dependency);
+        }
+        let writes = self.writes(&patch);
+        for (other, applied) in &self.applied {
+            if ancestors.contains(other) {
+                continue;
+            }
+            if let Some(footprint) = applied.writes.intersection(&writes).next() {
+                return Err(ComposeError::Conflict {
+                    first: other.clone(),
+                    second: id,
+                    footprint: Box::new(footprint.clone()),
+                });
             }
         }
-        let drops = Arc::new(AtomicUsize::new(0));
-        let bomb = Bomb(drops.clone());
-        let mut builder = NetworkBuilder::new();
-        builder
-            .add(
-                "node",
-                Arc::new(ComponentDef::map(move |n: i64| {
-                    let _ = &bomb;
-                    n
-                })),
-            )
-            .unwrap();
-        let mut base = builder.build().unwrap();
-        base.sources.push("missing".into());
-        assert!(matches!(Composer::new(base), Err(ComposeError::Network(_))));
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let mut network = self.network.clone();
+        let mut splices = self.splices.clone();
+        for edit in patch.edits() {
+            apply(&mut network, &mut splices, edit, &origin).map_err(|error| match error {
+                EditError::Invalid(reason) => ComposeError::InvalidEdit {
+                    registration: id.clone(),
+                    reason,
+                },
+                EditError::Network(error) => ComposeError::Network(error),
+            })?;
+        }
+        self.compiled = network.compile()?;
+        self.network = network;
+        self.splices = splices;
+        self.applied.insert(id, Applied { ancestors, writes });
+        Ok(&self.compiled)
+    }
+
+    /// Every declaration `patch` writes, including the edges that its splices
+    /// find in place of the original one.
+    fn writes(&self, patch: &NetworkPatch) -> BTreeSet<Footprint> {
+        let mut writes = BTreeSet::new();
+        let mut spliced = BTreeMap::new();
+        for edit in patch.edits() {
+            writes.extend(edit.footprints());
+            if let Edit::Splice {
+                anchor,
+                input,
+                output,
+            } = edit
+            {
+                let from = spliced
+                    .insert(anchor, output)
+                    .or_else(|| self.splices.get(anchor))
+                    .unwrap_or(&anchor.from);
+                for to in [&anchor.to, input] {
+                    writes.insert(Footprint::Connection(ConnectionKey::new(
+                        from.clone(),
+                        to.clone(),
+                    )));
+                }
+            }
+        }
+        writes
     }
 }
 
-#[cfg(test)]
-mod unchanged_selection_tests {
-    use super::*;
-    use crate::{component::ComponentDef, contract::Contract, network::NetworkBuilder};
-    use std::sync::Arc;
-
-    fn identity_contract() -> Contract {
-        let interface = ComponentDef::map(|n: i64| n).interface().clone();
-        Contract::new("compose/identity", interface).unwrap()
+enum EditError {
+    Invalid(Box<InvalidEditReason>),
+    Network(NetworkError),
+}
+impl From<InvalidEditReason> for EditError {
+    fn from(reason: InvalidEditReason) -> Self {
+        Self::Invalid(Box::new(reason))
     }
-
-    fn add(path: &str) -> NetworkPatch {
-        NetworkPatch::new([Edit::Add {
-            path: path.into(),
-            definition: Arc::new(
-                ComponentDef::map(|n: i64| n)
-                    .claim(&identity_contract())
-                    .unwrap(),
-            ),
-        }])
+}
+impl From<crate::InterfaceError> for EditError {
+    fn from(error: crate::InterfaceError) -> Self {
+        Self::Network(error.into())
     }
+}
 
-    fn registration(id: &str, patch: NetworkPatch) -> Registration {
-        Registration::new(id, [], GraphOrigin::default(), patch)
+/// Compilation checks types, names and ports afterwards.
+fn apply(
+    network: &mut NetworkDef,
+    splices: &mut BTreeMap<ConnectionKey, PortPath>,
+    edit: &Edit,
+    origin: &GraphOrigin,
+) -> Result<(), EditError> {
+    match edit {
+        Edit::Add { path, definition } => {
+            if network.instances.contains_key(path) {
+                return Err(InvalidEditReason::DuplicateComponent { path: path.clone() }.into());
+            }
+            let component = ComponentDef::clone(definition).with_origin(origin.clone());
+            network.instances.insert(path.clone(), Arc::new(component));
+        }
+        Edit::Connect(edge) => {
+            if position(network, &edge.from, &edge.to).is_some() {
+                return Err(InvalidEditReason::DuplicateConnection {
+                    connection: ConnectionKey::new(edge.from.clone(), edge.to.clone()),
+                }
+                .into());
+            }
+            network.connections.push(edge.clone());
+        }
+        Edit::Disconnect(key) => {
+            let index = position(network, &key.from, &key.to).ok_or_else(|| {
+                InvalidEditReason::MissingDisconnection {
+                    connection: key.clone(),
+                }
+            })?;
+            network.connections.remove(index);
+        }
+        Edit::ExposeInput {
+            name,
+            targets,
+            capacity,
+        } => expose_input(network, name, targets, *capacity)?,
+        Edit::ExposeOutput { name, from } => expose_output(network, name, from)?,
+        Edit::AddSource(path) => {
+            if network.sources.contains(path) {
+                return Err(InvalidEditReason::DuplicateSource { path: path.clone() }.into());
+            }
+            network.sources.push(path.clone());
+        }
+        Edit::Splice {
+            anchor,
+            input,
+            output,
+        } => {
+            let from = splices
+                .insert(anchor.clone(), output.clone())
+                .unwrap_or_else(|| anchor.from.clone());
+            let index = position(network, &from, &anchor.to).ok_or_else(|| {
+                InvalidEditReason::MissingSpliceConnection {
+                    anchor: anchor.clone(),
+                    connection: ConnectionKey::new(from.clone(), anchor.to.clone()),
+                }
+            })?;
+            let ConnectionDef { capacity, .. } = network.connections.remove(index);
+            network.connections.extend([
+                ConnectionDef {
+                    from,
+                    to: input.clone(),
+                    capacity,
+                },
+                ConnectionDef {
+                    from: output.clone(),
+                    to: anchor.to.clone(),
+                    capacity,
+                },
+            ]);
+        }
     }
+    Ok(())
+}
 
-    #[test]
-    fn selected_empty_patch_updates_manifest_without_recompiling() {
-        let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
-        composer
-            .register([registration("winner", add("worker"))])
-            .unwrap();
-        let handle = composer
-            .current()
-            .compiled()
-            .bind("worker", &identity_contract())
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap();
-        composer
-            .register([registration("selected_no_op", NetworkPatch::new([]))])
-            .unwrap();
-        assert_eq!(
-            handle.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(
-            &composer.current().active(),
-            &BTreeSet::from(["winner".into(), "selected_no_op".into()])
-        );
-        assert!(composer.current().footprints()["selected_no_op"].is_empty());
-        assert_eq!(
-            composer.revoke("selected_no_op").unwrap(),
-            BTreeSet::from(["selected_no_op".into()])
-        );
-        assert_eq!(
-            handle.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(
-            &composer.current().active(),
-            &BTreeSet::from(["winner".into()])
-        );
-    }
+fn position(network: &NetworkDef, from: &PortPath, to: &PortPath) -> Option<usize> {
+    network
+        .connections
+        .iter()
+        .position(|edge| edge.from == *from && edge.to == *to)
+}
 
-    #[test]
-    fn changed_selected_write_set_creates_fresh_generation() {
-        let mut composer = Composer::new(NetworkBuilder::new().build().unwrap()).unwrap();
-        composer
-            .register([registration("winner", add("worker"))])
-            .unwrap();
-        let handle = composer
-            .current()
-            .compiled()
-            .bind("worker", &identity_contract())
-            .unwrap()
-            .output::<i64>("output")
-            .unwrap();
-        composer
-            .register([registration("new_writer", add("second"))])
-            .unwrap();
-        assert_eq!(
-            handle.resolve(composer.current().compiled()),
-            Err(NetworkError::ForeignScope)
-        );
-        assert_eq!(composer.current().compiled().processes().len(), 2);
-        assert_eq!(
-            composer.revoke("new_writer").unwrap(),
-            BTreeSet::from(["new_writer".into()])
-        );
-        assert_eq!(composer.current().compiled().processes().len(), 1);
+fn expose_input(
+    network: &mut NetworkDef,
+    name: &str,
+    targets: &[PortPath],
+    capacity: NonZeroUsize,
+) -> Result<(), EditError> {
+    let name = name.to_owned();
+    if network.inputs.contains_key(&name) {
+        return Err(InvalidEditReason::DuplicateInputExport { name }.into());
     }
+    let Some(target) = targets.first() else {
+        return Err(InvalidEditReason::EmptyInputProjection { name }.into());
+    };
+    let target = target.clone();
+    let Some(component) = network.instances.get(&target.process) else {
+        return Err(InvalidEditReason::MissingInputComponent { name, target }.into());
+    };
+    let Some(port) = component.interface().input(&target.port) else {
+        return Err(InvalidEditReason::MissingInputPort { name, target }.into());
+    };
+    let port = PortDef {
+        name: name.clone(),
+        value: port.value.clone(),
+    };
+    network.interface = Arc::new(Interface::new(
+        network.interface.inputs().values().cloned().chain([port]),
+        network.interface.outputs().values().cloned(),
+    )?);
+    network.inputs.insert(
+        name,
+        InputProjection {
+            targets: targets.to_vec(),
+            capacity,
+        },
+    );
+    Ok(())
+}
+
+fn expose_output(network: &mut NetworkDef, name: &str, from: &PortPath) -> Result<(), EditError> {
+    let name = name.to_owned();
+    let target = from.clone();
+    if network.outputs.contains_key(&name) {
+        return Err(InvalidEditReason::DuplicateOutputExport { name }.into());
+    }
+    let Some(component) = network.instances.get(&from.process) else {
+        return Err(InvalidEditReason::MissingOutputComponent { name, target }.into());
+    };
+    let Some(port) = component.interface().output(&from.port) else {
+        return Err(InvalidEditReason::MissingOutputPort { name, target }.into());
+    };
+    let port = PortDef {
+        name: name.clone(),
+        value: port.value.clone(),
+    };
+    network.interface = Arc::new(Interface::new(
+        network.interface.inputs().values().cloned(),
+        network.interface.outputs().values().cloned().chain([port]),
+    )?);
+    network.outputs.insert(name, target);
+    Ok(())
 }

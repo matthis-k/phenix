@@ -254,7 +254,6 @@ fn resolve_dependencies(
             .insert(
                 requirement.id.clone(),
                 ResolvedImport {
-                    offer: selected,
                     producer: offer.producer.clone(),
                     unit: offer.unit.clone(),
                     contract: requested.clone(),
@@ -342,15 +341,13 @@ impl ReadyContributions {
 }
 
 impl Kernel {
-    /// Resolve all dependencies before composing and build one native session,
-    /// without activating producers. Lexical keys break topological ties.
+    /// Resolve all dependencies before composing and build one native session.
+    /// Lexical keys break topological ties.
     pub fn build(
-        name: impl Into<String>,
         snapshots: impl IntoIterator<Item = PluginSnapshot>,
         dispatcher: Arc<dyn ProcessDispatcher>,
     ) -> Result<Self, ResolutionError> {
         Self::build_with_options(
-            name,
             snapshots,
             BuildOptions::default().with_dispatcher(dispatcher),
         )
@@ -360,11 +357,9 @@ impl Kernel {
     /// and order composers before invoking any plugin code. A unique eligible
     /// offer is selected automatically; missing or ambiguous imports fail closed.
     pub fn build_with_options(
-        _name: impl Into<String>,
         snapshots: impl IntoIterator<Item = PluginSnapshot>,
         mut options: BuildOptions,
     ) -> Result<Self, ResolutionError> {
-        let mut planning_used = 0;
         let snapshots: Vec<_> = snapshots.into_iter().collect();
         // Composition can temporarily inspect every candidate revision, but
         // emitted packets and detached graph handles must retain only owners
@@ -384,16 +379,9 @@ impl Kernel {
             mut pending,
         } = catalog;
         let mut ready = ReadyContributions::new(&dependencies)?;
-        // Distinct composers retain their exact plugin revision's ancestry.
         let origins: BTreeMap<_, _> = pending
-            .iter()
-            .map(|(key, contribution)| {
-                (
-                    key.clone(),
-                    phenix_graph::GraphOrigin::from_root(contribution.revision_identity().clone())
-                        .child(),
-                )
-            })
+            .keys()
+            .map(|key| (key.clone(), phenix_graph::GraphOrigin::default()))
             .collect();
         let mut leases = Vec::new();
         let mut keys = Vec::new();
@@ -404,14 +392,7 @@ impl Kernel {
         if !pending.is_empty() {
             return Err(ResolutionError::Cycle(pending.keys().cloned().collect()));
         }
-        // Candidate artifacts and builder are dropped before leases on build failure.
-        let mut artifacts = BTreeMap::new();
-        let base = NetworkBuilder::new()
-            .build()
-            .map_err(|cause| ResolutionError::Compilation { cause })?;
-        let mut composer = Composer::new(base)
-            .map_err(|cause| ResolutionError::CompositionSetup(Box::new(cause)))?;
-        composer.set_planning_limits(options.planning_limits);
+        let mut composer = Composer::default();
         let registration_ids: BTreeMap<_, _> = keys
             .iter()
             .enumerate()
@@ -428,49 +409,29 @@ impl Kernel {
             };
             // A self-import may bind the immutable static payload, never a made-up
             // interface. The same origin checks govern this preview.
-            let preview = if imports
+            let imports_itself = imports
                 .get(key)
-                .is_some_and(|entries| entries.values().any(|import| import.producer == *key))
-            {
-                let mut preview =
-                    Composer::new(composer.current().network().clone()).map_err(|cause| {
-                        ResolutionError::Composition {
-                            contribution: key.clone(),
-                            cause: Box::new(cause),
-                        }
-                    })?;
-                preview.set_planning_limits(options.planning_limits);
+                .is_some_and(|entries| entries.values().any(|import| import.producer == *key));
+            let mut preview = composer.clone();
+            if imports_itself {
                 preview
-                    .register_with_planning_usage(
-                        [Registration::new(
-                            "self",
-                            [],
-                            origins[key].clone(),
-                            static_patch(),
-                        )],
-                        &mut planning_used,
-                    )
+                    .register(Registration::new(
+                        "self",
+                        [],
+                        origins[key].clone(),
+                        static_patch(),
+                    ))
                     .map_err(|cause| ResolutionError::Composition {
                         contribution: key.clone(),
                         cause: Box::new(cause),
                     })?;
-                Some(preview)
-            } else {
-                None
-            };
-            let context_compiled = preview
-                .as_ref()
-                .map_or_else(
-                    || composer.current().compiled(),
-                    |preview| preview.current().compiled(),
-                )
-                .with_lease(preparation_lease.clone());
-            let mut owned = match &contribution.prepare {
+            }
+            let context_compiled = preview.compiled().with_lease(preparation_lease.clone());
+            let patch = match &contribution.prepare {
                 Some(prepare) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     prepare(&CandidateContext {
                         compiled: &context_compiled,
                         imports: imports.get(key).unwrap_or(&empty_imports),
-                        can_inspect_network: options.inspect_network.contains(key),
                     })
                 }))
                 .unwrap_or_else(|payload| {
@@ -485,22 +446,17 @@ impl Kernel {
                     contribution: key.clone(),
                     cause: lease_callback_error(cause, preparation_lease.clone()),
                 })?,
-                None => CandidateArtifacts::default(),
+                None => static_patch(),
             };
-            let patch = owned.patch.take().unwrap_or_else(static_patch);
-            artifacts.insert(key.clone(), owned);
             composer
-                .register_with_planning_usage(
-                    [Registration::new(
-                        registration_ids[key].clone(),
-                        dependencies[key]
-                            .iter()
-                            .map(|dependency| registration_ids[dependency].clone()),
-                        origins[key].clone(),
-                        patch,
-                    )],
-                    &mut planning_used,
-                )
+                .register(Registration::new(
+                    registration_ids[key].clone(),
+                    dependencies[key]
+                        .iter()
+                        .map(|dependency| registration_ids[dependency].clone()),
+                    origins[key].clone(),
+                    patch,
+                ))
                 .map_err(|cause| match cause {
                     phenix_graph::compose::ComposeError::Network(cause) => {
                         ResolutionError::Compilation { cause }
@@ -537,7 +493,7 @@ impl Kernel {
             .cloned()
             .collect();
         let code_lease: Arc<dyn Send + Sync> = Arc::new((host_lease, execution_snapshots));
-        let compiled = composer.current().compiled().with_lease(code_lease.clone());
+        let compiled = composer.compiled().with_lease(code_lease.clone());
         // Check all registered definitions against all compiled claims and
         // requests, including units with no offer or selected requirement.
         compiled
@@ -557,7 +513,7 @@ impl Kernel {
                         unit: offer.unit.clone(),
                         cause: Box::new(cause),
                     })?;
-            if unit.origin.as_ref() != Some(&origins[&offer.producer]) {
+            if unit.origin() != Some(&origins[&offer.producer]) {
                 return Err(ResolutionError::WrongOrigin {
                     offer: key.clone(),
                     producer: Box::new(offer.producer.clone()),
@@ -571,33 +527,6 @@ impl Kernel {
                     unit: offer.unit.clone(),
                     cause: Box::new(cause),
                 })?;
-        }
-        let mut routes = BTreeMap::new();
-        for (key, contribution) in keys.iter().zip(&leases) {
-            if artifacts[key].activate.is_none() && !contribution.routes.is_empty() {
-                return Err(ConfigurationError::RoutesWithoutProducer {
-                    contribution: key.clone(),
-                }
-                .into());
-            }
-            let mut selected = BTreeSet::new();
-            for name in &contribution.routes {
-                if !compiled.inputs().contains_key(name) {
-                    return Err(ConfigurationError::UnknownRoute {
-                        contribution: key.clone(),
-                        route: name.clone(),
-                    }
-                    .into());
-                }
-                if !selected.insert(name.clone()) {
-                    return Err(ConfigurationError::DuplicateRoute {
-                        contribution: key.clone(),
-                        route: name.clone(),
-                    }
-                    .into());
-                }
-            }
-            routes.insert(key.clone(), selected);
         }
         // The session propagates this lease into dispatched jobs and queued packets.
         // Do not let a caller-provided lease displace the plugin revision leases.
@@ -617,16 +546,8 @@ impl Kernel {
             session: ExclusiveSlot::new(session),
             session_identity,
             compiled,
-            producers: Mutex::new(ProducerState::default()),
-            producer_drain: Mutex::new(()),
-            producer_ownership: AtomicUsize::new(0),
-            driver_wake: Mutex::new(None),
-            artifacts,
             _leases: leases,
-            keys,
-            started: false,
-            routes,
-            _snapshots: snapshots,
+            plugins: snapshots,
             code_lease,
         })
     }

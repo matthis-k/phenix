@@ -54,17 +54,6 @@ pub enum ConfigurationError {
         contribution: Key,
         dependency: Key,
     },
-    RoutesWithoutProducer {
-        contribution: Key,
-    },
-    UnknownRoute {
-        contribution: Key,
-        route: String,
-    },
-    DuplicateRoute {
-        contribution: Key,
-        route: String,
-    },
 }
 impl fmt::Display for ConfigurationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -122,20 +111,6 @@ impl fmt::Display for ConfigurationError {
                 contribution,
                 dependency,
             } => write!(f, "missing dependency for {contribution:?}: {dependency:?}"),
-            Self::RoutesWithoutProducer { contribution } => {
-                write!(f, "routes declared without producer: {contribution:?}")
-            }
-            Self::UnknownRoute {
-                contribution,
-                route,
-            } => write!(f, "unknown producer route for {contribution:?}: {route:?}"),
-            Self::DuplicateRoute {
-                contribution,
-                route,
-            } => write!(
-                f,
-                "duplicate producer route for {contribution:?}: {route:?}"
-            ),
         }
     }
 }
@@ -143,23 +118,12 @@ impl std::error::Error for ConfigurationError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CandidateError {
-    ActivationAlreadyRegistered,
-    ExportAlreadyRegistered,
     UndeclaredImport { id: String },
-    InspectionNotGranted,
 }
 impl fmt::Display for CandidateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ActivationAlreadyRegistered => {
-                f.write_str("candidate activation already registered")
-            }
-            Self::ExportAlreadyRegistered => f.write_str("candidate export already registered"),
-            Self::UndeclaredImport { id } => write!(f, "undeclared import: {id}"),
-            Self::InspectionNotGranted => {
-                f.write_str("full compiled network inspection not granted")
-            }
-        }
+        let Self::UndeclaredImport { id } = self;
+        write!(f, "undeclared import: {id}")
     }
 }
 impl std::error::Error for CandidateError {}

@@ -25,9 +25,7 @@ fn measure(name: &str, mut operation: impl FnMut()) {
 }
 
 fn main() {
-    let mut kernel =
-        Kernel::build("callback-lease-bench", [], Arc::new(LocalProcessDispatcher)).unwrap();
-    kernel.start().unwrap();
+    let kernel = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
 
     println!("callback_lease: iterations={ITERATIONS} samples={SAMPLES}; setup excluded");
     measure("with_session_noop", || {
@@ -36,8 +34,5 @@ fn main() {
     });
     measure("run_steps_zero", || {
         black_box(kernel.run_steps(0).unwrap());
-    });
-    measure("drain_zero", || {
-        black_box(kernel.drain(0).unwrap());
     });
 }

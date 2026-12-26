@@ -2,7 +2,7 @@
   "version": 1,
   "name": "project-permission",
   "description": "Project files are read only with permission, one call at a time",
-  "start": {"profile": "advanced", "files": {"sample.txt": "unique-project-bytes"}},
+  "start": {"files": {"sample.txt": "unique-project-bytes"}},
   "steps": [
     {"do": "prompt", "text": "read", "permission": "deny"},
     {"do": "expect", "note": "a denied read reveals nothing", "state": {"stop": "end_turn", "tools.0.status": "failed", "answer": {"not": {"contains": "unique-project-bytes"}}, "tools.0.output": {"not": {"contains": "unique-project-bytes"}}}},

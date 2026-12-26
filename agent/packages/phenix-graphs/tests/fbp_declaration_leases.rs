@@ -1,6 +1,5 @@
 use phenix_graph::{
     Value,
-    contract::Contract,
     interface::{Interface, PortDef},
     network::{CompiledNetwork, NetworkBuilder},
     process::{Process, ProcessContext, ProcessEmission, ProcessFactory, Step},
@@ -72,12 +71,6 @@ fn declaration(events: &Events) -> CompiledNetwork {
     builder
         .expose_output("out", source.output::<Probe>("out").unwrap())
         .unwrap();
-    let contract = Contract::new(
-        "test/source",
-        Arc::new(Interface::new([], [PortDef::local::<Probe>("out")]).unwrap()),
-    )
-    .unwrap();
-    builder.claim(&contract).unwrap();
     builder.build().unwrap().compile().unwrap()
 }
 fn attach(compiled: &CompiledNetwork, events: &Events) -> CompiledNetwork {
@@ -91,27 +84,16 @@ fn attach(compiled: &CompiledNetwork, events: &Events) -> CompiledNetwork {
 fn detached_compiled_clone_preserves_identity_and_factory_drop_order() {
     let events = Events::default();
     let original = declaration(&events);
-    let snapshot = original.inspect("source").unwrap();
-    let contract = Contract::new("test/source", original.interface().clone()).unwrap();
-    let bound = original
-        .bind("", &contract)
-        .unwrap()
-        .output::<Probe>("out")
-        .unwrap();
+    let capture = original.capture("out").unwrap();
     let leased = attach(&original, &events);
-    assert!(bound.resolve(&leased).is_ok());
-    assert_eq!(
-        leased.inspect("source").unwrap().definition_key,
-        snapshot.definition_key
-    );
+    capture.validate(&leased).unwrap();
+    drop(capture);
     let detached = leased.clone();
     drop(original);
     drop(leased);
     assert!(events.lock().unwrap().is_empty());
     drop(detached);
     assert_eq!(*events.lock().unwrap(), ["factory", "lease"]);
-    // Metadata-only snapshots neither retain nor execute plugin code.
-    assert_eq!(snapshot.path, "source");
 }
 
 #[test]

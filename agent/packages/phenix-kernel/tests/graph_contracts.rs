@@ -6,12 +6,10 @@ use phenix_graph::{
     contract::Contract,
     process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
 };
-use phenix_kernel::{
-    BuildOptions, CandidateArtifacts, ContractDefinition, Contribution, ImportPolicy, Kernel, Key,
-};
+use phenix_kernel::{BuildOptions, ContractDefinition, Contribution, ImportPolicy, Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, PluginSnapshot, Registrar};
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 macro_rules! portable {
@@ -73,7 +71,6 @@ mod provider {
         pub claim: bool,
         pub path: String,
         pub drops: Arc<AtomicUsize>,
-        pub activations: Arc<AtomicUsize>,
     }
     impl Drop for Plugin {
         fn drop(&mut self) {
@@ -115,7 +112,6 @@ mod provider {
     }
     impl PluginInstance for Plugin {
         fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-            let activations = self.activations.clone();
             let path = if self.path == "does-not-exist" {
                 "service".into()
             } else {
@@ -133,24 +129,7 @@ mod provider {
                 self.path.clone(),
                 Key::new("definition", "transform"),
             )
-            .prepare(move |_| {
-                let mut artifacts = CandidateArtifacts::default();
-                let activations = activations.clone();
-                artifacts.activate(move || {
-                    activations.fetch_add(1, Ordering::SeqCst);
-                    Ok(Box::new(Idle))
-                })?;
-                Ok(artifacts)
-            })
             .register(into)
-        }
-    }
-    struct Idle;
-    impl phenix_kernel::Producer for Idle {
-        fn poll(
-            &mut self,
-        ) -> Result<Option<phenix_kernel::InputEvent>, phenix_kernel::CallbackError> {
-            Ok(None)
         }
     }
 }
@@ -158,23 +137,19 @@ mod consumer {
     use super::*;
     portable!(Request, "example/request");
     portable!(Response, "example/response");
-    pub struct Plugin(pub Arc<Mutex<Vec<i64>>>);
+    pub struct Plugin;
     impl PluginInstance for Plugin {
         fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-            let observed = self.0.clone();
             Contribution::new("main", NetworkPatch::new([]))
                 .import("transform", Key::new("definition", "transform"))
                 .prepare(move |context| {
                     let bound = context.bind_import("transform")?;
                     let input = bound.wire_input::<Request>("run")?;
                     let output = bound.wire_output::<Response>("value")?;
-                    let mut artifacts = CandidateArtifacts::default();
-                    artifacts.export(observed.clone())?;
-                    artifacts.patch = Some(NetworkPatch::new([
+                    Ok(NetworkPatch::new([
                         context.expose_bound_input("request", &[input], support::capacity())?,
                         context.expose_bound_output("reply", &output)?,
-                    ]));
-                    Ok(artifacts)
+                    ]))
                 })
                 .register(into)
         }
@@ -186,17 +161,16 @@ fn build(
 ) -> Result<Kernel, phenix_kernel::ResolutionError> {
     let snapshots: Vec<_> = snapshots.into_iter().collect();
     Kernel::build_with_options(
-        "portable",
         snapshots,
         options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
 }
-fn execute(kernel: &Kernel, value: i64) {
+fn execute(kernel: &Kernel, value: i64) -> i64 {
     kernel
         .inject("request", Value::of(consumer::Request(value)))
         .unwrap();
     kernel.run_steps(100).unwrap();
-    let response = kernel
+    kernel
         .with_session(|session| {
             session
                 .take_output("reply")
@@ -205,31 +179,20 @@ fn execute(kernel: &Kernel, value: i64) {
                 .value()
                 .decoded::<consumer::Response>()
                 .unwrap()
+                .0
         })
-        .unwrap();
-    kernel
-        .export::<Arc<Mutex<Vec<i64>>>>(&Key::new("consumer", "main"))
         .unwrap()
-        .lock()
-        .unwrap()
-        .push(response.0);
 }
-fn provider(
-    increment: i64,
-    claim: bool,
-    drops: &Arc<AtomicUsize>,
-    activations: &Arc<AtomicUsize>,
-) -> provider::Plugin {
+fn provider(increment: i64, claim: bool, drops: &Arc<AtomicUsize>) -> provider::Plugin {
     provider::Plugin {
         increment,
         claim,
         path: "service".into(),
         drops: drops.clone(),
-        activations: activations.clone(),
     }
 }
 #[test]
-fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
+fn three_plugins_execute_portable_contracts_and_pin_their_plugins() {
     let mut catalog = PluginCatalog::new();
     let a = catalog
         .register("definition", |_: ()| Ok(definition::Plugin))
@@ -238,27 +201,19 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
         .register("provider", |p: provider::Plugin| Ok(p))
         .unwrap();
     let c = catalog
-        .register("consumer", |p: consumer::Plugin| Ok(p))
+        .register("consumer", |_: ()| Ok(consumer::Plugin))
         .unwrap();
     let drops = Arc::new(AtomicUsize::new(0));
-    let activations = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::new(Mutex::new(vec![]));
     let mut plugins = catalog.instance();
     let initial_options = BuildOptions::default();
     plugins.load(&a, ()).unwrap();
-    let original = plugins
-        .load(&b, provider(10, true, &drops, &activations))
-        .unwrap();
-    plugins
-        .load(&c, consumer::Plugin(observed.clone()))
-        .unwrap();
-    let mut old = build(plugins.snapshots(), initial_options).unwrap();
-    assert_eq!(activations.load(Ordering::SeqCst), 0);
-    old.start().unwrap();
-    execute(&old, 2);
+    let original = plugins.load(&b, provider(10, true, &drops)).unwrap();
+    plugins.load(&c, ()).unwrap();
+    let old = build(plugins.snapshots(), initial_options).unwrap();
+    assert_eq!(execute(&old, 2), 12);
     let rejected_options = BuildOptions::default();
     let staged = plugins
-        .prepare_reload(&b, provider(100, false, &drops, &activations))
+        .prepare_reload(&b, provider(100, false, &drops))
         .unwrap();
     assert!(
         build(
@@ -270,19 +225,18 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
         )
         .is_err()
     );
-    assert_eq!(activations.load(Ordering::SeqCst), 1);
     assert_eq!(
         plugins.snapshot(&b).unwrap().revision(),
         original.revision()
     );
     drop(staged);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    execute(&old, 3);
-    let mut renamed = provider(20, true, &drops, &activations);
+    assert_eq!(execute(&old, 3), 13);
+    let mut renamed = provider(20, true, &drops);
     renamed.path = "renamed-service".into();
     let renamed_options = BuildOptions::default();
     let staged = plugins.prepare_reload(&b, renamed).unwrap();
-    let mut new = build(
+    let new = build(
         plugins
             .snapshots()
             .filter(|s| s.name() != "provider")
@@ -296,10 +250,8 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
     plugins.unload(&a).unwrap();
     drop(original);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    new.start().unwrap();
-    execute(&new, 4);
-    execute(&old, 5);
-    assert_eq!(*observed.lock().unwrap(), [12, 13, 24, 15]);
+    assert_eq!(execute(&new, 4), 24);
+    assert_eq!(execute(&old, 5), 15);
     drop(old);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     drop(new);
@@ -308,8 +260,7 @@ fn three_plugins_execute_portable_contracts_and_pin_old_generations() {
 #[test]
 fn missing_paths_and_definitions_fail_closed() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let activations = Arc::new(AtomicUsize::new(0));
-    let mut p = provider(1, true, &drops, &activations);
+    let mut p = provider(1, true, &drops);
     p.path = "does-not-exist".into();
     let missing_definition_options = BuildOptions::default();
     let missing_path_options = BuildOptions::default();
@@ -346,7 +297,6 @@ fn missing_paths_and_definitions_fail_closed() {
         cause.as_ref()
     ));
     assert!(error.to_string().contains("does-not-exist"));
-    assert_eq!(activations.load(Ordering::SeqCst), 0);
 }
 struct RequirementPlugin(Contract);
 impl PluginInstance for RequirementPlugin {
@@ -363,12 +313,11 @@ impl PluginInstance for RequirementPlugin {
 #[test]
 fn selection_and_definition_mismatches_are_not_structural_fallbacks() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let activations = Arc::new(AtomicUsize::new(0));
     let mut build_options = BuildOptions::default();
     let mismatch_options = [BuildOptions::default(), BuildOptions::default()];
     let base = vec![
         support::snapshot("definition", definition::Plugin),
-        support::snapshot("provider", provider(1, true, &drops, &activations)),
+        support::snapshot("provider", provider(1, true, &drops)),
     ];
     let mut snapshots = base.clone();
     snapshots.push(support::snapshot(
@@ -382,7 +331,6 @@ fn selection_and_definition_mismatches_are_not_structural_fallbacks() {
     );
     assert!(
         Kernel::build_with_options(
-            "host",
             snapshots,
             build_options.with_dispatcher(Arc::new(LocalProcessDispatcher))
         )
@@ -422,48 +370,4 @@ fn selection_and_definition_mismatches_are_not_structural_fallbacks() {
                 .contains(expected)
         );
     }
-    assert_eq!(activations.load(Ordering::SeqCst), 0);
-}
-#[test]
-fn plugin_request_checks_final_selected_unit_after_late_composition() {
-    struct LateEdit;
-    impl PluginInstance for LateEdit {
-        fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-            support::contribution(
-                "main",
-                NetworkPatch::new([Edit::Replace {
-                    path: "service".into(),
-                    definition: provider::component(0, false),
-                }]),
-            )
-            .after([Key::new("provider", "main")])
-            .register(into)
-        }
-    }
-    let drops = Arc::new(AtomicUsize::new(0));
-    let activations = Arc::new(AtomicUsize::new(0));
-    let options = BuildOptions::default();
-    let error = build(
-        [
-            support::snapshot("definition", definition::Plugin),
-            support::snapshot("provider", provider(1, true, &drops, &activations)),
-            support::snapshot("patch", LateEdit),
-        ],
-        options,
-    )
-    .err()
-    .unwrap();
-    let phenix_kernel::ResolutionError::Compilation { cause } = &error else {
-        panic!("{error}");
-    };
-    let phenix_graph::NetworkError::Interface(cause) = cause else {
-        panic!("{error}");
-    };
-    assert!(matches!(
-        cause.reason.as_ref(),
-        phenix_graph::interface::InterfaceReason::MissingExplicitClaim { contract }
-            if contract.as_ref() == "example/transform@1"
-    ));
-    assert!(error.to_string().contains("claim"), "{error}");
-    assert_eq!(activations.load(Ordering::SeqCst), 0);
 }

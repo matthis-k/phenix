@@ -305,7 +305,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                 ))
             },
         );
-        let host = harness::compose_selected(
+        let kernel = harness::compose_selected(
             models,
             Default::default(),
             local,
@@ -313,10 +313,9 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             Composition::default(),
         )
         .unwrap();
-        let generation = host.active().unwrap();
         let mut events = Vec::new();
         run_turn(
-            &generation,
+            &kernel,
             "look up the value".into(),
             Default::default(),
             |event| {
@@ -494,7 +493,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
         let mut byte = [0_u8; 1];
         assert_eq!(socket.read(&mut byte).unwrap(), 0);
     });
-    let host = harness::compose(
+    let kernel = harness::compose(
         move |_| {
             let credentials = Arc::new(MemorySecret::new(Zeroizing::new("fixture-key".into())));
             Model::new(
@@ -519,9 +518,8 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
         Composition::default(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
     let mut worker = JobWorker::new().unwrap();
-    let mut turn = Turn::begin(&generation, "stall".into(), Default::default()).unwrap();
+    let mut turn = Turn::begin(&kernel, "stall".into(), Default::default()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut saw_request = false;
     loop {

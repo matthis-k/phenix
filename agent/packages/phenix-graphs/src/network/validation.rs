@@ -1,8 +1,8 @@
-//! Borrowed declaration validation and frozen obligation normalization.
+//! Declaration checks shared by authoring, composition and compilation.
 
 use super::{NetworkDef, NetworkError, PortPath};
 use crate::TypeIdentity;
-use crate::component::{Body, ComponentDef};
+use crate::component::ComponentDef;
 use crate::contract::{Contract, catalog};
 use crate::interface::{Interface, InterfacePhase, PortDef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,7 +56,7 @@ pub(super) fn port<'a>(
     }
 }
 pub(super) fn validate_source(name: &str, component: &ComponentDef) -> Result<(), NetworkError> {
-    if matches!(component.body, Body::Primitive(_)) && !component.interface.inputs().is_empty() {
+    if !component.interface.inputs().is_empty() {
         Err(NetworkError::InvalidSource(name.into()))
     } else {
         Ok(())
@@ -75,92 +75,17 @@ pub(super) fn validate_claims(
     }
     Ok(())
 }
-pub(super) fn declaration<'a>(
-    component: &'a ComponentDef,
-    path: &str,
-) -> Result<(&'a Interface, &'a [Contract]), NetworkError> {
-    if path.is_empty() {
-        return Ok((&component.interface, &component.claims));
-    }
-    match &component.body {
-        Body::Composite(network) => network_declaration(network, path),
-        Body::Primitive(_) => Err(NetworkError::UnknownProcess(path.into())),
-    }
-}
-fn network_declaration<'a>(
-    network: &'a NetworkDef,
-    path: &str,
-) -> Result<(&'a Interface, &'a [Contract]), NetworkError> {
-    if path.is_empty() {
-        return Ok((&network.interface, &network.claims));
-    }
-    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
-    let component = network
-        .instances
-        .get(first)
-        .ok_or_else(|| NetworkError::UnknownProcess(path.into()))?;
-    declaration(component, rest)
-}
-pub(crate) fn collect_component_obligations(
-    component: &ComponentDef,
-    path: &str,
-    result: &mut Vec<(String, Contract)>,
-) {
-    result.extend(component.claims.iter().cloned().map(|c| (path.into(), c)));
-    if let Body::Composite(network) = &component.body {
-        result.extend(
-            network
-                .requirements
-                .iter()
-                .map(|(p, c)| (qualify(path, p), c.clone())),
-        );
-    }
-}
-pub(super) fn qualify(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.into()
-    } else if name.is_empty() {
-        prefix.into()
-    } else {
-        format!("{prefix}/{name}")
-    }
-}
-/// Remove identical obligations without masking conflicting contract shapes.
-/// Builder round-trips and composer replay may checkpoint the same requirement
-/// repeatedly. Keep any same-ID/different-shape entries for compilation to
-/// reject at the existing contract-catalog validation boundary.
-pub(crate) fn normalize_requirements(requirements: &mut Vec<(String, Contract)>) {
-    let mut seen = BTreeMap::new();
-    requirements.retain(|(path, contract)| {
-        let key = (path.clone(), contract.id().to_owned());
-        if let Some(previous) = seen.get(&key) {
-            // Retain conflicting definitions so the existing compilation
-            // boundary can reject them with its complete contract catalog.
-            previous != contract
-        } else {
-            seen.insert(key, contract.clone());
-            true
-        }
-    });
-}
-
 pub(super) fn validate_network(network: &NetworkDef) -> Result<(), NetworkError> {
-    validate_claims(&network.interface, &network.claims, "")?;
-    for name in &network.replacement_points {
-        if !network.instances.contains_key(name) {
-            return Err(NetworkError::UnknownProcess(name.clone()));
-        }
-    }
     for (name, component) in &network.instances {
         validate_process_name(name)?;
         validate_claims(&component.interface, &component.claims, name)?;
-        if let Body::Composite(child) = &component.body {
-            component
-                .interface
-                .check_shape(&child.interface)
-                .map_err(|e| e.context(InterfacePhase::Compiled, name, None))?;
-        }
     }
+    catalog(
+        network
+            .instances
+            .values()
+            .flat_map(|component| &component.claims),
+    )?;
     let mut edges = BTreeSet::new();
     for edge in &network.connections {
         let from = port(&network.instances, &edge.from, false)?;
@@ -215,45 +140,4 @@ pub(super) fn validate_network(network: &NetworkDef) -> Result<(), NetworkError>
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::interface::InterfaceReason;
-    use crate::network::NetworkBuilder;
-
-    #[test]
-    fn malformed_composite_body_retains_canonical_compiled_diagnostic() {
-        // Public composite constructors derive the interface from the body.
-        // Exercise the defensive check with an internally inconsistent payload.
-        let mut network = NetworkBuilder::new().build().unwrap();
-        let mut component = ComponentDef::composite(network.clone());
-        component.interface =
-            Arc::new(Interface::new([PortDef::local::<i64>("required")], []).unwrap());
-        network
-            .instances
-            .insert("broken".into(), Arc::new(component));
-        let mut path = "broken".to_owned();
-        for parent in [None, Some("inner"), Some("outer")] {
-            if let Some(parent) = parent {
-                let mut builder = NetworkBuilder::new();
-                builder.module(parent, network).unwrap();
-                network = builder.build().unwrap();
-                path = format!("{parent}/{path}");
-            }
-            let NetworkError::Interface(error) = network.compile().unwrap_err() else {
-                panic!("expected canonical interface error");
-            };
-            assert_eq!(error.phase, InterfacePhase::Compiled);
-            assert_eq!(error.path.as_ref(), path);
-            assert_eq!(error.endpoint.as_deref(), Some("input required"));
-            assert_eq!(*error.reason, InterfaceReason::MissingPort);
-            assert_eq!(
-                error.expected,
-                Some(PortDef::local::<i64>("required").value)
-            );
-            assert_eq!(error.actual, None);
-        }
-    }
 }

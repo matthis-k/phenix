@@ -12,27 +12,14 @@ use std::{
 };
 use tempfile::TempDir;
 
-/// Host composition, as `phenix-agent run --profile` names it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Profile {
-    /// The basic harness. Every prompt runs the `repeat` tool once.
-    #[default]
-    Local,
-    /// The advanced harness. With `files`, the prompts `read` and `list` ask
-    /// for permission to use the project, and `recall` searches the history.
-    /// `read` opens `sample.txt`.
-    Advanced,
-    /// A prompt names one of `files` and reads it through its grant.
-    ReadFixture,
-}
-
 /// How Phenix AI starts. The provider is always the offline one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Start {
-    pub profile: Profile,
-    /// Files for the temporary workspace, by relative path.
+    /// Files for the temporary workspace, by relative path. Without them, every
+    /// prompt runs the `repeat` tool once. With them, the prompts `read` and
+    /// `list` ask to use the project, `read` opens `sample.txt`, and `recall`
+    /// searches the chat.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
     /// Keep the session on disk, so that `restart` can restore it.
@@ -194,27 +181,15 @@ impl Session {
         let start = &self.start;
         let workspace = self.workspace();
         let shown = |path: &Path| path.display().to_string();
-        let profile = match start.profile {
-            Profile::Local => "local",
-            Profile::Advanced => "advanced",
-            Profile::ReadFixture => "read-fixture",
-        };
-        let mut args: Vec<String> = ["run", "--frontend", "acp", "--provider", "fake", "--profile", profile]
+        let mut args: Vec<String> = ["run", "--frontend", "acp", "--provider", "fake"]
             .map(Into::into)
             .into();
-        match (start.profile, start.files.is_empty()) {
-            (Profile::Local, false) => return Err("the local profile grants no files".into()),
-            (Profile::Advanced, false) => args.extend(["--workspace".into(), shown(&workspace)]),
-            (Profile::ReadFixture, false) => {
-                for name in start.files.keys() {
-                    args.extend(["--file".into(), format!("{name}={}", shown(&workspace.join(name)))]);
-                }
-            }
-            (_, true) => {}
+        if !start.files.is_empty() {
+            args.extend(["--workspace".into(), shown(&workspace)]);
         }
         if start.durable {
-            if start.profile == Profile::ReadFixture || !start.files.is_empty() {
-                return Err("only the local and advanced profiles without files can be durable".into());
+            if !start.files.is_empty() {
+                return Err("a session with files cannot be durable".into());
             }
             args.extend(["--session-root".into(), shown(&self.directory.path().join("sessions"))]);
         } else {

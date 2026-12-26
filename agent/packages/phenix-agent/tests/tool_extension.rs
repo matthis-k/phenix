@@ -8,7 +8,7 @@ use phenix_agent::{
     tools::{SelectedTool, Tool, select_tools, tool_port},
 };
 use phenix_graph::{InputKey, OutputKey, runtime::RequestStatus};
-use phenix_kernel::{Key, host::KernelHost};
+use phenix_kernel::{Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 
 const EXTRA: &str = "uppercase";
@@ -59,7 +59,7 @@ impl PluginInstance for Uppercase {
     }
 }
 
-fn compose(advanced: bool) -> KernelHost {
+fn compose(advanced: bool) -> Kernel {
     let mut catalog = PluginCatalog::new();
     let contracts = catalog
         .register(CONTRACTS_PLUGIN, |_: ()| Ok(AgentContracts))
@@ -70,22 +70,22 @@ fn compose(advanced: bool) -> KernelHost {
     let extra = catalog.register(EXTRA, |_: ()| Ok(Uppercase)).unwrap();
     let remote = catalog.register(REMOTE, Ok).unwrap();
     let environment = catalog.register(ENVIRONMENT, Ok).unwrap();
-    let mut host = KernelHost::new(catalog.instance());
+    let plugins = catalog.instance();
     let mut options = mock::options();
     let mut stages = vec![
-        host.plugins().prepare_load(&contracts, ()).unwrap(),
-        host.plugins()
+        plugins.prepare_load(&contracts, ()).unwrap(),
+        plugins
             .prepare_load(
                 &local,
                 Tool::new("lookup", |text: String| Ok(format!("lookup({text})")))
                     .placement(mock::TOOL_PATH),
             )
             .unwrap(),
-        host.plugins().prepare_load(&extra, ()).unwrap(),
+        plugins.prepare_load(&extra, ()).unwrap(),
     ];
     // Discover only the provider snapshots chosen by the host. No tool
     // placement or extra tool offer key is repeated in the routing policy.
-    let snapshots = host.plugins().candidate_snapshots(&stages).unwrap();
+    let snapshots = plugins.candidate_snapshots(&stages).unwrap();
     let providers = SelectedTool::discover(
         snapshots
             .into_iter()
@@ -108,7 +108,7 @@ fn compose(advanced: bool) -> KernelHost {
     select_tools(&mut options, LOOP_PLUGIN, &providers, tool_port);
     let tool_catalog = SelectedTool::catalog(&providers).unwrap();
     stages.push(
-        host.plugins()
+        plugins
             .prepare_load(&agent, AgentLoop::new(providers.keys().cloned()))
             .unwrap(),
     );
@@ -143,12 +143,12 @@ fn compose(advanced: bool) -> KernelHost {
         available_tools: tool_catalog,
         ..Default::default()
     };
-    stages.push(host.plugins().prepare_load(&model, model_config).unwrap());
+    stages.push(plugins.prepare_load(&model, model_config).unwrap());
     // P2 is composed separately. Its configuration does not mention EXTRA,
     // uppercase, or the tool's implementation.
     if advanced {
         stages.push(
-            host.plugins()
+            plugins
                 .prepare_load(
                     &remote,
                     MockTool {
@@ -159,7 +159,7 @@ fn compose(advanced: bool) -> KernelHost {
                 .unwrap(),
         );
         stages.push(
-            host.plugins()
+            plugins
                 .prepare_load(
                     &environment,
                     EnvironmentRoutes {
@@ -173,24 +173,20 @@ fn compose(advanced: bool) -> KernelHost {
             Key::new(REMOTE, "tool"),
         ));
     }
-    let candidate = host
-        .prepare(stages, options, "tool-extension", |_| Ok(()))
-        .unwrap();
-    host.publish(candidate).unwrap();
-    host
+    let snapshots = plugins.candidate_snapshots(&stages).unwrap();
+    Kernel::build_with_options(snapshots, options).unwrap()
 }
 
-fn turn(host: &KernelHost, prompt: &str) -> Vec<AgentEvent> {
-    let generation = host.active().unwrap();
-    let ingress = generation
+fn turn(kernel: &Kernel, prompt: &str) -> Vec<AgentEvent> {
+    let ingress = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let capture = generation
+    let capture = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    generation
+    kernel
         .with_session(|session| {
             let request = session.begin_bound_request(None).unwrap();
             session
@@ -248,9 +244,9 @@ fn p2_preserves_the_same_p1_tool_extension_without_adapter_changes() {
         assert_eq!(turn(&p1, prompt), expected);
         assert_eq!(turn(&p2, prompt), expected);
     }
-    for host in [&p1, &p2] {
+    for kernel in [&p1, &p2] {
         assert_eq!(
-            turn(host, "repeat"),
+            turn(kernel, "repeat"),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: STRUCTURED.into(),
@@ -266,7 +262,7 @@ fn p2_preserves_the_same_p1_tool_extension_without_adapter_changes() {
             ]
         );
         assert_eq!(
-            turn(host, "wrong-type"),
+            turn(kernel, "wrong-type"),
             [
                 AgentEvent::ToolRequested(ToolCall {
                     name: STRUCTURED.into(),
@@ -279,9 +275,9 @@ fn p2_preserves_the_same_p1_tool_extension_without_adapter_changes() {
             ]
         );
     }
-    for host in [&p1, &p2] {
+    for kernel in [&p1, &p2] {
         assert_eq!(
-            turn(host, "list-tools"),
+            turn(kernel, "list-tools"),
             [
                 AgentEvent::Delta("mock: ".into()),
                 AgentEvent::Delta("counter, lookup, repeat-text, uppercase".into()),
@@ -290,7 +286,7 @@ fn p2_preserves_the_same_p1_tool_extension_without_adapter_changes() {
         );
         for count in 1..=2 {
             assert_eq!(
-                turn(host, "count"),
+                turn(kernel, "count"),
                 [
                     AgentEvent::ToolRequested(ToolCall {
                         name: COUNTER.into(),

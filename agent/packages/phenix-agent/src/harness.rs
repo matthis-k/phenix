@@ -12,12 +12,13 @@ use crate::{
 };
 use phenix_graph::runtime::RequestFailurePolicy;
 use phenix_kernel::{
-    BuildOptions, CallbackError, Key, OfferedComponent, contribution_keys, host::KernelHost,
+    BuildOptions, CallbackError, Kernel, Key, OfferedComponent, contribution_keys,
 };
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
+    sync::Arc,
 };
 
 /// Owner of the single model provided by the composition helpers.
@@ -124,7 +125,7 @@ pub fn compose<M: PluginInstance + 'static>(
     local: Environment,
     additional: BTreeMap<String, Environment>,
     composition: Composition,
-) -> Result<KernelHost, CallbackError> {
+) -> Result<Arc<Kernel>, CallbackError> {
     try_compose(
         |context| Ok(make_model(context)),
         local,
@@ -139,7 +140,7 @@ pub fn try_compose<M: PluginInstance + 'static>(
     local: Environment,
     additional: BTreeMap<String, Environment>,
     composition: Composition,
-) -> Result<KernelHost, CallbackError> {
+) -> Result<Arc<Kernel>, CallbackError> {
     compose_selected(
         Models::new().try_with_provider(DEFAULT_MODEL_PLUGIN, make_model),
         ModelSelection::default(),
@@ -149,7 +150,7 @@ pub fn try_compose<M: PluginInstance + 'static>(
     )
 }
 
-/// Stage candidate models for discovery, publish only the selected plugin
+/// Stage candidate models for discovery, then build only the selected plugin
 /// revision. Ambiguity and missing matches fail closed. Factories must be safe
 /// to construct even when their candidate is not selected.
 pub fn compose_selected(
@@ -158,7 +159,7 @@ pub fn compose_selected(
     local: Environment,
     mut additional: BTreeMap<String, Environment>,
     composition: Composition,
-) -> Result<KernelHost, CallbackError> {
+) -> Result<Arc<Kernel>, CallbackError> {
     if additional.contains_key("local") {
         return Err(std::io::Error::other("local environment is already selected").into());
     }
@@ -187,15 +188,15 @@ pub fn compose_selected(
         let registered = configured.register(&name, &mut catalog)?;
         environments.insert(name, registered);
     }
-    let mut host = KernelHost::new(catalog.instance());
-    let mut stages = vec![host.plugins().prepare_load(&contracts, ())?];
+    let plugins = catalog.instance();
+    let mut stages = vec![plugins.prepare_load(&contracts, ())?];
     let mut context = ModelContext::default();
     let mut tool_placements = BTreeMap::new();
     let mut tool_contributions = ToolContributions::default();
     for (environment, configured) in environments {
         let selected = configured.stage(
             &environment,
-            host.plugins(),
+            &plugins,
             &mut stages,
             &mut options,
             &mut tool_contributions,
@@ -226,14 +227,14 @@ pub fn compose_selected(
     // is independent of the plugin's other roles or contribution types.
     let mut extension_policies = Vec::new();
     for (key, instance, policy) in extension_stages {
-        let stage = host.plugins().prepare_load(&key, instance)?;
+        let stage = plugins.prepare_load(&key, instance)?;
         enabled.extend(contribution_keys(
             &stage.candidate().expect("loaded extension"),
         ));
         stages.push(stage);
         extension_policies.push(policy);
     }
-    let snapshots = host.plugins().candidate_snapshots(&stages)?;
+    let snapshots = plugins.candidate_snapshots(&stages)?;
     for key in composition.skills {
         let skill = snapshots
             .iter()
@@ -247,12 +248,10 @@ pub fn compose_selected(
     let model_stages = model_factories
         .into_iter()
         .map(|(key, factory)| -> Result<_, CallbackError> {
-            Ok(host
-                .plugins()
-                .prepare_load(&key, factory(&context, &tool_contributions)?)?)
+            Ok(plugins.prepare_load(&key, factory(&context, &tool_contributions)?)?)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let snapshots = host.plugins().candidate_snapshots(&model_stages)?;
+    let snapshots = plugins.candidate_snapshots(&model_stages)?;
     let model_offer = selection.select(snapshots)?.component;
     let model_stage = model_stages
         .into_iter()
@@ -274,7 +273,7 @@ pub fn compose_selected(
     let local = tool_placements
         .remove("local")
         .expect("local environment inserted");
-    stages.push(host.plugins().prepare_load(
+    stages.push(plugins.prepare_load(
         &agent,
         AgentLoop::new(local.into_keys()).with_context(context),
     )?);
@@ -282,7 +281,7 @@ pub fn compose_selected(
     if !tool_placements.is_empty() {
         enabled.insert(Key::new(ROUTES, "main"));
         stages.push(
-            host.plugins().prepare_load(
+            plugins.prepare_load(
                 &routes_key,
                 EnvironmentRoutes {
                     environments: tool_placements
@@ -335,7 +334,6 @@ pub fn compose_selected(
             std::io::Error::other("extension changed a selected component placement").into(),
         );
     }
-    let candidate = host.prepare(stages, options, "agent-harness", |_| Ok(()))?;
-    host.publish(candidate)?;
-    Ok(host)
+    let snapshots = plugins.candidate_snapshots(&stages)?;
+    Ok(Arc::new(Kernel::build_with_options(snapshots, options)?))
 }

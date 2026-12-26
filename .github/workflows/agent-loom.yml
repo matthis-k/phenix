@@ -7,7 +7,6 @@ on:
       - agent/packages/phenix-graphs/src/runtime/**
       - agent/packages/phenix-kernel/src/exclusive.rs
       - agent/packages/phenix-kernel/src/lib.rs
-      - agent/packages/phenix-kernel/src/producer_ownership.rs
       - agent/verification/fbp-wake-loom/**
       - agent/verification/fbp-session-loom/**
       - .github/workflows/agent-loom.yml

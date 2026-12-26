@@ -12,7 +12,7 @@ use phenix_graph::{
     network::{ConnectionDef, PortPath},
     runtime::{PolicyDeclaration, Readiness, ReadinessPolicy, ReadinessSnapshot},
 };
-use phenix_kernel::{CandidateArtifacts, ContractDefinition, Contribution, Key};
+use phenix_kernel::{ContractDefinition, Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc};
 use tools::{bind_tools, declare_tools, named_edges, named_router, tool_port};
@@ -569,10 +569,7 @@ impl PluginInstance for AgentLoop {
                 ),
             ];
             edits.extend(named_edges(LOCAL_ROUTER, &tools));
-            Ok(CandidateArtifacts {
-                patch: Some(NetworkPatch::new(edits)),
-                ..Default::default()
-            })
+            Ok(NetworkPatch::new(edits))
         })
         .register(registrar)
     }

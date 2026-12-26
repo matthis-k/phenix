@@ -7,7 +7,10 @@ use phenix_agent::{
     model::selection::ModelSelection,
     tools::Tool,
 };
-use phenix_graph::{ComponentDef, Process, ProcessContext, Step, ValidatedResourceSet};
+use phenix_graph::{
+    ComponentDef, Process, ProcessContext, Step, ValidatedResourceSet,
+    compose::{Edit, NetworkPatch},
+};
 use phenix_kernel::{Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{
@@ -52,7 +55,7 @@ fn tool_subset_executes_in_both_profiles_without_spawning_siblings() {
         } else {
             (tools, BTreeMap::new(), "local")
         };
-        let host = harness::compose(
+        let kernel = harness::compose(
             |context| {
                 assert!(!context.tools[environment].contains_key("unused"));
                 MockModel {
@@ -66,10 +69,9 @@ fn tool_subset_executes_in_both_profiles_without_spawning_siblings() {
             Composition::default(),
         )
         .unwrap();
-        let generation = host.active().unwrap();
-        assert!(generation.compiled().inspect("unused").is_err());
+        assert!(kernel.compiled().inspect("unused").is_err());
         let mut answer = String::new();
-        run_turn(&generation, "hello".into(), Default::default(), |event| {
+        run_turn(&kernel, "hello".into(), Default::default(), |event| {
             if let AgentEvent::Delta(text) = event {
                 answer.push_str(text);
             }
@@ -91,24 +93,23 @@ impl PluginInstance for ModelsInOneRevision {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), Failure> {
         for name in ["small", "large"] {
             let prepared = self.0.clone();
-            Contribution::offered_component(
-                name,
-                format!("model-{name}"),
-                name,
-                Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT),
-                &phenix_agent::model_contract(),
-                ComponentDef::primitive(
-                    phenix_agent::model_contract().required().clone(),
-                    Arc::new(|| Idle),
-                ),
-            )?
-            .prepare(move |_| {
-                if name == "large" {
-                    prepared.fetch_add(1, Ordering::SeqCst);
-                }
-                Ok(Default::default())
-            })
-            .register(registrar)?;
+            let path = format!("model-{name}");
+            let model = ComponentDef::primitive(
+                phenix_agent::model_contract().required().clone(),
+                Arc::new(|| Idle),
+            )
+            .claim(&phenix_agent::model_contract())
+            .unwrap();
+            let patch = NetworkPatch::new([Edit::add(&path, model)]);
+            Contribution::new(name, patch.clone())
+                .offer(name, path, Key::new(CONTRACTS_PLUGIN, MODEL_CONTRACT))
+                .prepare(move |_| {
+                    if name == "large" {
+                        prepared.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(patch.clone())
+                })
+                .register(registrar)?;
         }
         Ok(())
     }
@@ -117,7 +118,7 @@ impl PluginInstance for ModelsInOneRevision {
 #[test]
 fn explicit_model_offer_selects_its_producer_without_preparing_siblings() {
     let prepared = Arc::new(AtomicUsize::new(0));
-    let host = harness::compose_selected(
+    let kernel = harness::compose_selected(
         Models::new().with_provider("provider", |_| ModelsInOneRevision(prepared.clone())),
         ModelSelection {
             offer: Some(Key::new("provider", "small")),
@@ -128,9 +129,8 @@ fn explicit_model_offer_selects_its_producer_without_preparing_siblings() {
         Composition::default(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
-    assert!(generation.compiled().inspect("model-small").is_ok());
-    assert!(generation.compiled().inspect("model-large").is_err());
+    assert!(kernel.compiled().inspect("model-small").is_ok());
+    assert!(kernel.compiled().inspect("model-large").is_err());
     assert_eq!(prepared.load(Ordering::SeqCst), 0);
 }
 
@@ -157,7 +157,7 @@ fn location(owner: &str, value: Option<&str>) -> Environment {
 
 #[test]
 fn independent_tool_instances_keep_their_origins_and_exact_environment_resources() {
-    let host = harness::compose(
+    let kernel = harness::compose(
         |_| MockModel {
             tool_by_prompt: ["here", "there", "denied"]
                 .map(|p| (p.into(), "label".into()))
@@ -178,36 +178,16 @@ fn independent_tool_instances_keep_their_origins_and_exact_environment_resources
         Composition::default(),
     )
     .unwrap();
-    let generation = host.active().unwrap();
-    for (owner, path) in [
-        ("workstation", "desk-label"),
-        ("server", "tool-6-remote-label"),
-        ("empty-server", "tool-5-empty-label"),
-    ] {
-        let snapshot = host
-            .plugins()
-            .snapshots()
-            .find(|snapshot| snapshot.name() == owner)
-            .unwrap();
-        let root = phenix_graph::GraphOrigin::from_root(snapshot.revision_identity().clone());
-        assert!(
-            generation
-                .compiled()
-                .inspect(path)
-                .unwrap()
-                .origin
-                .as_ref()
-                .unwrap()
-                .belongs_to(&root)
-        );
-    }
+    let origins = ["desk-label", "tool-6-remote-label", "tool-5-empty-label"]
+        .map(|path| kernel.compiled().inspect(path).unwrap().origin().unwrap());
+    assert!(origins[0] != origins[1] && origins[1] != origins[2] && origins[0] != origins[2]);
     for (prompt, expected) in [
         ("here", "mock: desk"),
         ("there", "mock: rack"),
         ("denied", "mock: tool failed:"),
     ] {
         let mut answer = String::new();
-        run_turn(&generation, prompt.into(), Default::default(), |event| {
+        run_turn(&kernel, prompt.into(), Default::default(), |event| {
             if let AgentEvent::Delta(text) = event {
                 answer.push_str(text);
             }

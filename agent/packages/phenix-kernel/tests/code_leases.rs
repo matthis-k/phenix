@@ -3,15 +3,10 @@ use phenix_graph::{
     Interface,
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
-    network::CompiledNetwork,
     process::{LocalProcessDispatcher, Process, ProcessContext, Step},
 };
-use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Key,
-    Producer, ProducerError, ResolutionError, StartError,
-    host::{KernelHost, LifecycleError},
-};
-use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
+use phenix_kernel::{BuildOptions, Contribution, Kernel, ResolutionError};
+use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{
     error::Error,
     fmt,
@@ -93,177 +88,56 @@ fn inspect(error: &(dyn Error + 'static)) {
     panic!("original concrete callback cause missing");
 }
 
-#[derive(Clone, Copy)]
-enum Phase {
-    Prepare,
-    Activate,
-    Poll,
-    None,
-}
 struct Plugin {
     life: Life,
-    phase: Phase,
-}
-struct Source {
-    alive: Arc<AtomicBool>,
-    log: Log,
     fail: bool,
-}
-impl Producer for Source {
-    fn poll(&mut self) -> Result<Option<InputEvent>, CallbackError> {
-        if self.fail {
-            Err(Box::new(Cause {
-                alive: self.alive.clone(),
-                log: self.log.clone(),
-            }))
-        } else {
-            Ok(None)
-        }
-    }
 }
 impl PluginInstance for Plugin {
     fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-        let phase = self.phase;
+        let fail = self.fail;
         let alive = self.life.alive.clone();
         let log = self.life.log.clone();
         Contribution::new("main", NetworkPatch::new([]))
             .prepare(move |_| {
-                if matches!(phase, Phase::Prepare) {
+                if fail {
                     return Err(Box::new(Cause {
                         alive: alive.clone(),
                         log: log.clone(),
                     }));
                 }
-                let mut artifacts = CandidateArtifacts::default();
-                let alive = alive.clone();
-                let log = log.clone();
-                artifacts.activate(move || {
-                    if matches!(phase, Phase::Activate) {
-                        return Err(Box::new(Cause {
-                            alive: alive.clone(),
-                            log: log.clone(),
-                        }));
-                    }
-                    Ok(Box::new(Source {
-                        alive: alive.clone(),
-                        log: log.clone(),
-                        fail: matches!(phase, Phase::Poll),
-                    }))
-                })?;
-                Ok(artifacts)
+                Ok(NetworkPatch::default())
             })
             .register(into)
     }
 }
 #[test]
-fn moved_prepare_activation_and_poll_causes_pin_code_and_application_until_cause_drop() {
-    for phase in [Phase::Prepare, Phase::Activate, Phase::Poll] {
-        let log = Log::default();
-        let life = Life::new("plugin", &log);
-        let alive = life.alive.clone();
-        let application = Life::new("application", &log);
-        let application_alive = application.alive.clone();
-        let snapshot = support::snapshot("plugin", Plugin { life, phase });
-        let mut options = BuildOptions::default();
-        options.execution.lease = Some(Arc::new(application));
-        let result = Kernel::build_with_options(
-            "errors",
-            [snapshot],
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-        );
-        let cause = match phase {
-            Phase::Prepare => {
-                let error = result.err().unwrap();
-                inspect(&error);
-                let ResolutionError::Composition { cause, .. } = error else {
-                    unreachable!()
-                };
-                cause
-            }
-            Phase::Activate => {
-                let mut kernel = result.unwrap();
-                let error = kernel.start().unwrap_err();
-                drop(kernel);
-                inspect(&error);
-                let StartError::Activation { cause, .. } = error else {
-                    unreachable!()
-                };
-                cause
-            }
-            Phase::Poll => {
-                let mut kernel = result.unwrap();
-                kernel.start().unwrap();
-                let result = kernel.drain(1).unwrap().pop().unwrap().result;
-                drop(kernel);
-                let error = result.unwrap_err();
-                inspect(&error);
-                let ProducerError::Poll(cause) = error else {
-                    unreachable!()
-                };
-                cause
-            }
-            Phase::None => unreachable!(),
-        };
-        assert!(alive.load(Ordering::SeqCst));
-        assert!(application_alive.load(Ordering::SeqCst));
-        inspect(cause.as_ref());
-        drop(cause);
-        assert!(!alive.load(Ordering::SeqCst));
-        assert!(!application_alive.load(Ordering::SeqCst));
-        assert_eq!(*log.lock().unwrap(), ["cause", "application", "plugin"]);
-    }
-}
-#[test]
-fn moved_host_binding_cause_pins_the_unpublished_candidate() {
+fn a_moved_preparation_cause_pins_code_and_application_until_it_drops() {
     let log = Log::default();
     let life = Life::new("plugin", &log);
     let alive = life.alive.clone();
     let application = Life::new("application", &log);
     let application_alive = application.alive.clone();
-    let error = {
-        let mut catalog = PluginCatalog::new();
-        let key = catalog
-            .register("plugin", |plugin: Plugin| Ok(plugin))
-            .unwrap();
-        let host = KernelHost::new(catalog.instance());
-        let stage = host
-            .plugins()
-            .prepare_load(
-                &key,
-                Plugin {
-                    life,
-                    phase: Phase::None,
-                },
-            )
-            .unwrap();
-        let mut options = BuildOptions::default();
-        options.execution.lease = Some(Arc::new(application));
-        host.prepare(
-            vec![stage],
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-            "binding",
-            |_| {
-                Err(Box::new(Cause {
-                    alive: alive.clone(),
-                    log: log.clone(),
-                }))
-            },
-        )
-        .err()
-        .unwrap()
-    };
+    let snapshot = support::snapshot("plugin", Plugin { life, fail: true });
+    let mut options = BuildOptions::default();
+    options.execution.lease = Some(Arc::new(application));
+    let error = Kernel::build_with_options(
+        [snapshot],
+        options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
+    )
+    .err()
+    .unwrap();
     inspect(&error);
-    let LifecycleError::Binding(cause) = error else {
+    let ResolutionError::Composition { cause, .. } = error else {
         unreachable!()
     };
-    inspect(cause.as_ref());
+    assert!(alive.load(Ordering::SeqCst));
     assert!(application_alive.load(Ordering::SeqCst));
+    inspect(cause.as_ref());
     drop(cause);
     assert!(!alive.load(Ordering::SeqCst));
     assert!(!application_alive.load(Ordering::SeqCst));
     assert_eq!(*log.lock().unwrap(), ["cause", "application", "plugin"]);
 }
-
 struct DeclarationPlugin {
     life: Life,
     calls: Arc<AtomicUsize>,
@@ -308,20 +182,12 @@ impl PluginInstance for DeclarationPlugin {
                 Edit::AddSource("worker".into()),
             ]),
         )
-        .register(into)?;
-        Contribution::new("export", NetworkPatch::new([]))
-            .after([Key::new("plugin", "declarations")])
-            .prepare(|context| {
-                let mut artifacts = CandidateArtifacts::default();
-                artifacts.export(context.inspect_network()?.clone())?;
-                Ok(artifacts)
-            })
-            .register(into)
+        .register(into)
     }
 }
 #[test]
-fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_leases() {
-    for exported in [false, true] {
+fn detached_networks_factories_processes_and_sessions_pin_both_leases() {
+    {
         let log = Log::default();
         let life = Life::new("plugin", &log);
         let alive = life.alive.clone();
@@ -330,7 +196,6 @@ fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_l
         let calls = Arc::new(AtomicUsize::new(0));
         let mut options = BuildOptions::default();
         options.execution.lease = Some(Arc::new(application));
-        options.inspect_network.insert(Key::new("plugin", "export"));
         let snapshot = support::snapshot(
             "plugin",
             DeclarationPlugin {
@@ -339,19 +204,11 @@ fn detached_compiled_getters_exports_factories_processes_and_sessions_pin_both_l
             },
         );
         let kernel = Kernel::build_with_options(
-            "declarations",
             [snapshot],
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )
         .unwrap();
-        let compiled = if exported {
-            kernel
-                .export::<CompiledNetwork>(&Key::new("plugin", "export"))
-                .unwrap()
-                .clone()
-        } else {
-            kernel.compiled().clone()
-        };
+        let compiled = kernel.compiled().clone();
         drop(kernel);
         assert!(alive.load(Ordering::SeqCst));
         assert!(application_alive.load(Ordering::SeqCst));
@@ -388,15 +245,8 @@ fn lease_failure_pins_independently_escaping_nested_cleanup_without_changing_sou
         let application_alive = application.alive.clone();
         let mut options = BuildOptions::default();
         options.execution.lease = Some(Arc::new(application));
-        let snapshot = support::snapshot(
-            "plugin",
-            Plugin {
-                life,
-                phase: Phase::None,
-            },
-        );
+        let snapshot = support::snapshot("plugin", Plugin { life, fail: false });
         let kernel = Kernel::build_with_options(
-            "cleanup",
             [snapshot],
             options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
         )

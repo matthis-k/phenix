@@ -1,28 +1,20 @@
 mod support;
 
 use phenix_graph::{
-    Interface, Value,
+    Interface,
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
-    connection::ConnectionError,
     process::{
         ActivationJob, DispatchResult, LocalProcessDispatcher, Process, ProcessContext,
         ProcessDispatcher, ProcessExecutionGuard, Step,
     },
     runtime::SessionState,
 };
-use phenix_kernel::{
-    BuildOptions, CallbackError, CandidateArtifacts, Contribution, InputEvent, Kernel, Producer,
-    ProducerError,
-};
+use phenix_kernel::{BuildOptions, Kernel};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use std::{
     any::Any,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, Weak, mpsc},
     thread::{self, ThreadId},
     time::Duration,
 };
@@ -164,13 +156,11 @@ fn check_worker_reentry(mode: Mode) {
             mode,
         },
     );
-    let mut kernel = Kernel::build_with_options(
-        "worker-guards",
+    let kernel = Kernel::build_with_options(
         [snapshot],
         options.with_dispatcher(Arc::new(JoinedWorker(probe.clone()))),
     )
     .unwrap();
-    kernel.start().unwrap();
     let kernel = Arc::new(kernel);
     *probe.kernel.lock().unwrap() = Some(Arc::downgrade(&kernel));
 
@@ -269,9 +259,7 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
         }
     }
 
-    let mut independent =
-        Kernel::build("independent-worker", [], Arc::new(LocalProcessDispatcher)).unwrap();
-    independent.start().unwrap();
+    let independent = Kernel::build([], Arc::new(LocalProcessDispatcher)).unwrap();
     let independent = Arc::new(independent);
     let independent_probe = Probe::default();
     *independent_probe.kernel.lock().unwrap() = Some(Arc::downgrade(&independent));
@@ -308,13 +296,11 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
                         mode: Mode::Process,
                     },
                 );
-                let mut kernel = Kernel::build_with_options(
-                    "reused-worker",
+                let kernel = Kernel::build_with_options(
                     [snapshot],
                     options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
                 )
                 .unwrap();
-                kernel.start().unwrap();
                 let kernel = Arc::new(kernel);
                 *probe.kernel.lock().unwrap() = Some(Arc::downgrade(&kernel));
                 let (_, job) = kernel.with_session(|s| s.next_job().unwrap()).unwrap();
@@ -390,120 +376,4 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
     }
     drop(send);
     worker.join().unwrap();
-}
-
-#[derive(Clone, Default)]
-struct Drops {
-    application: Arc<AtomicUsize>,
-    code: Arc<AtomicUsize>,
-    payload: Arc<AtomicUsize>,
-}
-impl Drops {
-    fn assert_leased(&self) {
-        assert_eq!(
-            self.application.load(Ordering::SeqCst),
-            0,
-            "application lease released early"
-        );
-        assert_eq!(
-            self.code.load(Ordering::SeqCst),
-            0,
-            "plugin code released early"
-        );
-    }
-}
-struct ApplicationLease(Arc<AtomicUsize>);
-impl Drop for ApplicationLease {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-struct PluginPayload(Drops);
-impl Drop for PluginPayload {
-    fn drop(&mut self) {
-        self.0.assert_leased();
-        self.0.payload.fetch_add(1, Ordering::SeqCst);
-    }
-}
-struct WrongTypeProducer(Option<PluginPayload>);
-impl Producer for WrongTypeProducer {
-    fn poll(&mut self) -> Result<Option<InputEvent>, CallbackError> {
-        Ok(self.0.take().map(|payload| InputEvent {
-            input: "input".into(),
-            value: Value::local(payload),
-        }))
-    }
-}
-struct AdmissionPlugin(Drops);
-impl Drop for AdmissionPlugin {
-    fn drop(&mut self) {
-        self.0.code.fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl PluginInstance for AdmissionPlugin {
-    fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-        let drops = self.0.clone();
-        Contribution::new(
-            "producer",
-            NetworkPatch::new([
-                Edit::Add {
-                    path: "sink".into(),
-                    definition: support::sink(|_| panic!("wrong-typed value reached the sink")),
-                },
-                Edit::ExposeInput {
-                    name: "input".into(),
-                    targets: vec![support::path("sink", "run")],
-                    capacity: support::capacity(),
-                },
-            ]),
-        )
-        .route(["input".into()])
-        .prepare(move |_| {
-            let drops = drops.clone();
-            let mut artifacts = CandidateArtifacts::default();
-            artifacts.activate(move || {
-                Ok(Box::new(WrongTypeProducer(Some(PluginPayload(
-                    drops.clone(),
-                )))))
-            })?;
-            Ok(artifacts)
-        })
-        .register(into)
-    }
-}
-
-#[test]
-fn retained_wrong_type_admission_error_and_value_pin_application_and_plugin_code() {
-    let drops = Drops::default();
-    let mut options = BuildOptions::default();
-    options.execution.lease = Some(Arc::new(ApplicationLease(drops.application.clone())));
-    let snapshot = support::snapshot("admission", AdmissionPlugin(drops.clone()));
-    let mut kernel = Kernel::build_with_options(
-        "admission-leases",
-        [snapshot],
-        options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-    )
-    .unwrap();
-    kernel.start().unwrap();
-    let mut events = kernel.drain(1).unwrap();
-    assert_eq!(events.len(), 1);
-    let error = events.pop().unwrap().result.unwrap_err();
-    drop(events);
-    drop(kernel);
-
-    drops.assert_leased();
-    assert_eq!(drops.payload.load(Ordering::SeqCst), 0);
-    let ProducerError::Admission(admission) = &error else {
-        panic!("expected a typed route admission error, got {error:?}");
-    };
-    assert_eq!(admission.reason, ConnectionError::WrongType);
-    assert!(admission.value.borrow::<PluginPayload>().is_some());
-    let value = admission.value.clone();
-    drop(error);
-    drops.assert_leased();
-    assert_eq!(drops.payload.load(Ordering::SeqCst), 0);
-    drop(value);
-    assert_eq!(drops.payload.load(Ordering::SeqCst), 1);
-    assert_eq!(drops.application.load(Ordering::SeqCst), 1);
-    assert_eq!(drops.code.load(Ordering::SeqCst), 1);
 }

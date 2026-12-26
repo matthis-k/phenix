@@ -12,7 +12,7 @@ use phenix_graph::{
     network::{ConnectionDef, PortPath},
     runtime::RequestStatus,
 };
-use phenix_kernel::{CandidateArtifacts, Contribution, Key, host::KernelHost};
+use phenix_kernel::{Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
 use std::{num::NonZeroUsize, sync::Arc};
 
@@ -51,36 +51,33 @@ impl PluginInstance for Frontend {
                 let model = context.bind_import("model")?;
                 let events = model.output::<AgentEvent>("events")?;
                 let capacity = NonZeroUsize::new(1).unwrap();
-                Ok(CandidateArtifacts {
-                    patch: Some(NetworkPatch::new([
-                        Edit::Add {
-                            path: DECODE.into(),
-                            definition: Arc::new(ComponentDef::map(|request: MockPrompt| {
-                                phenix_agent::UserPrompt::from(request.0)
-                            })),
-                        },
-                        Edit::Add {
-                            path: ENCODE.into(),
-                            definition: Arc::new(ComponentDef::map(MockUpdate)),
-                        },
-                        Edit::Connect(ConnectionDef {
-                            from: port(DECODE, "output"),
-                            to: port(prompt.path(), input.name()),
-                            capacity,
-                        }),
-                        context.connect_bound_output(&events, port(ENCODE, "input"), capacity)?,
-                        Edit::ExposeInput {
-                            name: INPUT.into(),
-                            targets: vec![port(DECODE, "input")],
-                            capacity,
-                        },
-                        Edit::ExposeOutput {
-                            name: OUTPUT.into(),
-                            from: port(ENCODE, "output"),
-                        },
-                    ])),
-                    ..Default::default()
-                })
+                Ok(NetworkPatch::new([
+                    Edit::Add {
+                        path: DECODE.into(),
+                        definition: Arc::new(ComponentDef::map(|request: MockPrompt| {
+                            phenix_agent::UserPrompt::from(request.0)
+                        })),
+                    },
+                    Edit::Add {
+                        path: ENCODE.into(),
+                        definition: Arc::new(ComponentDef::map(MockUpdate)),
+                    },
+                    Edit::Connect(ConnectionDef {
+                        from: port(DECODE, "output"),
+                        to: port(prompt.path(), input.name()),
+                        capacity,
+                    }),
+                    context.connect_bound_output(&events, port(ENCODE, "input"), capacity)?,
+                    Edit::ExposeInput {
+                        name: INPUT.into(),
+                        targets: vec![port(DECODE, "input")],
+                        capacity,
+                    },
+                    Edit::ExposeOutput {
+                        name: OUTPUT.into(),
+                        from: port(ENCODE, "output"),
+                    },
+                ]))
             })
             .register(registrar)
     }
@@ -120,13 +117,13 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
         .unwrap();
     let remote = catalog.register(REMOTE, Ok).unwrap();
     let environment = catalog.register(ENVIRONMENT, Ok).unwrap();
-    let mut host = KernelHost::new(catalog.instance());
+    let plugins = catalog.instance();
     let mut stages = vec![
-        host.plugins().prepare_load(&contracts, ()).unwrap(),
-        host.plugins()
+        plugins.prepare_load(&contracts, ()).unwrap(),
+        plugins
             .prepare_load(&agent, AgentLoop::new(["lookup"]))
             .unwrap(),
-        host.plugins()
+        plugins
             .prepare_load(
                 &model,
                 MockModel {
@@ -139,10 +136,8 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
                 },
             )
             .unwrap(),
-        host.plugins()
-            .prepare_load(&tool, MockTool::default())
-            .unwrap(),
-        host.plugins().prepare_load(&frontend, ()).unwrap(),
+        plugins.prepare_load(&tool, MockTool::default()).unwrap(),
+        plugins.prepare_load(&frontend, ()).unwrap(),
     ];
     let mut options = mock::options();
     options.imports.allow.as_mut().unwrap().extend([
@@ -156,7 +151,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
         ),
     ]);
     if with_acp {
-        stages.push(host.plugins().prepare_load(&acp_key, ()).unwrap());
+        stages.push(plugins.prepare_load(&acp_key, ()).unwrap());
         options.imports.allow.as_mut().unwrap().extend([
             (
                 Key::new(acp::PLUGIN, "prompt"),
@@ -170,7 +165,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
     }
     if extended {
         stages.push(
-            host.plugins()
+            plugins
                 .prepare_load(
                     &environment,
                     EnvironmentRoutes {
@@ -180,7 +175,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
                 .unwrap(),
         );
         stages.push(
-            host.plugins()
+            plugins
                 .prepare_load(
                     &remote,
                     MockTool {
@@ -195,34 +190,31 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
             Key::new(REMOTE, "tool"),
         ));
     }
-    let candidate = host
-        .prepare(stages, options, "frontend", |_| Ok(()))
-        .unwrap();
-    host.publish(candidate).unwrap();
-    let generation = host.active().unwrap();
-    let native = generation
+    let snapshots = plugins.candidate_snapshots(&stages).unwrap();
+    let kernel = Kernel::build_with_options(snapshots, options).unwrap();
+    let native = kernel
         .compiled()
         .bind_ingress(PROMPT, InputKey::<phenix_agent::UserPrompt>::new(PROMPT))
         .unwrap();
-    let protocol = generation
+    let protocol = kernel
         .compiled()
         .bind_ingress(INPUT, InputKey::<MockPrompt>::new(INPUT))
         .unwrap();
-    let events = generation
+    let events = kernel
         .compiled()
         .bind_capture(EVENTS, OutputKey::<AgentEvent>::new(EVENTS))
         .unwrap();
-    let updates = generation
+    let updates = kernel
         .compiled()
         .bind_capture(OUTPUT, OutputKey::<MockUpdate>::new(OUTPUT))
         .unwrap();
     let acp_ports = with_acp.then(|| {
         (
-            generation
+            kernel
                 .compiled()
                 .bind_ingress(acp::INPUT, InputKey::<acp::PromptRequest>::new(acp::INPUT))
                 .unwrap(),
-            generation
+            kernel
                 .compiled()
                 .bind_capture(acp::OUTPUT, OutputKey::<acp::Message>::new(acp::OUTPUT))
                 .unwrap(),
@@ -254,7 +246,7 @@ fn exercise_frontend(extended: bool, with_acp: bool) {
             (_, "remote" | "missing") => "tool failed: environment unavailable: ".into(),
             _ => format!("lookup({prompt})"),
         };
-        generation
+        kernel
             .with_session(|session| {
                 let request = session.begin_bound_request(None).unwrap();
                 match client {
