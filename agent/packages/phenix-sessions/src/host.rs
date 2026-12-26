@@ -175,7 +175,14 @@ pub trait Management {
     }
 
     /// What such a connection offers now, if the launcher granted all of it.
-    fn anonymous_catalog(&mut self, _provider: &str, _connection: &str) -> Result<Value, Refusal> {
+    /// With `name`, first ask the provider about this model, which it does not
+    /// list, and keep it in the catalog from then on.
+    fn anonymous_catalog(
+        &mut self,
+        _provider: &str,
+        _connection: &str,
+        _name: Option<&str>,
+    ) -> Result<Value, Refusal> {
         Err(Refusal::unsupported())
     }
 

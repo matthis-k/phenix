@@ -384,6 +384,7 @@ function M.open(options)
   return {
     refresh = function() if not settled then render() end end,
     enter = function(id) if not settled then enter(find(id)) end end,
+    choose = function(value) settle(function() options.on_choose(value) end) end,
     close = function() settle(options.on_cancel) end,
     valid = function() return not settled end,
   }

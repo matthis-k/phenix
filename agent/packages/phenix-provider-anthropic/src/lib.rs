@@ -9,11 +9,13 @@ use phenix_agent::{
     model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
 };
 use phenix_graph::{Failure, process::Cancellation};
+use phenix_plugin::{PluginInstance, Registrar};
 use phenix_provider::{
     ApiKey, Authorization, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelDiscovery,
-    ModelProtocol, ProtocolDefinition, ProviderDefinition,
+    ModelProtocol, ProtocolDefinition, ProtocolFactory, ProviderDefinition,
 };
 use phenix_provider_json::Codecs;
+use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
 mod catalog;
@@ -35,22 +37,61 @@ pub fn definition() -> Result<ProviderDefinition, Failure> {
         "api",
         Endpoint::new("https://api.anthropic.com/v1")?,
         ApiKey::header("x-api-key")?,
-        vec![ProtocolDefinition::new(Messages)?],
+        vec![ProtocolDefinition::new(Messages::new(
+            "messages",
+            Some("models"),
+        ))?],
     )?
     .with_label("Anthropic API")
-    .with_verifier(catalog::Catalog);
+    .with_verifier(catalog::Catalog {
+        route: "models".into(),
+    });
     ProviderDefinition::new("anthropic", vec![connection])
 }
 
-struct Messages;
+/// Plugin offering `messages` to any provider.
+pub struct Protocols;
+
+pub fn protocols() -> Result<Protocols, Failure> {
+    Ok(Protocols)
+}
+
+impl PluginInstance for Protocols {
+    fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
+        registrar.add(ProtocolFactory::new(MESSAGES, |value| {
+            Messages::deserialize(value)
+                .map_err(|error| fail(format!("{MESSAGES} options: {error}")))
+        }))
+    }
+}
+
+const MESSAGES: &str = "messages";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Messages {
+    route: String,
+    /// The provider's model list, if it has one.
+    catalog: Option<String>,
+}
+
+impl Messages {
+    fn new(route: &str, catalog: Option<&str>) -> Self {
+        Self {
+            route: route.into(),
+            catalog: catalog.map(Into::into),
+        }
+    }
+}
 
 impl ModelProtocol for Messages {
     fn id(&self) -> &str {
-        "messages"
+        MESSAGES
     }
 
     fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
-        Some(Arc::new(catalog::Catalog))
+        let route = self.catalog.clone()?;
+        Some(Arc::new(catalog::Catalog { route }))
     }
 
     fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
@@ -61,7 +102,7 @@ impl ModelProtocol for Messages {
             codecs,
             limits,
         } = build;
-        let target = authority.target("messages")?;
+        let target = authority.target(&self.route)?;
         if model.trim().is_empty()
             || limits.request_bytes == Some(0)
             || limits.response_bytes == Some(0)

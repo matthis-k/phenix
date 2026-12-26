@@ -37,6 +37,9 @@ pub(crate) struct ProviderModels {
     /// The user asked to open a locked keyring for this.
     #[serde(default)]
     unlock: bool,
+    /// A model that a connection without an account runs but does not list.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
@@ -168,12 +171,18 @@ impl Request {
                     connection_id: request.connection_id,
                     profile_id: request.profile_id.unwrap_or_else(|| "keyless".into()),
                 };
-                if !selector.valid() || !(1..=256).contains(&request.limit) {
+                let named = request.name.as_deref();
+                if !selector.valid()
+                    || !(1..=256).contains(&request.limit)
+                    || named.is_some_and(|name| {
+                        !keyless || name.len() > 128 || name.chars().any(char::is_control)
+                    })
+                {
                     return Err(super::invalid("invalid model catalog request"));
                 }
                 if keyless {
                     return host
-                        .anonymous_catalog(&selector.provider_id, &selector.connection_id)
+                        .anonymous_catalog(&selector.provider_id, &selector.connection_id, named)
                         .map_err(refused);
                 }
                 if request.unlock {

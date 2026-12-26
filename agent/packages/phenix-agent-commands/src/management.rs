@@ -22,6 +22,7 @@ use phenix_sessions::{
     ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions,
     UsageQuery,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
@@ -694,7 +695,53 @@ impl Host {
     }
 }
 
+/// A model that the user named and its provider confirmed.
+#[derive(Clone, Serialize, Deserialize)]
+struct Unlisted {
+    protocol_id: String,
+    id: String,
+    label: Option<String>,
+}
+
 impl Host {
+    /// Kept beside the accounts, for every chat of this session root.
+    fn unlisted_path(&self, provider: &str, connection: &str) -> Option<PathBuf> {
+        let root = &self.sessions.as_ref()?.root;
+        Some(
+            root.join(".accounts")
+                .join(format!("{provider}.{connection}.models")),
+        )
+    }
+
+    fn unlisted(&self, provider: &str, connection: &str) -> Granted<Vec<Unlisted>> {
+        let Some(path) = self.unlisted_path(provider, connection) else {
+            return Ok(Vec::new());
+        };
+        match fs::read(path) {
+            Ok(stored) => serde_json::from_slice(&stored).map_err(|_| unavailable()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(unavailable()),
+        }
+    }
+
+    fn keep_unlisted(&self, provider: &str, connection: &str, models: &[Unlisted]) -> Granted<()> {
+        let path = self
+            .unlisted_path(provider, connection)
+            .ok_or_else(denied)?;
+        let bytes = serde_json::to_vec(models).map_err(|_| unavailable())?;
+        // Another process must never read half of it.
+        let partial = path.with_extension(format!("{}.partial", std::process::id()));
+        let mut directory = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
+        directory
+            .recursive(true)
+            .create(path.parent().expect("a file in the registry"))
+            .and_then(|()| fs::write(&partial, bytes))
+            .and_then(|()| fs::rename(&partial, &path))
+            .map_err(|_| unavailable())
+    }
+
     pub fn can_resume(&self) -> bool {
         self.sessions.is_some()
     }
@@ -1428,7 +1475,12 @@ impl Management for Host {
         }))
     }
 
-    fn anonymous_catalog(&mut self, provider: &str, connection: &str) -> Granted<Value> {
+    fn anonymous_catalog(
+        &mut self,
+        provider: &str,
+        connection: &str,
+        name: Option<&str>,
+    ) -> Granted<Value> {
         let granted: Vec<_> = self
             .open
             .iter()
@@ -1438,17 +1490,54 @@ impl Management for Host {
         if granted.is_empty() {
             return Err(denied());
         }
-        let mut models = Vec::new();
+        let mut unlisted = self.unlisted(provider, connection)?;
+        let (mut models, mut example) = (Vec::new(), None);
         for open in granted {
             let instance = self.anonymous_instance(&open)?;
+            let confirmed = name.map(|name| {
+                instance.confirm(self.plugins, &open.protocol_id, name, self.limits, || false)
+            });
             let catalog = instance.discover(self.plugins, &open.protocol_id, self.limits, || false);
             instance.revoke();
             let catalog = catalog.map_err(|failure| provider_problem(&failure))?;
-            for id in catalog.models {
+            if let Some(confirmed) = confirmed {
+                let listing = confirmed.map_err(|failure| {
+                    Refusal::invalid(json!({
+                        "format": "phenix.provider.error.v1", "code": "Unavailable",
+                        "reason": "UnlistedModel", "message": failure.to_string(),
+                    }))
+                })?;
+                unlisted.retain(|other| other.id != listing.id);
+                unlisted.push(Unlisted {
+                    protocol_id: open.protocol_id.clone(),
+                    id: listing.id,
+                    label: listing.label,
+                });
+                self.keep_unlisted(provider, connection, &unlisted)?;
+            }
+            example = example.or(catalog.unlisted_example);
+            let listed: Vec<_> = catalog
+                .models
+                .into_iter()
+                .map(|id| {
+                    let label = catalog.labels.get(&id).cloned();
+                    let images = catalog.images.get(&id).copied();
+                    (id, label, images)
+                })
+                .collect();
+            let added = unlisted
+                .iter()
+                .filter(|model| {
+                    model.protocol_id == open.protocol_id
+                        && !listed.iter().any(|(id, ..)| *id == model.id)
+                })
+                .map(|model| (model.id.clone(), model.label.clone(), None))
+                .collect::<Vec<_>>();
+            for (id, label, images) in listed.into_iter().chain(added) {
                 models.push(json!({
                     "id": id,
-                    "label": catalog.labels.get(&id).unwrap_or(&id),
-                    "images": catalog.images.get(&id),
+                    "label": label.as_deref().unwrap_or(&id),
+                    "images": images,
                     "connection_id": connection,
                     "protocol_id": open.protocol_id,
                     "endpoint_id": connection,
@@ -1465,7 +1554,10 @@ impl Management for Host {
                 }
             }
         }
-        Ok(json!({"profile_id": null, "revision": 0, "models": models, "next_cursor": null}))
+        Ok(
+            json!({"profile_id": null, "revision": 0, "models": models, "next_cursor": null,
+            "unlisted_example": example}),
+        )
     }
 
     fn import(&mut self, account: AccountSelector, secret: Zeroizing<String>) -> Granted<Value> {
@@ -1830,12 +1922,99 @@ fn a_grant_of_every_model_covers_its_connection_only() {
     let new = offer("anonymous", "new");
     assert!(open.select(new.clone()).is_ok());
     assert!(one.select(new.clone()).is_err());
-    assert!(one.anonymous_catalog("anonymous", "api").is_err());
-    assert!(open.anonymous_catalog("claude-code", "local").is_err());
+    assert!(one.anonymous_catalog("anonymous", "api", None).is_err());
+    assert!(
+        open.anonymous_catalog("claude-code", "local", None)
+            .is_err()
+    );
     assert!(open.select(offer("openrouter", "new")).is_err());
     let mut extra = new;
     extra["profile_id"] = json!("x");
     assert!(open.select(extra).is_err());
     // The pattern itself is not a model that a client could choose.
     assert!(open.anonymous_models().is_empty());
+}
+
+#[test]
+fn a_confirmed_model_stays_in_the_catalog() {
+    use phenix_provider::{
+        Anonymous, ConnectionDefinition, Endpoint, ModelDiscovery, ModelListing,
+        ObservationContext, ProtocolDefinition, ProviderDefinition,
+    };
+    struct Known;
+    impl ModelDiscovery for Known {
+        fn discover(
+            &self,
+            _: ObservationContext<'_>,
+        ) -> Result<Vec<String>, phenix_graph::Failure> {
+            Ok(vec!["new".into()])
+        }
+        fn unlisted_example(&self) -> Option<&str> {
+            Some("Old")
+        }
+        fn confirm(
+            &self,
+            name: &str,
+            _: ObservationContext<'_>,
+        ) -> Result<ModelListing, phenix_graph::Failure> {
+            match name {
+                "Old" => Ok(ModelListing {
+                    label: Some(name.into()),
+                    ..ModelListing::from("old-1".to_owned())
+                }),
+                _ => Err(phenix_graph::Failure::application_message("unknown")),
+            }
+        }
+    }
+    let plugins = phenix_launcher::load(&[
+        ("protocols", || {
+            Ok(Box::new(phenix_provider_openai::protocols()?))
+        }),
+        ("provider.known", || {
+            let protocol = ProtocolDefinition::named("chat-completions", json!({"route": "chat"}))?
+                .with_discovery(Known);
+            let endpoint = Endpoint::new("https://example.com/v1")?;
+            let connection = ConnectionDefinition::new("api", endpoint, Anonymous, vec![protocol])?;
+            Ok(Box::new(ProviderDefinition::new(
+                "known",
+                vec![connection],
+            )?))
+        }),
+    ])
+    .unwrap();
+    let plugins: Plugins = Box::leak(Box::new(plugins));
+    let root = std::env::temp_dir().join(format!("phenix-unlisted-{}", Uuid::new_v4()));
+    let host = || {
+        let specs = ["known/api/chat-completions/*".to_owned()];
+        let mut host = Host::new(plugins, None, &[], &specs, Limits::default()).unwrap();
+        let sessions = Sessions {
+            root: root.clone(),
+            limits: TurnLimits::default(),
+            service: Service::default(),
+            project: None,
+        };
+        host.enable_sessions(sessions, None);
+        host
+    };
+    let ids = |catalog: Value| -> Vec<Value> {
+        let models = catalog["models"].as_array().unwrap();
+        models.iter().map(|model| model["label"].clone()).collect()
+    };
+    let mut first = host();
+    let catalog = first.anonymous_catalog("known", "api", None).unwrap();
+    assert_eq!(catalog["unlisted_example"], "Old");
+    assert_eq!(ids(catalog), ["new"]);
+    let refused = first.anonymous_catalog("known", "api", Some("Odd"));
+    assert_eq!(refused.unwrap_err().data["reason"], "UnlistedModel");
+    for _ in 0..2 {
+        let catalog = first
+            .anonymous_catalog("known", "api", Some("Old"))
+            .unwrap();
+        assert_eq!(ids(catalog), ["new", "Old"]);
+    }
+    assert_eq!(
+        ids(host().anonymous_catalog("known", "api", None).unwrap()),
+        ["new", "Old"]
+    );
+    fs::remove_dir_all(&root).unwrap();
 }

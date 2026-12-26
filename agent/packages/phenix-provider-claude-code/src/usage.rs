@@ -84,12 +84,7 @@ mod tests {
     fn report(name: &str, script: &str, timeout: Duration) -> Result<Vec<QuotaWindow>, Failure> {
         let fake = Fake::new(name, script);
         let executable = fake.0.join("claude");
-        windows(&control::answer_from(
-            &executable,
-            request(),
-            timeout,
-            &|| false,
-        )?)
+        windows(&control::answer_from(&executable, request(), timeout, &|| false)?.map_err(fail)?)
     }
 
     #[test]

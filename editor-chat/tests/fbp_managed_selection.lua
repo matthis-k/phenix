@@ -42,7 +42,14 @@ local reported, unlocks, on_unlock = {}, {}, nil
 function client:get_provider_models(provider, connection, options, cb)
   if not options.profile_id then
     if not reported[provider] then cb(nil, { kind = "unsupported" }) return end
+    if options.name == "Opus 9" then
+      cb(nil, { reason = "UnlistedModel", message = "Claude Code does not offer this model." })
+      return
+    elseif options.name then
+      table.insert(reported[provider], { id = "claude-opus-5-5", label = options.name })
+    end
     cb({ profile_id = vim.NIL, revision = 0, next_cursor = vim.NIL,
+      unlisted_example = provider == "claude-code" and "Opus 5.5" or vim.NIL,
       models = vim.tbl_map(function(model)
         return vim.tbl_extend("error", model, { connection_id = connection,
           protocol_id = "responses", selectable = true })
@@ -251,6 +258,27 @@ picker.renew(client, anonymous, result, function(selection) renewed = selection 
 assert(vim.deep_equal(renewed, result))
 picker.renew(client, {}, result, function(selection) renewed = selection end)
 assert(renewed == nil)
+
+-- An older version is not listed. The connection checks its name, and then it
+-- is chosen at once and stays in the list.
+picker.forget(client)
+local input, prompts, typed = vim.ui.input, {}, "Opus 9"
+vim.ui.input = function(options, cb) prompts[#prompts + 1] = options.prompt cb(typed) end
+open()
+assert(text():match("Claude plan +2 models"), text())
+tree.pick("Claude plan", "Another version…")
+assert(prompts[1] == "Model of Claude plan, such as Opus 5.5: ", prompts[1])
+shows("Opus 9: Claude Code does not offer this model.")
+assert(settled == 0)
+typed = "Opus 5.5"
+tree.enter("Another version…")
+assert(vim.deep_equal(result, offer("claude-code", "local", "claude-opus-5-5")), vim.inspect(result))
+assert(label == "Claude plan / Opus 5.5" and #prompts == 2)
+open()
+assert(text():match("Claude plan +3 models"), text())
+tree.pick("Claude plan", "Opus 5.5")
+assert(result.model_id == "claude-opus-5-5")
+vim.ui.input = input
 reported, readiness = {}, {}
 picker.forget(client)
 
