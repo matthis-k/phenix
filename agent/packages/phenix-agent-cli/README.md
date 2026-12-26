@@ -385,7 +385,7 @@ For managed or Advanced ACP, grant each model you want to offer, for example
 aliases or full names that `claude --model` accepts. Grant
 `claude-code/local/claude-code/*` for every model. `_phenix/providers/models`
 with a null `profile_id` then returns what Claude Code itself offers, with the
-version that each alias means now. Claude Code leaves older versions out of its
+version that each alias means now. Claude Code can leave older versions out of its
 list but runs them. Send one as `name`, such as `Opus 5.5` or `claude-opus-5-5`:
 Claude Code checks it with your account, and it then stays in the list, in
 `.accounts` of the session root.

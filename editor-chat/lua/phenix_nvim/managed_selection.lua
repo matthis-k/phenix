@@ -266,6 +266,21 @@ function M.choose(client, choice, callback)
     end)
   end
 
+  -- The listed model that the user means by its name or its identifier.
+  local function listed(connection, name)
+    local function plain(text) return (text:lower():gsub("[^%w]+", "-")) end
+    local wanted, found = plain(name), nil
+    for _, entry in ipairs(connection.entries) do
+      if entry.value then
+        if entry.value.selection.model_id == name then return entry.value end
+        if plain(entry.label) == wanted or plain(entry.value.selection.model_id) == wanted then
+          found = found or entry.value
+        end
+      end
+    end
+    return found
+  end
+
   local show_reported
   -- The connection decides whether it runs a model that it does not list. The
   -- runtime remembers the ones that it does.
@@ -279,6 +294,8 @@ function M.choose(client, choice, callback)
     vim.ui.input({ prompt = "Model of " .. folder.label .. ", such as " .. example .. ": " }, function(name)
       name = vim.trim(name or "")
       if name == "" or not view.valid() then return end
+      local present = listed(connection, name)
+      if present then view.choose(present) return end
       say("Checking " .. name .. "…")
       fetch(client, connection, function(catalog, failure)
         if failure then say(name .. ": " .. failure.message) return end
@@ -296,6 +313,8 @@ function M.choose(client, choice, callback)
           return
         end
         show_reported(connection, catalog)
+        present = listed(connection, name)
+        if present then view.choose(present) return end
         say(name .. " is in the list already.")
       end, nil, name)
     end)

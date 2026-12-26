@@ -1,8 +1,8 @@
 //! The models that Claude Code offers to the account it is signed in to.
 //!
 //! An alias such as `sonnet` always means the newest version. Claude Code says
-//! which one that is now, so Phenix keeps no list of its own. It leaves older
-//! versions out, but runs them by their full name.
+//! which one that is now, so Phenix keeps no list of its own. It may leave
+//! older versions out, but runs them by their full name.
 //! <https://code.claude.com/docs/en/model-config>
 use crate::{
     control::{self, TIMEOUT},
@@ -67,10 +67,18 @@ fn full_name(typed: &str) -> Option<String> {
     (valid_model(&name) && name.contains(|c: char| c.is_ascii_digit())).then_some(name)
 }
 
-/// `Opus 5.5` from `claude-opus-5-5`. `None` for names of another form.
+/// `Opus 5.5` from `claude-opus-5-5`, also with a release date or `[1m]` behind
+/// it. `None` for names of another form.
 fn title(id: &str) -> Option<String> {
+    if let Some(long) = id.strip_suffix("[1m]") {
+        return title(long).map(|title| format!("{title} (1M)"));
+    }
     let (family, version) = id.strip_prefix("claude-")?.split_once('-')?;
-    let numbers: Vec<_> = version.split('-').collect();
+    let mut numbers: Vec<_> = version.split('-').collect();
+    let date = |n: &&str| n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit());
+    if numbers.len() > 1 && numbers.last().is_some_and(date) {
+        numbers.pop();
+    }
     let plain = family.bytes().all(|b| b.is_ascii_lowercase())
         && numbers
             .iter()
@@ -104,6 +112,8 @@ fn listings(answer: &Value) -> Result<Vec<ModelListing>, Failure> {
         }
         let exact = text("resolvedModel");
         let label = versioned(text("description"), text("displayName"))
+            .or_else(|| title(exact))
+            .or_else(|| title(id))
             .or_else(|| valid_model(exact).then(|| exact.to_owned()));
         found.push(ModelListing {
             id: id.to_owned(),
@@ -133,7 +143,11 @@ mod tests {
             );
         }
         assert_eq!(title("claude-opus-5-5").as_deref(), Some("Opus 5.5"));
-        assert_eq!(title("claude-sonnet-4-5-20250929"), None);
+        assert_eq!(
+            title("claude-sonnet-4-5-20250929").as_deref(),
+            Some("Sonnet 4.5")
+        );
+        assert_eq!(title("claude-20250929"), None);
         assert_eq!(title("claude-3-opus"), None);
     }
 
@@ -174,6 +188,8 @@ echo '{{"type":"control_response","response":{{"request_id":"phenix",{answer}}}}
             model("sonnet", "claude-sonnet-5-6", "Sonnet", "Sonnet 5.6 · Most efficient"),
             model("opus[1m]", "claude-opus-5-6[1m]", "Opus (1M)", "Opus 5.6 for long sessions"),
             model("haiku", "", "Haiku", "Haiku for quick answers"),
+            model("claude-opus-5-5", "claude-opus-5-5", "claude-opus-5-5", "Custom model"),
+            model("claude-odd", "claude-odd", "Odd", "An odd one"),
             model("--resume", "", "Bad", "Bad 1"),
         ]});
         let shown: Vec<_> = listings(&answer)
@@ -183,8 +199,10 @@ echo '{{"type":"control_response","response":{{"request_id":"phenix",{answer}}}}
             .collect();
         let expected = [
             ("sonnet", "Sonnet 5.6"),
-            ("opus[1m]", "claude-opus-5-6[1m]"),
+            ("opus[1m]", "Opus 5.6 (1M)"),
             ("haiku", ""),
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("claude-odd", "claude-odd"),
         ];
         assert_eq!(
             shown,

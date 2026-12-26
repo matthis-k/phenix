@@ -278,6 +278,13 @@ open()
 assert(text():match("Claude plan +3 models"), text())
 tree.pick("Claude plan", "Opus 5.5")
 assert(result.model_id == "claude-opus-5-5")
+-- A typed name that is listed already chooses that model.
+for _, name in ipairs({ "sonnet 5.6", "claude-opus-5.5" }) do
+  typed, result = name, nil
+  open()
+  tree.pick("Claude plan", "Another version…")
+  assert(result and result.model_id == (name:find("sonnet") and "sonnet" or "claude-opus-5-5"), name)
+end
 vim.ui.input = input
 reported, readiness = {}, {}
 picker.forget(client)

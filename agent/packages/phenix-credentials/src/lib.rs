@@ -29,9 +29,20 @@ pub enum SecretError {
     InvalidName,
     InvalidOAuthConfiguration,
     InvalidOAuthCallback,
+    /// The issuer refused the code or the saved sign-in.
     OAuthExchangeFailed,
+    /// The issuer decided nothing, so a saved sign-in may still be good.
+    Issuer(IssuerProblem),
     InsecureFile,
     TooLarge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssuerProblem {
+    Unreachable,
+    Status(u16),
+    /// Which part of the answer did not pass, never its content.
+    Answer(&'static str),
 }
 
 impl fmt::Display for SecretError {
@@ -45,6 +56,9 @@ impl fmt::Display for SecretError {
             Self::InvalidOAuthConfiguration => "invalid OAuth configuration",
             Self::InvalidOAuthCallback => "invalid or expired OAuth callback",
             Self::OAuthExchangeFailed => "OAuth token exchange failed",
+            Self::Issuer(IssuerProblem::Unreachable) => "OAuth issuer cannot be reached",
+            Self::Issuer(IssuerProblem::Status(_)) => "OAuth issuer reported an error",
+            Self::Issuer(IssuerProblem::Answer(_)) => "OAuth issuer sent an unusable answer",
             Self::InsecureFile => "credential file is not private and regular",
             Self::TooLarge => "credential exceeds byte limit",
         })
