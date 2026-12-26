@@ -89,3 +89,22 @@ fn failed_session_keeps_committed_capture_after_cancellation() {
     let packet = session.take_output("captured").unwrap().unwrap();
     assert_eq!(packet.value().borrow::<i64>().copied(), Some(7));
 }
+
+#[test]
+fn a_process_without_inputs_never_runs() {
+    let mut builder = NetworkBuilder::new();
+    let idle = builder
+        .node(
+            "idle",
+            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+            Arc::new(|| FailAfterCapture { emitted: false }),
+        )
+        .unwrap();
+    builder
+        .expose_output("out", idle.output::<i64>("out").unwrap())
+        .unwrap();
+    let mut session = builder.build().unwrap().compile().unwrap().start();
+    assert_eq!(session.run_until_idle(8).steps, 0);
+    assert_eq!(session.state(), SessionState::Completed);
+    assert!(session.output_closed("out").unwrap());
+}

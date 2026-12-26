@@ -28,7 +28,7 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 
 - A network is flat: component instances and the connections between them. One runtime executes them.
 - Typed and dynamic authoring share one declaration model. Local type, portable schema, contract, provenance, and authority remain distinct. Validate dynamic lookups.
-- Processes run cooperatively and hold state within a session. Factories create fresh process state. Support bounded FIFO connections, branches, joins, feedback, and explicit sources and closure. Permit network cycles.
+- Processes run cooperatively and hold state within a session. Factories create fresh process state. Support bounded FIFO connections, branches, joins, feedback, and explicit closure. Permit network cycles. A packet or a wake starts work; nothing starts by itself.
 - Compile deterministically. Every change compiles the whole network again and issues new handles. Authenticate each bound handle against its exact declaration and compiled network. Authenticate each request against its network session.
 - Inspection is passive. Process readiness callbacks run through the runtime, not through inspection. A process instance runs one activation at a time.
 - Keep the common component library small. Express application-specific behavior through composition.
@@ -45,10 +45,11 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 
 ## Execution and lifecycle
 
+- An activation reserves its input packets once, when it starts. It can emit, wait for a wake and continue, but cannot ask for more input.
 - Admit one pending emission per process. Prepare and commit selected fanout atomically. Retry blocked publication without replaying process effects.
 - Authenticate owned work tickets. Return refused jobs and completions intact. Preserve the primary typed failure and ordered cleanup failures. Carry execution context across worker handoff.
-- Admit, close, settle, capture, and release request scopes explicitly. Default to shared FIFO and head-only readiness. Opt-in `CorrelatedAll` matches request packets across foreign heads while preserving their per-request order. Unscoped packets remain head-only. Bounded lanes isolate queue and capture capacity, not process state or effects.
-- Respect queue capacity. Drain accepted packets before end of stream (EOS). Account for disposal separately from success. Prove request-local absence from upstream work rather than from global idleness. Distinguish runnable, waiting, quiescent, and terminal states. Current inspection is not a proof of future progress.
+- Admit, close, settle, capture, and release request scopes explicitly. Requests of one session share its queues, so a slow request can hold up the others; use a session per independent conversation. A component's factory chooses when its inputs are ready: any port, every port, or a policy of its own. By default a process sees only the head of each queue. A correlated policy takes the packets of one request from behind those of others, in their order. Packets outside a request keep the queue order. A failed or cancelled request restarts the processes that it occupied.
+- Respect queue capacity. Drain accepted packets before end of stream (EOS). Account for disposal separately from success. Distinguish runnable, waiting, quiescent, and terminal states. Current inspection is not a proof of future progress.
 - Fail fast on session contention and callback or worker reentry. The host cannot prevent application-owned lock cycles or non-yielding callbacks.
 
 ### Lifecycle decisions
@@ -56,7 +57,7 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 | Policy | Requirement |
 | --- | --- |
 | Leased code | Retained kernel, session and job capabilities keep the code of their plugins alive. |
-| Cooperative supervision | Supervise optional deferred-job deadlines while the session is driven. Do not promise an autonomous watchdog, worker preemption, effect rollback, or forced reclamation. |
+| Cooperative supervision | The session sets no deadline for a job. The host that runs the job limits its time. Do not promise worker preemption, effect rollback, or forced reclamation. |
 | Restart and persist | Start a successor with fresh process state. Preserve continuity through compatible durable grants. Reject incompatible schemas. Live migration, fencing, and exclusive successor writers are out of scope. |
 | Trusted native code | Run trusted Rust plugins in-process. Neither untrusted-code isolation nor a dynamic-library ABI is in scope. |
 
@@ -98,10 +99,9 @@ These requirements retain the scope of the original acceptance findings. Track i
 
 | Finding | Acceptance requirement |
 | --- | --- |
-| H4 | Measure scheduling work and latency on representative workloads. Change mandatory source, custom, staged, or global scans only with sound invalidation. |
-| H5 | Measure repeated upstream closure proofs and global EOS. Preserve exact closure results and witnesses. |
+| H4 | The scheduler looks at every process after each step. Measure latency on representative networks before making it selective, and then only with sound invalidation. |
 | H6 | Establish representative latency, throughput, allocation, live-memory, and concurrency budgets. Local measurements alone do not establish a portable service-level objective. |
-| H7 | Define supported independent progress, state and effect continuity, capture backpressure, and resource bounds before choosing shared state, independent sessions, or request-local process instances. |
+| H7 | Define supported independent progress, state and effect continuity, capture backpressure, and resource bounds before choosing shared state or independent sessions. |
 
 ## Acceptance
 
