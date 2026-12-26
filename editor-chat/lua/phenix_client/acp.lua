@@ -619,18 +619,20 @@ function Backend:call(op, args, callback)
       for _, profile in ipairs(value.profiles) do
         -- One of the account's states, never a credential-presence `valid`
         -- boolean. An account that could not be checked has a reason and
-        -- counts neither as signed in nor as signed out.
+        -- counts neither as signed in nor as signed out. The pinned
+        -- phenix-ai runtime reports that as `Unavailable`.
         local status = type(profile) == "table" and profile.status or nil
+        local unchecked = type(status) == "table" and (status.NotChecked or status.Unavailable)
         local states = { Authenticated = true, SignedOut = true, SigningIn = true, Rejected = true }
         local valid_status = type(status) == "string" and states[status] == true
           or (type(status) == "table"
-            and type(status.NotChecked) == "table"
-            and type(status.NotChecked.reason) == "string"
-            and #status.NotChecked.reason > 0
-            and #status.NotChecked.reason <= 512
-            and not status.NotChecked.reason:find("[%c]")
+            and type(unchecked) == "table"
+            and type(unchecked.reason) == "string"
+            and #unchecked.reason > 0
+            and #unchecked.reason <= 512
+            and not unchecked.reason:find("[%c]")
             and vim.tbl_count(status) == 1
-            and vim.tbl_count(status.NotChecked) == 1)
+            and vim.tbl_count(unchecked) == 1)
         if type(profile) ~= "table" or type(profile.id) ~= "string"
           or profile.id == "" or seen[profile.id]
           or type(profile.label) ~= "string" or profile.label == ""
