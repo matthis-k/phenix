@@ -10,6 +10,7 @@ Item {
     id: root
 
     required property Model.FeatureSet features
+    property var actionExtensions: []
     required property QtObject sessionCommands
     property var dashboardCommands: null
     property var runScreenshot: null
@@ -89,7 +90,7 @@ Item {
         audio: root.features.audio
         power: root.features.energy
         network: root.features.network
-        vpn: root.features.network.vpn
+        extensions: root.actionExtensions
         bluetooth: root.features.bluetooth
         notifications: root.features.notifications
         session: root.sessionCommands

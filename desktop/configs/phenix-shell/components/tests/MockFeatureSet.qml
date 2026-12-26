@@ -6,6 +6,7 @@ import Quickshell.Services.Mpris
 import qs.services
 import "services/domains" as Model
 import "media" as Media
+import "plugins/vpn" as Vpn
 
 Model.FeatureSet {
     id: fixture
@@ -20,16 +21,16 @@ Model.FeatureSet {
     network: Model.NetworkDomain {
         backend: networkPort
         interfaceBackend: addressPort
-        vpn: Model.VpnDomain {
-            page: "wifi"
-            backend: vpnPort
-            cityLookupComponent: Component {
-                Item {
-                    property string country: ""
-                    readonly property string state: "ready"
-                    readonly property var cities: ["Berlin", "Frankfurt"]
-                    function load() {}
-                }
+        links: [fixture.vpn]
+    }
+    readonly property Vpn.VpnDomain vpn: Vpn.VpnDomain {
+        backend: vpnPort
+        cityLookupComponent: Component {
+            Item {
+                property string country: ""
+                readonly property string state: "ready"
+                readonly property var cities: ["Berlin", "Frankfurt"]
+                function load() {}
             }
         }
     }

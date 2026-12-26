@@ -4,15 +4,19 @@ import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
 import Quickshell.Services.Mpris
+import qs.kernel
 import qs.services
 import "media" as Media
 import "plugins/wallpaper" as Background
 import "plugins/bar" as Bar
+import "plugins/vpn"
+import "plugins/vpn" as Vpn
 import "plugins/dashboard" as Dashboard
 import "plugins/launcher" as Launcher
 
 ShellRoot {
     id: root
+    Vpn.Plugin { id: vpnPlugin; pluginId: "vpn"; Component.onCompleted: Shell.plugins = [vpnPlugin] }
     readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
     property int step: 0
     property int attempt: 0
@@ -679,9 +683,9 @@ ShellRoot {
         const wifi = d.network.wifi;
         network("connected", "off");
         if (navigation.byRole.wifi !== wifi || navigation.tabOrder.length !== 7
-                || navigation.quickToggles[1] !== d.network.vpn
+                || navigation.quickToggles[1] !== d.network.links[0]
                 || navigation.byRole.brightness !== d.energy.brightness
-                || d.network.vpn.page !== wifi.page || d.energy.brightness.page !== d.energy.page)
+                || d.network.links[0].page !== wifi.page || d.energy.brightness.page !== d.energy.page)
             return "Dashboard domain identity or navigation changed";
         if (wifi.status !== "Studio" || wifi.pageSubtitle !== "" || wifi.checked !== true)
             return "Wi-Fi connection disagrees with overview or detail";
@@ -708,17 +712,17 @@ ShellRoot {
         if (wifi.status !== "Studio" || wifi.pageSubtitle !== "Sign-in required")
             return "Detail page lost its captive portal guidance";
         network("connected", "connecting");
-        if (d.network.vpn.status !== "Connecting…" || d.network.vpn.switchAvailable)
+        if (d.network.links[0].status !== "Connecting…" || d.network.links[0].switchAvailable)
             return "Unmanaged VPN should describe the pending connection and disable its switch";
         network("connected", "connected");
-        if (!d.network.vpn.checked || !d.network.vpn.switchAvailable || d.network.vpn.status !== VpnService.location)
+        if (!d.network.links[0].checked || !d.network.links[0].switchAvailable || d.network.links[0].status !== VpnService.location)
             return "VPN on and location disagree";
         if (d.audio.playback.players.length !== MediaPlayback.players.length
                 || d.notifications.checked !== NotificationCenter.doNotDisturbEnabled)
             return "Shared Audio or Notifications observation diverged";
         if (d.network.wifi.describeNetwork(d.network.wifi.connectedNetwork).status !== "Connected"
                 || !d.network.hoverStatus.includes("Studio")
-                || d.network.vpn.networkStatus !== "Connected")
+                || d.network.links[0].networkStatus !== "Connected")
             return "Status strip and Network detail lost the shared connection observation";
         if (d.energy.brightness.value !== Brightness.percent || d.audio.value !== AudioService.outputVolume)
             return "Inline controls do not project shared brightness/output data";

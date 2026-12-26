@@ -14,25 +14,26 @@ Scope {
     readonly property var dashboardTabs: DashboardPresentation.tabOrder
     property string activeTab: ""
     property string pendingWifiNetworkId: ""
-    property bool pendingVpnSettings: false
+    // The role of the network link whose page should open.
+    property string pendingNetworkLink: ""
     property string dashboardPhase: "closed"
 
     onActiveTabChanged: {
         if (activeTab !== "wifi") {
             pendingWifiNetworkId = "";
-            pendingVpnSettings = false;
+            pendingNetworkLink = "";
         }
     }
 
     function openWifiNetwork(id) {
-        pendingVpnSettings = false;
+        pendingNetworkLink = "";
         openDashboard("wifi");
         pendingWifiNetworkId = id || "";
     }
-    function openVpnSettings() {
+    function openNetworkLink(role) {
         pendingWifiNetworkId = "";
         openDashboard("wifi");
-        pendingVpnSettings = true;
+        pendingNetworkLink = role;
     }
     readonly property bool dashboardOpen: dashboardPhase !== "closed"
     readonly property bool barExpandedForDashboard: dashboardOpen

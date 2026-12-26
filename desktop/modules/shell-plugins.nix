@@ -30,6 +30,7 @@ in
     (plugin "windowPreview" // { requires = [ "bar" ]; })
     (plugin "radial")
     (plugin "launcher")
+    (plugin "vpn")
   ];
 
   check = pluginList "shell";

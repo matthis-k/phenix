@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Check that Shell views and launcher adapters do not bypass the domain projections."""
+"""Check that Shell views and launcher adapters do not bypass the domain projections,
+and that no plugin imports files of another one."""
 from pathlib import Path
 import argparse
+import os
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKENDS = frozenset("""
-    NetworkService NetworkInterfaces VpnService NordVPN BluetoothService AudioService
+    NetworkService NetworkInterfaces BluetoothService AudioService
     Brightness KeyboardBacklight PowerService PowerProfiles NotificationCenter SessionController Stats MediaPlayback
 """.split())
 # Only composition roots may look up feature or navigation state in these view trees.
@@ -42,6 +44,12 @@ def findings(root):
             if "tests" in path.relative_to(root).parts:
                 continue
             relative = path.relative_to(root).as_posix()
+            if surface == "plugins":
+                own = path.relative_to(root).parts[1]
+                for imported in re.findall(r'^import "([^"]+)"', path.read_text(), re.M):
+                    parts = Path(os.path.relpath((path.parent / imported).resolve(), root.resolve())).parts
+                    if parts[0] == "plugins" and parts[1:2] != (own,):
+                        yield f"{relative}: imports {imported} from another plugin"
             code = COMMENTS_AND_QUOTES.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), path.read_text())
             for line_number, line in enumerate(code.splitlines(), 1):
                 tokens = set(re.findall(r"\b[A-Za-z_]\w*\b", line))
@@ -63,7 +71,7 @@ def main():
     for result in results:
         print(result)
     if not results:
-        print("PASS: Shell views and launcher adapters use the domain boundary")
+        print("PASS: Shell views and launcher adapters use the domain boundary, and plugins their own files")
     return int(bool(results))
 
 

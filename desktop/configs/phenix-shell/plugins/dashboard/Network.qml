@@ -10,29 +10,29 @@ import "network"
 
 DashboardPage {
     id: root
-    property bool vpnView: false
+    // The link whose page is open instead of the network list.
+    property var openLink: null
     required property Model.NetworkDomain networkState
     required property Model.TrafficState traffic
     readonly property var wifiState: networkState.wifi
-    readonly property var vpnState: networkState.vpn
     readonly property bool showNetworkingSwitch: !root.networkState.networkingEnabled || root.detailed
-    readonly property bool showWifi: !vpnView && root.networkState.networkingEnabled && root.wifiState.wifiHardwareEnabled
+    readonly property bool showWifi: !openLink && root.networkState.networkingEnabled && root.wifiState.wifiHardwareEnabled
 
     function closeLocalView() {
-        if (!vpnView)
+        if (!openLink)
             return false;
-        if (!vpnSection.dismissPickerLayer())
-            vpnView = false;
+        if (!linkView.item?.closeLocalView?.())
+            openLink = null;
         return true;
     }
 
-    readonly property var domain: vpnView ? vpnState : wifiState
+    readonly property var domain: openLink ?? wifiState
     title: domain.pageTitle
     subtitle: domain.pageSubtitle
     accentColor: domain.accent
     fillHeight: showWifi && root.wifiState.wifiEnabled && disconnectedNetworks.length > 0
     scrollable: !fillHeight
-    headerAccessory: vpnView ? backButton : showNetworkingSwitch ? networkingToggle : null
+    headerAccessory: openLink ? backButton : showNetworkingSwitch ? networkingToggle : null
 
     Component {
         id: networkingToggle
@@ -56,10 +56,10 @@ DashboardPage {
     Component {
         id: backButton
         SmallButton {
-            objectName: "vpnBack"
+            objectName: "networkLinkBack"
             text: qsTr("Back")
             accessibleName: qsTr("Back to Networking")
-            onClicked: root.vpnView = false
+            onClicked: root.openLink = null
         }
     }
     readonly property int contentWidth: width > 0 ? width : 320
@@ -73,13 +73,14 @@ DashboardPage {
     property var shellScreenState: null
     readonly property string pendingWifiNetworkId: shellScreenState?.pendingWifiNetworkId ?? ""
 
-    readonly property bool pendingVpnSettings: shellScreenState?.pendingVpnSettings ?? false
+    readonly property string pendingNetworkLink: shellScreenState?.pendingNetworkLink ?? ""
 
-    function consumeVpnSettings() {
-        if (!pendingVpnSettings)
+    function consumeNetworkLink() {
+        const role = pendingNetworkLink;
+        if (!role)
             return;
-        shellScreenState.pendingVpnSettings = false;
-        vpnView = true;
+        shellScreenState.pendingNetworkLink = "";
+        openLink = networkState.links.find(link => link.role === role) ?? null;
     }
 
     function consumeWifiTarget() {
@@ -90,17 +91,17 @@ DashboardPage {
         const target = root.wifiState.networks.find(item => item.id === id && !item.connected);
         if (!target)
             return;
-        vpnView = false;
+        openLink = null;
         interactionState.lockInteractionFor(target, true);
         interactionState.interactiveShowPasswordInput = root.wifiState.securityNeedsPsk(target.security);
         Qt.callLater(availableNetworks.revealFirstNetwork);
     }
 
     onPendingWifiNetworkIdChanged: Qt.callLater(consumeWifiTarget)
-    onPendingVpnSettingsChanged: Qt.callLater(consumeVpnSettings)
+    onPendingNetworkLinkChanged: Qt.callLater(consumeNetworkLink)
     Component.onCompleted: {
         Qt.callLater(consumeWifiTarget);
-        Qt.callLater(consumeVpnSettings);
+        Qt.callLater(consumeNetworkLink);
     }
 
     NetworkInteractionState {
@@ -136,7 +137,7 @@ DashboardPage {
         forcedDetailed: root.detailed
         networkState: root.networkState
         traffic: root.traffic
-        visible: !root.vpnView && root.networkState.networkingEnabled
+        visible: !root.openLink && root.networkState.networkingEnabled
             && (root.connectedNetworks.length > 0 || root.networkState.wired.connected)
         Layout.fillWidth: true
         interactionState: interactionState
@@ -150,45 +151,45 @@ DashboardPage {
         verticalPadding: root.wifiRowVerticalPadding
     }
 
-    DashboardListRow {
-        objectName: "vpnOpenDetails"
-        visible: !root.vpnView && root.vpnState.visibleInNetwork
-        title: root.vpnState.pageTitle
-        subtitle: root.vpnState.networkSubtitle
-        status: root.vpnState.networkStatus
-        statusColor: root.vpnState.accent
-        iconName: root.vpnState.glyph
-        iconColor: root.vpnState.accent
-        titleSize: 13
-        subtitleSize: 12
-        minimumRowHeight: 44
-        backgroundColor: Config.styling.bg1
-        accessibleName: qsTr("Open VPN settings")
-        accessibleDescription: [status, subtitle].filter(Boolean).join(" · ")
-        accessory: Component {
-            Icon {
-                iconName: "go-next-symbolic"
-                implicitSize: 14
-                color: Config.styling.text1
+    Repeater {
+        model: root.networkState.links
+        DashboardListRow {
+            required property var modelData
+            objectName: "networkLink:" + modelData.role
+            visible: !root.openLink && modelData.shown
+            title: modelData.pageTitle
+            subtitle: modelData.networkSubtitle
+            status: modelData.networkStatus
+            statusColor: modelData.accent
+            iconName: modelData.glyph
+            iconColor: modelData.accent
+            titleSize: 13
+            subtitleSize: 12
+            minimumRowHeight: 44
+            backgroundColor: Config.styling.bg1
+            accessibleName: qsTr("Open %1 settings").arg(modelData.label)
+            accessibleDescription: [status, subtitle].filter(Boolean).join(" · ")
+            accessory: Component {
+                Icon {
+                    iconName: "go-next-symbolic"
+                    implicitSize: 14
+                    color: Config.styling.text1
+                }
             }
+            onClicked: root.openLink = modelData
         }
-        onClicked: root.vpnView = true
     }
 
     DashboardSection {
-
         inheritedDetailed: root.detailed
-        visible: root.vpnView
+        visible: !!root.openLink
         Layout.fillWidth: true
 
-        VpnSection {
-            id: vpnSection
-            vpnState: root.vpnState
-            traffic: root.traffic
+        Loader {
+            id: linkView
             Layout.fillWidth: true
-            pickerOpen: root.vpnView
-            detailed: root.detailed
-            tabSwipeTarget: root.tabSwipeTarget
+            sourceComponent: root.openLink?.detailView ?? null
+            onLoaded: item.page = root
         }
     }
 

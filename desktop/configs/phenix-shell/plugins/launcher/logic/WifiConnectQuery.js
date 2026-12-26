@@ -1,5 +1,5 @@
 .pragma library
-.import "QueryPathRanking.js" as QueryPaths
+.import "../../../utils/QueryPathRanking.js" as QueryPaths
 
 // Keep the namespace distinct from global search. Router trimming is
 // independent of the raw-query classification: trailing space is intent.

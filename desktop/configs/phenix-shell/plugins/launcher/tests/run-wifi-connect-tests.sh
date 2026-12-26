@@ -6,7 +6,7 @@ tests=$(cd "$(dirname "$0")" && pwd)
 launcher=$(dirname "$tests")
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch"/{logic,policies,backends/actions,backends/tree,providers,network,tests,imports/Quickshell,imports/qs/services}
+mkdir -p "$scratch/utils" "$scratch"/{logic,policies,backends/actions,backends/tree,providers,network,tests,imports/Quickshell,imports/qs/services}
 cp "$launcher"/logic/*.{qml,js} "$scratch/logic/"
 # Quickshell's directory loader imports singleton files by filename. In
 # stock Qt resolve the same types with qmldir while leaving their code intact.

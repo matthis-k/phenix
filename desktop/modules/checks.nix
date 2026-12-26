@@ -93,8 +93,8 @@
         '';
 
         qml-services = test "qml-services" [ pkgs.bash pkgs.kdePackages.qtdeclarative ] ''
-          for service in vpn brightness keyboard-backlight; do
-            QMLTEST_IMPORT=${qtQml} bash configs/phenix-shell/services/tests/$service/run.sh
+          for tests in plugins/vpn/tests services/tests/{brightness,keyboard-backlight}; do
+            QMLTEST_IMPORT=${qtQml} bash configs/phenix-shell/$tests/run.sh
           done
         '';
 
@@ -201,6 +201,7 @@
               pkgs.dbus
               pkgs.sway
               pkgs.jq
+              pkgs.python3
             ]
             ''
               if ! diff configs/phenix-shell/Plugins.qml ${packages.phenix-shell-config}/Plugins.qml; then
@@ -211,6 +212,7 @@
                 echo "The kernel names a plugin." >&2
                 exit 1
               fi
+              python3 configs/phenix-shell/tests/check-domain-boundaries.py
               ${dbusSession} bash configs/phenix-shell/tests/run-plugin-selections.sh ${
                 lib.escapeShellArgs (
                   lib.concatMap (plugins: [

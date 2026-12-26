@@ -140,7 +140,7 @@ Item {
     Backends.WebSearchBackend { id: web; controller: controller }
     Model.FeatureSet {
         id: fixtureFeatures
-        network: QtObject { readonly property QtObject vpn: VpnService }
+        network: QtObject {}
         bluetooth: BluetoothService
         notifications: NotificationCenter
         audio: AudioService
@@ -250,7 +250,7 @@ Item {
         launcherOpen: true
         allowNetworkAccess: false
     }
-    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; vpn: VpnService; bluetooth: BluetoothService }
+    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; bluetooth: BluetoothService }
     Backends.TreeBackendBase {
         id: networking
         controller: controller

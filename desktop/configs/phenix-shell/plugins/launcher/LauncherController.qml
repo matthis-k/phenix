@@ -13,6 +13,7 @@ Item {
     id: root
 
     required property Model.FeatureSet features
+    property var actionExtensions: []
     required property QtObject sessionCommands
     property var dashboardCommands: null
     property var runScreenshot: null
@@ -115,6 +116,7 @@ Item {
     Controllers.LauncherActionController {
         id: actions
         features: root.features
+        actionExtensions: root.actionExtensions
         sessionCommands: root.sessionCommands
         dashboardCommands: root.dashboardCommands
         runScreenshot: root.runScreenshot

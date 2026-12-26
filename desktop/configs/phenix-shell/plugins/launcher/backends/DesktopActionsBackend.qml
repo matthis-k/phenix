@@ -6,7 +6,6 @@ import "../providers" as Providers
 import "../logic/SystemActionCommands.js" as SystemCommands
 import "../../../services/domains" as Model
 import "../logic/EvaluationProfiles.js" as EvalProfiles
-import "../logic/VpnConnectQuery.js" as VpnQuery
 
 TreeBackendBase {
     id: root
@@ -20,7 +19,14 @@ TreeBackendBase {
     readonly property var prof: Profiler.scope("backend.desktopActions", { category: "backend" })
 
     property var shellScreenState: null
-    property var vpnPathPolicy: VpnQuery.defaultPathPolicy
+    // What plugins put in the slot "launcher.actions". Each has:
+    //   service       the name in its actions' payloads, which execute(payload) runs
+    //   route         the queries it answers alone
+    //   scopeRoot(query, context, host), networkNode(host)   its results
+    //   changed()     a signal that its results are out of date
+    // `host` is this backend, for its *Dto functions and `profiles`.
+    property var extensions: []
+    readonly property var profiles: ({ leaf: EvalProfiles.leafProfile, switcher: EvalProfiles.switchProfile })
     category: qsTr("Desktop Actions")
     backendId: "desktop-actions"
     name: qsTr("Desktop Actions")
@@ -31,11 +37,10 @@ TreeBackendBase {
     maxResults: 8
     dynamicCompositeRoot: false
     scopedRootProvider: scopeRoot
-    routes: [
-        { pattern: "^[vV][pP][nN](?:$|\\s.*)", priority: 121, combine: "exclusive", afterEmpty: "stop" },
+    routes: extensions.map(extension => extension.route).concat([
         { prefix: ":", priority: 120, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
-    ]
+    ])
 
     property QtObject phenixActions: Actions.PhenixActions {}
     property QtObject sessionActions: Actions.SessionActions {}
@@ -47,7 +52,7 @@ TreeBackendBase {
     }
     property QtObject screenshotActions: Actions.ScreenshotActions { choices: root.systemActions.screenshotChoices }
     property QtObject dashboardActions: Actions.DashboardActions { navigation: root.dashboardNavigation }
-    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; vpn: root.features.network.vpn; bluetooth: root.features.bluetooth }
+    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; extensions: root.extensions; host: root; bluetooth: root.features.bluetooth }
     property QtObject bluetoothDevices: Actions.BluetoothDeviceResults { host: root; bluetooth: root.features.bluetooth }
     property QtObject audioActions: Actions.AudioActions { audio: root.features.audio; energy: root.features.energy }
     property QtObject powerActions: Actions.PowerActions { energy: root.features.energy }
@@ -73,7 +78,10 @@ TreeBackendBase {
     }
 
     Connections { target: root.features.audio; function onRevisionChanged() { root.refreshActive(); } }
-    Connections { target: root.features.network.vpn; ignoreUnknownSignals: true; function onRequestedChanged() { root.refreshActive(); } function onConnectedChanged() { root.refreshActive(); } function onConnectingChanged() { root.refreshActive(); } }
+    Instantiator {
+        model: root.extensions
+        Connections { required property var modelData; target: modelData; function onChanged() { root.refreshActive(); } }
+    }
     Connections { target: root.features.bluetooth; function onRevisionChanged() { root.refreshActive(); } }
 
     function refreshBluetoothResults() {
@@ -91,8 +99,10 @@ TreeBackendBase {
     Connections { target: root.features.network.wired; function onConnectedChanged() { root.refreshActive(); } }
 
     function scopeRoot(query, context) {
-        const vpn = vpnScopeRoot(query, context);
-        if (vpn) return vpn;
+        for (const extension of root.extensions) {
+            const result = extension.scopeRoot(query, context, root);
+            if (result) return result;
+        }
         const candidates = query && systemActions.interpret({
             text: query.raw, browse: query.lastTokenEmpty,
             tokens: (query.tokens || []).map(token => token.normalized)
@@ -145,62 +155,6 @@ TreeBackendBase {
             actionList: action ? [action] : [], behavior: { selectable: !!action },
             dangerous: !!candidate.risk, risk: candidate.risk || null, meta
         });
-    }
-
-    function vpnScopeRoot(query, context) {
-        const raw = context && context.directive ? context.directive.raw : "";
-        const intent = VpnQuery.parse(raw);
-        if (!intent)
-            return null;
-        const scope = { behavior: { providerDiscovery: true } };
-        if (intent.kind === "settings") {
-            const action = root.actionDto("open-settings", qsTr("Open settings"), { op: "open-vpn-settings" });
-            return root.backendRootDto([row("settings", qsTr("VPN Settings"), action, 0.99)], scope);
-        }
-        function row(id, title, action, score, subtitle, evidence) {
-            if (action) action.default = true;
-            return root.nodeDto({ id: "desktop-actions:vpn-picker:" + id, label: title,
-                subtitle: subtitle || "", icon: "network-vpn-symbolic",
-                kind: action ? "backend-result" : "status", showWhenQueryEmpty: true,
-                behavior: { selectable: !!action },
-                evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
-                actionList: action ? [action] : [],
-                meta: Object.assign({ recordUsage: false, discovery: { request: raw, score: score },
-                    replaceQuery: action && action.payload && action.payload.replaceQuery || "" }, evidence || {})
-            });
-        }
-        const connectDefault = root.actionDto("connect-default", qsTr("Connect to Default"),
-            { service: "vpn", op: "connect", destination: "default" });
-        connectDefault.default = true;
-        if (intent.kind === "connect-default")
-            return root.backendRootDto([row("destinations", qsTr("Connect to VPN"), connectDefault, 0.98,
-                qsTr("Default"), { showSubtitle: true, actionHint: qsTr("Connect to Default") })], scope);
-        const fixtureNetwork = TestMode.isActive && root.fixtureTree
-            ? root.fixtureTree.find(group => group.id === "networking") : null;
-        const fixtureVpn = fixtureNetwork && (fixtureNetwork.children || []).find(node => node.id === "networking_vpn");
-        const destinations = fixtureVpn
-            ? fixtureVpn.children.map(node => ({ id: node.id, label: node.title, value: node.action.destination }))
-            : root.features.network.vpn.destinations || [];
-        const resolution = VpnQuery.resolve(destinations, intent, root.vpnPathPolicy);
-        const children = resolution.ranked.slice(0, root.maxResults).map((hit, index) => {
-            const candidate = hit.item;
-            const configured = candidate.kind === "default";
-            return row(encodeURIComponent(candidate.id), configured ? qsTr("Default") : candidate.name,
-                root.actionDto("connect", qsTr("Connect"), { service: "vpn", op: "connect", destination: candidate.value }),
-                0.99 - hit.penalty - index * 0.005, configured ? qsTr("Nix-configured destination") : candidate.subtext,
-                { queryPath: hit.path, pathPenalty: hit.penalty });
-        });
-        if (!children.length)
-            children.push(row("empty", qsTr("No matching VPN destinations"), null, 0.9));
-        const browse = intent.kind === "browse" ? root.actionDto("browse", qsTr("Browse destinations"),
-            { replaceQuery: "vpn connect " }) : null;
-        if (browse) browse.default = true;
-        const defaultAction = intent.kind === "connect-browse" ? connectDefault : browse;
-        const group = root.discoveryGroupDto(raw, "desktop-actions:vpn-picker:destinations",
-            browse ? qsTr("Choose VPN destination") : qsTr("Connect to VPN"), children,
-            0.98 - resolution.pathPenalty, defaultAction, "network-vpn-symbolic",
-            intent.kind === "connect-browse" ? { meta: { actionHint: qsTr("Connect to Default") } } : undefined);
-        return root.backendRootDto([group], scope);
     }
 
     function fixtureProfile() { return EvalProfiles.groupProfile(); }
@@ -369,10 +323,6 @@ TreeBackendBase {
             return;
 
         var payload = action && action.payload || {};
-        if (payload.op === "open-vpn-settings") {
-            root.shellScreenState?.openVpnSettings?.();
-            return;
-        }
         if (!payload.service)
             return;
 

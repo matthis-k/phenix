@@ -8,6 +8,7 @@ import "plugins/dashboard" as Dashboard
 import "plugins/windowPreview" as WindowPreview
 import "plugins/radial" as Radial
 import "plugins/launcher" as Launcher
+import "plugins/vpn" as Vpn
 
 QtObject {
     readonly property list<ShellPlugin> list: [
@@ -16,6 +17,7 @@ QtObject {
         Dashboard.Plugin { pluginId: "dashboard" },
         WindowPreview.Plugin { pluginId: "windowPreview" },
         Radial.Plugin { pluginId: "radial" },
-        Launcher.Plugin { pluginId: "launcher" }
+        Launcher.Plugin { pluginId: "launcher" },
+        Vpn.Plugin { pluginId: "vpn" }
     ]
 }

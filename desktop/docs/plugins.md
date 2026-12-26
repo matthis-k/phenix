@@ -62,15 +62,40 @@ ShellPlugin {
   `services`, `components` or `utils`.
 - In one window layer, a later plugin in the list is above an earlier one.
 
-To add a plugin to this repository, put it in `configs/phenix-shell/plugins/<id>`
-and add it to `modules/shell-plugins.nix`. A shell that runs from a checkout reads
-the checked-in `Plugins.qml`; its first lines say how to update it.
+## Add to another plugin
+
+A feature such as VPN shows up in the bar, the dashboard and the launcher. It
+puts objects in slots, and whoever reads a slot shows what is there:
+
+```qml
+ShellPlugin {
+    slots: ({ "network.links": [domain], "launcher.actions": [actions] })
+    VpnDomain { id: domain; /* … */ }
+    VpnActions { id: actions; vpn: domain }
+}
+```
+
+| Slot | What goes in | Where it shows |
+|---|---|---|
+| `network.links` | a `NetworkLink` (`services/domains/NetworkLink.qml`) | the network icon and its tooltip, a dashboard tile, a row and a page under Network |
+| `launcher.actions` | an object with the members listed in `DesktopActionsBackend.qml` | launcher results |
+
+A slot nobody reads does nothing, so a feature needs no `requires` for the
+surfaces it adds to. Read a slot with `Shell.contributions(name)`. It has the
+entries in the order of the plugin list. `plugins/vpn` is a complete example.
+
+## Add a plugin to this repository
+
+Put it in `configs/phenix-shell/plugins/<id>` and add it to
+`modules/shell-plugins.nix`. A shell that runs from a checkout reads the
+checked-in `Plugins.qml`; its first lines say how to update it.
 
 The `desktop-shell-plugins` check starts the shell without plugins, with one from
 outside, and without each of ours.
 
 ## What is not split yet
 
-Features such as Wi-Fi and VPN are still built into the bar, the dashboard and
-the launcher. Without the dashboard, the bar's status buttons do nothing, and the
-launcher still shows a few "Settings" actions that do nothing.
+VPN is the only feature plugin so far. Wi-Fi, Bluetooth, audio and the others are
+still built into the bar, the dashboard and the launcher. Without the dashboard,
+the bar's status buttons do nothing, and the launcher still shows a few
+"Settings" actions that do nothing.

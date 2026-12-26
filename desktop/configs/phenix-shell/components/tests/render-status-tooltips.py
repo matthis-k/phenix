@@ -69,7 +69,7 @@ def run(args):
         data = replace(data, "memoryPercent = (usedKiB / totalKiB) * 100;",
                        "memoryPercent = 71;")
         stats.write_text(data)
-        nordqml = config / "services/NordVPN.qml"
+        nordqml = config / "plugins/vpn/NordVPN.qml"
         nordqml.write_text(replace(nordqml.read_text(), "onStreamFinished: root.parseStatus(text)",
                                   "onStreamFinished: { /* Replay injects VPN state. */ }"))
         nord = app_bin / "nordvpn"
