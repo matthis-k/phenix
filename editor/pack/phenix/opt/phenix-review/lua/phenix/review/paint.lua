@@ -2,6 +2,7 @@
 -- which parts of a changed line are different. Both only add color. Difftastic
 -- leaves out what is layout to it, so it never decides what is shown.
 local git = require("phenix.review.git")
+local sides = require("phenix.review.sides")
 
 local M = {}
 
@@ -86,6 +87,30 @@ function M.parse(output, texts)
   return result
 end
 
+---What to mark inside of changed lines. A line without a counterpart is new or gone
+---as a whole, and one that is all different says no more than its color. Marks there
+---would only look like another kind of change.
+---@param hunks phenix.review.Hunk[] of one file
+---@param difference { old: phenix.review.Spans, new: phenix.review.Spans }
+---@return { old: phenix.review.Spans, new: phenix.review.Spans }
+function M.words(hunks, difference)
+  local words = { old = {}, new = {} }
+  for _, hunk in ipairs(hunks) do
+    local pairs_of = hunk.added > 0 and hunk.removed > 0 and sides.align(git.code(hunk)) or {}
+    for _, pair in ipairs(pairs_of) do
+      if pair.old and pair.new and pair.old.sign == "-" then
+        for side, line in pairs(pair) do
+          local spans = difference[side][line[side]] or {}
+          local whole = #spans == 1 and not line.text:sub(1, spans[1][1]):find("%S")
+            and not line.text:sub(spans[1][2] + 1):find("%S")
+          if not whole then words[side][line[side]] = spans end
+        end
+      end
+    end
+  end
+  return words
+end
+
 ---@param done fun(result?: table)
 local function compare(path, texts, done)
   local directory = vim.fn.tempname()
@@ -119,10 +144,11 @@ function M.start(review, painted)
     local hunk = review.hunks[index]
     local file = files[hunk.path]
     if file == nil then
-      file = { from = hunk.from or hunk.path, removed = 0, added = 0, old = {}, new = {} }
+      file = { from = hunk.from or hunk.path, removed = 0, added = 0, old = {}, new = {}, hunks = {} }
       paths[#paths + 1], files[hunk.path] = hunk.path, file
     end
     file.removed, file.added = file.removed + hunk.removed, file.added + hunk.added
+    table.insert(file.hunks, hunk)
     table.insert(file.old, hunk.old)
     table.insert(file.new, hunk.new)
   end
@@ -133,10 +159,11 @@ function M.start(review, painted)
   local function next_comparison()
     waiting = table.remove(compared, 1)
     if waiting == nil then return end
-    local path = waiting.path
+    local path, hunks = waiting.path, waiting.hunks
     compare(path, waiting.texts, function(result)
       if not current() then return end
       colors[path].difference = result
+      colors[path].words = result and M.words(hunks, result)
       painted()
       next_comparison()
     end)
@@ -150,7 +177,7 @@ function M.start(review, painted)
     painted()
     -- Everything is different in a new file.
     if file.removed > 0 and file.added > 0 then
-      compared[#compared + 1] = { path = path, texts = texts }
+      compared[#compared + 1] = { path = path, texts = texts, hunks = file.hunks }
       -- One at a time, because each may take much memory.
       if waiting == nil then next_comparison() end
     end

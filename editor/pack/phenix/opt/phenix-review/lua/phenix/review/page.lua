@@ -47,6 +47,45 @@ local function wrap(text, width)
   return lines
 end
 
+---What the user must know wherever the page is scrolled to. The first things matter
+---most, because the end is cut off in a narrow window.
+---@param review phenix.review.Review
+---@return string 'winbar'
+function M.bar(review)
+  local change, parts = review.change, {}
+  local function add(text, group)
+    parts[#parts + 1] = ("%%#%s#%s"):format(group or "WinBar", (text:gsub("%c", " "):gsub("%%", "%%%%")))
+  end
+  local seen, added, removed = 0, 0, 0
+  for index, hunk in ipairs(review.hunks) do
+    seen = seen + (review.record.viewed[review.keys[index]] and 1 or 0)
+    added, removed = added + hunk.added, removed + hunk.removed
+  end
+  add(" " .. change.name, "Title")
+  add((" · %d/%d seen"):format(seen, #review.hunks))
+  if review.newer then add(" · changed since, R loads it", "DiagnosticWarn") end
+  if review.asked then
+    add(" · " .. review.asked, "PhenixReviewNote")
+  elseif review.guide ~= nil and not guide.current(review.guide, change) then
+    add(" · explanation is older", "PhenixReviewRest")
+  end
+  local notes = #review.record.notes
+  if notes > 0 then add((" · %d comment%s to send"):format(notes, notes == 1 and "" or "s"), "PhenixReviewNote") end
+  if change.running then
+    add(" · somebody still works on it", "DiagnosticWarn")
+  elseif changes.OUTCOMES[change.outcome] ~= nil then
+    add(" · " .. changes.OUTCOMES[change.outcome],
+      change.outcome == "agreed" and "DiagnosticOk" or "DiagnosticWarn")
+  end
+  for _, check in ipairs(change.checks) do
+    if not check.passed then add((" · × %s failed"):format(check.name), "DiagnosticError") end
+  end
+  add(" · +" .. added, "Added")
+  add(" -" .. removed, "Removed")
+  if change.state ~= nil then add(" · " .. change.state, "PhenixReviewDim") end
+  return table.concat(parts) .. "%<%#WinBar#%=g? help "
+end
+
 ---Hunks never change, and aligning them again for every key takes time.
 local aligned = setmetatable({}, { __mode = "k" })
 

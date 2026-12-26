@@ -293,6 +293,12 @@ found = paint.parse(vim.json.encode({ language = "Text", chunks = { { {
   rhs = { line_number = 1, changes = { { start = 0, ["end"] = 3, content = "one" }, { start = 4, ["end"] = 5, content = "2" } } },
 } } } }), { old = { "one two" }, new = { "", "one 2" } })
 equal(found, { old = { { { 4, 7 } } }, new = { [2] = { { 4, 5 } } }, structural = false })
+-- Only a line with a counterpart gets marks: here the first added one. The next is new
+-- as a whole, whatever difftastic finds in it, and the last pair is all different.
+local grown = git.finish({ path = "x", old = { 1, 3 }, new = { 1, 4 },
+  text = "@@ -1,3 +1,4 @@\n-say(old)\n+say(new)\n+more(new, words)\n same\n-one\n+two\n" })
+equal(paint.words({ grown }, { old = { { { 4, 7 } }, [3] = { { 0, 3 } } },
+  new = { { { 4, 7 } }, { { 5, 8 } }, [4] = { { 0, 3 } } } }), { old = { { { 4, 7 } } }, new = { { { 4, 7 } } } })
 
 vim.fn.delete(project, "rf")
 print("phenix-review checks passed")

@@ -114,8 +114,8 @@ function M.colors(review, line, add)
       local comments = sign ~= " " and vim.startswith(span[3], "@comment")
       place(span, comments and "PhenixReviewComment" or span[3], 110)
     end
-    if sign ~= " " and colors.difference ~= nil then
-      for _, span in ipairs(colors.difference[side][number] or {}) do place(span, WORDS[sign], 120) end
+    if sign ~= " " and colors.words ~= nil then
+      for _, span in ipairs(colors.words[side][number] or {}) do place(span, WORDS[sign], 120) end
     end
   end
   if row.sign ~= nil then
@@ -190,10 +190,7 @@ local function render(review)
     scroll.lnum = line
     vim.api.nvim_win_call(win, function() vim.fn.winrestview(scroll) end)
   end
-  local seen = 0
-  for _, key in ipairs(review.keys) do seen = seen + (review.record.viewed[key] and 1 or 0) end
-  vim.wo[win][0].winbar = ("%%#Title# %s%%#WinBar# · %d/%d seen%%=g? help ")
-    :format(review.change.name:gsub("%%", "%%%%"), seen, #review.hunks)
+  vim.wo[win][0].winbar = page.bar(review)
 end
 
 local function changed(review)
