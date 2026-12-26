@@ -100,7 +100,7 @@ in
     # The client and its windows against a scripted agent.
     ui = clientTest "ui" ''
       for test in \
-          client_sdk p1_client_close p1_client_transport p1_model_picker commands \
+          agents client_sdk p1_client_close p1_client_transport p1_model_picker commands \
           provider_auth_model_ux p1_permission p1_transcript p1_transcript_tail \
           p1_transcript_updates p1_transcript_disclosure p1_ui_runtime p1_native_auth_ui \
           p1_auth_cancel p1_auth_env_source p1_oauth_ux_journey n5_submission_lifecycle \

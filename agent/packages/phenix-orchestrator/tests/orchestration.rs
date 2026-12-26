@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 use phenix_agent::{
     ImagesCodec, ModelInput, ToolCall, ToolOutcome,
-    conversation::{Conversation, ConversationCodec, PartsCodec, TurnRecord},
+    conversation::{Conversation, ConversationCodec, PartsCodec, TimesCodec, TurnRecord},
     harness::{Composition, Environment, Models, compose_selected},
     local::workspace::edit::{CREATE, EditableWorkspace, REMOVE, WRITABLE, remove_tool},
     model::{
@@ -15,7 +15,7 @@ use phenix_plugin::PluginInstance;
 use phenix_provider_json::{Codecs, text, workspace};
 use phenix_sessions::{
     Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
-    NewSession, Origin, Outcome, Parts, Project, Service, Setup, State,
+    NewSession, Origin, Outcome, Parts, Project, Service, Setup, State, Timed,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use serde_json::{Value, json};
@@ -170,7 +170,9 @@ impl Host {
         let parts = Address::parse("store://conversation/parts").unwrap();
         registry.register(&images, ImagesCodec.schema()).unwrap();
         registry.register(&parts, PartsCodec.schema()).unwrap();
-        let session = registry.session([&turns, &images, &parts].map(|address| {
+        let times = Address::parse("store://conversation/times").unwrap();
+        registry.register(&times, TimesCodec.schema()).unwrap();
+        let session = registry.session([&turns, &images, &parts, &times].map(|address| {
             Grant::new(
                 Scope::Dataset(address.clone()),
                 [Operation::Read, Operation::Write],
@@ -178,7 +180,8 @@ impl Host {
         }));
         let conversation = Conversation::new(session, turns, None, None)
             .with_images(images)
-            .with_parts(parts);
+            .with_parts(parts)
+            .with_times(times);
         let mut tools = Environment::new();
         if let Files::Worktree(path) = &info.files {
             let (service, id) = (service.clone(), info.id.clone());
@@ -455,6 +458,7 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
     assert_eq!(branches.lines().count(), 1);
     let helper = test.child("helper");
     let change = &helper.published["change"];
+    assert!(!change["files"].as_array().unwrap().is_empty(), "{change}");
     assert_eq!(change["outcome"], "finished");
     assert_eq!(change["reply"]["session"], helper.id);
     assert_eq!(change["checks"], json!([{"name": "good", "passed": false}]));
@@ -472,14 +476,20 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
     let (messages, answer) = test.turn();
     assert_eq!(messages.len(), 2);
     assert!(
-        answer.contains("The user wrote to agent helper directly"),
+        answer.contains("The user wrote to agent helper directly:\n\nhi\n\nIts answer:"),
         "{answer}"
     );
     assert!(answer.contains("helper: hi"), "{answer}");
 
+    // The journal knows when the prompt, the call, its outcome and the answer were.
+    let read = |history: &Conversation, _: Option<&[Timed]>| history.read_history().unwrap();
+    let times = test.service.replay(MAIN, read).unwrap().times;
+    assert_eq!(times[0].len(), 4, "{times:?}");
+    assert!(times.concat().is_sorted() && times[0][0] > 0, "{times:?}");
+
     // A stored session still knows who wrote what.
     let stored = |id: &str| {
-        let read = |history: &Conversation, _: Option<&[Event]>| history.read_history().unwrap();
+        let read = |history: &Conversation, _: Option<&[Timed]>| history.read_history().unwrap();
         let history = test.service.replay(id, read).unwrap();
         let turns = history.turns.into_iter().zip(history.parts);
         turns
@@ -511,9 +521,9 @@ fn stopping_the_orchestrator_stops_its_agents_without_a_new_turn() {
     test.wait(|| test.child("slow").state == State::Running);
     // Whoever opens the session now sees the unfinished turn once.
     test.wait(|| {
-        let show = |history: &Conversation, live: Option<&[Event]>| {
+        let show = |history: &Conversation, live: Option<&[Timed]>| {
             assert!(history.read_history().unwrap().turns.is_empty());
-            matches!(live, Some([Event::Started(messages)]) if messages.len() == 1)
+            matches!(live, Some([Timed { event: Event::Started(messages), .. }]) if messages.len() == 1)
         };
         test.service.replay(&test.child("slow").id, show).unwrap()
     });

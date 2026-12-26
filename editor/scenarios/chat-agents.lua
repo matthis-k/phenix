@@ -1,5 +1,5 @@
--- The work of agents is one line that counts them. It opens to their messages and
--- leads to the chat of each agent.
+-- The work of agents is one line that says who works. It opens the list of them,
+-- and one key shows everything that everyone said and did.
 local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
 
 ---Put the cursor on the line with this text and press the keys.
@@ -9,28 +9,46 @@ end
 
 return scenario("follow agents in the conversation", {
   chat.start,
-  chat.ask("Please split this"),
-  wait_for("I thanked write-tests."),
-  expect("I started two sessions."),
-  expect("▸ Subagents  2 done · 2 total"),
-  expect_no("review-parser."),
-  expect_no("Report from agent"),
+  chat.ask("Work on the parser together"),
+  wait_for("I'll start a parser, a tester and a writer."),
+  wait_for("▸ Subagents  ◆ tester needs permission · 1 running · 1 done   parser: Read l"),
+  expect("◌ 1 agent "),
+  expect_no("Find the bug"),
   look(),
+
+  -- What each does. Two of them changed the same file.
   keys("<C-w>k"),
-  on("▸ Subagents", "<CR>"),
-  wait_for("▸ + review-parser  Please do this: review-parser."),
-  expect("● write-tests  done"),
-  expect("▸ review-parser  Done: review-parser."),
-  expect("▸ → review-parser  Thank you, that helps."),
-  expect("▸ Assistant  I thanked review-parser."),
+  on("Subagents", "<CR>"),
+  wait_for({ type = "window", filetype = "phenix-agents", current = true }),
+  expect("◆ tester  needs permission"),
+  expect("◌ parser  Read lua/lexer.lua"),
+  expect("✓ docs    done"),
+  expect("lua/parser.lua  changed by docs, parser"),
   look(),
-  on("→ review-parser", "<CR>"),
-  wait_for("I will tell the user:"),
-  expect("2. what is still open"),
-  expect("gd opens the chat"),
+  on("tester", "x"),
+  wait_for("✓ tester  stopped"),
+
+  keys("t"),
+  wait_for({ type = "window", filetype = "phenix-timeline", current = true }),
+  expect("You          ▸ Work on the parser together"),
+  expect("orchestrator ▸ + parser  Find the bug in the parser."),
+  expect("docs         ▸ I described it."),
+  expect_no("The README has a new part."),
   look(),
-  on("▸ write-tests", "gd"),
+  on("I described it", "<CR>"),
+  wait_for("The README has a new part."),
+  look(),
+  keys("f"),
+  wait_for("only docs"),
+  expect_no("Work on the parser together "),
+
+  -- From there to the chat of the agent, which takes messages like any other.
+  keys("gd"),
   wait_for("From orchestrator"),
-  expect("Done: write-tests."),
+  expect("Describe the parser."),
+  chat.ask("Look at the names too"),
+  wait_for("I would take the second one."),
   look(),
+  keys("<Esc><Space>pw"),
+  wait_for({ type = "window", filetype = "phenix-agents", current = true }),
 }, chat.open)

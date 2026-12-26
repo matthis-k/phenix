@@ -179,7 +179,7 @@ function M.execute(options)
   if command == "session" then
     local subcommand = table.remove(args, 1)
     if #args ~= 0 then
-      usage("Usage: Phenix session <new|close|select|load|next|previous|workers>")
+      usage("Usage: Phenix session <new|close|select|load|next|previous|workers|timeline>")
       return
     end
     if subcommand == "new" then
@@ -199,10 +199,14 @@ function M.execute(options)
       return
     end
     if subcommand == "workers" then
-      actions.choose_worker()
+      actions.show_agents()
       return
     end
-    usage("Usage: Phenix session <new|close|select|load|next|previous|workers>")
+    if subcommand == "timeline" then
+      actions.show_timeline()
+      return
+    end
+    usage("Usage: Phenix session <new|close|select|load|next|previous|workers|timeline>")
     return
   end
 
@@ -256,7 +260,7 @@ function M.complete(arglead, cmdline, cursorpos)
     return matches({ "all", "execution", "session" }, arglead)
   end
   if args[1] == "session" and #args == 1 then
-    return matches({ "close", "load", "new", "next", "previous", "select", "workers" }, arglead)
+    return matches({ "close", "load", "new", "next", "previous", "select", "timeline", "workers" }, arglead)
   end
   if args[1] == "new" and #args == 1 then
     return matches({ "curr_window", "fullscreen", "sidebar", "tab" }, arglead)

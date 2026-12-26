@@ -26,7 +26,10 @@ pub struct Change {
     directory: PathBuf,
     branch: String,
     pub base: String,
-    pub commit: String,
+    commit: String,
+    /// Paths that differ between the two commits.
+    #[serde(default)]
+    files: Vec<String>,
     /// Somebody still works on it.
     pub running: bool,
     /// How the work ended, such as `finished` or `undecided`.
@@ -68,12 +71,23 @@ impl Change {
             branch: tree.branch(),
             base: base.into(),
             commit: base.into(),
+            files: Vec::new(),
             running: false,
             outcome: None,
             findings: Vec::new(),
             checks: Vec::new(),
             reply,
         }
+    }
+
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+
+    pub fn set_commit(&mut self, tree: &Worktree, commit: String) {
+        // Without the names the user still has the change.
+        self.files = tree.files(&self.base, &commit).unwrap_or_default();
+        self.commit = commit;
     }
 
     pub fn set_checks(&mut self, checks: &[Check]) {

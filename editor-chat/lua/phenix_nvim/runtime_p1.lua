@@ -40,6 +40,10 @@ local state = {
   background = {},
   -- Per session, the files that the user already refused to share with it.
   withheld = {},
+  -- What each session did last: phenix.Step.
+  steps = {},
+  -- Started sessions that could not be followed. The user can still open them.
+  refusing = {},
   listeners = {},
   projection = Transcript.new(),
   pending = {},
@@ -135,6 +139,48 @@ local function learn_agent(session_id, agent)
   if agent.model and not state.models[session_id] then
     state.models[session_id] = { label = agent.model }
   end
+end
+
+---@class phenix.Step
+---@field began? integer when the turn began, in milliseconds since 1970
+---@field last? integer when something happened last
+---@field call? { id: string, title: string, input: any } the tool that runs now
+---@field writing boolean whether the answer is coming
+
+local function note_step(event)
+  local update, time = event.update, event.time or not event.replay and os.time() * 1000 or nil
+  local step = state.steps[event.session_id] or { writing = false }
+  state.steps[event.session_id] = step
+  step.last = time or step.last
+  local kind = update.sessionUpdate
+  if kind == "user_message_chunk" then
+    step.began, step.call, step.writing = time, nil, false
+  elseif kind == "agent_message_chunk" then
+    step.writing = true
+  elseif kind == "tool_call" then
+    step.call, step.writing = { id = update.toolCallId, title = update.title, input = update.rawInput }, false
+  elseif kind == "tool_call_update" and step.call and step.call.id == update.toolCallId then
+    step.call = nil
+  end
+end
+
+---What a session does now, as far as this editor follows it.
+---@return phenix.Step?
+function M.step(session_id)
+  return state.steps[session_id]
+end
+
+local soon = false
+
+-- For sessions that work behind a chat. Several of them can stream at once.
+local function emit_soon()
+  if soon then return end
+  soon = true
+  vim.defer_fn(function()
+    soon = false
+    emit("sessions")
+    emit("status", M.status())
+  end, 100)
 end
 
 local function unqueue(session_id, text)
@@ -248,6 +294,7 @@ function M.connect(callback)
     learn_agent(event.session_id, event.agent)
     -- A closed session is loaded again when it is needed.
     if event.agent.state == "stored" then state.known[event.session_id] = nil end
+    if event.agent.state == "running" then M.follow_workers(event.agent.parent, { running = true }) end
     emit("status", M.status())
   end)
   client:on("session.updated", function(event)
@@ -267,8 +314,13 @@ function M.connect(callback)
       if not event.replay then unqueue(event.session_id, content.text) end
     end
     if state.projection:apply(event) then
-      emit("sessions", state.projection:session_state())
-      emit("status", M.status())
+      note_step(event)
+      if event.session_id ~= state.active and (state.agents[event.session_id] or {}).parent then
+        emit_soon()
+      else
+        emit("sessions")
+        emit("status", M.status())
+      end
     end
   end)
   client:start(function(_, err)
@@ -305,12 +357,14 @@ function M.disconnect()
   state.refused = {}
   state.background = {}
   state.withheld = {}
+  state.steps = {}
+  state.refusing = {}
   dismiss_session()
   state.replay_revision = {}
   state.projection = Transcript.new()
   if client then client:close() end
   flush_waiters(nil, { kind = "disconnected", message = "Phenix connection closed" })
-  emit("sessions", state.projection:session_state())
+  emit("sessions")
   emit("status", M.status())
 end
 
@@ -612,11 +666,35 @@ local function reload(client, session_id, revision, load, callback)
       state.turns[session_id] = nil
       state.refused[session_id] = nil
       refresh_usage_soon(client, account_of(session_id))
+      M.follow_workers(session_id, { running = true })
     end
-    emit("sessions", state.projection:session_state())
+    emit("sessions")
     emit("status", M.status())
     if callback then callback(result, problem) end
   end)
+end
+
+---Keep the transcripts of the sessions that this one started, without showing
+---them. Does nothing while the session itself is not open.
+---@param options? { running?: boolean } only those that work now
+---@param failed? fun(session_id: string, problem: table)
+function M.follow_workers(parent, options, failed)
+  local client = state.client
+  if not client or not state.known[parent] then return end
+  for id, agent in pairs(M.workers(parent)) do
+    local wanted = not state.known[id] and not state.loading[id]
+    if wanted and options and options.running then
+      wanted = agent.state == "running" and not state.refusing[id]
+    end
+    if wanted then
+      -- No revision matches, so the user stays in the session that is active.
+      reload(client, id, -1, function(done) client:load_session(id, done) end, function(_, problem)
+        if state.client ~= client or not problem or problem.kind == "superseded" then return end
+        state.refusing[id] = true
+        if failed then failed(id, problem) end
+      end)
+    end
+  end
 end
 
 -- Keep the conversation and answer its next prompts with another model.
@@ -945,7 +1023,7 @@ function M.prompt(session_id, segments, callback)
       end
       if notice and state.replay_revision[session_id] == revision
         and state.projection:interrupt(session_id, before, notice, not queues) then
-        emit("sessions", state.projection:session_state())
+        emit("sessions")
       end
       if callback then callback(result, send_error) end
     end)
@@ -953,9 +1031,14 @@ function M.prompt(session_id, segments, callback)
 end
 
 function M.cancel_active()
-  if not state.active or not state.client then return end
-  dismiss_session(state.active)
-  state.client:cancel(state.active, function(_, err)
+  M.cancel(state.active)
+end
+
+---Stop the turn of a session, and drop what waits for it.
+function M.cancel(session_id)
+  if not session_id or not state.client then return end
+  dismiss_session(session_id)
+  state.client:cancel(session_id, function(_, err)
     if err then vim.notify(err.message or tostring(err), vim.log.levels.ERROR) end
   end)
 end
@@ -1626,7 +1709,7 @@ end
 function M.refresh_session_state(callback)
   local projection = state.active and state.projection:session(state.active)
   if callback then callback(projection, nil) end
-  emit("sessions", state.projection:session_state())
+  emit("sessions")
 end
 
 function M.tick() end
@@ -1660,6 +1743,11 @@ function M.status(session_id)
     asks = asks,
     queued = id and #M.queued(id) or 0,
   }
+end
+
+---The updates of one session. Only for reading, before the next event.
+function M.session_projection(session_id)
+  return state.projection:peek(session_id)
 end
 
 function M.session_state()

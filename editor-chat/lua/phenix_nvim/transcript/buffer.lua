@@ -140,8 +140,8 @@ local function user_lines(node)
   return lines
 end
 
--- Tool calls and the work with agents are lines that open.
-local function opens(node)
+-- Tool calls and the work with agents take one line in the chat.
+local function is_line(node)
   return node ~= nil and (node.kind == "tool" or node.kind == "agents")
 end
 
@@ -152,7 +152,7 @@ local function beside(view, node, step)
   for index = #order, 1, -1 do
     if order[index] == node.id then
       local other = projection.nodes[order[index + step]]
-      return opens(other) and other or nil
+      return is_line(other) and other or nil
     end
   end
   return nil
@@ -168,7 +168,7 @@ local function lines_for(view, node)
     table.insert(lines, "")
     return lines
   end
-  if opens(node) then
+  if is_line(node) then
     local width = 80
     for win in pairs(view.attached_windows) do
       if vim.api.nvim_win_is_valid(win) then
@@ -177,7 +177,7 @@ local function lines_for(view, node)
       end
     end
     local shown = node.kind == "tool" and tool_view.rows(node, view.tool_modes[node.id], width)
-      or agents_view.rows(node, view.last_projection, view.agents, view.tool_modes, width)
+      or agents_view.rows(node, view.last_projection, view.agents, width)
     view.rows[node.id] = shown
     local lines = vim.tbl_map(rows.line, shown)
     -- Lines that follow each other are one block.
@@ -358,7 +358,7 @@ function M.attach_window(key, win)
     pictures.fit(M.ensure(resolved), width)
     for node_id in pairs(view.marks) do
       local node = view.last_projection.nodes[node_id]
-      if opens(node) then
+      if is_line(node) then
         M.render_node(node, resolved)
       end
     end
@@ -462,25 +462,11 @@ local function node_under_cursor(view, win)
   return node_at(view, vim.api.nvim_win_get_cursor(win)[1] - 1)
 end
 
--- The row of a tool call or of the work with agents that the cursor is on.
----@return phenix.Row?
-local function row_under_cursor(view, win)
-  local node, first = node_under_cursor(view, win)
-  return opens(node) and view.rows[node.id][vim.api.nvim_win_get_cursor(win)[1] - first] or nil
-end
-
--- Open or close what the cursor is on, and keep the cursor on its line.
----@param change fun(mode: phenix.ViewMode): phenix.ViewMode
-local function change_mode(view, win, node, change)
-  local id = (row_under_cursor(view, win) or {}).node or node.id
-  view.tool_modes[id] = change(view.tool_modes[id] or "compact")
+-- Draw the call again and keep the cursor on its line.
+local function show_mode(view, win, node, mode)
+  view.tool_modes[node.id] = mode
   M.render_node(node, view.key)
-  for index, row in ipairs(view.rows[node.id]) do
-    if id == node.id or row.node == id then
-      vim.api.nvim_win_set_cursor(win, { node_rows(view, node.id) + index, 0 })
-      break
-    end
-  end
+  vim.api.nvim_win_set_cursor(win, { node_rows(view, node.id) + 1, 0 })
 end
 
 function M.set_tool_mode(win, key, mode)
@@ -497,11 +483,11 @@ function M.set_tool_mode(win, key, mode)
   if node.kind == "thinking" then
     disclosure.set(view.disclosure, node.id, mode ~= "compact")
     M.render_node(node, key)
-  elseif opens(node) then
+  elseif node.kind == "tool" then
     if mode ~= "compact" and mode ~= "human" and mode ~= "protocol" then
       return false
     end
-    change_mode(view, win, node, function() return mode end)
+    show_mode(view, win, node, mode)
   else
     return false
   end
@@ -522,16 +508,16 @@ function M.toggle_tool(win, key)
   if node.kind == "thinking" then
     disclosure.toggle(view.disclosure, node.id)
     M.render_node(node, key)
-  elseif opens(node) then
-    change_mode(view, win, node, function(mode) return mode == "compact" and "human" or "compact" end)
+  elseif node.kind == "tool" then
+    show_mode(view, win, node, (view.tool_modes[node.id] or "compact") == "compact" and "human" or "compact")
   else
     return false
   end
   return true
 end
 
----The agents that the session of this chat started, to count them.
----@param agents table<string, phenix.Agent> by session
+---The agents that the session of this chat started.
+---@param agents phenix.Worker[]
 function M.set_agents(key, agents)
   local view = store(key)
   if vim.deep_equal(view.agents, agents) then
@@ -545,22 +531,11 @@ function M.set_agents(key, agents)
   end
 end
 
----The chat of the agent that the line under the cursor is about.
----@return string? session_id
-function M.agent_under_cursor(win)
-  local view = window_keys[win] ~= nil and store(window_keys[win]) or nil
-  local row = view and row_under_cursor(view, win)
-  if row == nil then
-    return nil
-  end
-  local node = view.last_projection.nodes[row.node] or {}
-  local name = row.agent or node.agent
-  for id, agent in pairs(view.agents) do
-    if name ~= nil and agent.name == name then
-      return id
-    end
-  end
-  return node.origin and node.origin.session_id
+---Whether the cursor is on the line about agents.
+function M.on_agents(win)
+  local key = window_keys[win]
+  local node = key ~= nil and node_under_cursor(store(key), win) or nil
+  return node ~= nil and node.kind == "agents"
 end
 
 local function replace(view, start_row, finish_row, lines)
@@ -890,9 +865,6 @@ function M.link(win)
   if view ~= nil then
     node, first = node_under_cursor(view, win)
   end
-  if node ~= nil and node.kind == "agents" and (row_under_cursor(view, win) or {}).agent then
-    return nil, M.agent_under_cursor(win)
-  end
   if node == nil or node.kind ~= "message" or node.role ~= "user" then
     return nil
   end
@@ -962,7 +934,7 @@ local function style_node(view, node, start_row, lines)
     style_user_extras(view, node, start_row, lines)
     fill(node.origin and "PhenixAgentsBody" or "PhenixUserMessage")
     title(node.origin and "PhenixAgentTitle" or "PhenixUserName")
-  elseif opens(node) then
+  elseif is_line(node) then
     rows.highlight(target, style_namespace, start_row, view.rows[node.id])
   elseif node.kind == "message" then
     if not node.continued then
@@ -1032,7 +1004,7 @@ function M.render_node(node, key)
   local view = store(key)
   local target = M.ensure(key)
   local existing = view.marks[node.id]
-  local previous = existing == nil and opens(node) and beside(view, node, -1)
+  local previous = existing == nil and is_line(node) and beside(view, node, -1)
   if previous and view.marks[previous.id] ~= nil and #view.rows[previous.id] < node_height(view, previous.id) then
     -- Take the empty line away that the call before ended with.
     M.render_node(previous, key)

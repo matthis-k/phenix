@@ -162,6 +162,7 @@ local function agent_info(value)
     blocked = text("blocked"), last = text("last"), asking = value.asking == true,
     published = type(value.published) == "table" and value.published or nil }
   info.queued = count(value.queued) and value.queued or 0
+  info.tokens = count(value.tokens)
   local account = value.account
   if type(account) == "table" and type(account.provider_id) == "string"
     and type(account.connection_id) == "string"
@@ -195,6 +196,8 @@ function Backend:_response(frame)
           update = params.update,
           replay = type(params._meta) == "table"
             and params._meta["io.github.matthis-k.phenix-ai/replay"] == true,
+          time = type(params._meta) == "table"
+            and count(params._meta["io.github.matthis-k.phenix-ai/time"]) or nil,
         })
       end
     end

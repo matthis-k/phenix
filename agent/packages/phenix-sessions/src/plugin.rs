@@ -33,8 +33,8 @@ pub struct Parts {
 
 /// A turn that just ended. The session starts no other one yet.
 pub struct Finished<'a> {
-    /// The user wrote one of its messages.
-    pub by_user: bool,
+    /// What the user wrote for it, if anything.
+    pub from_user: Option<String>,
     pub result: &'a TurnResult,
     /// Whether the user stopped the session, also after the turn.
     pub cancelled: &'a dyn Fn() -> bool,

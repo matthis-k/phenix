@@ -218,6 +218,12 @@ impl Worktree {
         self.diff(&[], from, to)
     }
 
+    /// Paths that differ, one per file.
+    pub fn files(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        let names = self.diff(&["--name-only", "-z"], from, to)?;
+        Ok(names.split_terminator('\0').map(Into::into).collect())
+    }
+
     pub fn summary(&self, from: &str, to: &str) -> Result<String, String> {
         Ok(self.diff(&["--stat=100"], from, to)?.trim_end().into())
     }

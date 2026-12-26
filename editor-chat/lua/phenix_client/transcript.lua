@@ -47,12 +47,13 @@ function Adapter:_scope(session_id)
   return state
 end
 
-local function append(state, converted)
+local function append(state, converted, time)
   local projection = state.projection
   local sequence = projection.through_sequence + 1
   projection.through_sequence = sequence
   projection.updates[#projection.updates + 1] = {
     session_id = projection.session.session_id, sequence = sequence, update = converted,
+    time = time,
   }
   return true
 end
@@ -120,7 +121,7 @@ function Adapter:apply(event)
     }
   elseif kind == "agent_message_chunk" and type(update.content) == "table" then
     if type(update._meta) == "table" and update._meta["io.github.matthis-k.phenix-ai/recovery"] == true then
-      return append(state, warning(text(update.content)))
+      return append(state, warning(text(update.content)), event.time)
     end
     local run = update.messageId or state.current_run or "acp"
     converted = { kind = "text_delta", execution_id = run,
@@ -142,12 +143,18 @@ function Adapter:apply(event)
     }
   end
   if not converted then return false end
-  return append(state, converted)
+  return append(state, converted, event.time)
 end
 
 function Adapter:session(session_id)
   local state = self.sessions[session_id]
   return state and vim.deepcopy(state.projection) or nil
+end
+
+---The same without a copy. Only for reading, before the next event.
+function Adapter:peek(session_id)
+  local state = self.sessions[session_id]
+  return state and state.projection or nil
 end
 
 function Adapter:session_state()

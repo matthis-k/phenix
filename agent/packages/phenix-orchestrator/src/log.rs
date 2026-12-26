@@ -2,7 +2,7 @@
 //! no messages except the task-related texts that a review records: findings.
 use phenix_kernel::CallbackError;
 use phenix_launcher::{Command, Error, clap};
-use phenix_sessions::{Event, Info, Listener, Origin, Outcome, Service, SessionPlugin};
+use phenix_sessions::{Event, Info, Listener, Origin, Outcome, Service, SessionPlugin, now};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const DIRECTORY: &str = "log";
@@ -33,12 +32,6 @@ impl SessionPlugin for Log {
         }));
         Ok(())
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 #[derive(Default)]

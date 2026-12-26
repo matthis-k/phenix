@@ -7,6 +7,7 @@ local connection = "ready"
 local sent = {}
 local created_callback
 local runtime = {
+  session_projection = function() end,
   on_event = function(listener) listeners[#listeners + 1] = listener end,
   status = function() return { connection = connection, session_id = "session-one" } end,
   active_session = function() return "session-one" end,

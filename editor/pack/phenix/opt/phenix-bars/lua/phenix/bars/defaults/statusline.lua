@@ -200,6 +200,16 @@ M.phenix = {
   end,
 }
 
+-- The agents that work, also while no chat is open.
+M.agents = {
+  hl = "DiagnosticWarn",
+  text = function()
+    local ok, status_api = pcall(require, "phenix_nvim.status")
+    local found, text = pcall(ok and status_api.agents or error)
+    return found and text or ""
+  end,
+}
+
 -- What waits for the user anywhere, also while its window is closed.
 M.queue = {
   hl = "DiagnosticInfo",
@@ -245,6 +255,7 @@ M.whole = {
         M.filename,
         { before = "[", after = "]", child_sep = " ", children = { M.modified, M.readonly } },
         M.phenix,
+        M.agents,
         M.queue,
         diagnostics,
       },

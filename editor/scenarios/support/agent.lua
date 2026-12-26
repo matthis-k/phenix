@@ -21,6 +21,24 @@ local function send(message)
   io.stdout:flush()
 end
 
+-- Milliseconds since 1970, later with each call.
+local last_time = 0
+local function now()
+  local seconds, microseconds = vim.uv.gettimeofday()
+  last_time = math.max(last_time + 1, seconds * 1000 + math.floor(microseconds / 1000))
+  return last_time
+end
+
+-- Keep an update for the replay, and send it to a client that follows.
+local function record(session, value)
+  local entry = { update = value, time = now() }
+  table.insert(session.log, entry)
+  if session.open then
+    send({ method = "session/update", params = { sessionId = session.id, update = value,
+      _meta = { [META .. "time"] = entry.time } } })
+  end
+end
+
 local function describe(session)
   return { parent = session.parent or vim.NIL, name = session.name or vim.NIL,
     state = session.state, blocked = session.blocked, last = session.last, asking = session.asking,
@@ -44,10 +62,7 @@ end
 local function update(session, kind, content, origin)
   local value = { sessionUpdate = kind, content = content,
     _meta = origin and { [META .. "origin"] = origin } or nil }
-  table.insert(session.log, value)
-  if session.open then
-    send({ method = "session/update", params = { sessionId = session.id, update = value } })
-  end
+  record(session, value)
 end
 
 local calls = 0
@@ -61,8 +76,7 @@ local function call(session, tool, input, output)
     { sessionUpdate = "tool_call_update", toolCallId = id, status = "completed", content = {
       { type = "content", content = { type = "text", text = output or "ok" } } } },
   }) do
-    table.insert(session.log, value)
-    send({ method = "session/update", params = { sessionId = session.id, update = value } })
+    record(session, value)
   end
 end
 
@@ -211,9 +225,51 @@ end
 -- Prompts whose tool waits for the user, by the ID of the question.
 local questions = {}
 
+-- Agents in the middle of their work: one reads a file, one asks for permission
+-- and one has changed a file that another one changed, too.
+local function work_together(session, prompt)
+  local tasks = { parser = "Find the bug in the parser.", tester = "Run the tests.", docs = "Describe the parser." }
+  local names = { "parser", "tester", "docs" }
+  local parent = { kind = "agent", session = session.id, name = "orchestrator" }
+  changed(session, "running")
+  update(session, "user_message_chunk", prompt[1])
+  update(session, "agent_message_chunk", { type = "text", text = "I'll start a parser, a tester and a writer." })
+  for _, name in ipairs(names) do
+    call(session, "agent-start", { name = name, task = tasks[name] }, "started")
+  end
+  session.last = "complete"
+  changed(session, "idle")
+  local workers = {}
+  for _, name in ipairs(names) do
+    workers[name] = create(session.cwd, session.id, name)
+    changed(workers[name], "running")
+    update(workers[name], "user_message_chunk", { type = "text", text = tasks[name] }, parent)
+  end
+  local function begin(name, tool, input)
+    record(workers[name], { sessionUpdate = "tool_call", toolCallId = name, title = tool .. " (local)",
+      status = "pending", rawInput = input })
+  end
+  workers.parser.published = { change = { files = { "lua/parser.lua" } } }
+  workers.docs.published = { change = { files = { "README.md", "lua/parser.lua" } } }
+  call(workers.docs, "workspace-read", "lua/parser.lua", "return {}\n")
+  update(workers.docs, "agent_message_chunk", { type = "text", text = "I described it.\n\nThe README has a new part." })
+  workers.docs.last = "complete"
+  changed(workers.docs, "idle")
+  begin("parser", "workspace-read", "lua/lexer.lua")
+  changed(workers.parser, "running")
+  begin("tester", "run-command", "make test")
+  workers.tester.asking = true
+  changed(workers.tester, "running")
+end
+
 -- Prompts with these words end in a state that needs the user.
 local function needs_user(session, prompt, id)
   local words = prompt[1].text or ""
+  if words:find("together", 1, true) then
+    work_together(session, prompt)
+    send({ id = id, result = { stopReason = "end_turn" } })
+    return true
+  end
   if words:find("do not share", 1, true) then
     questions["q-" .. id] = function(answer)
       assert(answer.outcome.optionId == "deny")
@@ -283,9 +339,9 @@ local methods = {
   end,
   ["session/load"] = function(params)
     local session = sessions[params.sessionId]
-    for _, value in ipairs(session.log) do
-      send({ method = "session/update", params = { sessionId = session.id, update = value,
-        _meta = { [META .. "replay"] = true } } })
+    for _, entry in ipairs(session.log) do
+      send({ method = "session/update", params = { sessionId = session.id, update = entry.update,
+        _meta = { [META .. "replay"] = true, [META .. "time"] = entry.time } } })
     end
     session.open = true
     return vim.empty_dict()
@@ -305,6 +361,11 @@ local methods = {
 for line in io.lines() do
   local message = vim.json.decode(line)
   local method = methods[message.method]
+  if message.method == "session/cancel" then
+    local session = sessions[message.params.sessionId]
+    session.asking, session.last = false, "stopped"
+    changed(session, "idle")
+  end
   if questions[message.id] ~= nil then
     questions[message.id](message.result)
     questions[message.id] = nil

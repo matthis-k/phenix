@@ -536,7 +536,7 @@ impl Run {
             ),
         };
         let mut change = Change::new(&self.name, &self.tree, &self.base, reply);
-        change.commit = progress.commit.clone();
+        change.set_commit(&self.tree, progress.commit.clone());
         change.running = outcome.is_none();
         change.outcome = outcome.map(Into::into);
         change.set_checks(&progress.checks);
@@ -971,14 +971,16 @@ impl SessionPlugin for Reviews {
 
     fn finished(&self, context: &Context, turn: &Finished) {
         let session = context.session;
-        let (Some(KIND), Some(parent), true) =
-            (session.kind.as_deref(), &session.parent, turn.by_user)
+        let (Some(KIND), Some(parent), Some(words)) =
+            (session.kind.as_deref(), &session.parent, &turn.from_user)
         else {
             return;
         };
         let name = session.display_name();
         let answer = shorten(&turn.result.answer, ASSESSMENT);
-        let text = format!("The user wrote to {name} directly. Its answer:\n\n{answer}");
+        let words = shorten(words, ASSESSMENT);
+        let text =
+            format!("The user wrote to {name} directly:\n\n{words}\n\nIts answer:\n\n{answer}");
         let message = Message::from_session(&session.id, name, text).quiet();
         let _ = context.service.send(parent, message, |_| {});
     }
