@@ -106,11 +106,9 @@ The player only opens a vetted temporary file after Play and never streams noteb
 
 YouTube frames use the official embedded player on Android, with the installed application ID in the HTTPS referrer and a separate player viewport of at least 200 × 200. Only **Play here** creates the WebView; a covered, rotated, offscreen, or backgrounded player closes instead of floating over the notebook. On desktop Qt builds with WebEngine Quick, the same action instantiates one off-the-record embedded player in the Qt frame. The desktop HTML wrapper is generated from a validated video ID and identifies the application using its own HTTPS base origin. Builds without the desktop module use the browser fallback. The existing thumbnail cache is shared across both backends. Canvas never downloads or caches the video stream itself. Explicit add and **Paste as video** fetch only title and thumbnail; the device-only cache is keyed by video ID. Opening a notebook reads cached metadata without contacting YouTube, and an uncached existing frame offers **Load preview**.
 
-Frame contributors are composed through the trusted frontend profile's
-`frames.<plugin>` slots. The shared [frame presenter library](../plugins/frame-ui/README.md)
-owns only placement and UI routing. Media's Qt runtime and Android source overlay
-are owned by Media. No Media-specific method is added to the canvas surface for
-new frame controls, and the Rust core and notebook schema are unchanged by this refactor.
+A plugin shows live content in frames on the page through the `frames`
+[slot](slots.md). The kernel places the view and routes input; the view and its
+runtime belong to the plugin, such as `MediaFrameRuntime` in media.
 
 ### Page and frame layer stacks
 

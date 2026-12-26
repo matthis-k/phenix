@@ -90,7 +90,7 @@ fn geometry_family_owns_bezier_and_round_shapes_without_a_paths_plugin() -> Resu
     e.apply("phenix.layers.manage",layer,json!({"op":"visible","id":layer,"value":false})).unwrap();
     assert!(e.render().unwrap().groups.is_empty()); assert_eq!(e.document().objects().len(),1);
 }
-#[path = "../examples/support/triangle_stamp.rs"]
+#[path = "../examples/triangle-stamp/src/lib.rs"]
 mod triangle_stamp;
 use triangle_stamp::{External, Triangle};
 

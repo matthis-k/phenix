@@ -1,7 +1,7 @@
 import QtQuick
 import QtTest
 import ".." as Diagram
-import "../../../frame-ui/qt" as Frames
+import Phenix.Canvas as Frames
 
 Item {
     width: 720; height: 480

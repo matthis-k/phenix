@@ -59,8 +59,6 @@ Item {
         ended()
     }
 
-    FontLoader { id: handwriting; source: "qrc:/canvas/fonts/FuzzyBubbles-Regular.ttf" }
-
     // Consume this gesture rather than placing a second empty text box.
     MouseArea { enabled: host.editing; anchors.fill: parent; onClicked: host.finish(false) }
     TapHandler {
@@ -121,7 +119,7 @@ Item {
             objectName: "canvasInlineTextInput"
             width: parent.width
             height: Math.max(font.pixelSize * 1.38, contentHeight + topPadding)
-            font.family: host.displayed?.font_family || handwriting.name
+            font.family: host.displayed?.font_family || ""
             font.pixelSize: Math.round(Number.isFinite(host.previewSize) ? host.previewSize : host.displayed?.size || 26)
             topPadding: Math.max(0, font.pixelSize - metrics.ascent)
             color: {
