@@ -1,3 +1,4 @@
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use serde_json::Value;
 use std::ffi::{CStr, CString};
@@ -37,7 +38,7 @@ fn accelerated_quick_eraser_keeps_surviving_guides_visible() -> canvas_core::Res
         commit(line,&[pen(50.,y,0.),pen(300.,y,20.)]);
     }
     assert!(canvas_save());
-    let saved=canvas_core::load(&path)?;
+    let saved=Notebook::open(&path)?.active_page()?.document;
     let lines:Vec<_>=saved.objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").collect();
     assert_eq!(lines.len(),2,"{:?}",saved.objects().iter().map(|o|&o.type_id).collect::<Vec<_>>());
     let erased_id=lines[0].id;
@@ -71,7 +72,7 @@ fn accelerated_quick_eraser_keeps_surviving_guides_visible() -> canvas_core::Res
     }
     commit(erase,&samples);
     assert!(canvas_save());
-    let saved=canvas_core::load(&path)?;
+    let saved=Notebook::open(&path)?.active_page()?.document;
     let lines:Vec<_>=saved.objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").map(|o|o.id).collect();
     assert_eq!(lines,[kept_id]);
     Ok(())

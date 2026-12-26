@@ -3275,7 +3275,7 @@ ApplicationWindow {
                 }
                 RowLayout {
                     Layout.fillWidth:true
-                    Button{objectName:"renamePageButton";text:qsTr("Rename");Layout.fillWidth:true;implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:renamePage.open()}
+                    Button{objectName:"renamePageButton";text:qsTr("Rename");Layout.fillWidth:true;implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:renamePage.begin(false)}
                     Button{objectName:"editNotebookPageButton";text:qsTr("Size");Layout.fillWidth:true;Accessible.name:qsTr("Page size");implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:pageSize.begin(false)}
                     Button {
                         objectName:"duplicateNotebookPage";text:qsTr("Duplicate");Layout.fillWidth:true;implicitHeight:root.touchTarget
@@ -3337,6 +3337,7 @@ ApplicationWindow {
                         enabled:!canvas.diagnosticRecording
                         onClicked:{fileMenu.close();sharePanel.begin()}
                     }
+                    UtilityRow{objectName:"renameNotebookButton";visible:fileMenu.notebookMore;text:qsTr("Rename notebook");enabled:pagePicker.canManage;onClicked:{fileMenu.close();renamePage.begin(true)}}
                     Repeater {
                         model:framePresenters.actions
                         delegate:UtilityRow {
@@ -4995,18 +4996,20 @@ ApplicationWindow {
         id:renamePage
         objectName:"renamePageDialog"
         parent:Overlay.overlay;anchors.centerIn:parent
-        title:qsTr("Rename page");modal:true
+        title:notebook?qsTr("Rename notebook"):qsTr("Rename page");modal:true
         standardButtons:Dialog.Ok|Dialog.Cancel
+        property bool notebook:false
         property string pageId:""
+        function begin(wholeNotebook){notebook=wholeNotebook;open()}
         onOpened:{
             pageId=canvas.notebookPages.active
-            renameText.text=canvas.pageTitle(pageId)
+            renameText.text=notebook?canvas.notebookName:canvas.pageTitle(pageId)
             renameText.forceActiveFocus();renameText.selectAll()
         }
-        onAccepted:canvas.renameNotebookPage(pageId,renameText.text)
+        onAccepted:notebook?canvas.renameNotebook(renameText.text):canvas.renameNotebookPage(pageId,renameText.text)
         TextField {
             id:renameText;objectName:"pageTitleInput";maximumLength:80
-            placeholderText:qsTr("Page name");Accessible.name:placeholderText
+            placeholderText:renamePage.notebook?qsTr("Notebook name"):qsTr("Page name");Accessible.name:placeholderText
             implicitWidth:Math.min(root.width-72,300);implicitHeight:root.touchTarget
             onAccepted:renamePage.accept()
         }

@@ -1,4 +1,5 @@
 #include "canvas_item.h"
+#include <QCryptographicHash>
 #include "canvas_verification.h"
 #include <QSemaphore>
 

@@ -1,4 +1,5 @@
 //! Exercise the hover, numeric pen commit, and interaction state entry points used by Qt.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
@@ -77,7 +78,7 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
     assert!(commands(&hover(220., 180.), [25, 95, 190]).is_null(), "a tap away would dismiss, not place");
     commit(point, &[pen(100., 120.), pen(112., 132.)]);
     assert!(canvas_save());
-    let adjusted = canvas_core::load(&path)?;
+    let adjusted = Notebook::open(&path)?.active_page()?.document;
     assert_eq!(adjusted.objects().len(), 1);
     assert_eq!(*adjusted.objects()[0].payload, json!({"x":112.,"y":132.}));
     commit(point, &[pen(112., 132.), pen(100., 120.)]);
@@ -111,7 +112,7 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
     assert_eq!(commands(&preview, [28, 73, 165]), snap);
     commit(point, &[near]);
     assert!(canvas_save());
-    let saved = canvas_core::load(&path)?;
+    let saved = Notebook::open(&path)?.active_page()?.document;
     assert_eq!(saved.objects().len(), 1);
     assert_eq!(*saved.objects()[0].payload, json!({"x":100.,"y":120.}));
 
@@ -144,6 +145,6 @@ fn point_and_draft_feedback_through_native_canvas() -> canvas_core::Result<()> {
     action(circle, &ready["accept_adjustment"]);
     assert_eq!(scene(circle)["interaction"]["pending"], false);
     assert!(canvas_save());
-    assert_eq!(canvas_core::load(&path)?.objects().len(), 2);
+    assert_eq!(Notebook::open(&path)?.active_page()?.document.objects().len(), 2);
     Ok(())
 }

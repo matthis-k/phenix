@@ -1,8 +1,7 @@
 use canvas_core::{
-    load,
-    notebook::{Notebook, PageId, PageLayout, PagePaper, PageSize},
+    notebook::{Notebook, NotebookLabel, PageId, PageLayout, PagePaper, PageSize},
     paper::{PaperGrid, PaperPattern, PaperSnap},
-    save, Document, Result,
+    Document, Result,
 };
 use rusqlite::Connection;
 use std::{
@@ -127,17 +126,6 @@ fn notebook_snapshot_copies_committed_wal_and_stays_independently_editable() {
 }
 
 #[test]
-fn snapshot_preserves_legacy_document_without_promoting_it() {
-    let case = Case::new();
-    let original = artwork("Legacy", 7);
-    save(case.file(), &original).unwrap();
-    let dst = case.0.join("legacy-copy.canvas");
-    Notebook::open(case.file()).unwrap().snapshot_to(&dst).unwrap();
-    assert_eq!(load(&dst).unwrap(), original);
-    assert_eq!(Notebook::open(&dst).unwrap().catalog().unwrap().pages.len(), 1);
-}
-
-#[test]
 fn mixed_pages_keep_order_layout_content_assets_and_active_page() {
     let case = Case::new();
     let a4 = layout(
@@ -216,37 +204,6 @@ fn mixed_pages_keep_order_layout_content_assets_and_active_page() {
 }
 
 #[test]
-fn legacy_read_and_plain_save_keep_format_then_upgrade_preserves_artwork() {
-    let case = Case::new();
-    let original = artwork("legacy", 7);
-    save(case.file(), &original).unwrap();
-    let original_bytes = std::fs::read(case.file()).unwrap();
-    let book = Notebook::open(case.file()).unwrap();
-    let first = book.active_page().unwrap();
-    assert_eq!(first.info.id, PageId::FIRST);
-    assert_eq!(first.info.layout, PageLayout::default());
-    assert_eq!(first.document, original);
-    assert_eq!(book.catalog().unwrap().pages, [first.info]);
-    assert_eq!(std::fs::read(case.file()).unwrap(), original_bytes);
-    let edited = artwork("edited legacy", 9);
-    book.save_active(first.info.id, &edited).unwrap();
-    assert_eq!(load(case.file()).unwrap(), edited);
-
-    let new = book
-        .append_page(first.info.id, None, PageLayout::default())
-        .unwrap()
-        .info
-        .id;
-    let file_after_upgrade = std::fs::read(case.file()).unwrap();
-    assert!(load(case.file()).is_err());
-    assert!(save(case.file(), &Document::default()).is_err());
-    assert_eq!(std::fs::read(case.file()).unwrap(), file_after_upgrade);
-    let book = Notebook::open(case.file()).unwrap();
-    assert_eq!(book.active_page().unwrap().info.id, new);
-    assert_eq!(book.load_page(first.info.id).unwrap().document, edited);
-}
-
-#[test]
 fn failed_switch_rolls_back_outgoing_edits_and_reads_only_target_artwork() {
     let case = Case::new();
     let book = Notebook::create(case.file(), PageLayout::default()).unwrap();
@@ -260,7 +217,7 @@ fn failed_switch_rolls_back_outgoing_edits_and_reads_only_target_artwork() {
     book.switch_page(target, None, first).unwrap();
     let db = Connection::open(case.file()).unwrap();
     db.execute(
-        "UPDATE notebook_page SET payload=X'00' WHERE id=?1",
+        "UPDATE page SET data='damaged' WHERE id=?1",
         [target.get()],
     )
     .unwrap();
@@ -271,38 +228,6 @@ fn failed_switch_rolls_back_outgoing_edits_and_reads_only_target_artwork() {
     let active = Notebook::open(case.file()).unwrap().active_page().unwrap();
     assert_eq!(active.info.id, first);
     assert_eq!(active.document, original);
-}
-
-#[test]
-fn failed_upgrade_leaves_legacy_file_and_assets_intact() {
-    let case = Case::new();
-    let original = artwork("original", 4);
-    save(case.file(), &original).unwrap();
-    let db = Connection::open(case.file()).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER reject_upgrade BEFORE UPDATE OF version ON document
-          WHEN NEW.version=3 BEGIN SELECT RAISE(ABORT,'test rollback'); END;",
-    )
-    .unwrap();
-    let before = std::fs::read(case.file()).unwrap();
-    let book = Notebook::open(case.file()).unwrap();
-    assert!(book
-        .append_page(
-            PageId::FIRST,
-            Some(&artwork("unsaved", 6)),
-            PageLayout::default()
-        )
-        .is_err());
-    assert_eq!(std::fs::read(case.file()).unwrap(), before);
-    assert_eq!(load(case.file()).unwrap(), original);
-    let tables: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE 'notebook%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(tables, 0);
 }
 
 #[test]
@@ -370,7 +295,7 @@ fn staged_insert_keeps_order_and_assets_and_rolls_back_on_late_failure() {
     let staged_last = source.append_page_with_document(PageId::FIRST, None,
         PageLayout { size, ..PageLayout::default() }, artwork("import two", 52)).unwrap().info.id;
     let db = Connection::open(source_case.file()).unwrap();
-    db.execute("UPDATE notebook_page SET payload=X'00' WHERE id=?1", [staged_last.get()]).unwrap();
+    db.execute("UPDATE page SET data='damaged' WHERE id=?1", [staged_last.get()]).unwrap();
     assert!(target.insert_staged_pages(PageId::FIRST, Some(&outgoing), &source).is_err());
     let after_error = target.catalog().unwrap();
     assert_eq!(after_error.active, PageId::FIRST);
@@ -378,9 +303,7 @@ fn staged_insert_keeps_order_and_assets_and_rolls_back_on_late_failure() {
     assert_eq!(target.active_page().unwrap().document.asset(2).unwrap().bytes.as_ref(), &[11]);
     assert!(target.insert_staged_pages(last_id, Some(&outgoing), &source).is_err());
 
-    let db = Connection::open(source_case.file()).unwrap();
-    db.execute("UPDATE notebook_page SET payload=?1 WHERE id=?2",
-        rusqlite::params![serde_json::to_vec(&artwork("import two", 52)).unwrap(), staged_last.get()]).unwrap();
+    source.save_active(staged_last, &artwork("import two", 52)).unwrap();
     let imported = target.insert_staged_pages(PageId::FIRST, Some(&outgoing), &source).unwrap();
     let catalog = target.catalog().unwrap();
     assert_eq!(catalog.active, imported.info.id);
@@ -392,41 +315,6 @@ fn staged_insert_keeps_order_and_assets_and_rolls_back_on_late_failure() {
 }
 
 #[test]
-fn single_and_multi_page_writers_share_the_readable_payload_boundary() -> Result<()> {
-    use serde_json::Value;
-    let dir = Case::new();
-    const LIMIT: usize = 64 * 1024 * 1024;
-    let single = dir.0.join("single.canvas");
-    let missing = dir.0.join("new.canvas");
-    let multi = Notebook::create(dir.0.join("multi.canvas"), PageLayout::default())?;
-    let mut doc = Document::default();
-    let layer = doc.layers()[0].id;
-    let object = doc.insert(layer, "example.unknown", 1, Value::String(String::new()))?;
-    let overhead = serde_json::to_vec(&doc)?.len();
-    for size in [LIMIT - 1, LIMIT, LIMIT + 1] {
-        doc.set_payload(object, Value::String("x".repeat(size - overhead)))?;
-        let single_result = canvas_core::save(&single, &doc);
-        let multi_result = multi.save_active(PageId::FIRST, &doc);
-        if size <= LIMIT {
-            single_result?;
-            multi_result?;
-        } else {
-            assert!(single_result.unwrap_err().to_string().contains("document payload exceeds limit"));
-            assert!(multi_result.unwrap_err().to_string().contains("document payload exceeds limit"));
-            assert!(canvas_core::save(&missing, &doc).is_err());
-            assert!(!missing.exists(), "oversized first save must not strand an empty SQLite file");
-        }
-        let expected = size.min(LIMIT) - overhead;
-        let restored = canvas_core::load(&single)?;
-        assert_eq!(restored.objects()[0].payload.as_str().unwrap().len(), expected);
-        drop(restored);
-        let restored = multi.active_page()?;
-        assert_eq!(restored.document.objects()[0].payload.as_str().unwrap().len(), expected);
-    }
-    Ok(())
-}
-
-#[test]
 fn export_refuses_a_corrupt_inactive_page_without_leaving_a_copy() -> Result<()> {
     let case = Case::new();
     let source = case.file();
@@ -435,7 +323,7 @@ fn export_refuses_a_corrupt_inactive_page_without_leaving_a_copy() -> Result<()>
     let second = book.append_page(first, None, PageLayout::default())?.info.id;
     book.switch_page(second, None, first)?;
     let db = Connection::open(&source)?;
-    db.execute("UPDATE notebook_page SET payload=X'00' WHERE id=?1", [second.get()])?;
+    db.execute("UPDATE page SET data='damaged' WHERE id=?1", [second.get()])?;
     drop(db);
     let original = std::fs::read(&source)?;
     assert_eq!(book.active_page()?.info.id, first);
@@ -460,7 +348,7 @@ fn interrupted_page_save_keeps_previous_payload_assets_and_active_page() -> Resu
     let db = Connection::open(&source)?;
     // The payload update succeeds first. Fail later when removing the
     // old asset to prove that the *whole* transition rolls back.
-    db.execute_batch("CREATE TRIGGER interrupt_save BEFORE DELETE ON notebook_asset
+    db.execute_batch("CREATE TRIGGER interrupt_save BEFORE DELETE ON asset
         BEGIN SELECT RAISE(ABORT, 'simulated disk write failure'); END;")?;
     assert!(book.switch_page(first, Some(&outgoing), next).is_err());
     let active = book.active_page()?;
@@ -499,5 +387,178 @@ fn resources_are_notebook_wide_portable_and_separate_from_pages() -> Result<()> 
     assert_eq!(entries[0].url, "https://example.com/image.png");
     assert_eq!(entries[1].name, "Plan.pdf");
     assert_eq!(restored.resource_bytes(first)?, b"example document");
+    Ok(())
+}
+
+#[test]
+fn a_file_of_another_format_is_refused_and_left_alone() -> Result<()> {
+    let case = Case::new();
+    let old = case.0.join("old.canvas");
+    let db = Connection::open(&old)?;
+    db.execute_batch("CREATE TABLE document (id INTEGER PRIMARY KEY, version INTEGER, payload BLOB);
+        INSERT INTO document VALUES (1,3,X'7B7D');")?;
+    drop(db);
+    let text = case.0.join("text.canvas");
+    std::fs::write(&text, "not a database, but long enough to have a header".repeat(20))?;
+    let empty = case.0.join("empty.canvas");
+    std::fs::write(&empty, "")?;
+    let newer = case.0.join("newer.canvas");
+    Notebook::create(&newer, PageLayout::default())?;
+    Connection::open(&newer)?.pragma_update(None, "user_version", 99)?;
+    for (path, reason) in [(&old, "older version"), (&text, "not a Canvas notebook"),
+        (&empty, "not a Canvas notebook"), (&newer, "newer version")] {
+        let before = std::fs::read(path)?;
+        let label = NotebookLabel::new("")?;
+        for error in [
+            Notebook::open(path).unwrap_err(),
+            Notebook::open_editor(path).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        assert!(Notebook::create(path, PageLayout::default()).is_err());
+        assert!(Notebook::first_editor_save(path, &label, &Document::default()).is_err());
+        assert_eq!(std::fs::read(path)?, before);
+    }
+    Ok(())
+}
+
+/// Counts the rows that a write touches, by table.
+struct Watched(Connection);
+impl Watched {
+    fn new(path: &std::path::Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch("CREATE TABLE seen (what TEXT)")?;
+        for table in ["object", "content", "asset"] {
+            for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                db.execute_batch(&format!("CREATE TRIGGER watch_{table}_{event} AFTER {event} ON {table}
+                    BEGIN INSERT INTO seen VALUES ('{event} {table} ' || {row}.id); END;"))?;
+            }
+        }
+        Ok(Self(db))
+    }
+    fn take(&self) -> Result<Vec<String>> {
+        let rows = self.0.prepare("SELECT what FROM seen ORDER BY rowid")?
+            .query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        self.0.execute("DELETE FROM seen", [])?;
+        Ok(rows)
+    }
+}
+
+#[test]
+fn a_save_writes_only_what_changed() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let mut document = artwork("page", 1);
+    let layer = document.layers()[0].id;
+    let book = Notebook::create_with_document(&path, PageLayout::default(), &document)?;
+    let first = document.objects()[0].id;
+    let watched = Watched::new(&path)?;
+    // The same rows, whether the notebook knows what it saved last or not.
+    for open in [true, false] {
+        let editor = || -> Result<Notebook> {
+            Ok(if open { Notebook::open_editor(&path)?.0 } else { book.clone() })
+        };
+        editor()?.save_active(PageId::FIRST, &document)?;
+        assert!(watched.take()?.is_empty());
+        let added = document.insert(layer, "test.opaque", 1, serde_json::json!({"new": open}))?;
+        editor()?.save_active(PageId::FIRST, &document)?;
+        assert_eq!(watched.take()?, [format!("INSERT object {added}")]);
+        document.set_payload(first, serde_json::json!({"edited": open}))?;
+        editor()?.save_active(PageId::FIRST, &document)?;
+        assert_eq!(watched.take()?, [format!("UPDATE object {first}")]);
+        document.remove(added)?;
+        editor()?.save_active(PageId::FIRST, &document)?;
+        assert_eq!(watched.take()?, [format!("DELETE object {added}")]);
+        assert_eq!(book.active_page()?.document, document);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_save_can_be_repeated() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let mut document = artwork("page", 1);
+    let layer = document.layers()[0].id;
+    Notebook::create_with_document(&path, PageLayout::default(), &document)?;
+    let db = Connection::open(&path)?;
+    db.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON object WHEN NEW.type='test.last'
+        BEGIN SELECT RAISE(ABORT,'simulated disk write failure'); END;")?;
+    let (editor, _) = Notebook::open_editor(&path)?;
+    document.insert(layer, "test.middle", 1, serde_json::Value::Null)?;
+    let last = document.insert(layer, "test.last", 1, serde_json::Value::Null)?;
+    assert!(editor.save_active(PageId::FIRST, &document).is_err());
+    document.remove(last)?;
+    editor.save_active(PageId::FIRST, &document)?;
+    assert_eq!(Notebook::open(&path)?.active_page()?.document, document);
+    Ok(())
+}
+
+#[test]
+fn an_object_of_a_missing_plugin_is_kept_as_it_is() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let mut document = artwork("page", 1);
+    let layer = document.layers()[0].id;
+    Notebook::create_with_document(&path, PageLayout::default(), &document)?;
+    let unknown = document.objects()[0].id;
+    let db = Connection::open(&path)?;
+    let row = || -> Result<(String, u32, String)> {
+        Ok(db.query_row("SELECT type,version,data FROM object WHERE id=?1", [unknown],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
+    };
+    // A field that this version does not know.
+    db.execute("UPDATE object SET data=json_insert(data,'$.later','kept') WHERE id=?1", [unknown])?;
+    let before = row()?;
+    assert_eq!((before.0.as_str(), before.1), ("test.opaque", 7));
+    let (editor, page) = Notebook::open_editor(&path)?;
+    let mut document = page.document;
+    document.insert(layer, "test.other", 1, serde_json::Value::Null)?;
+    editor.save_active(PageId::FIRST, &document)?;
+    assert_eq!(row()?, before);
+    Ok(())
+}
+
+#[test]
+fn titles_and_bookmarks_travel_and_a_copy_is_another_notebook() -> Result<()> {
+    let case = Case::new();
+    let book = Notebook::create(case.file(), PageLayout::default())?;
+    let first = PageId::FIRST;
+    let second = book.append_page(first, None, PageLayout::default())?.info.id;
+    book.rename("  Field notes ")?;
+    book.rename_page(second, "Roots")?;
+    book.bookmark_page(second, true)?;
+    book.move_page(second, second, first)?;
+    assert!(book.rename("two\nlines").is_err());
+    assert!(book.rename_page(PageId::new(9).unwrap(), "missing").is_err());
+    let copy = case.0.join("copy.canvas");
+    book.snapshot_to(&copy)?;
+    let copy = Notebook::open(&copy)?;
+    let pages = copy.catalog()?.pages;
+    assert_eq!(pages.iter().map(|page| (page.id, page.title.as_str(), page.bookmarked)).collect::<Vec<_>>(),
+        [(second, "Roots", true), (first, "", false)]);
+    let (original, copied) = (book.label()?, copy.label()?);
+    assert_eq!((original.title.as_str(), original.id.len()), ("Field notes", 32));
+    assert_eq!(copied.title, original.title);
+    assert_ne!(copied.id, original.id);
+    assert_eq!(Notebook::open(case.file())?.label()?, original);
+    Ok(())
+}
+
+#[test]
+fn equal_files_are_stored_once() -> Result<()> {
+    let case = Case::new();
+    let book = Notebook::create_with_document(case.file(), PageLayout::default(), &artwork("one", 5))?;
+    let copy = book.duplicate_page(PageId::FIRST, None, PageId::FIRST)?.info.id;
+    let resource = book.add_resource("same", "image/png", "", &[5])?;
+    let db = Connection::open(case.file())?;
+    let stored = || -> Result<i64> { Ok(db.query_row("SELECT COUNT(*) FROM content", [], |row| row.get(0))?) };
+    assert_eq!(stored()?, 1);
+    book.save_active(copy, &Document::default())?;
+    book.remove_resource(resource)?;
+    assert_eq!(stored()?, 1, "the first page still uses it");
+    book.switch_page(copy, None, PageId::FIRST)?;
+    book.save_active(PageId::FIRST, &Document::default())?;
+    assert_eq!(stored()?, 0);
     Ok(())
 }

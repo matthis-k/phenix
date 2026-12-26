@@ -52,6 +52,7 @@ dependencies = [
  "canvas-media",
  "canvas-render",
  "canvas-standard",
+ "rusqlite",
  "serde",
  "serde_json",
 ]
@@ -80,7 +81,6 @@ dependencies = [
  "canvas-selection",
  "canvas-standard",
  "phenix-plugin",
- "rusqlite",
  "serde",
  "serde_json",
 ]

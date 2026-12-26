@@ -43,13 +43,13 @@ def exercise(program, env, data, previous):
                 if proc.poll() is not None:
                     logs.seek(0)
                     raise RuntimeError(f"Product exited {proc.returncode}: {logs.read().decode(errors='replace')}")
-                path = next(data.rglob("default.canvas"), None)
+                path = next(data.rglob("notebook.canvas"), None)
                 if open_database(proc.pid, path):
                     try:
                         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-                            row = db.execute("SELECT version,payload FROM document WHERE id=1").fetchone()
+                            row = db.execute("SELECT notebook.id,page.data FROM notebook JOIN page ON page.id=active").fetchone()
                             integral = db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-                        if row and integral and isinstance(json.loads(row[1])["objects"], list):
+                        if row and integral:
                             identity = (path.stat().st_ino, row)
                             if previous is not None and previous != identity:
                                 raise AssertionError("Cold launch replaced or changed the saved document")

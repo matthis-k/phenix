@@ -1,4 +1,5 @@
 //! Identical native frontend replay can export before/after geometry.
+use canvas_core::notebook::Notebook;
 use canvas_app::*;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
@@ -46,7 +47,7 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
     let line=c"phenix.geometry.construct.line";
     let circle=c"phenix.geometry.construct.circle";
     let point=c"phenix.geometry.construct.point";
-    let bezier=c"phenix.paths.construct.cubic";
+    let bezier=c"phenix.geometry.construct.cubic";
     let scene=|tool:&CStr|value(unsafe {
         // SAFETY: `tool` remains a live, NUL-terminated tool id through this call.
         canvas_scene(tool.as_ptr())
@@ -85,7 +86,7 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
         }
         tap(point,180.,132.);
         assert!(canvas_save());
-        let doc=canvas_core::load(&path)?;
+        let doc=Notebook::open(&path)?.active_page()?.document;
         let derived=doc.objects().iter().find(|o|o.intersection.is_some()).expect("locked crossing has two real parents");
         let p=&*derived.payload;
         let x=p["x"].as_f64().unwrap();
@@ -111,7 +112,7 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
         let circle_id=doc.objects().iter().find(|o|o.type_id=="phenix.geometry.guide.circle").unwrap().id;
         select(circle,circle_id);
         let circle_selected=scene(circle);
-        let bezier_id=doc.objects().iter().find(|o|o.type_id=="phenix.paths.guide.cubic").unwrap().id;
+        let bezier_id=doc.objects().iter().find(|o|o.type_id=="phenix.geometry.guide.cubic").unwrap().id;
         select(bezier,bezier_id);
         let bezier_selected=scene(bezier);
         if !baseline {
@@ -135,7 +136,7 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
             assert!(detached["interaction"]["secondary"].is_null());
             assert!(!paths(&detached).any(|p|p["stroke"]["color"]==json!(linked)));
             assert!(canvas_save());
-            let updated=canvas_core::load(&path)?;
+            let updated=Notebook::open(&path)?.active_page()?.document;
             let free=updated.object(derived.id).unwrap();
             assert!(free.intersection.is_none());
             assert_eq!(free.payload,derived.payload);
@@ -165,7 +166,7 @@ fn construction_marker_replay() -> canvas_core::Result<()> {
         assert!(paths(&scene(point)).any(|p|p["fill"]==json!([163,203,255])));
         assert!(!canvas_set_fallback_paper(22,34,56));
         assert!(canvas_save());
-        assert!(canvas_core::load(&path)?.paint_catalog().paper.is_none());
+        assert!(Notebook::open(&path)?.active_page()?.document.paint_catalog().paper.is_none());
     }
     Ok(())
 }

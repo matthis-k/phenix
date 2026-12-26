@@ -70,7 +70,6 @@
 #include <QImageReader>
 #include <QBuffer>
 #include <atomic>
-#include <QCryptographicHash>
 #include <QMimeDatabase>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
@@ -475,8 +474,9 @@ public:
         return true;
     }
     bool hasOpenNotebook() const { return m_open; }
-    QString defaultNotebookPath() const {
-        return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)+"/default.canvas";
+    // Older versions, whose files do not open here, used default.canvas.
+    static QString defaultNotebookPath() {
+        return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)+"/notebook.canvas";
     }
     Q_INVOKABLE bool open(const QUrl &url) {
         emit inlineEditCommitRequested();
@@ -490,7 +490,7 @@ public:
         const auto paper=newPaperColor();
         const auto filename=path.toUtf8();
         const bool opened=paper.isValid()?canvas_open_with_paper(filename.constData(),paper.red(),paper.green(),paper.blue()):canvas_open(filename.constData());
-        if(!opened)return fail("Could not open notebook");
+        if(!opened)return fail(takeNativeError(tr("Could not open this notebook.")));
         // Compact analytic contacts are shared by both native backends.
         if(!canvas_contact_rendering(true))return fail("Could not configure renderer");
         qInfo("Canvas contact renderer: %s",m_hybrid?"GPU":"CPU");
@@ -503,8 +503,8 @@ public:
         m_notebookPath=path;
         ++m_notebookGeneration;
         m_pagePreviews.clear();m_previewRevisions.clear();
-        m_notebookViewKey="notebookView/"+QString::fromLatin1(QCryptographicHash::hash(QDir::cleanPath(path).toUtf8(),QCryptographicHash::Sha256).toHex());
         refreshPages();
+        m_notebookViewKey="notebookView/"+m_pages.value("id").toString();
         restorePageView();
         canvas_input_precision(m_precision);
         // Explicit reference tools own construction intent. Start each
@@ -545,7 +545,16 @@ public:
         return ok;
     }
     QString notebookName() const {
-        return m_notebookPath==defaultNotebookPath()?tr("My notebook"):QFileInfo(m_notebookPath).completeBaseName();
+        return notebookName(m_notebookPath,m_pages.value("title").toString());
+    }
+    static QString notebookName(const QString &path,const QString &title){
+        if(!title.isEmpty())return title;
+        return path==defaultNotebookPath()?tr("My notebook"):QFileInfo(path).completeBaseName();
+    }
+    Q_INVOKABLE bool renameNotebook(const QString &title){
+        if(!m_open||!labelNotebook({{"action","rename_notebook"},{"title",title.trimmed()}}))return false;
+        emit notebookChanged();
+        return true;
     }
     QString notebookStatus()const{return m_notebookStatus;}
     QVariantList recentNotebooks()const{
@@ -582,7 +591,7 @@ public:
         const QFileInfo defaultFile(defaultNotebookPath());
         const bool isDefault=path==defaultFile.absoluteFilePath();
         const bool isManaged=isDefault||file.absolutePath()==defaultFile.absolutePath()+"/notebooks";
-        return {{"name",isDefault?tr("My notebook"):file.completeBaseName()},
+        return {{"name",notebookName(path,nativeString(canvas_notebook_title(path.toUtf8().constData())))},
                 {"path",QUrl::fromLocalFile(path)},
                 {"folder",QUrl::fromLocalFile(file.absolutePath())},
                 {"managed",isManaged},
@@ -613,7 +622,7 @@ public:
         if(!QDir().mkpath(folder))return fail(tr("Could not create the notebooks folder"));
         const auto path=QDir(folder).filePath(name+".canvas");
         if(QFileInfo::exists(path))return fail(tr("A notebook with this name already exists"));
-        return open(QUrl::fromLocalFile(path));
+        return open(QUrl::fromLocalFile(path))&&renameNotebook(name);
     }
     Q_INVOKABLE bool openDefault();
     Q_INVOKABLE bool openNotebookFile(const QUrl &url,bool importAsCopy=false);
@@ -826,35 +835,17 @@ public:
     void extensionDestinationsChanged(){emit savedDestinationsChanged();}
     QVariantMap notebookPages()const{return m_pages;}
     Q_INVOKABLE QString pageTitle(const QString &id)const{
-        return QSettings().value(m_notebookViewKey+"/title/"+id).toString();
+        return notebookPage(id).value("title").toString();
     }
     Q_INVOKABLE bool renameNotebookPage(const QString &id,const QString &requested){
-        const auto title=requested.trimmed();
-        const auto pages=m_pages.value("pages").toList();
-        if(!m_open||title.size()>80||!std::any_of(pages.begin(),pages.end(),[&](const auto &p){return p.toMap().value("id")==id;}))return false;
-        QSettings prefs;
-        const auto key=m_notebookViewKey+"/title/"+id;
-        if(title.isEmpty())prefs.remove(key);else prefs.setValue(key,title);
-        refreshPages();
-        return true;
+        return m_open&&!notebookPage(id).isEmpty()&&
+            labelNotebook({{"action","rename"},{"id",id},{"title",requested.trimmed()}});
     }
     Q_INVOKABLE bool setNotebookPageBookmarked(const QString &id,bool bookmarked){
-        auto pages=m_pages.value("pages").toList();
-        const auto it=std::find_if(pages.begin(),pages.end(),[&](const auto &p){return p.toMap().value("id")==id;});
-        if(!m_open||m_diagnosticRecording||it==pages.end())return false;
-        auto page=it->toMap();
-        if(page.value("bookmarked").toBool()==bookmarked)return true;
-        QSettings prefs;
-        const auto key=m_notebookViewKey+"/bookmarks";
-        auto ids=prefs.value(key).toStringList();
-        ids.removeAll(id);
-        if(bookmarked)ids.append(id);
-        if(ids.isEmpty())prefs.remove(key);else prefs.setValue(key,ids);
-        page["bookmarked"]=bookmarked;
-        *it=page;
-        m_pages["pages"]=pages;
-        emit notebookPagesChanged();
-        return true;
+        const auto page=notebookPage(id);
+        if(!m_open||m_diagnosticRecording||page.isEmpty())return false;
+        return page.value("bookmarked").toBool()==bookmarked||
+            labelNotebook({{"action","bookmark"},{"id",id},{"bookmarked",bookmarked}});
     }
     bool pageExportBusy()const{return m_pageExportBusy;}
     Q_INVOKABLE QString pagePreview(const QString &id);
@@ -1799,17 +1790,6 @@ private:
             break;
         }
         syncPaperFill();
-        auto catalog=m_pages.value("pages").toList();
-        const auto bookmarks=QSettings().value(m_notebookViewKey+"/bookmarks").toStringList();
-        const QSet<QString> bookmarked(bookmarks.cbegin(),bookmarks.cend());
-        for(auto &entry:catalog){
-            auto page=entry.toMap();
-            const auto id=page.value("id").toString();
-            page["title"]=pageTitle(id);
-            page["bookmarked"]=bookmarked.contains(id);
-            entry=page;
-        }
-        m_pages["pages"]=catalog;
         emit paperStyleChanged();
         emit notebookPagesChanged();
     }
@@ -1827,7 +1807,7 @@ private:
         const auto id=m_pages.value("active").toString();
         m_viewPreference=m_notebookViewKey+"/page-"+id;
         QSettings preferences;
-        const auto raw=preferences.value(m_viewPreference,id=="1"?preferences.value(m_notebookViewKey):QVariant()).toByteArray();
+        const auto raw=preferences.value(m_viewPreference).toByteArray();
         if(!raw.isEmpty()&&canvas_view(raw.constData()))return;
         fitPageView();
     }
@@ -1849,6 +1829,25 @@ private:
         if(m_pageExportBusy)return fail(tr("Wait for the export before changing pages."));
         cancel();
         if(!canvas_notebook_page_action(payload(options).constData()))return fail(nativeGestureError("Could not change notebook page","Invalid page operation"));
+        return true;
+    }
+    QVariantMap notebookPage(const QString &id)const{
+        for(const auto &entry:m_pages.value("pages").toList()){
+            const auto page=entry.toMap();
+            if(page.value("id").toString()==id)return page;
+        }
+        return {};
+    }
+    // Titles and bookmarks are stored at once. They leave the open page and
+    // its undo history alone.
+    bool labelNotebook(const QVariantMap &options){
+        // Repeat an interrupted autosave, whose result is not reported.
+        if(m_autosaveRunning)m_save.start();
+        drainAutosave();
+        if(!canvas_notebook_page_action(payload(options).constData()))
+            return fail(takeNativeError(tr("Could not change this notebook.")));
+        m_pages=object(canvas_notebook_pages()).toVariantMap();
+        emit notebookPagesChanged();
         return true;
     }
     bool changeNotebookPage(const QVariantMap &options){
@@ -2084,11 +2083,18 @@ private:
         }
     }
     static QString nativeGestureError(const QString &stage,const QString &fallback){
-        auto *raw=canvas_take_error();
-        if(!raw)return stage+": "+fallback;
-        const auto detail=QString::fromUtf8(raw);
-        canvas_free_string(raw);
-        return stage+": "+detail;
+        return stage+": "+takeNativeError(fallback);
+    }
+    // Takes ownership.
+    static QString nativeString(char *raw){
+        const auto text=QString::fromUtf8(raw);
+        if(raw)canvas_free_string(raw);
+        return text;
+    }
+    // Why the last native call on this thread failed.
+    static QString takeNativeError(const QString &fallback){
+        const auto detail=nativeString(canvas_take_error());
+        return detail.isEmpty()?fallback:detail;
     }
     void preview() {
         if (!m_drawing) return;
