@@ -96,7 +96,7 @@ local function activity(status)
     return "Comment", "○ not connected"
   elseif status.asks then
     return "DiagnosticInfo", "◆ waiting for you"
-  elseif status.usage ~= nil and status.usage.refused and status.execution_state ~= "running" then
+  elseif status.refused and status.execution_state ~= "running" then
     -- The prompt's bar says which limit and until when.
     return "DiagnosticError", "× blocked"
   elseif agent.state == "blocked" then

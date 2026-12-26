@@ -212,7 +212,8 @@ chose last and asks only if it cannot use it. `<leader>pn` opens an empty chat.
 `<leader>pm` chooses a model at any time, also without a chat, and `<leader>pa`
 shows the same list to sign in, or to sign out with `x`.
 Above the prompt you see the model and how much of your Claude Code plan, OpenCode
-Go subscription or OpenRouter budget is left and when it resets. `:Phenix usage` lists every limit.
+Go subscription or OpenRouter budget is left and when it resets.
+The list of accounts shows the same beside each account. `:Phenix usage` lists every limit.
 
 Each folder is one way to pay, with its own sign-in and models:
 

@@ -78,13 +78,16 @@ Above the prompt stands what your next message uses:
 The meter shows the limit that this model reaches first. It turns to a warning at
 20% left. At the limit the second row says so, with the reset time. A narrow
 window drops the less important parts first. `:Phenix usage` lists every limit.
+The limits belong to the account, so every chat that uses it shows the same
+numbers, also before its first prompt. `:Phenix auth` shows them beside each
+account, with every limit inside its folder.
 
 Only providers that report their usage appear here: Claude Code (plan limits),
 OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT
 offers no such report, so the row says only "Usage limit reached" after ChatGPT
 refuses a prompt, without a reset time.
-Phenix reads the numbers when a chat opens and after an answer, at most once a
-minute.
+Phenix reads the numbers when a chat or the list of accounts opens and after an
+answer, at most once a minute. `r` in the list reads them again.
 
 ## Opt-in verified OpenAI API authentication
 

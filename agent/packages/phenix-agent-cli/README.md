@@ -783,7 +783,7 @@ findings and why a turn failed.
 
 A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
 capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
-`parent`, `name`, `kind`, `model`, `state`, `blocked`, `last`, `asking`, `queued`,
+`parent`, `name`, `kind`, `model`, `account`, `state`, `blocked`, `last`, `asking`, `queued`,
 `problem` and `tokens`. `last` tells how the last turn ended: `complete`, `stopped` or
 `failed`. `asking` is true while the running turn waits for an approval. The states are:
 
@@ -822,9 +822,11 @@ contain images, or null if the provider does not say.
 
 ### Read usage limits
 
-`_phenix/session/usage` with a `session_id` reports how much the account of that
-session has left. It asks no model. The capability
-`io.github.matthis-k.phenix-ai/usageReports` announces it.
+`_phenix/providers/usage` reports how much an account has left. It needs no
+session and asks no model. The request has `scope: "user"`, `provider_id`,
+`connection_id` and `profile_id`, which is null for a connection that needs no
+sign-in in Phenix. Each session names these three as its `account`. The
+capability `io.github.matthis-k.phenix-ai/usageReports` announces the request.
 
 ```json
 {"reported": true, "observed_at": 1798106400, "windows": [

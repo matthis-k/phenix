@@ -20,6 +20,7 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field section? integer index into `sections`, 1 if absent
 ---@field loading? boolean
 ---@field message? string shown above the entries, such as a problem
+---@field notes? string[] shown above the entries, below the message
 ---@field entries PhenixTreeEntry[]
 ---@field removable? boolean whether `remove` applies to it
 
@@ -132,6 +133,10 @@ function M.open(options)
       for _, line in ipairs(vim.split(problem, "\n", { plain = true })) do
         add(" " .. line, "DiagnosticWarn")
       end
+      add("")
+    end
+    if folder and folder.notes and #folder.notes > 0 and query == "" then
+      for _, line in ipairs(folder.notes) do add(" " .. line, "Comment") end
       add("")
     end
     local column = 0

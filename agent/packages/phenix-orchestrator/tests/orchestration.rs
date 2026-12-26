@@ -236,14 +236,16 @@ impl Factory for Shared {
         Ok(vec![model("test/one"), model("test/two")])
     }
 
-    fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
+    fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, Info), String> {
         let mut info = Info::new(id);
         info.parent = Some(session.parent.clone());
         info.name = Some(session.name.clone());
         info.kind = session.kind.clone();
         info.files = session.files.clone();
         let model = session.model.clone().unwrap_or("test/parent".into());
-        Ok((self.0.compose(&info, &model), model))
+        let agent = self.0.compose(&info, &model);
+        info.model = Some(model);
+        Ok((agent, info))
     }
 }
 
@@ -1044,7 +1046,11 @@ fn a_sign_out_ends_the_turn_and_another_model_continues() {
     let reservation = test.service.reserve(MAIN).unwrap();
     assert_eq!(info().state, State::Switching);
     let agent = test.host.compose(&info(), "test/parent");
-    reservation.replace(agent, Some("test/two".into()), true);
+    let two = Info {
+        model: Some("test/two".into()),
+        ..info()
+    };
+    reservation.replace(agent, two, true);
     drop(reservation);
     let (messages, answer) = test.turn();
     assert_eq!(messages, [Message::user("two")]);

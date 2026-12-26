@@ -18,8 +18,9 @@ use phenix_provider::{
     sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
 };
 use phenix_sessions::{
-    AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Info, Management, ModelInfo,
-    NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions, UsageQuery,
+    Account, AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Info, Management,
+    ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions,
+    UsageQuery,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -672,14 +673,19 @@ impl Host {
         crate::authorize_provider(self.plugins, &factory, "anonymous").map_err(|_| denied())
     }
 
-    /// For a connection without an account in Phenix. Null values are unknown.
-    fn readiness(&self, provider: &str, connection: &str) -> Granted<Value> {
+    /// For a connection without an account in Phenix.
+    fn keyless_instance(&self, provider: &str, connection: &str) -> Granted<ProviderInstance> {
         let model = self
             .anonymous
             .iter()
             .find(|model| model.provider_id == provider && model.connection_id == connection)
             .ok_or_else(denied)?;
-        let instance = self.anonymous_instance(model)?;
+        self.anonymous_instance(model)
+    }
+
+    /// For a connection without an account in Phenix. Null values are unknown.
+    fn readiness(&self, provider: &str, connection: &str) -> Granted<Value> {
+        let instance = self.keyless_instance(provider, connection)?;
         let checked = instance.readiness(self.plugins, self.limits, || false);
         instance.revoke();
         Ok(match checked {
@@ -960,7 +966,7 @@ impl Host {
         offers
     }
 
-    fn start(&mut self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
+    fn start(&mut self, id: &str, session: &NewSession) -> Result<Composed, String> {
         let (model, access, instance) = match &session.model {
             Some(name) => {
                 let (_, selection) = self
@@ -988,10 +994,8 @@ impl Host {
             kind: session.kind.clone(),
             files: (&session.files).into(),
         });
-        let (agent, info) = self
-            .create(id, &binding, instance)
-            .map_err(|_| "the session could not be composed")?;
-        Ok((agent, info.model.unwrap_or_default()))
+        self.create(id, &binding, instance)
+            .map_err(|_| "the session could not be composed".into())
     }
 }
 
@@ -1008,6 +1012,14 @@ fn describe(id: &str, binding: &Binding) -> Info {
     let mut info = Info::new(id);
     let model = &binding.model;
     info.model = Some(format!("{} / {}", model.provider_id, model.model_id));
+    info.account = Some(Account {
+        provider_id: model.provider_id.clone(),
+        connection_id: model.connection_id.clone(),
+        profile_id: match &binding.access {
+            Access::Anonymous => None,
+            Access::Account { profile_id, .. } => Some(profile_id.clone()),
+        },
+    });
     if let Some(started) = &binding.started {
         info.parent = Some(started.parent.clone());
         info.name = Some(started.name.clone());
@@ -1085,7 +1097,7 @@ impl Factory for Starter {
         Ok(self.host()?.offers().into_iter().map(|o| o.0).collect())
     }
 
-    fn create(&self, id: &str, session: &NewSession) -> Result<(Agent, String), String> {
+    fn create(&self, id: &str, session: &NewSession) -> Result<Composed, String> {
         self.host()?.start(id, session)
     }
 
@@ -1435,12 +1447,31 @@ impl Management for Host {
         self.sessions.is_some()
     }
 
-    fn session_usage(&self, id: &str) -> Granted<UsageQuery> {
-        let instance = self.instances.get(id).ok_or_else(denied)?.clone();
+    fn usage(&self, account: &Account) -> Granted<UsageQuery> {
+        let instance = match &account.profile_id {
+            Some(profile_id) => {
+                let grant = self.grant(&AccountSelector {
+                    provider_id: account.provider_id.clone(),
+                    connection_id: account.connection_id.clone(),
+                    profile_id: profile_id.clone(),
+                })?;
+                // The provider checks the credential when it answers.
+                grant
+                    .factory
+                    .authorize(
+                        self.plugins,
+                        grant.identity.clone(),
+                        Self::pinned_source(grant)?,
+                    )
+                    .map_err(|_| unavailable())?
+            }
+            None => self.keyless_instance(&account.provider_id, &account.connection_id)?,
+        };
         let (plugins, limits) = (self.plugins, self.limits);
         Ok(Box::new(move || {
-            instance
-                .usage(plugins, limits, || false)
+            let report = instance.usage(plugins, limits, || false);
+            instance.revoke();
+            report
                 .map(usage_report)
                 .map_err(|failure| provider_problem(&failure))
         }))
