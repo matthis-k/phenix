@@ -4,6 +4,8 @@ local M = {}
 
 ---Highlight group of each level.
 M.LEVELS = { ok = "DiagnosticOk", low = "DiagnosticWarn", reached = "DiagnosticError" }
+-- The part of a meter that is used up.
+local TRACKS = { ok = "PhenixUsageOk", low = "PhenixUsageLow", reached = "PhenixUsageReached" }
 
 -- Share left below which a limit gets attention.
 local LOW = 0.2
@@ -111,6 +113,10 @@ function M.short(usage, now)
     .. (limit.reset and " until " .. limit.reset or "")
 end
 
+-- Not the full height of a line, so that bars in neighbouring lines stay apart.
+local BLOCK = "▆"
+
+---A bar in the color of its level, on a pale track of the same color.
 ---@return phenix.BarPart[] `cells` cells, or nothing if the share is unknown
 function M.meter(limit, cells)
   if limit.share == nil or cells == 0 then return {} end
@@ -118,9 +124,30 @@ function M.meter(limit, cells)
   local full = math.floor(limit.share * cells + 0.5)
   if limit.share > 0 then full = math.max(1, full) end
   if limit.share < 1 then full = math.min(cells - 1, full) end
-  return { { ("▰"):rep(full), M.LEVELS[limit.level] },
-    { ("▱"):rep(cells - full), limit.level == "reached" and M.LEVELS.reached or "Comment" } }
+  return { { BLOCK:rep(full), M.LEVELS[limit.level] },
+    { BLOCK:rep(cells - full), TRACKS[limit.level] } }
 end
+
+local function define_highlights()
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+  local base = normal.bg or (vim.o.background == "light" and 0xffffff or 0x000000)
+  for level, group in pairs(TRACKS) do
+    local color = vim.api.nvim_get_hl(0, { name = M.LEVELS[level], link = false }).fg
+      or normal.fg or 0x808080
+    local pale = 0
+    for _, place in ipairs({ 65536, 256, 1 }) do
+      local from, to = math.floor(base / place) % 256, math.floor(color / place) % 256
+      pale = pale + math.floor(from * 0.75 + to * 0.25 + 0.5) * place
+    end
+    vim.api.nvim_set_hl(0, group, { fg = pale, ctermfg = 8 })
+  end
+end
+
+define_highlights()
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = vim.api.nvim_create_augroup("phenix.usage", {}),
+  callback = define_highlights,
+})
 
 ---Every limit of the account in one row: "5h 98% · week 92% left". A reached
 ---one also says until when.

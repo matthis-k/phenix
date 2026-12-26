@@ -74,7 +74,10 @@ pub(crate) fn broken(cause: &str) -> ModelProblem {
 }
 
 pub(crate) fn unreadable(what: &str) -> ModelProblem {
-    ModelProblem::detailed("The provider sent an answer that Phenix cannot read", [what])
+    ModelProblem::detailed(
+        "The provider sent an answer that Phenix cannot read",
+        [what],
+    )
 }
 
 #[cfg(test)]
