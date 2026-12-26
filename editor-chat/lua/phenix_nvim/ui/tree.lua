@@ -142,12 +142,16 @@ function M.open(options)
     end
     -- The winbar stays in place while a long folder scrolls.
     local bar = query ~= "" and { { "/ " .. query, "Special" } }
-      or options.warning and { { options.warning, "DiagnosticWarn" } } or folder and folder.bar
+      or folder and folder.bar or options.warning and { { options.warning, "DiagnosticWarn" } }
       or { { options.note or "", colors.MUTED } }
     local shown = table.concat(vim.tbl_map(function(part)
       return part[1] == "" and "" or "%#" .. (part[2] or "Normal") .. "#" .. part[1]:gsub("%%", "%%%%")
     end, bar))
     vim.wo[win].winbar = shown ~= "" and " " .. shown or ""
+    -- The bar of a folder takes the place of the warning, which must not get lost.
+    if query == "" and options.warning and folder and folder.bar then
+      add(" " .. options.warning, "DiagnosticWarn")
+    end
     local problem = folder and not folder.loading and folder.message
     if problem then
       for _, line in ipairs(vim.split(problem, "\n", { plain = true })) do

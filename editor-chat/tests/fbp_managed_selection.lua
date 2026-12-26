@@ -172,6 +172,14 @@ tree.press("r")
 assert(bar() == " week 100% · 5h 95% left", bar())
 assert(vim.deep_equal(again, { "p2" }), vim.inspect(again))
 tree.press("q")
+-- Why the list opened stays visible where the limits need its place.
+open({ note = "Old is not available now." })
+assert(bar() == " Old is not available now.", bar())
+hides("Old is")
+tree.enter("OpenRouter")
+assert(bar() == " week 100% · 5h 95% left", bar())
+shows("Old is not available now.")
+tree.press("q")
 left = {}
 
 -- All pages of a catalog, without models that cannot be used. The second
