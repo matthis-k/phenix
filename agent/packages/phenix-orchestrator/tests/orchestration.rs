@@ -1052,6 +1052,50 @@ fn a_sign_out_ends_the_turn_and_another_model_continues() {
 }
 
 #[test]
+fn a_closed_session_can_be_opened_again() {
+    let test = Test::new("close", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-start", json!({"name": "slow", "task": "wait"})),
+        ("slow", _) | (_, "hang") => Act::Hang,
+        (_, input) => Act::Say(format!("answer: {input}")),
+    });
+    test.write("go");
+    test.turn();
+    test.wait(|| test.child("slow").state == State::Running);
+    let child = test.child("slow").id;
+    // The parent would wait for a report that never comes.
+    assert!(test.service.close_session(&child).is_err());
+    test.write("hang");
+    test.wait(|| test.service.info(MAIN).unwrap().state == State::Running);
+
+    assert_eq!(test.service.close_session(MAIN).unwrap().len(), 2);
+    let more = test.service.send(MAIN, Message::user("more"), |_| {});
+    assert!(more.is_err());
+    test.wait(|| test.service.info(MAIN).is_none() && test.service.info(&child).is_none());
+    assert!(!test.service.is_closing(MAIN));
+    assert!(test.service.close_session(MAIN).is_err());
+
+    // Without its parent, an agent closes alone.
+    test.turn();
+    let info = Info {
+        parent: Some(MAIN.into()),
+        ..Info::new(&child)
+    };
+    let agent = test.host.compose(&info, "test/parent");
+    test.service.open(info, agent).unwrap();
+    test.service.close_session(&child).unwrap();
+
+    let info = Info::new(MAIN);
+    let agent = test.host.compose(&info, "test/parent");
+    test.service.open(info, agent).unwrap();
+    test.write("again");
+    assert_eq!(test.turn().1, "answer: again");
+    // An idle session closes at once.
+    test.wait(|| test.service.info(MAIN).unwrap().state == State::Idle);
+    test.service.close_session(MAIN).unwrap();
+    assert!(test.service.info(MAIN).is_none());
+}
+
+#[test]
 fn a_blocked_reviewer_ends_the_review_until_the_user_acts() {
     let limited = Arc::new(AtomicBool::new(true));
     let limit = limited.clone();

@@ -43,7 +43,7 @@ local status = receive(function(cb)
   client:get_provider_auth_status("openai", "api", cb)
 end, "unconfigured account status")
 assert(status.profiles and status.profiles[1], "provider profile status missing")
-assert(status.profiles[1].status.Unavailable,
+assert(status.profiles[1].status ~= "Authenticated",
   "unconfigured account cannot claim authenticated status")
 
 local started = receive(function(cb)

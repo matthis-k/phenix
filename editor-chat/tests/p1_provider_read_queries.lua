@@ -27,10 +27,25 @@ assert(outgoing.params.secret == nil)
 transport:_response({ jsonrpc = "2.0", id = outgoing.id,
   result = { provider_id = "openai", connection_id = "api", profiles = {
     { id = "personal", label = "Personal", method_id = "api-key",
-      status = { Unavailable = { reason = "not verified" } } },
+      status = { NotChecked = { reason = "Network" } } },
   } },
 })
-assert(not failure and status.profiles[1].status.Unavailable.reason == "not verified")
+assert(not failure and status.profiles[1].status.NotChecked.reason == "Network")
+for _, name in ipairs({ "SignedOut", "SigningIn", "Rejected", "Unknown" }) do
+  client:get_provider_auth_status("openai", "api", function(value, err)
+    status, failure = value, err
+  end)
+  transport:_response({ jsonrpc = "2.0", id = outgoing.id,
+    result = { provider_id = "openai", connection_id = "api", profiles = {
+      { id = "personal", label = "Personal", method_id = "api-key", status = name },
+    } },
+  })
+  if name == "Unknown" then
+    assert(status == nil and failure.kind == "protocol")
+  else
+    assert(not failure and status.profiles[1].status == name)
+  end
+end
 assert(not client:capabilities().management.provider_authentication)
 
 local invalid, protocol_problem

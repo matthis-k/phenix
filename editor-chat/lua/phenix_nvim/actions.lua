@@ -477,6 +477,9 @@ function M.close_session()
   end
   sidebar.remove_chat(chat, surface)
   compose.clear(chat.compose)
+  if chat.session_id and runtime.release_session and not sidebar.has_chat(chat.session_id) then
+    runtime.release_session(chat.session_id)
+  end
 end
 
 ---Show a session in this window: the chat that already has it, else the empty

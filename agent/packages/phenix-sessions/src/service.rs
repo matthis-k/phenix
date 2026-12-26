@@ -399,6 +399,8 @@ struct Entry {
     /// The user started the running turn.
     by_user: bool,
     reserved: bool,
+    /// Leaves the table when its turn has ended.
+    closing: bool,
     block: Option<Block>,
     /// Counts stops, so that a start in progress can notice one.
     stops: u64,
@@ -483,7 +485,7 @@ impl Table {
         let Some(entry) = self.sessions.get(id) else {
             return false;
         };
-        if entry.reserved || entry.block.is_some() || !entry.has_message() {
+        if entry.reserved || entry.closing || entry.block.is_some() || !entry.has_message() {
             return false;
         }
         let from_user = |queued: &Queued| queued.message.origin == Origin::User;
@@ -796,19 +798,24 @@ impl Service {
             if table.sessions.contains_key(&id) {
                 return Err("this session is already open".into());
             }
+            let parent = info.parent.as_ref().and_then(|id| table.sessions.get(id));
+            if parent.is_some_and(|parent| parent.closing) {
+                return Err("the session that started this one is closing".into());
+            }
             let mut entry = Entry {
                 info,
                 queue: VecDeque::new(),
                 running: None,
                 by_user: false,
                 reserved: false,
+                closing: false,
                 block: None,
                 stops: 0,
                 turns: 0,
                 history: agent.history().clone(),
                 kernel: Arc::downgrade(agent.kernel()),
                 agent: Arc::new(Mutex::new(agent)),
-                feed,
+                feed: feed.clone(),
             };
             if let Some(problem) = review {
                 entry.block(Block::Review, problem);
@@ -818,7 +825,7 @@ impl Service {
         let (service, session) = (self.clone(), id.clone());
         let thread = thread::Builder::new()
             .name("phenix-session".into())
-            .spawn(move || service.drive(&session, worker));
+            .spawn(move || service.drive(&session, &feed, worker));
         match thread {
             Ok(thread) => lock(&self.0.threads).push(thread),
             Err(error) => {
@@ -880,6 +887,9 @@ impl Service {
         };
         if stopped && started.is_ok() {
             self.stop(&id);
+            if self.info(parent).is_none() {
+                let _ = self.close_session(&id);
+            }
             return Err("the parent session was stopped".into());
         }
         started
@@ -903,6 +913,9 @@ impl Service {
             let entry = table.sessions.get(id).ok_or("unknown session")?;
             if entry.queue.len() >= MAX_QUEUE {
                 return Err("too many messages are waiting".into());
+            }
+            if entry.closing {
+                return Err("the session is closing".into());
             }
             let by_user = message.origin == Origin::User;
             // Whoever started the session could wait forever. A report to the
@@ -988,7 +1001,10 @@ impl Service {
     pub fn reserve(&self, id: &str) -> Option<Reservation> {
         let mut table = lock(&self.0.table);
         let entry = table.sessions.get_mut(id)?;
-        if entry.running.is_some() || entry.reserved || entry.block.is_none() && entry.has_message()
+        if entry.running.is_some()
+            || entry.reserved
+            || entry.closing
+            || entry.block.is_none() && entry.has_message()
         {
             return None;
         }
@@ -997,6 +1013,67 @@ impl Service {
             service: self.clone(),
             id: id.into(),
         })
+    }
+
+    /// Stop a session and forget it, together with the sessions it started.
+    /// They stay stored. A running turn ends first, and until then the session
+    /// cannot be opened again. Returns the IDs. A started session closes only
+    /// with its parent, which may wait for its report.
+    pub fn close_session(&self, id: &str) -> Result<Vec<String>, String> {
+        let ids: Vec<_> = {
+            let mut table = lock(&self.0.table);
+            let entry = table.sessions.get(id).ok_or("unknown session")?;
+            let parent = entry.info.parent.as_ref();
+            if parent.is_some_and(|parent| table.sessions.contains_key(parent)) {
+                return Err("close the session that started this one".into());
+            }
+            let ids: Vec<_> = std::iter::once(id.to_owned())
+                .chain(table.children(id).map(|entry| entry.info.id.clone()))
+                .collect();
+            for id in &ids {
+                if let Some(entry) = table.sessions.get_mut(id) {
+                    entry.closing = true;
+                }
+            }
+            ids
+        };
+        self.stop(id);
+        for id in &ids {
+            self.forget(id);
+        }
+        Ok(ids)
+    }
+
+    /// Whether the session was closed but its turn has not ended.
+    pub fn is_closing(&self, id: &str) -> bool {
+        let table = lock(&self.0.table);
+        table.sessions.get(id).is_some_and(|entry| entry.closing)
+    }
+
+    /// Remove a closing session whose turn has ended.
+    fn forget(&self, id: &str) {
+        let order = lock(&self.0.announcing);
+        let removed = {
+            let mut table = lock(&self.0.table);
+            table
+                .sessions
+                .extract_if(id.to_owned()..=id.to_owned(), |_, entry| {
+                    entry.closing && entry.running.is_none()
+                })
+                .next()
+        };
+        let Some((_, entry)) = removed else { return };
+        self.0.wake.notify_all();
+        let info = Info {
+            state: State::Stored,
+            asking: false,
+            ..entry.info
+        };
+        for listener in self.listeners() {
+            listener.changed(&info);
+        }
+        // Dropping the composition can run code of plugins.
+        drop(order);
     }
 
     /// Show a session's past to a new client: the journal, and the events of the
@@ -1075,10 +1152,16 @@ impl Service {
 
     /// The messages of the next turn: every waiting message from other
     /// sessions, up to the first one from the user. Quiet messages join it.
-    fn next_turn(&self, id: &str) -> Option<(Vec<Queued>, Arc<AtomicU8>)> {
+    /// `None` once the session with this feed is closed.
+    fn next_turn(&self, id: &str, feed: &Arc<Feed>) -> Option<(Vec<Queued>, Arc<AtomicU8>)> {
         let mut table = lock(&self.0.table);
         loop {
             if self.0.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            // The ID may belong to a session that was opened again.
+            let entry = table.sessions.get(id)?;
+            if entry.closing || !Arc::ptr_eq(&entry.feed, feed) {
                 return None;
             }
             if table.ready(id) {
@@ -1148,14 +1231,10 @@ impl Service {
         self.announce(id);
     }
 
-    fn drive(&self, id: &str, mut worker: JobWorker) {
-        while let Some((batch, signal)) = self.next_turn(id) {
+    fn drive(&self, id: &str, feed: &Arc<Feed>, mut worker: JobWorker) {
+        while let Some((batch, signal)) = self.next_turn(id, feed) {
             self.announce(id);
-            let (agent, feed) = {
-                let table = lock(&self.0.table);
-                let entry = &table.sessions[id];
-                (entry.agent.clone(), entry.feed.clone())
-            };
+            let agent = lock(&self.0.table).sessions[id].agent.clone();
             let messages = batch.iter().map(|q| q.message.clone()).collect();
             let cancelled = || signal.load(Ordering::Acquire) != RUN;
             let mut ask = |call: &str, title: &str| {
@@ -1167,7 +1246,7 @@ impl Service {
                 self.asking(id, false);
                 answer.unwrap_or(false)
             };
-            let mut result = lock(&agent).turn(messages, &mut worker, &feed, &cancelled, &mut ask);
+            let mut result = lock(&agent).turn(messages, &mut worker, feed, &cancelled, &mut ask);
             if result.outcome == Outcome::Cancelled {
                 let problem = match signal.load(Ordering::Acquire) {
                     OVER_BUDGET => self
@@ -1209,6 +1288,7 @@ impl Service {
             }
             self.0.wake.notify_all();
             self.announce(id);
+            self.forget(id);
             for queued in batch {
                 settle(queued, &result);
             }
