@@ -71,7 +71,8 @@ identity.
 - crates/canvas-core: document envelopes, layers, validation, snapshot transactions, history, contribution interfaces, render scene, persistence and SVG.
 - plugins/ink and plugins/geometry: ink and vector/construction families, each with several tools and object providers. See [Canvas plugin families](docs/plugin-families.md).
 - plugins/navigation and plugins/selection: viewport and generic selection tools using the same plugin registration.
-- crates/canvas-standard: default plugin composition using the same catalog as external extensions.
+- crates/canvas-standard: registers the plugins named in `plugins/list.json`.
+- crates/canvas-verification: scenario replays and fixtures for test builds.
 - apps/demo: headless composition root and cross-plugin tests.
 - crates/canvas-app: shared application composition root and C ABI.
 - apps/qt: the shared desktop and Android Qt Quick application. See [Qt application](apps/qt/README.md).

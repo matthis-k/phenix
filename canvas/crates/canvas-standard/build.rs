@@ -14,7 +14,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let list: Vec<String> = serde_json::from_value(read(&folder.join("list.json"))?)?;
     let mut ids = String::new();
     let mut register = String::new();
-    for id in &list {
+    for (index, id) in list.iter().enumerate() {
+        if list[..index].contains(id) {
+            return Err(format!("plugins/list.json names {id} twice").into());
+        }
         let plugin = read(&folder.join(id).join("plugin.json"))?;
         for needed in plugin["requires"].as_array().into_iter().flatten() {
             if !list.iter().any(|other| Some(other.as_str()) == needed.as_str()) {

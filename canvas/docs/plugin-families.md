@@ -20,9 +20,8 @@ evolve together.
 Core owns generic document/undo, hit testing, reusable construction and
 brush adapters, and renderer-neutral contracts. Paper lattice math, linked
 document color resolution, and diagnostic replay are shared mechanisms, not
-features to duplicate across tool plugins. Product defaults and workspaces
-belong to composition; UI registration belongs to the frontend host, not to
-the default tool catalog.
+features to duplicate across tool plugins. Tool order, pins and default
+bindings belong to the plugin that owns the tools.
 
 Split when the parts can be enabled, replaced, or developed independently.
 For example, split erasing from Ink only after independent object providers
@@ -30,26 +29,28 @@ can supply partial-erase behavior through a demonstrated contract. Do not
 add an extension point simply to move a folder.
 
 
-## Split review
+## The plugin list
 
-Score boundaries by results, not crate count; these are architecture judgments,
-not feature or performance ratings.
+A plugin is a folder `plugins/<id>` with a `plugin.json`:
 
-| Dimension | Before sidebar extraction | After this pass |
-| --- | ---: | ---: |
-| Domain-family cohesion | 9 | 9 |
-| Core/host separation and extension contracts | 8 | 8.5 |
-| Composition, omission, and stable authored IDs | 8.5 | 9 |
-| Independent frontend replacement | 6.5 | 8.5 |
-| **Overall (equal weights)** | **8.0** | **8.75** |
+```json
+{
+  "requires": ["text"],
+  "rust": { "package": "canvas-diagram", "entry": "canvas_diagram::DiagramPlugin" }
+}
+```
 
-The earlier weak point was that only the wheel could actually be omitted or
-replaced; sidebar opt-in merely hid entries in an app-owned layout. Both
-surfaces now compose through ordinary declarations. The sidebar still uses a
-broad service interface for shared app actions and inspector panels. A future
-pass should trim that interface against more than one real presenter before
-treating it as a stable extension SDK. There is no live replacement UI or
-Android hardware verification in this pass.
+`plugins/list.json` names the plugins to build, in the order their tools
+appear. The build of `canvas-standard` generates the registration from these
+files, and fails with both names when a requirement is missing. No Rust or
+C++ outside a plugin's folder registers it.
+
+Through its registrar a plugin contributes object types and tools, plus:
+
+- a `ToolCatalog`: the order of its tools, which are pinned or not ready,
+  their families, input modes and default bindings;
+- `PluginRequest`s: named questions its own user interface asks, which the
+  application passes on without knowing them.
 
 ## Author one tool without changing the app
 
