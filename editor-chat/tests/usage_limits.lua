@@ -98,7 +98,7 @@ start({ reported = true, observed_at = now, windows = {
 shows("40% left")
 local reset = "resets " .. os.date("%a %H:%M", now + 86400 * 2)
 local wide = resize(100)
-for _, text in ipairs({ "sonnet · Claude plan", "▰▰▰▰▱▱▱▱▱▱ week 40% left", reset }) do
+for _, text in ipairs({ "sonnet · Claude plan", "▆▆▆▆▆▆▆▆▆▆ week 40% left", reset }) do
   assert(wide:find(text, 1, true), text .. " in " .. wide)
 end
 -- The account has limits, not the chat: no session was needed.
@@ -107,19 +107,18 @@ assert(created == 0)
 -- all of them inside. The report is recent, so nobody asks again.
 vim.cmd("Phenix auth")
 assert(vim.wait(1000, function()
-  return tree.open() and table.concat(tree.lines(), "\n"):find("1 model · week 40% left", 1, true)
+  return tree.open() and table.concat(tree.lines(), "\n"):match("1 model +▆▆▆▆▆▆▆▆ week 40%% left")
 end, 5), table.concat(tree.lines(), "\n"))
-tree.enter("Claude plan/")
-local inside = table.concat(tree.lines(), "\n")
-assert(inside:find("5h: 66% left, resets", 1, true)
-  and inside:find("Opus week: limit reached", 1, true), inside)
+tree.enter("Claude plan")
+local function inside() return vim.wo.winbar:gsub("%%#%w+#", "") end
+assert(inside():find("5h 66%%", 1, true) and inside():find("Opus week limit reached", 1, true), inside())
 assert(asked == 1)
 -- "r" asks the provider again.
 report.windows[2].remaining = 39
 tree.press("r")
 assert(vim.wait(1000, function()
-  return table.concat(tree.lines(), "\n"):find("week: 39% left", 1, true)
-end, 5), table.concat(tree.lines(), "\n"))
+  return inside():find("week 39%%", 1, true)
+end, 5), inside())
 shows("39% left")
 report.windows[2].remaining, asked = 40, 1
 tree.press("r")
@@ -136,7 +135,7 @@ end
 assert(session_bar():find("● ready", 1, true) and not wide:find("ready", 1, true), session_bar())
 assert(asked == 1)
 -- Less room: a shorter meter, then no plan, then no limit.
-assert(resize(45):find("Claude plan", 1, true) and bar():find(" ▰▰▱▱▱ ", 1, true), bar())
+assert(resize(45):find("Claude plan", 1, true) and bar():find(" ▆▆▆▆▆ ", 1, true), bar())
 assert(not resize(25):find("Claude plan", 1, true) and bar():find("40% left", 1, true), bar())
 assert(not resize(14):find("left", 1, true) and bar():find("sonnet", 1, true), bar())
 resize(100)
@@ -210,14 +209,21 @@ assert(summary({ percent("Opus week", 0, 60, "Opus") }, "Claude plan / opus").le
 local money = summary({ { label = "month", unit = "usd-cents", remaining = 1750 } })
 assert(money.left == "$17.50 left" and money.share == nil and money.level == "ok")
 
--- A meter is empty or full only if the limit is.
+-- A meter is empty or full only if the limit is. Its two parts differ in color.
+local function filled(share, level)
+  local parts = usage.meter({ share = share, level = level }, 10)
+  assert(parts[1][2] ~= parts[2][2] and vim.fn.strchars(parts[1][1] .. parts[2][1]) == 10)
+  return vim.fn.strchars(parts[1][1])
+end
+assert(filled(0, "reached") == 0 and filled(0.01, "low") == 1 and filled(0.4, "ok") == 4)
+assert(filled(0.99, "ok") == 9 and filled(1, "ok") == 10)
 reported = true
 start({ reported = true, observed_at = now, windows = { percent("week", 1, 86400 * 2) } })
 resize(100)
-shows("▰▱▱▱▱▱▱▱▱▱ week 1% left")
+shows("week 1% left")
 start({ reported = true, observed_at = now, windows = { percent("week", 99, 86400 * 2) } })
 resize(100)
-shows("▰▰▰▰▰▰▰▰▰▱ week 99% left")
+shows("week 99% left")
 
 -- At the limit a line above the prompt says so, also in a narrow window.
 start({ reported = true, observed_at = now, windows = { percent("week", 0, 86400 * 2) } })

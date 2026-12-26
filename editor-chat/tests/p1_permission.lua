@@ -8,7 +8,7 @@ end
 vim.fn.jobstop = function() return 1 end
 
 local Client = require("phenix_client")
-local backend = require("phenix_client.acp").new({ command = "phenix-basic-acp" })
+local backend = require("phenix_client.acp").new({ command = "phenix-nvim-agent" })
 local client = Client.new(backend)
 local function receive(frame)
   process.on_stdout(101, { vim.json.encode(frame), "" })

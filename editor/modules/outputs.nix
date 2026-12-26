@@ -17,7 +17,7 @@
       phenix-notify = inputs.self.packages.${final.system}.phenix-notify-plugin;
     };
     phenix = (prev.phenix or { }) // {
-      nvim-nix = inputs.self.packages.${final.system}.nvim-nix;
+      inherit (inputs.self.packages.${final.system}) nvim;
     };
   };
 }

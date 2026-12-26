@@ -18,10 +18,17 @@ pub fn go() -> Result<ProviderDefinition, Failure> {
         "api",
         Endpoint::new("https://opencode.ai/inference/go")?,
         ApiKey::bearer(),
-        vec![ProtocolDefinition::named(
-            "chat-completions",
-            json!({ "route": "openai/v1/chat/completions", "catalog": "v1/models" }),
-        )?],
+        // The list says which of them each model speaks.
+        [
+            ("chat-completions", "openai/v1/chat/completions"),
+            ("messages", "anthropic/v1/messages"),
+            ("responses", "openai/v1/responses"),
+        ]
+        .map(|(id, route)| {
+            ProtocolDefinition::named(id, json!({ "route": route, "catalog": "v1/models" }))
+        })
+        .into_iter()
+        .collect::<Result<_, _>>()?,
     )?
     .with_label("OpenCode Go")
     .with_verifier(Subscription)

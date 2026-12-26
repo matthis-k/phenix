@@ -144,7 +144,7 @@ use the program differently.
 | Folder | A person | An agent |
 | --- | --- | --- |
 | `agent/` | `nix run .#phenix-agent` | `phenix-agent` |
-| `editor/`, `editor-chat/` | `nix run .#phenix-nvim` | `phenix-nvim` |
+| `editor/`, `editor-chat/` | `nix run .#nvim` | `phenix-nvim` |
 | `desktop/`, `qt/` | `nix run .#phenix-shell` | `phenix-shell` |
 | `canvas/` | `nix run .#phenix-canvas` | `phenix-canvas` |
 

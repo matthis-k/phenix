@@ -4,114 +4,23 @@
 //! method, so its answer may change. A limit that this code cannot read is
 //! left out.
 //! <https://code.claude.com/docs/en/agent-sdk/typescript>
-use crate::{fail, session::ARGUMENTS, stream::NOT_INSTALLED};
+use crate::{control, fail};
 use phenix_agent::model::status::QuotaWindow;
 use phenix_graph::Failure;
 use phenix_provider::{ObservationContext, UsageReporter, units_left, unix_time};
 use serde_json::{Value, json};
-use std::{
-    io::{self, BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError, channel},
-    thread,
-    time::{Duration, Instant},
-};
+use std::path::PathBuf;
 
-const REQUEST: &str = "usage";
-/// Claude Code asks Anthropic for the numbers, so allow for a slow start.
-const TIMEOUT: Duration = Duration::from_secs(30);
-const RESPONSE_BYTES: u64 = 1024 * 1024;
+fn request() -> Value {
+    // Without `skip_behaviors`, Claude Code first reads its recent transcripts.
+    json!({"subtype": "get_usage", "skip_behaviors": true})
+}
 
 pub(crate) struct PlanUsage(pub PathBuf);
 
 impl UsageReporter for PlanUsage {
     fn report(&self, context: ObservationContext<'_>) -> Result<Vec<QuotaWindow>, Failure> {
-        let timeout = context.limits.timeout.unwrap_or(TIMEOUT).min(TIMEOUT);
-        windows(&ask(&self.0, timeout, context.cancelled)?)
-    }
-}
-
-struct Process(Child);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn ask(
-    executable: &Path,
-    timeout: Duration,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Value, Failure> {
-    let deadline = Instant::now() + timeout;
-    let child = Command::new(executable)
-        .args(ARGUMENTS)
-        .arg("--input-format=stream-json")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => NOT_INSTALLED.into(),
-            _ => Failure::external("Claude Code could not start", error),
-        })?;
-    let mut process = Process(child);
-    let stdout = process.0.stdout.take().expect("piped stdout");
-    let (sender, lines) = channel();
-    // Ends when the process does.
-    thread::spawn(move || {
-        for line in BufReader::new(stdout.take(RESPONSE_BYTES)).lines() {
-            let Ok(line) = line else { return };
-            if sender.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    // Without `skip_behaviors`, Claude Code first reads its recent transcripts.
-    let request = json!({
-        "type": "control_request", "request_id": REQUEST,
-        "request": {"subtype": "get_usage", "skip_behaviors": true},
-    });
-    // Stays open until the answer: Claude Code exits at the end of its input.
-    let mut stdin = process.0.stdin.take().expect("piped stdin");
-    // A write error means that Claude Code exited, which ends its output too.
-    let _ = writeln!(stdin, "{request}");
-    answer(&lines, deadline, cancelled)
-}
-
-fn answer(
-    lines: &Receiver<String>,
-    deadline: Instant,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Value, Failure> {
-    loop {
-        if cancelled() {
-            return Err(fail("usage report cancelled"));
-        }
-        if Instant::now() >= deadline {
-            return Err(fail("Claude Code did not report its usage in time"));
-        }
-        let line = match lines.recv_timeout(Duration::from_millis(20)) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(fail("Claude Code ended without a usage report"));
-            }
-        };
-        let Ok(mut event) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let response = &mut event["response"];
-        if response["request_id"] == REQUEST {
-            return if response["subtype"] == "success" {
-                Ok(response["response"].take())
-            } else {
-                Err(fail("this Claude Code version does not report its usage"))
-            };
-        }
+        windows(&control::ask(&self.0, request(), &context)?)
     }
 }
 
@@ -169,11 +78,13 @@ fn windows(usage: &Value) -> Result<Vec<QuotaWindow>, Failure> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::session::tests::Fake;
+    use crate::{control::TIMEOUT, session::tests::Fake};
+    use std::time::Duration;
 
     fn report(name: &str, script: &str, timeout: Duration) -> Result<Vec<QuotaWindow>, Failure> {
         let fake = Fake::new(name, script);
-        windows(&ask(&fake.0.join("claude"), timeout, &|| false)?)
+        let executable = fake.0.join("claude");
+        windows(&control::answer_from(&executable, request(), timeout, &|| false)?.map_err(fail)?)
     }
 
     #[test]
@@ -183,7 +94,7 @@ mod tests {
             r#"read -r request
 case "$request" in *get_usage*) ;; *) exit 1 ;; esac
 echo '{"type":"autocompact_state"}'
-echo '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":34,"resets_at":"2026-12-24T13:20:00+00:00"},"seven_day":{"utilization":100,"resets_at":null},"seven_day_opus":{"utilization":99.6,"resets_at":null},"seven_day_sonnet":null,"model_scoped":[{"display_name":"Opus","utilization":99,"resets_at":null},{"display_name":"Fable","utilization":null,"resets_at":null}]}}}}'
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"phenix","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":34,"resets_at":"2026-12-24T13:20:00+00:00"},"seven_day":{"utilization":100,"resets_at":null},"seven_day_opus":{"utilization":99.6,"resets_at":null},"seven_day_sonnet":null,"model_scoped":[{"display_name":"Opus","utilization":99,"resets_at":null},{"display_name":"Fable","utilization":null,"resets_at":null}]}}}}'
 cat >/dev/null"#,
             TIMEOUT,
         )
@@ -212,10 +123,10 @@ cat >/dev/null"#,
                 "read -r request\necho '{{\"type\":\"control_response\",\"response\":{body}}}'\ncat >/dev/null"
             )
         };
-        let old = response(r#"{"subtype":"error","request_id":"usage","error":"unknown"}"#);
+        let old = response(r#"{"subtype":"error","request_id":"phenix","error":"unknown"}"#);
         assert!(report("usage-old", &old, TIMEOUT).is_err());
         let failed = response(
-            r#"{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":null}}"#,
+            r#"{"subtype":"success","request_id":"phenix","response":{"rate_limits_available":true,"rate_limits":null}}"#,
         );
         assert!(report("usage-failed", &failed, TIMEOUT).is_err());
         assert!(report("usage-exit", "exit 1", TIMEOUT).is_err());
@@ -223,7 +134,7 @@ cat >/dev/null"#,
         assert!(report("usage-silent", "exec sleep 60", silent).is_err());
         // An API key has no plan limits.
         let key = response(
-            r#"{"subtype":"success","request_id":"usage","response":{"rate_limits_available":false,"rate_limits":null}}"#,
+            r#"{"subtype":"success","request_id":"phenix","response":{"rate_limits_available":false,"rate_limits":null}}"#,
         );
         assert!(report("usage-key", &key, TIMEOUT).unwrap().is_empty());
     }

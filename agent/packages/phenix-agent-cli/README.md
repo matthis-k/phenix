@@ -166,13 +166,20 @@ an existing protocol needs no Rust, only options for `phenix_provider::declared`
 - `protocol` maps protocol IDs to their options. A loaded plugin must offer each one.
 - The connection ID is always `api`.
 
-`protocols.basic` offers the default protocols:
+A provider picks the protocols that its models speak. Each takes the `route` of
+its requests, and `catalog`, the route of the provider's model list:
 
-- `chat-completions` takes `route`, and `catalog` if the provider has a model
-  catalog in the OpenAI format. Set `parallel_tool_calls_parameter` to `false` if
-  the endpoint rejects that field.
-- `responses` takes no options. It is the ChatGPT account variant, not a general
-  Responses adapter.
+| Protocol | Offered by | Also takes |
+| --- | --- | --- |
+| `chat-completions` | `protocols.basic` | `parallel_tool_calls_parameter`: `false` if the endpoint rejects that field |
+| `responses` | `protocols.basic` | Without options it is the variant of ChatGPT accounts |
+| `messages` | `protocols.messages` | |
+
+Phenix has no model list of its own. It asks the provider, and reads the lists of
+OpenAI, Anthropic, OpenRouter, OpenCode and Mistral, or a bare JSON list with an
+`id` for each model. Models that cannot chat are left out if the list says so. If
+the list names the protocols of each model, as OpenCode's does, a model is offered
+over the one that the list recommends.
 
 A connection takes a pasted key. Its provider can add a browser sign-in with
 `ConnectionDefinition::with_sign_in`: either one that replaces the key, as for
@@ -375,7 +382,13 @@ printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal \
 
 For managed or Advanced ACP, grant each model you want to offer, for example
 `--grant-anonymous-model claude-code/local/claude-code/sonnet`. Model IDs are the
-aliases or full names that `claude --model` accepts.
+aliases or full names that `claude --model` accepts. Grant
+`claude-code/local/claude-code/*` for every model. `_phenix/providers/models`
+with a null `profile_id` then returns what Claude Code itself offers, with the
+version that each alias means now. Claude Code can leave older versions out of its
+list but runs them. Send one as `name`, such as `Opus 5.5` or `claude-opus-5-5`:
+Claude Code checks it with your account, and it then stays in the list, in
+`.accounts` of the session root.
 
 - A signed-in Claude plan pays through its limits. If `ANTHROPIC_API_KEY` is set
   where Phenix starts, Claude Code bills that key instead.
@@ -551,9 +564,9 @@ phenix-agent run --frontend acp --provider opencode-zen \
 
 These commands use the current Console inference URLs, not the older Zen
 URLs. The environment variable names above are launcher choices, not implicit
-credential lookup. Select models compatible with the shared Chat
-Completions tool and SSE format. No support for Responses or Messages native
-protocols is implied. Live calls and billing-source behavior need verification.
+credential lookup. Models speak `chat-completions`, `messages` or `responses`;
+`provider models` lists those of one protocol. Gemini models use a protocol that
+Phenix does not support, so they are not offered.
 
 OpenCode Go requires an ID for each conversation (`x-opencode-session`). Phenix
 sends a pseudonym that stays the same when a managed conversation is reopened,
@@ -819,6 +832,10 @@ earlier conversation, including approved project reads, with the next prompt. A
 running turn is never interrupted: the request fails with "this session is busy".
 
 ### Models that read images
+
+A locked desktop keyring is an error with the reason `Locked`. Send
+`"unlock": true` when the user asked for it; the desktop then asks for the
+password before the answer. Beginning a sign-in does the same.
 
 `_phenix/providers/models` returns `images` for each model: whether prompts can
 contain images, or null if the provider does not say.

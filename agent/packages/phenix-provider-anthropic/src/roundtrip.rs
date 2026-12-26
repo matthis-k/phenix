@@ -275,15 +275,15 @@ fn answers_that_end_early_are_explained() {
         ),
         (
             stopped("schema_enforcement_failed"),
-            "Anthropic sent an answer that Phenix cannot read (schema_enforcement_failed).",
+            "The provider sent an answer that Phenix cannot read (schema_enforcement_failed).",
         ),
         (
             cut,
-            "Anthropic sent an answer that Phenix cannot read (incomplete answer).",
+            "The provider sent an answer that Phenix cannot read (incomplete answer).",
         ),
         (
             events(&[overloaded]),
-            "Anthropic could not answer right now. Send again in a moment.",
+            "The provider could not answer right now. Send again in a moment.",
         ),
         (
             (
@@ -291,7 +291,7 @@ fn answers_that_end_early_are_explained() {
                 r#"{"type":"error","error":{"type":"invalid_request_error","message":"secret"}}"#
                     .into(),
             ),
-            "Anthropic refused the request (HTTP 400, invalid_request_error).",
+            "The provider refused the request (HTTP 400, invalid_request_error).",
         ),
     ] {
         let (endpoint, server) = serve(vec![reply]);

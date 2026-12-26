@@ -85,12 +85,14 @@ fn delta(value: Value, finish: Value) -> Value {
 
 #[test]
 fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
-    for (advanced, omit_parallel, plan) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (false, false, true),
-        (true, false, true),
+    // `responses` says whether that format is used, and then for a plan.
+    for (advanced, omit_parallel, responses) in [
+        (false, false, None),
+        (true, false, None),
+        (true, true, None),
+        (false, false, Some(true)),
+        (true, false, Some(true)),
+        (true, false, Some(false)),
     ] {
         let protocol = if omit_parallel {
             super::ChatCompletions::default().without_parallel_tool_calls_parameter()
@@ -99,7 +101,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let route = if plan {
+        let route = if responses.is_some() {
             "responses"
         } else {
             "chat/completions"
@@ -129,16 +131,27 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             } else {
                 json!(21)
             };
-            if plan {
+            if let Some(plan) = responses {
                 assert_eq!(body["input"][0]["content"], "look up the value");
                 assert_eq!(body["store"], false);
                 assert_eq!(body["stream"], true);
                 assert!(body.get("messages").is_none());
-                assert_eq!(body["tools"][0]["type"], "namespace");
+                let tools = if plan {
+                    assert_eq!(body["tools"][0]["type"], "namespace");
+                    &body["tools"][0]["tools"]
+                } else {
+                    &body["tools"]
+                };
+                assert_eq!(tools[0]["type"], "function");
                 assert_eq!(
-                    body["tools"][0]["tools"].as_array().unwrap().len(),
+                    tools.as_array().unwrap().len(),
                     if advanced { 2 } else { 1 }
                 );
+                let mut call = json!({"type":"function_call","name":name,
+                    "call_id":"call_fixture","arguments":"{\"value\":\"query\"}"});
+                if plan {
+                    call["namespace"] = json!("phenix");
+                }
                 let message = |text: &str| json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]});
                 reply(
                     &mut first,
@@ -147,7 +160,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                         json!({"type":"response.completed","response":{"status":"completed","output":[
                             {"type":"reasoning","encrypted_content":"opaque"},
                             message("looking"),
-                            {"type":"function_call","namespace":"phenix","name":name,"call_id":"call_fixture","arguments":"{\"value\":\"query\"}"}
+                            call
                         ]}}),
                     ],
                 );
@@ -158,6 +171,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                 assert_eq!(input[1]["encrypted_content"], "opaque");
                 assert_eq!(input[2]["content"], "looking");
                 assert_eq!(input[3]["call_id"], "call_fixture");
+                assert_eq!(input[3]["namespace"].as_str(), plan.then_some("phenix"));
                 assert_eq!(input[4]["type"], "function_call_output");
                 assert_eq!(input[4]["call_id"], "call_fixture");
                 let result: Value =
@@ -287,10 +301,9 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     "openai-model",
                     ModelProfile::new("openai", "fixture").capability("tools"),
                     move || Backend {
-                        protocol: if plan {
-                            super::Wire::Responses
-                        } else {
-                            super::Wire::Chat(protocol.clone())
+                        protocol: match responses {
+                            Some(plan) => super::Wire::Responses { plan },
+                            None => super::Wire::Chat(protocol.clone()),
                         },
                         endpoint: endpoint.clone(),
                         authorize: fixture_authorize(credentials.clone()),

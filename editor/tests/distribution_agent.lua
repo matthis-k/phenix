@@ -1,10 +1,8 @@
 local runtime = require("phenix_nvim.runtime")
-local advanced = vim.env.NVIM_APPNAME == "phenix-nvim-fbp-advanced"
-assert(advanced or vim.env.NVIM_APPNAME == "phenix-nvim-fbp-managed")
-local profile = advanced and "advanced" or "managed"
-assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-" .. profile .. "%-acp$"))
+assert(vim.env.NVIM_APPNAME == nil, "the editor must use Neovim's own data directories")
+assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-nvim%-agent$"))
 assert(vim.fn.exists(":Phenix") == 2, "missing editor command")
-assert(vim.env.OPENROUTER_API_KEY == nil and vim.env.PHENIX_FBP_CREDENTIAL == nil)
+assert(vim.env.OPENROUTER_API_KEY == nil)
 local done, methods, problem = false, nil, nil
 runtime.list_authentication_methods(function(value, err)
   methods, problem, done = value, err, true
@@ -44,14 +42,14 @@ end
 local caps = await(runtime.capabilities)
 assert(caps.session_operations.list and caps.session_operations.load)
 assert(caps.management.managed_session_selection)
-assert(caps.management.project_reads_ask == advanced)
+assert(caps.management.project_reads_ask)
 -- Choose with the picker's own keys: enter the folder, then its only model.
 local function enter(label)
   local row
   assert(vim.wait(5000, function()
     if vim.bo.filetype ~= "phenix-tree" then return false end
     for index, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
-      if vim.startswith(vim.trim(line), label) then row = index return true end
+      if vim.startswith(line:gsub("^[ \128-\255]+", ""), label) then row = index return true end
     end
   end, 15), "picker does not offer " .. label)
   vim.api.nvim_win_set_cursor(0, { row, 0 })
@@ -59,7 +57,7 @@ local function enter(label)
 end
 local id = assert(await(function(cb)
   runtime.new_session(cb)
-  enter("OVHcloud/")
+  enter("OVHcloud")
   enter("Olala-v1.0-mini-7A1B")
 end).session_id)
 runtime.disconnect()
@@ -68,4 +66,4 @@ assert(not listed.partial and #listed.sessions == 1 and listed.sessions[1].sessi
 local loaded = await(function(cb) runtime.resume_session(id, cb) end)
 assert(loaded.session_id == id and runtime.active_session() == id)
 runtime.disconnect()
-print(profile .. " distribution passed account discovery, key-free session creation, listing and reload")
+print("Editor passed account discovery, key-free session creation, listing and reload")

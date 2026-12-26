@@ -59,7 +59,7 @@ end
 
 function M.new(options)
   options = options or {}
-  local command = options.command or "phenix-basic-acp"
+  local command = options.command or "phenix-nvim-agent"
   assert(type(command) == "string" and command ~= "")
   return setmetatable({
     command = command, args = options.args or {},
@@ -284,8 +284,8 @@ function Backend:_response(frame)
       }
       -- Fixed categories that a frontend can explain. Never provider prose.
       local provider_reasons = {
-        CredentialStore = true, TokenRefresh = true, HttpStatus = true,
-        Network = true, Response = true, Rejected = true,
+        CredentialStore = true, Locked = true, TokenRefresh = true, HttpStatus = true,
+        Network = true, Response = true, Rejected = true, UnlistedModel = true,
       }
       if type(detail) == "table" and detail.format == "phenix.provider.error.v1"
         and provider_codes[detail.code] == true
@@ -335,6 +335,10 @@ function Backend:_response(frame)
         and detail.code == "InUse"
       if in_use then
         message = "This chat is open in another window. Close it there first."
+      elseif provider_code and detail.reason == "UnlistedModel" and type(detail.message) == "string"
+        and #detail.message <= 200 and not detail.message:find("[%c]") then
+        -- Phenix's own words about a model name that the user typed.
+        message = detail.message:sub(1, 1):upper() .. detail.message:sub(2) .. "."
       elseif frame.error.code == -32603 and provider_code == "Unavailable" then
         message = "Provider unavailable, rate limited or timed out. Your prompt is still in the compose buffer."
       elseif frame.error.code == -32602 and provider_code ~= nil then
@@ -766,7 +770,8 @@ function Backend:call(op, args, callback)
     self:_request("_phenix/providers/models", {
       scope = "user", provider_id = args.provider_id,
       connection_id = args.connection_id, profile_id = args.profile_id,
-      cursor = args.cursor, limit = args.limit,
+      cursor = args.cursor, limit = args.limit, unlock = args.unlock,
+      name = args.name,
     }, function(value, err)
       if err then
         if err.code == -32601 then

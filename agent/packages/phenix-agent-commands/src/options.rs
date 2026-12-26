@@ -20,6 +20,7 @@ pub struct RunArgs {
     #[arg(long)]
     pub grant_provider: Vec<String>,
     /// Allow one anonymous PROVIDER/CONNECTION/PROTOCOL/MODEL in managed sessions.
+    /// MODEL can be `*` for every model that the connection reports.
     #[arg(long, requires = "session_root")]
     pub grant_anonymous_model: Vec<String>,
     /// Where managed accounts keep secrets: auto, keyring or file.

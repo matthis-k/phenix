@@ -5,7 +5,7 @@ It is a development tool: no editor package contains or needs it.
 
 `.mcp.json` offers it as `phenix-nvim` to agents started in this repository. Run
 `nix build .#nvim-mcp` once before; the first build includes the editor
-(`nvim-nix-fbp-advanced`). To use another Neovim:
+(`.#nvim`). To use another Neovim:
 
 ```console
 nix run .#nvim-mcp -- --editor "$(command -v nvim)"

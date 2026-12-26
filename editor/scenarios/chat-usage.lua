@@ -6,7 +6,7 @@ local function choose_model()
   return {
     keys("<Esc>:Phenix model<CR>"),
     wait_for({ type = "window", filetype = "phenix-tree", current = true }),
-    wait_for({ type = "text", text = "OpenCode Go/", window = 0 }),
+    wait_for({ type = "text", text = "OpenCode Go ", window = 0 }),
     keys("/glm<CR>", { interval_ms = 100 }),
     wait_for_no({ type = "window", filetype = "phenix-tree" }),
   }
@@ -18,16 +18,16 @@ return scenario("see how much usage is left", {
   choose_model(),
   wait_for("glm-5.3-flash · OpenCode Go"),
   -- What is left belongs to the account, so it is known before any prompt.
-  wait_for("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
+  wait_for("▆▆▆▆▆▆▆▆▆▆ month 12% left"),
   expect("1 new chat"),
   look(),
 
-  -- The list of accounts says it too, with every limit inside.
+  -- The list of accounts says it too, with every limit in one line inside.
   keys("<Esc>:Phenix auth<CR>"),
-  wait_for({ type = "text", text = "1 model · month 12% left", window = 0 }),
+  wait_for({ type = "text", text = "month 12% left", window = 0 }),
   look({ window = 0 }),
   keys("gg<CR>", { interval_ms = 100 }),
-  wait_for({ type = "text", text = "5h: 95% left, resets", window = 0 }),
+  wait_for({ type = "text", text = "month 12% · 5h 95% left", window = 0 }),
   expect({ type = "text", text = "glm-5.3-flash", window = 0 }),
   look({ window = 0 }),
   keys("q"),
@@ -57,7 +57,7 @@ return scenario("see how much usage is left", {
   wait_for("2 new chat"),
   expect("glm-5.3-flash · OpenCode Go"),
   -- The popup from before covers this corner for a moment.
-  wait_for("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
+  wait_for("▆▆▆▆▆▆▆▆▆▆ month 12% left"),
   chat.ask("And in short?"),
   expect_no({ type = "window", filetype = "phenix-tree" }),
   look(),
@@ -67,6 +67,6 @@ return scenario("see how much usage is left", {
   wait_for("month limit reached · resets"),
   wait_for("× blocked"),
   -- Popups cover this corner again.
-  wait_for("▱▱▱▱▱▱▱▱▱▱ month 0% left"),
+  wait_for("▆▆▆▆▆▆▆▆▆▆ month 0% left"),
   look(),
 }, chat.open)

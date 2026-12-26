@@ -76,9 +76,9 @@ impl ModelProtocol for ChatCompletions {
     }
 
     fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
-        self.catalog
-            .clone()
-            .map(|route| Arc::new(OpenAiCatalog::new(route)) as Arc<dyn ModelDiscovery>)
+        self.catalog.clone().map(|route| {
+            Arc::new(OpenAiCatalog::new(route, CHAT_COMPLETIONS)) as Arc<dyn ModelDiscovery>
+        })
     }
 
     fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
@@ -86,7 +86,14 @@ impl ModelProtocol for ChatCompletions {
     }
 }
 
-struct Responses;
+/// The Responses API of ChatGPT accounts, or of any provider that names its
+/// routes.
+struct Responses(Option<Routes>);
+
+struct Routes {
+    inference: String,
+    catalog: Option<String>,
+}
 
 impl ModelProtocol for Responses {
     fn id(&self) -> &str {
@@ -94,14 +101,21 @@ impl ModelProtocol for Responses {
     }
 
     fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
-        Some(Arc::new(catalog::AccountCatalog::Plan))
+        let Some(routes) = &self.0 else {
+            return Some(Arc::new(catalog::AccountCatalog::Plan));
+        };
+        let route = routes.catalog.clone()?;
+        Some(Arc::new(OpenAiCatalog::new(route, RESPONSES)))
     }
 
     fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
+        if let Some(routes) = &self.0 {
+            return model(build, &routes.inference, Wire::Responses { plan: false });
+        }
         if build.limits.completion_tokens.is_some() {
             return Err(fail("ChatGPT cannot enforce a completion token limit"));
         }
-        model(build, "responses", Wire::Responses)
+        model(build, "responses", Wire::Responses { plan: true })
     }
 }
 
@@ -125,7 +139,11 @@ fn enabled() -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ResponsesOptions {}
+struct ResponsesOptions {
+    /// Without a route this is the variant of ChatGPT accounts.
+    route: Option<String>,
+    catalog: Option<String>,
+}
 
 fn options<T: DeserializeOwned>(protocol: &str, options: &Value) -> Result<T, Failure> {
     T::deserialize(options).map_err(|error| fail(format!("{protocol} options: {error}")))
@@ -149,9 +167,13 @@ impl PluginInstance for Protocols {
                 protocol.without_parallel_tool_calls_parameter()
             })
         }))?;
-        // ChatGPT's stateless Responses variant and its account catalog.
         registrar.add(ProtocolFactory::new(RESPONSES, |value| {
-            options::<ResponsesOptions>(RESPONSES, value).map(|_| Responses)
+            let ResponsesOptions { route, catalog } = options(RESPONSES, value)?;
+            match (route, catalog) {
+                (None, Some(_)) => Err(fail("responses options: `catalog` needs a `route`")),
+                (None, None) => Ok(Responses(None)),
+                (Some(inference), catalog) => Ok(Responses(Some(Routes { inference, catalog }))),
+            }
         }))
     }
 }
@@ -194,7 +216,7 @@ pub fn definition() -> Result<phenix_provider::ProviderDefinition, Failure> {
 #[derive(Clone)]
 enum Wire {
     Chat(ChatCompletions),
-    Responses,
+    Responses { plan: bool },
 }
 
 fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failure> {
@@ -285,14 +307,14 @@ impl ModelBackend for Backend {
                     Wire::Chat(chat) => {
                         chat.request(&model, &turn, limits, mark.load(Ordering::Relaxed))?
                     }
-                    Wire::Responses => responses::request(&model, &turn, limits)?,
+                    Wire::Responses { plan } => responses::request(&model, &turn, limits, *plan)?,
                 };
                 drop(turn);
                 let headers = authorize()
                     .map_err(|error| match protocol {
-                        Wire::Chat(_) => error,
                         // A plan token is renewed here, so this can fail at any turn.
-                        Wire::Responses => problem::NO_TOKEN.into(),
+                        Wire::Responses { plan: true } => problem::NO_TOKEN.into(),
+                        _ => error,
                     })?
                     .into_headers();
                 Ok((headers, body))
@@ -439,7 +461,7 @@ mod tests {
         let text = json!({"type": "text", "text": "look"});
         assert_eq!(chat["messages"][0]["content"], json!([text, part]));
         assert_eq!(chat["messages"][2]["content"], json!([part]));
-        let plan = responses::request("example", &turn, Limits::default()).unwrap();
+        let plan = responses::request("example", &turn, Limits::default(), true).unwrap();
         let plan: Value = serde_json::from_slice(&plan).unwrap();
         let part = json!({"type": "input_image", "image_url": url});
         let text = json!({"type": "input_text", "text": "look"});
