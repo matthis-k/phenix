@@ -703,7 +703,7 @@ read does not remove previously shared content. Project reads reject links
 and mount crossings. Without `--provider`, `run` refuses command and write
 grants, because nothing would ask you before each use.
 
-An interrupted tool attempt requires explicit review before the next prompt.
+If a turn is interrupted while the result of a tool is unknown, it requires explicit review before the next prompt.
 Review never repeats the operation.
 Run one launcher per session root at a time. A chat keeps what it was created
 with: a launcher without `--workspace` does not list or open chats that can read
@@ -856,6 +856,22 @@ ChatGPT documents no way to read usage. When it refuses a prompt because of a
 limit, the error data has `"usage_limit": true`.
 
 A provider opts in with `ConnectionDefinition::with_usage`.
+
+### Close a session
+
+One process holds up to 64 open sessions. `session/close` stops a session and the
+agents it started and frees their places. They stay stored, and `session/load`
+opens them again once the last turn has ended. An agent closes only with the chat
+that started it. The Neovim client closes idle sessions without a chat itself when
+more than 32 are open.
+
+### Account states
+
+`_phenix/providers/auth/status` reports each account as `SignedOut`, `SigningIn`,
+`Authenticated`, `Rejected`, or `NotChecked` with a reason, for example when the
+provider is offline or the keyring is locked. Only `Rejected` and `SignedOut` need a
+new sign-in. A second sign-in for the same account cancels the first, whose next poll
+says `Cancelled`.
 
 ### Reopen managed and Advanced conversations
 

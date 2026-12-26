@@ -123,11 +123,6 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
                 .is_err()
         );
         assert!(history.load().unwrap().is_empty());
-        assert!(
-            history
-                .begin(&kernel, "must not retry".into(), Default::default())
-                .is_err()
-        );
         drop(kernel);
         drop(history);
 
@@ -139,19 +134,9 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
             recovery.attempt.tools[0].outcome,
             Some(ToolOutcome::Succeeded { .. })
         ));
-        assert!(history.require_recovered().is_err());
-        history
-            .acknowledge(
-                &recovery,
-                "Verified the file change; do not repeat it.".into(),
-            )
-            .unwrap();
-        assert!(
-            history
-                .acknowledge(&recovery, "stale review".into())
-                .is_err()
-        );
+        // Nothing is unknown, so the user has nothing to review.
         history.require_recovered().unwrap();
+        assert!(history.acknowledge(&recovery, "again".into()).is_err());
         let kernel = harness::compose(
             |_| phenix_agent::model::fake::provider(),
             Environment::new(),
@@ -170,7 +155,7 @@ fn successful_effect_is_recorded_before_later_model_failure_in_both_profiles() {
                 }
             })
             .unwrap();
-        assert!(answer.contains("Verified the file change"));
+        assert!(answer.contains("Interrupted turn"));
         assert!(answer.contains("succeeded: changed"));
         assert_eq!(history.load().unwrap().len(), 1);
         drop(kernel);
@@ -314,6 +299,10 @@ fn process_exit_preserves_uncertain_intent_without_running_destructors() {
         assert!(recovery.attempt.tools[0].outcome.is_none());
         assert!(recovery.attempt.review.is_none());
         assert!(history.require_recovered().is_err());
+        let review = || history.acknowledge(&recovery, "Verified the file.".into());
+        review().unwrap();
+        assert!(review().is_err());
+        history.require_recovered().unwrap();
         drop(history);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -604,5 +593,5 @@ fn durable_dispatch_enforces_tool_limit_even_without_a_model_announcement() {
         attempt.tools[0].outcome,
         Some(ToolOutcome::Succeeded { .. })
     ));
-    assert!(history.require_recovered().is_err());
+    history.require_recovered().unwrap();
 }

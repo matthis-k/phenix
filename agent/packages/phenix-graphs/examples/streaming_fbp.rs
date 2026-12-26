@@ -5,12 +5,16 @@ use phenix_graph::{
     interface::{Interface, PortDef},
     network::NetworkBuilder,
     process::{Process, ProcessContext, ProcessEmission, Step},
-    runtime::{Readiness, SessionOptions, SessionState},
+    runtime::{Readiness, SessionState},
 };
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex},
 };
+
+#[path = "../tests/support/ready.rs"]
+mod ready;
+use ready::Ready;
 
 #[derive(Clone, Copy)]
 struct Packet {
@@ -152,10 +156,11 @@ fn main() {
                 )
                 .unwrap(),
             ),
-            Arc::new(|| Join {
+            // Any would reserve just one branch, not a matched split pair.
+            Arc::new(Ready(Readiness::All, || Join {
                 total: 0,
                 emitted: false,
-            }),
+            })),
         )
         .unwrap();
     let feedback = b
@@ -211,15 +216,7 @@ fn main() {
     .unwrap();
     b.expose_input("input", split.input::<Packet>("input").unwrap(), capacity)
         .unwrap();
-    let mut options = SessionOptions::default();
-    // Any would reserve just one branch, not a matched split pair.
-    options.readiness.insert("join".into(), Readiness::ALL);
-    let mut session = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(options);
+    let mut session = b.build().unwrap().compile().unwrap().start();
     for value in [1, 2] {
         session
             .inject(

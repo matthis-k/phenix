@@ -1,14 +1,14 @@
 //! Typed authoring of one network by a host that knows all its components.
 //! Plugins contribute with `compose::PatchBuilder` instead.
 
-use super::validation::{check_type, validate_claims, validate_process_name, validate_source};
+use super::validation::{check_type, validate_claims, validate_process_name};
 use super::{ConnectionDef, InputProjection, NetworkDef, NetworkError, PortPath};
 use crate::component::ComponentDef;
 use crate::interface::{Interface, PortDef};
 use crate::process::ProcessFactory;
 use crate::{ContractValue, TypeIdentity};
 use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -134,7 +134,6 @@ pub struct NetworkBuilder {
     connections: Vec<ConnectionDef>,
     inputs: BTreeMap<String, (PortDef, InputProjection)>,
     outputs: BTreeMap<String, (PortDef, PortPath)>,
-    sources: BTreeSet<String>,
 }
 impl NetworkBuilder {
     pub fn new() -> Self {
@@ -247,15 +246,6 @@ impl NetworkBuilder {
         self.outputs.insert(name, (port, from.path));
         Ok(())
     }
-    /// Run a component without inputs when the session starts.
-    pub fn start(&mut self, component: &ComponentRef) -> Result<(), NetworkError> {
-        self.check_scope(&component.scope)?;
-        validate_source(&component.process, &self.instances[&component.process])?;
-        if !self.sources.insert(component.process.clone()) {
-            return Err(NetworkError::InvalidSource(component.process.clone()));
-        }
-        Ok(())
-    }
     pub fn build(self) -> Result<NetworkDef, NetworkError> {
         let interface = Arc::new(Interface::new(
             self.inputs.values().map(|(port, _)| port.clone()),
@@ -275,7 +265,6 @@ impl NetworkBuilder {
                 .into_iter()
                 .map(|(name, (_, path))| (name, path))
                 .collect(),
-            sources: self.sources.into_iter().collect(),
         })
     }
     fn check_scope(&self, scope: &Arc<()>) -> Result<(), NetworkError> {

@@ -84,7 +84,7 @@ mod provider {
                 self.1 = false;
                 return Ok(Step::Complete);
             }
-            if context.is_closed("run") {
+            if context.is_eos("run") {
                 return Ok(Step::Finished);
             }
             let request = Request::decode(

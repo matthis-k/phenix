@@ -48,8 +48,8 @@
 //! ## Sessions
 //!
 //! Calls into a running session never wait: a second caller gets
-//! [`SessionAccessError`] or its value back. A component without inputs needs an
-//! `Edit::AddSource` to start.
+//! [`SessionAccessError`] or its value back. A component runs when it has
+//! input, so a plugin starts work from outside by exposing an input.
 //!
 //! ## Leases
 //!

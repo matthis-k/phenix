@@ -84,9 +84,6 @@ pub enum InvalidEditReason {
         name: String,
         target: PortPath,
     },
-    DuplicateSource {
-        path: String,
-    },
     MissingSpliceConnection {
         anchor: ConnectionKey,
         connection: ConnectionKey,
@@ -308,12 +305,6 @@ fn apply(
             capacity,
         } => expose_input(network, name, targets, *capacity)?,
         Edit::ExposeOutput { name, from } => expose_output(network, name, from)?,
-        Edit::AddSource(path) => {
-            if network.sources.contains(path) {
-                return Err(InvalidEditReason::DuplicateSource { path: path.clone() }.into());
-            }
-            network.sources.push(path.clone());
-        }
         Edit::Splice {
             anchor,
             input,

@@ -5,7 +5,9 @@ use phenix_graph::{
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     contract::Contract,
-    process::{LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, Step},
+    process::{
+        LocalProcessDispatcher, Process, ProcessContext, ProcessEmission, ProcessFactory, Step,
+    },
     runtime::Readiness,
 };
 use phenix_kernel::{BuildOptions, ContractDefinition, Contribution, Kernel, Key, ResolutionError};
@@ -100,7 +102,7 @@ mod provider {
                 self.emitted = false;
                 return Ok(Step::Complete);
             }
-            if context.is_closed("left") || context.is_closed("right") {
+            if context.is_eos("left") || context.is_eos("right") {
                 return Ok(Step::Finished);
             }
             let left = Request::decode(
@@ -145,10 +147,10 @@ mod provider {
             let increment = self.increment;
             let mut component = ComponentDef::primitive(
                 interface.clone(),
-                Arc::new(move || Worker {
+                Arc::new(ReadyAll(move || Worker {
                     increment,
                     emitted: false,
-                }),
+                })),
             );
             if !matches!(self.fault, Fault::MissingClaim) {
                 // A malformed advertised definition is independently rejected by
@@ -169,18 +171,23 @@ mod provider {
     }
 }
 
-fn options(providers: &BTreeMap<&str, provider::Plugin>, owner: &str) -> BuildOptions {
+/// Runs a worker when every input has a packet.
+struct ReadyAll<F>(F);
+impl<F: ProcessFactory> ProcessFactory for ReadyAll<F> {
+    fn spawn(&self) -> Box<dyn Process> {
+        self.0.spawn()
+    }
+    fn readiness(&self) -> Readiness {
+        Readiness::All
+    }
+}
+
+fn options(owner: &str) -> BuildOptions {
     let mut options = BuildOptions::default();
     options.imports.selections.insert(
         Key::new("consumer", "transform"),
         Key::new(owner, "service"),
     );
-    for config in providers.values() {
-        options
-            .execution
-            .readiness
-            .insert(config.path.into(), Readiness::ALL);
-    }
     options
 }
 type Observed = Arc<Mutex<Vec<i64>>>;
@@ -201,7 +208,7 @@ fn build(
     );
     Kernel::build_with_options(
         snapshots,
-        options(providers, owner).with_dispatcher(Arc::new(LocalProcessDispatcher)),
+        options(owner).with_dispatcher(Arc::new(LocalProcessDispatcher)),
     )
 }
 fn execute(kernel: &Kernel, left: i64, right: i64) {

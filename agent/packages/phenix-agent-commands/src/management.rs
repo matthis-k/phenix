@@ -80,7 +80,9 @@ impl Grant {
 struct Attempt {
     id: String,
     selector: AccountSelector,
-    pending: Box<dyn PendingSignIn>,
+    /// `None` after something else changed the account. The client learns that
+    /// when it polls.
+    pending: Option<Box<dyn PendingSignIn>>,
 }
 
 struct Catalog {
@@ -100,7 +102,8 @@ pub struct Sessions {
 pub struct Host {
     plugins: Plugins,
     grants: Vec<Grant>,
-    attempt: Option<Attempt>,
+    /// At most one pending per account.
+    attempts: Vec<Attempt>,
     limits: Limits,
     revision: u64,
     catalogs: BTreeMap<String, Catalog>,
@@ -227,6 +230,25 @@ fn account_problems_name_a_category_without_provider_text() {
     assert_eq!(locked.data["reason"], "CredentialStore");
 }
 
+#[test]
+fn an_account_that_cannot_be_checked_is_not_signed_out() {
+    let state = |refusal: Refusal| unusable(&refusal.data, false);
+    assert_eq!(state(sign_in_required()), "SignedOut");
+    assert_eq!(state(rejected()), "Rejected");
+    assert_eq!(unusable(&rejected().data, true), "SigningIn");
+    for (refusal, reason) in [
+        (unavailable_because("Network", None), "Network"),
+        (
+            credential_problem(SecretError::Unavailable),
+            "CredentialStore",
+        ),
+        (unavailable(), "Response"),
+    ] {
+        let expected = json!({"NotChecked": {"reason": reason}});
+        assert_eq!(unusable(&refusal.data, true), expected);
+    }
+}
+
 /// Unknown values are null. `reported` tells an account without limits from a
 /// provider that does not report usage.
 fn usage_report(status: Option<ProviderStatus>) -> Value {
@@ -263,6 +285,14 @@ fn sign_in_required() -> Refusal {
     }))
 }
 
+/// The provider refuses the stored credential.
+fn rejected() -> Refusal {
+    Refusal::invalid(json!({
+        "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
+        "reason": "Rejected",
+    }))
+}
+
 /// `reason` names a fixed category that a client can explain. Provider
 /// responses and credentials never appear here.
 fn unavailable_because(reason: &str, status: Option<u32>) -> Refusal {
@@ -273,6 +303,20 @@ fn unavailable_because(reason: &str, status: Option<u32>) -> Refusal {
         data["status"] = json!(status);
     }
     Refusal::invalid(data)
+}
+
+/// The state of an account with this problem.
+fn unusable(problem: &Value, signing_in: bool) -> Value {
+    if problem["code"] != "AuthenticationRequired" {
+        let reason = problem["reason"].as_str().unwrap_or("Response");
+        json!({"NotChecked": {"reason": reason}})
+    } else if signing_in {
+        json!("SigningIn")
+    } else if problem["reason"] == "Rejected" {
+        json!("Rejected")
+    } else {
+        json!("SignedOut")
+    }
 }
 
 fn credential_problem(error: SecretError) -> Refusal {
@@ -480,7 +524,7 @@ impl Host {
         Ok(Self {
             plugins,
             grants,
-            attempt: None,
+            attempts: Vec::new(),
             limits,
             revision: 0,
             catalogs: BTreeMap::new(),
@@ -506,25 +550,28 @@ impl Host {
     }
 
     fn take_attempt(&mut self, provider: &str, connection: &str, id: &str) -> Granted<Attempt> {
-        let attempt = self.attempt.as_ref().ok_or_else(denied)?;
-        if attempt.selector.provider_id != provider
-            || attempt.selector.connection_id != connection
-            || attempt.id != id
-        {
-            return Err(denied());
+        let index = self
+            .attempts
+            .iter()
+            .position(|attempt| {
+                attempt.selector.provider_id == provider
+                    && attempt.selector.connection_id == connection
+                    && attempt.id == id
+            })
+            .ok_or_else(denied)?;
+        Ok(self.attempts.remove(index))
+    }
+
+    fn cancel_attempts(&mut self, profile: &str) {
+        for attempt in &mut self.attempts {
+            if attempt.selector.profile_id == profile {
+                attempt.pending = None;
+            }
         }
-        self.attempt.take().ok_or_else(denied)
     }
 
     fn invalidate(&mut self, profile: &str) {
-        if self
-            .attempt
-            .as_ref()
-            .is_some_and(|a| a.selector.profile_id == profile)
-        {
-            self.attempt = None;
-        }
-
+        self.cancel_attempts(profile);
         self.catalogs.remove(profile);
         let used =
             |instance: &ProviderInstance| instance.account().id.as_uuid().to_string() == profile;
@@ -583,18 +630,31 @@ impl Host {
                 instance.revoke();
                 Err(match outcome {
                     Err(failure) => provider_problem(&failure),
-                    Ok(CredentialVerification::Rejected) => sign_in_required(),
+                    Ok(CredentialVerification::Rejected) => rejected(),
                     Ok(_) => unavailable(),
                 })
             }
         }
     }
 
-    fn verified(&self, grant: &Grant) -> bool {
-        Self::pinned_source(grant)
+    /// The state of an account. A new sign-in does not hide that the present
+    /// one still works. An account that could not be checked is never called
+    /// signed out.
+    fn account_status(&self, grant: &Grant) -> Value {
+        let problem = match Self::pinned_source(grant)
             .and_then(|source| self.verified_instance(grant, source))
-            .map(|instance| instance.revoke())
-            .is_ok()
+        {
+            Ok(instance) => {
+                instance.revoke();
+                return json!("Authenticated");
+            }
+            Err(refusal) => refusal.data,
+        };
+        let signing_in = self
+            .attempts
+            .iter()
+            .any(|attempt| attempt.pending.is_some() && attempt.selector == grant.selector);
+        unusable(&problem, signing_in)
     }
 }
 
@@ -1122,16 +1182,11 @@ impl Management for Host {
                 grant.selector.provider_id == provider && grant.selector.connection_id == connection
             })
             .map(|grant| {
-                let status = if self.verified(grant) {
-                    json!("Authenticated")
-                } else {
-                    json!({"Unavailable": {"reason": "No currently verified credential"}})
-                };
                 json!({
                     "id": grant.selector.profile_id,
                     "label": grant.identity.label.as_deref().unwrap_or(&grant.selector.profile_id),
                     "method_id": grant.method(),
-                    "status": status,
+                    "status": self.account_status(grant),
                 })
             })
             .collect();
@@ -1157,18 +1212,21 @@ impl Management for Host {
         let sign_in = grant
             .sign_in()
             .filter(|sign_in| sign_in.id() == method)
-            .ok_or_else(denied)?;
-        let (pending, url) = match (&grant.session, sign_in.key()) {
+            .ok_or_else(denied)?
+            .clone();
+        let (selector, session) = (grant.selector.clone(), grant.session.clone());
+        self.cancel_attempts(&selector.profile_id);
+        let (pending, url) = match (&session, sign_in.key()) {
             (Some(session), _) => session.begin(),
             (None, Some(key)) => key.begin(),
             (None, None) => return Err(denied()),
         }
         .map_err(|_| unavailable())?;
         let id = Uuid::new_v4().to_string();
-        self.attempt = Some(Attempt {
+        self.attempts.push(Attempt {
             id: id.clone(),
-            selector: grant.selector.clone(),
-            pending,
+            selector,
+            pending: Some(pending),
         });
         Ok(json!({"OpenBrowser":{"attempt_id":id,"url":url}}))
     }
@@ -1180,9 +1238,12 @@ impl Management for Host {
 
     fn auth_poll(&mut self, provider: &str, connection: &str, id: &str) -> Granted<Value> {
         let mut attempt = self.take_attempt(provider, connection, id)?;
-        let saved = match attempt.pending.poll() {
+        let Some(pending) = &mut attempt.pending else {
+            return Ok(json!("Cancelled"));
+        };
+        let saved = match pending.poll() {
             Ok(Progress::Waiting) => {
-                self.attempt = Some(attempt);
+                self.attempts.push(attempt);
                 return Ok(json!("Pending"));
             }
             Ok(Progress::Expired) => return Ok(json!("Expired")),
@@ -1295,9 +1356,7 @@ impl Management for Host {
                 self.invalidate(&account.profile_id);
                 Ok(json!({"ok": true}))
             }
-            CredentialVerification::Rejected => Err(Refusal::invalid(json!({
-                "format": "phenix.provider.error.v1", "code": "AuthenticationRequired",
-            }))),
+            CredentialVerification::Rejected => Err(rejected()),
             CredentialVerification::Unsupported => Err(unavailable()),
         }
     }
@@ -1364,6 +1423,12 @@ impl Management for Host {
             .ok_or_else(denied)?;
         let instance = self.bound_instance(&binding)?;
         self.compose(id, conversation, &binding, instance)
+    }
+
+    fn session_closed(&mut self, id: &str) {
+        if let Some(instance) = self.instances.remove(id) {
+            instance.revoke();
+        }
     }
 
     fn can_report_usage(&self) -> bool {
@@ -1550,6 +1615,31 @@ fn project_access_keeps_granted_authentication_and_rejects_key_import_for_browse
         host.auth_poll("openrouter", "api", attempt).unwrap(),
         "Pending"
     );
+    // A second sign-in for the account cancels the first and says so. Other
+    // accounts are not affected.
+    struct Waiting;
+    impl PendingSignIn for Waiting {
+        fn poll(&mut self) -> Result<Progress, SecretError> {
+            Ok(Progress::Waiting)
+        }
+    }
+    host.attempts.push(Attempt {
+        id: "other".into(),
+        selector: host.grants[1].selector.clone(),
+        pending: Some(Box::new(Waiting)),
+    });
+    let again = host
+        .auth_begin("openrouter", "api", "openrouter-sign-in")
+        .unwrap();
+    let poll = |host: &mut Host, id: &str| host.auth_poll("openrouter", "api", id);
+    assert_eq!(poll(&mut host, attempt).unwrap(), "Cancelled");
+    assert!(poll(&mut host, attempt).is_err());
+    assert_eq!(
+        host.auth_poll("openai", "chatgpt", "other").unwrap(),
+        "Pending"
+    );
+    let attempt = again["OpenBrowser"]["attempt_id"].as_str().unwrap();
+    assert_eq!(poll(&mut host, attempt).unwrap(), "Pending");
     host.auth_cancel("openrouter", "api", attempt).unwrap();
     assert!(host.auth_poll("openrouter", "api", attempt).is_err());
 }

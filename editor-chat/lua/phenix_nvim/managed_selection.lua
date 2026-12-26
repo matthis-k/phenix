@@ -51,7 +51,10 @@ end
 local function explain(label, err, retry)
   retry = retry or "press r"
   if err.kind == "cancelled" then return "Sign-in cancelled." end
-  if err.provider_code == "AuthenticationRequired" then return "You are not signed in." end
+  if err.provider_code == "AuthenticationRequired" then
+    return err.reason == "Rejected" and label .. " no longer accepts the saved sign-in. Sign in again."
+      or "You are not signed in."
+  end
   if err.reason == "CredentialStore" then
     return "The saved sign-in cannot be read. Unlock your keyring, then " .. retry .. "."
   elseif err.reason == "TokenRefresh" then
@@ -239,8 +242,8 @@ function M.choose(client, choice, callback)
         cached[folder.id] = nil
         folder.loading, folder.message = false, explain(folder.label, failure)
         folder.section = 2
-        folder.detail = failure.provider_code == "AuthenticationRequired" and "not signed in"
-          or "not available"
+        folder.detail = failure.provider_code ~= "AuthenticationRequired" and "not available"
+          or failure.reason == "Rejected" and "sign-in rejected" or "not signed in"
         folder.entries = sign_in_entries(account)
       end
       refresh()

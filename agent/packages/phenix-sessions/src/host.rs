@@ -174,6 +174,10 @@ pub trait Management {
         Err(Refusal::unsupported())
     }
 
+    /// The session was closed. Withdraw the authority of its composition. Its
+    /// journal stays, so it can be loaded again.
+    fn session_closed(&mut self, _id: &str) {}
+
     fn can_report_usage(&self) -> bool {
         false
     }

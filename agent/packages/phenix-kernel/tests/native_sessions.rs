@@ -1,6 +1,6 @@
 mod support;
 use phenix_graph::{
-    Interface, Value,
+    Interface, PortDef, Value,
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     process::{
@@ -143,46 +143,6 @@ fn concurrent_session_calls_fail_fast_and_can_retry_after_lease_release() {
 }
 
 #[test]
-fn portless_sources_require_explicit_start_edits() {
-    struct Source(Arc<AtomicUsize>);
-    impl Process for Source {
-        fn step(&mut self, _: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(Step::Finished)
-        }
-    }
-    struct Plugin(Arc<AtomicUsize>, bool);
-    impl PluginInstance for Plugin {
-        fn contribute(&self, into: &mut Registrar) -> Result<(), Failure> {
-            let calls = self.0.clone();
-            let mut edits = vec![Edit::Add {
-                path: "source".into(),
-                definition: Arc::new(ComponentDef::primitive(
-                    Arc::new(Interface::new([], []).unwrap()),
-                    Arc::new(move || Source(calls.clone())),
-                )),
-            }];
-            if self.1 {
-                edits.push(Edit::AddSource("source".into()));
-            }
-            support::contribution("main", NetworkPatch::new(edits)).register(into)
-        }
-    }
-    for explicit in [false, true] {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let options = BuildOptions::default();
-        let snapshot = support::snapshot("fixture", Plugin(calls.clone(), explicit));
-        let kernel = Kernel::build_with_options(
-            [snapshot],
-            options.with_dispatcher(Arc::new(LocalProcessDispatcher)),
-        )
-        .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        kernel.run_steps(1).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), usize::from(explicit));
-    }
-}
-#[test]
 fn dispatcher_jobs_enter_guards_on_the_executing_worker() {
     struct Dispatcher(Arc<Mutex<Vec<ActivationJob>>>);
     impl ProcessDispatcher for Dispatcher {
@@ -272,7 +232,7 @@ fn process_callback_reentry_fails_fast_without_holding_the_session_mutex() {
             let access = self.0.clone();
             let failures = self.1.clone();
             let source = Arc::new(ComponentDef::primitive(
-                Arc::new(Interface::new([], []).unwrap()),
+                Arc::new(Interface::new([PortDef::local::<()>("run")], []).unwrap()),
                 Arc::new(move || ReentrantProcess(access.clone(), failures.clone())),
             ));
             support::contribution(
@@ -282,7 +242,7 @@ fn process_callback_reentry_fails_fast_without_holding_the_session_mutex() {
                         path: "source".into(),
                         definition: source,
                     },
-                    Edit::AddSource("source".into()),
+                    Edit::expose_input("run", [("source", "run")], support::capacity()),
                 ]),
             )
             .register(into)
@@ -300,6 +260,7 @@ fn process_callback_reentry_fails_fast_without_holding_the_session_mutex() {
     .unwrap();
     let kernel = Arc::new(kernel);
     *access.lock().unwrap() = Some(Arc::downgrade(&kernel));
+    kernel.inject("run", Value::local(())).unwrap();
 
     assert_eq!(kernel.run_steps(1).unwrap().steps, 1);
     assert_eq!(
@@ -334,7 +295,7 @@ fn process_callback_does_not_hold_kernel_session_mutex() {
             let kernel = self.0.clone();
             let result = self.1.clone();
             let source = Arc::new(ComponentDef::primitive(
-                Arc::new(Interface::new([], []).unwrap()),
+                Arc::new(Interface::new([PortDef::local::<()>("run")], []).unwrap()),
                 Arc::new(move || Probe(kernel.clone(), result.clone())),
             ));
             support::contribution(
@@ -344,7 +305,7 @@ fn process_callback_does_not_hold_kernel_session_mutex() {
                         path: "probe".into(),
                         definition: source,
                     },
-                    Edit::AddSource("probe".into()),
+                    Edit::expose_input("run", [("probe", "run")], support::capacity()),
                 ]),
             )
             .register(into)
@@ -365,6 +326,7 @@ fn process_callback_does_not_hold_kernel_session_mutex() {
     .unwrap();
     let kernel = Arc::new(kernel);
     *kernel_ref.lock().unwrap() = Some(Arc::downgrade(&kernel));
+    kernel.inject("run", Value::local(())).unwrap();
 
     assert_eq!(kernel.run_steps(1).unwrap().steps, 1);
     assert_eq!(

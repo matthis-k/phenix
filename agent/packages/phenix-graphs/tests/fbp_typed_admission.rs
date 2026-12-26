@@ -4,7 +4,7 @@ use phenix_graph::{
     connection::ConnectionError,
     network::CompiledNetwork,
     process::{Process, ProcessContext, ProcessEmission, Step},
-    runtime::{RequestError, RequestQueuePolicy, RequestStatus, SessionOptions},
+    runtime::{RequestError, RequestStatus, SessionOptions},
 };
 use std::{
     num::NonZeroUsize,
@@ -203,122 +203,110 @@ fn full_closed_and_terminal_return_the_constructed_value() {
 }
 
 #[test]
-fn scoped_admission_preserves_metadata_authority_credit_and_lane_reuse() {
-    for policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        let key = InputKey::<Wire<0>>::encoded("public");
-        let compiled = network(key);
-        let mut session = compiled.start_with_options(SessionOptions {
-            request_queue_policy: policy,
-            max_requests: NonZeroUsize::new(1).unwrap(),
-            ..Default::default()
-        });
-        let mut foreign = compiled.start();
-        let foreign_id = foreign.begin_request(None).unwrap();
-        let encodes = Arc::new(AtomicUsize::new(0));
-        let mut calls = 0;
-        let mut payload = || {
-            calls += 1;
-            Wire(calls, encodes.clone())
-        };
-        let error = session
-            .inject_request_key(foreign_id, key, payload())
-            .unwrap_err();
-        assert_eq!(error.reason, RequestError::Foreign);
-        assert_eq!(error.value.bytes(), 1_i64.to_le_bytes());
-        let id = session.begin_request(None).unwrap();
-        assert_eq!(session.begin_request(None), Err(RequestError::Full));
-        let error = session
-            .inject_request_key(id, InputKey::<Wire<0>>::encoded("private.in"), payload())
-            .unwrap_err();
-        assert_eq!(
-            error.reason,
-            RequestError::Transport(ConnectionError::InvalidDestination)
-        );
-        assert_eq!(error.value.bytes(), 2_i64.to_le_bytes());
-        let error = session
-            .inject_request_key(id, InputKey::<i64>::new("public"), 0)
-            .unwrap_err();
-        assert_eq!(
-            error.reason,
-            RequestError::Transport(ConnectionError::WrongType)
-        );
-        assert_eq!(error.value.borrow::<i64>(), Some(&0));
-        session.inject_request_key(id, key, payload()).unwrap();
-        session.inject_request_key(id, key, payload()).unwrap();
-        let error = session.inject_request_key(id, key, payload()).unwrap_err();
-        assert_eq!(error.reason, RequestError::Transport(ConnectionError::Full));
-        assert_eq!(error.value.bytes(), 5_i64.to_le_bytes());
-        session.close_request(id).unwrap();
-        let error = session.inject_request_key(id, key, payload()).unwrap_err();
-        assert_eq!(error.reason, RequestError::Sealed);
-        assert_eq!(error.value.bytes(), 6_i64.to_le_bytes());
-        session.run_until_idle(32);
-        for expected in [3_i64, 4] {
-            let packet = session.take_request_output(id, "result").unwrap().unwrap();
-            assert_eq!(packet.value().bytes(), expected.to_le_bytes());
-            let metadata = packet.metadata().unwrap();
-            assert_eq!(metadata.request(), Some(id));
-            assert_eq!(metadata.capture(), Some("result"));
-            assert_eq!(metadata.output(), "out");
-        }
-        assert_eq!(
-            session.request_status(id),
-            Ok(RequestStatus::Settled { captures: 2 })
-        );
-        session.release_request(id).unwrap();
-        let next = session.begin_request(Some("result")).unwrap();
-        assert_ne!(next, id);
-        let error = session.inject_request_key(id, key, payload()).unwrap_err();
-        assert_eq!(error.reason, RequestError::Stale);
-        assert_eq!(error.value.bytes(), 7_i64.to_le_bytes());
-        session.inject_request_key(next, key, payload()).unwrap();
-        session.close_request(next).unwrap();
-        session.run_until_idle(32);
-        let packet = session
-            .take_request_output(next, "result")
-            .unwrap()
-            .unwrap();
-        assert_eq!(packet.value().bytes(), 8_i64.to_le_bytes());
-        assert_eq!(packet.metadata().unwrap().request(), Some(next));
-        session.release_request(next).unwrap();
-        let terminal = session.begin_request(None).unwrap();
-        session.cancel();
-        let error = session
-            .inject_request_key(terminal, key, payload())
-            .unwrap_err();
-        assert_eq!(error.reason, RequestError::Stale);
-        assert_eq!(error.value.bytes(), 9_i64.to_le_bytes());
-        assert_eq!(encodes.load(Ordering::SeqCst), 9);
+fn scoped_admission_preserves_metadata_authority_and_credit() {
+    let key = InputKey::<Wire<0>>::encoded("public");
+    let compiled = network(key);
+    let mut session = compiled.start_with_options(SessionOptions {
+        max_requests: NonZeroUsize::new(1).unwrap(),
+        ..Default::default()
+    });
+    let mut foreign = compiled.start();
+    let foreign_id = foreign.begin_request(None).unwrap();
+    let encodes = Arc::new(AtomicUsize::new(0));
+    let mut calls = 0;
+    let mut payload = || {
+        calls += 1;
+        Wire(calls, encodes.clone())
+    };
+    let error = session
+        .inject_request_key(foreign_id, key, payload())
+        .unwrap_err();
+    assert_eq!(error.reason, RequestError::Foreign);
+    assert_eq!(error.value.bytes(), 1_i64.to_le_bytes());
+    let id = session.begin_request(None).unwrap();
+    assert_eq!(session.begin_request(None), Err(RequestError::Full));
+    let error = session
+        .inject_request_key(id, InputKey::<Wire<0>>::encoded("private.in"), payload())
+        .unwrap_err();
+    assert_eq!(
+        error.reason,
+        RequestError::Transport(ConnectionError::InvalidDestination)
+    );
+    assert_eq!(error.value.bytes(), 2_i64.to_le_bytes());
+    let error = session
+        .inject_request_key(id, InputKey::<i64>::new("public"), 0)
+        .unwrap_err();
+    assert_eq!(
+        error.reason,
+        RequestError::Transport(ConnectionError::WrongType)
+    );
+    assert_eq!(error.value.borrow::<i64>(), Some(&0));
+    session.inject_request_key(id, key, payload()).unwrap();
+    session.inject_request_key(id, key, payload()).unwrap();
+    let error = session.inject_request_key(id, key, payload()).unwrap_err();
+    assert_eq!(error.reason, RequestError::Transport(ConnectionError::Full));
+    assert_eq!(error.value.bytes(), 5_i64.to_le_bytes());
+    session.close_request(id).unwrap();
+    let error = session.inject_request_key(id, key, payload()).unwrap_err();
+    assert_eq!(error.reason, RequestError::Sealed);
+    assert_eq!(error.value.bytes(), 6_i64.to_le_bytes());
+    session.run_until_idle(32);
+    for expected in [3_i64, 4] {
+        let packet = session.take_request_output(id, "result").unwrap().unwrap();
+        assert_eq!(packet.value().bytes(), expected.to_le_bytes());
+        let metadata = packet.metadata().unwrap();
+        assert_eq!(metadata.request(), Some(id));
+        assert_eq!(metadata.capture(), Some("result"));
+        assert_eq!(metadata.output(), "out");
     }
+    assert_eq!(
+        session.request_status(id),
+        Ok(RequestStatus::Settled { captures: 2 })
+    );
+    session.release_request(id).unwrap();
+    let next = session.begin_request(Some("result")).unwrap();
+    assert_ne!(next, id);
+    let error = session.inject_request_key(id, key, payload()).unwrap_err();
+    assert_eq!(error.reason, RequestError::Stale);
+    assert_eq!(error.value.bytes(), 7_i64.to_le_bytes());
+    session.inject_request_key(next, key, payload()).unwrap();
+    session.close_request(next).unwrap();
+    session.run_until_idle(32);
+    let packet = session
+        .take_request_output(next, "result")
+        .unwrap()
+        .unwrap();
+    assert_eq!(packet.value().bytes(), 8_i64.to_le_bytes());
+    assert_eq!(packet.metadata().unwrap().request(), Some(next));
+    session.release_request(next).unwrap();
+    let terminal = session.begin_request(None).unwrap();
+    session.cancel();
+    let error = session
+        .inject_request_key(terminal, key, payload())
+        .unwrap_err();
+    assert_eq!(error.reason, RequestError::Stale);
+    assert_eq!(error.value.bytes(), 9_i64.to_le_bytes());
+    assert_eq!(encodes.load(Ordering::SeqCst), 9);
 }
 
 #[test]
 fn scoped_local_move_only_values_retain_their_payload_on_rejection() {
-    for policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        let mut session = network(LOCAL).start_with_options(SessionOptions {
-            request_queue_policy: policy,
-            ..Default::default()
-        });
-        let id = session.begin_request(Some("result")).unwrap();
-        session
-            .inject_request_key(id, LOCAL, MoveOnly("scoped".into()))
-            .unwrap();
-        session.close_request(id).unwrap();
-        let error = session
-            .inject_request_key(id, LOCAL, MoveOnly("retained".into()))
-            .unwrap_err();
-        assert_eq!(error.reason, RequestError::Sealed);
-        assert_eq!(error.value.borrow::<MoveOnly>().unwrap().0, "retained");
-        session.run_until_idle(32);
-        let packet = session.take_request_output(id, "result").unwrap().unwrap();
-        assert_eq!(packet.value().borrow::<MoveOnly>().unwrap().0, "scoped");
-        assert_eq!(packet.metadata().unwrap().request(), Some(id));
-        session.release_request(id).unwrap();
-    }
+    let mut session = network(LOCAL).start_with_options(SessionOptions {
+        ..Default::default()
+    });
+    let id = session.begin_request(Some("result")).unwrap();
+    session
+        .inject_request_key(id, LOCAL, MoveOnly("scoped".into()))
+        .unwrap();
+    session.close_request(id).unwrap();
+    let error = session
+        .inject_request_key(id, LOCAL, MoveOnly("retained".into()))
+        .unwrap_err();
+    assert_eq!(error.reason, RequestError::Sealed);
+    assert_eq!(error.value.borrow::<MoveOnly>().unwrap().0, "retained");
+    session.run_until_idle(32);
+    let packet = session.take_request_output(id, "result").unwrap().unwrap();
+    assert_eq!(packet.value().borrow::<MoveOnly>().unwrap().0, "scoped");
+    assert_eq!(packet.metadata().unwrap().request(), Some(id));
+    session.release_request(id).unwrap();
 }

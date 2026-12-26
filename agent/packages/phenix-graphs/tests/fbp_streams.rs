@@ -2,23 +2,25 @@ use phenix_graph::{
     Value,
     interface::{Interface, PortDef},
     network::{CompiledNetwork, NetworkBuilder},
-    process::{
-        ActivationJob, DispatchResult, Process, ProcessContext, ProcessDispatcher, ProcessEmission,
-        Step,
-    },
+    process::{Process, ProcessContext, ProcessEmission, Step},
     runtime::{
-        NetworkSession, PolicyDeclaration, Readiness, ReadinessPolicy, ReadinessSnapshot,
-        SelectionRule, SessionOptions, SessionState,
+        NetworkSession, Readiness, ReadinessPolicy, ReadinessSnapshot, SessionOptions, SessionState,
     },
 };
 use std::{
     num::NonZeroUsize,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
 };
+
+#[path = "support/correlated.rs"]
+mod correlated;
+#[path = "support/ready.rs"]
+mod ready;
+use correlated::correlated_all;
+use ready::Ready;
 
 fn one() -> NonZeroUsize {
     NonZeroUsize::new(1).unwrap()
@@ -44,6 +46,9 @@ impl Process for Counter {
     }
 }
 fn counter(effects: Arc<AtomicUsize>) -> CompiledNetwork {
+    counter_with(Readiness::Any, effects)
+}
+fn counter_with(readiness: Readiness, effects: Arc<AtomicUsize>) -> CompiledNetwork {
     let mut b = NetworkBuilder::new();
     let interface = Arc::new(
         Interface::new(
@@ -56,11 +61,11 @@ fn counter(effects: Arc<AtomicUsize>) -> CompiledNetwork {
         .node(
             "counter",
             interface,
-            Arc::new(move || Counter {
+            Arc::new(Ready(readiness, move || Counter {
                 sum: 0,
                 emitted: false,
                 effects: effects.clone(),
-            }),
+            })),
         )
         .unwrap();
     b.expose_input("input", p.wire_input::<i64>("in").unwrap(), one())
@@ -73,58 +78,6 @@ fn options() -> SessionOptions {
     SessionOptions {
         capture_capacity: one(),
         ..Default::default()
-    }
-}
-
-#[test]
-fn standard_and_external_selectors_execute_the_same_input_contract() {
-    struct ExternalAny;
-    impl ReadinessPolicy for ExternalAny {
-        fn declaration(&self) -> PolicyDeclaration {
-            PolicyDeclaration {
-                rule: Some(SelectionRule::Any),
-                correlated: false,
-            }
-        }
-
-        fn select(&self, snapshot: &ReadinessSnapshot) -> Vec<String> {
-            snapshot
-                .heads
-                .iter()
-                .filter(|head| head.available)
-                .take(1)
-                .map(|head| head.port.clone())
-                .collect()
-        }
-    }
-
-    static EXTERNAL: ExternalAny = ExternalAny;
-    for policy in [
-        Readiness::ANY,
-        Readiness::from_static(&EXTERNAL),
-        Readiness::from_policy(ExternalAny),
-    ] {
-        assert_eq!(policy.declaration(), Readiness::ANY.declaration());
-        let effects = Arc::new(AtomicUsize::new(0));
-        let mut config = options();
-        config.readiness.insert("counter".into(), policy);
-        let mut session = counter(effects.clone()).start_with_options(config);
-        for (value, expected) in [(2_i64, 2_i64), (3, 5)] {
-            session.inject("input", Value::of(value)).unwrap();
-            session.run_until_idle(64);
-            assert!(session.failure().is_none());
-            assert_eq!(
-                session
-                    .take_output("output")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .get::<i64>()
-                    .unwrap(),
-                expected
-            );
-        }
-        assert_eq!(effects.load(Ordering::SeqCst), 2);
     }
 }
 
@@ -147,19 +100,14 @@ impl ReadinessPolicy for ReadinessCalls {
 #[test]
 fn session_state_is_read_only_and_does_not_execute_custom_readiness() {
     let effects = Arc::new(AtomicUsize::new(0));
-    let compiled = counter(effects.clone());
     let calls = Arc::new(AtomicUsize::new(0));
     let allowed = Arc::new(AtomicBool::new(false));
-    let mut config = options();
-    config.readiness.insert(
-        "counter".into(),
-        Readiness::new(Arc::new(ReadinessCalls(calls.clone(), allowed.clone()))),
-    );
-    let mut session = compiled.start_with_options(config);
+    let readiness = Readiness::from_policy(ReadinessCalls(calls.clone(), allowed.clone()));
+    let compiled = counter_with(readiness, effects.clone());
+    let mut session = compiled.start_with_options(options());
     let before_query = calls.load(Ordering::SeqCst);
     // Startup has no input heads, so the custom policy need not be invoked.
     assert_eq!(session.state(), SessionState::Quiescent);
-    assert_eq!(session.input_waits().len(), 1);
     assert_eq!(calls.load(Ordering::SeqCst), before_query);
     assert_eq!(effects.load(Ordering::SeqCst), 0);
 
@@ -169,14 +117,12 @@ fn session_state_is_read_only_and_does_not_execute_custom_readiness() {
     let snapshot: &NetworkSession = &session;
     for _ in 0..4 {
         assert_eq!(snapshot.state(), SessionState::Waiting);
-        assert!(snapshot.input_waits().is_empty());
     }
     assert_eq!(calls.load(Ordering::SeqCst), after_admission);
 
     allowed.store(true, Ordering::SeqCst);
     // A pure observation does not drive a newly enabled readiness policy.
     assert_eq!(snapshot.state(), SessionState::Waiting);
-    assert!(snapshot.input_waits().is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), after_admission);
     assert!(session.run_until_idle(64).steps > 0);
     assert_eq!(
@@ -190,43 +136,6 @@ fn session_state_is_read_only_and_does_not_execute_custom_readiness() {
         2
     );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn deferred_job_supervision_invalidates_ticket_without_reclaiming_owned_process() {
-    use phenix_graph::process::HandoffError;
-    use std::time::{Duration, Instant};
-
-    let compiled = counter(Arc::new(AtomicUsize::new(0)));
-    let mut config = options();
-    config.deferred_timeout = Some(Duration::from_secs(1));
-    let mut session = compiled.start_with_options(config);
-    session.inject("input", Value::of(7_i64)).unwrap();
-    let (_, job) = session.next_job().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let overdue = session.overdue_jobs(deadline);
-    assert_eq!(overdue.len(), 1);
-    assert_eq!(overdue[0].ticket, job.ticket());
-    assert_eq!(session.state(), SessionState::Waiting);
-    assert_eq!(session.supervise_deferred(deadline), overdue);
-    assert_eq!(session.state(), SessionState::Failed);
-    assert!(
-        session
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .unwrap()
-            .contains("deferred job timeout")
-    );
-    assert!(session.overdue_jobs(deadline).is_empty());
-    let (reason, _returned) = session.complete_job(job.run()).unwrap_err();
-    assert_eq!(reason, HandoffError::StaleCompletion);
-
-    let mut unrestricted = compiled.start();
-    unrestricted.inject("input", Value::of(9_i64)).unwrap();
-    let (index, job) = unrestricted.next_job().unwrap();
-    assert!(unrestricted.overdue_jobs(deadline).is_empty());
-    unrestricted.complete(index, job.run()).unwrap();
-    assert_ne!(unrestricted.state(), SessionState::Failed);
 }
 
 #[test]
@@ -289,7 +198,6 @@ fn slow_capture_retains_emission_without_repeating_effects() {
         phenix_graph::connection::ConnectionError::Full
     );
     assert_eq!(error.value.get::<i64>().unwrap(), 8);
-    assert_eq!(s.blocked_queues().len(), 1);
     for _ in 0..5 {
         s.run_until_idle(100);
     }
@@ -423,7 +331,7 @@ fn split_join_multiple_outputs_and_zero_output_sink() {
                 )
                 .unwrap(),
             ),
-            Arc::new(|| Join),
+            Arc::new(Ready(Readiness::All, || Join)),
         )
         .unwrap();
     b.connect(
@@ -440,8 +348,7 @@ fn split_join_multiple_outputs_and_zero_output_sink() {
     .unwrap();
     b.expose_input("input", split.wire_input::<i64>("in").unwrap(), one())
         .unwrap();
-    let mut opts = options();
-    opts.readiness.insert("join".into(), Readiness::ALL);
+    let opts = options();
     let mut s = b
         .build()
         .unwrap()
@@ -474,52 +381,23 @@ impl Process for Source {
     }
 }
 #[test]
-fn explicit_source_wakes_later_and_local_type_validation() {
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "source",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
-            Arc::new(|| Source { emitted: false }),
-        )
-        .unwrap();
-    b.start(&p).unwrap();
-    b.expose_output("out", p.output::<i64>("out").unwrap())
-        .unwrap();
-    let mut s = b.build().unwrap().compile().unwrap().start();
-    let wake = s.wake_handle("source").unwrap();
-    assert_eq!(s.run_until_idle(100).state, SessionState::Waiting);
-    assert_eq!(
-        s.take_output("out")
-            .unwrap()
-            .unwrap()
-            .value()
-            .borrow::<i64>(),
-        Some(&42)
-    );
-    wake.wake();
-    wake.wake();
-    s.run_until_idle(100);
-    assert!(s.take_output("out").unwrap().is_some());
-    assert!(s.take_output("out").unwrap().is_none());
-    let mut wire = counter(Arc::new(AtomicUsize::new(0))).start();
-    assert_eq!(
-        wire.inject_local("input", 1_i64).unwrap_err().reason,
-        phenix_graph::connection::ConnectionError::WrongType
-    );
-}
-
-#[test]
 fn capture_aliases_are_one_atomic_fanout() {
     let mut b = NetworkBuilder::new();
     let p = b
         .node(
             "source",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<i64>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(|| Source { emitted: false }),
         )
         .unwrap();
-    b.start(&p).unwrap();
+    b.expose_input("run", p.input::<()>("run").unwrap(), one())
+        .unwrap();
     b.expose_output("a", p.output::<i64>("out").unwrap())
         .unwrap();
     b.expose_output("b", p.output::<i64>("out").unwrap())
@@ -530,275 +408,17 @@ fn capture_aliases_are_one_atomic_fanout() {
         .compile()
         .unwrap()
         .start_with_options(options());
+    s.inject_local("run", ()).unwrap();
     s.run_until_idle(100);
     s.take_output("a").unwrap().unwrap();
-    s.wake_handle("source").unwrap().wake();
+    s.inject_local("run", ()).unwrap();
+
     assert_eq!(s.run_until_idle(100).state, SessionState::Waiting);
     assert!(s.take_output("a").unwrap().is_none());
     s.take_output("b").unwrap().unwrap();
     s.run_until_idle(100);
     assert!(s.take_output("a").unwrap().is_some());
     assert!(s.take_output("b").unwrap().is_some());
-}
-
-struct Waiter {
-    phase: usize,
-    total: Arc<AtomicUsize>,
-    wait_inputs: bool,
-    lane: Arc<Mutex<Option<usize>>>,
-}
-impl Process for Waiter {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        *self.lane.lock().unwrap() = cx.correlation_lane();
-        match self.phase {
-            0 => {
-                cx.take("a").unwrap();
-                self.phase = 1;
-            }
-            _ => {
-                if let Some(value) = cx.take("b") {
-                    self.total
-                        .fetch_add(value.get::<i64>()? as usize, Ordering::SeqCst);
-                } else if cx.is_closed("b") {
-                    return Ok(Step::Finished);
-                } else {
-                    return Err(phenix_graph::Failure::application_message(
-                        "resumed without data or EOS",
-                    ));
-                }
-            }
-        }
-        Ok(if self.wait_inputs {
-            Step::WaitInputs(Readiness::ANY)
-        } else {
-            Step::WaitInput("b".into())
-        })
-    }
-}
-#[test]
-fn wait_input_resumes_same_activation_for_values_and_eos() {
-    let total = Arc::new(AtomicUsize::new(0));
-    let shared = total.clone();
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "wait",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("a").unwrap(),
-                        PortDef::wire::<i64>("b").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || Waiter {
-                phase: 0,
-                total: shared.clone(),
-                wait_inputs: false,
-                lane: Arc::new(Mutex::new(None)),
-            }),
-        )
-        .unwrap();
-    for port in ["a", "b"] {
-        b.expose_input(port, p.wire_input::<i64>(port).unwrap(), one())
-            .unwrap();
-    }
-    let mut s = b.build().unwrap().compile().unwrap().start();
-    s.inject("a", Value::of(1_i64)).unwrap();
-    assert_eq!(s.run_until_idle(10).state, SessionState::Waiting);
-    let activation = s.last_step().unwrap().activation;
-    for n in [2_i64, 3] {
-        s.inject("b", Value::of(n)).unwrap();
-        s.run_until_idle(10);
-        assert_eq!(s.last_step().unwrap().activation, activation);
-    }
-    assert_eq!(total.load(Ordering::SeqCst), 5);
-    s.close_input("b").unwrap();
-    assert_ne!(s.run_until_idle(10).state, SessionState::Completed);
-    s.close_input("a").unwrap();
-    assert_eq!(s.state(), SessionState::Completed);
-}
-
-#[test]
-fn input_waits_follow_waiter_ownership_and_live_lane_registration() {
-    use phenix_graph::runtime::{QueueEndpoint, RequestQueuePolicy};
-
-    for (policy, wait_inputs) in [
-        (RequestQueuePolicy::SharedFifo, false),
-        (RequestQueuePolicy::SharedFifo, true),
-        (RequestQueuePolicy::BoundedLanes, false),
-        (RequestQueuePolicy::BoundedLanes, true),
-    ] {
-        let total = Arc::new(AtomicUsize::new(0));
-        let shared = total.clone();
-        let lane = Arc::new(Mutex::new(None));
-        let observed_lane = lane.clone();
-        let mut b = NetworkBuilder::new();
-        let p = b
-            .node(
-                "wait",
-                Arc::new(
-                    Interface::new(
-                        [
-                            PortDef::wire::<i64>("a").unwrap(),
-                            PortDef::wire::<i64>("b").unwrap(),
-                        ],
-                        [],
-                    )
-                    .unwrap(),
-                ),
-                Arc::new(move || Waiter {
-                    phase: 0,
-                    total: shared.clone(),
-                    wait_inputs,
-                    lane: observed_lane.clone(),
-                }),
-            )
-            .unwrap();
-        for port in ["a", "b"] {
-            b.expose_input(port, p.wire_input::<i64>(port).unwrap(), one())
-                .unwrap();
-        }
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut config = restarting_options();
-        config.max_requests = NonZeroUsize::new(2).unwrap();
-        config.request_queue_policy = policy;
-        config.readiness.insert(
-            "wait".into(),
-            Readiness::new(Arc::new(ReadinessCalls(
-                calls.clone(),
-                Arc::new(AtomicBool::new(true)),
-            ))),
-        );
-        let mut s = b
-            .build()
-            .unwrap()
-            .compile()
-            .unwrap()
-            .start_with_options(config);
-        let queues = |s: &NetworkSession| {
-            let before = calls.load(Ordering::SeqCst);
-            let waits = s.input_waits();
-            assert_eq!(calls.load(Ordering::SeqCst), before);
-            waits
-                .into_iter()
-                .map(|wait| {
-                    let QueueEndpoint::Input(port) = wait.producer else {
-                        panic!("expected ingress producer");
-                    };
-                    assert!(matches!(
-                        wait.consumer,
-                        QueueEndpoint::Process { index: 0, port: ref name } if name == &port
-                    ));
-                    assert_eq!(wait.occupancy, 0);
-                    assert_eq!(wait.capacity, one().get());
-                    (port, wait.queue)
-                })
-                .collect::<Vec<_>>()
-        };
-        let waited_ports = |entries: &[(String, usize)]| {
-            entries
-                .iter()
-                .filter(|(port, _)| wait_inputs || port == "b")
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        let canonical = queues(&s);
-        assert_eq!(
-            canonical
-                .iter()
-                .map(|(port, _)| port.as_str())
-                .collect::<Vec<_>>(),
-            ["a", "b"]
-        );
-        let a = s.begin_request(None).unwrap();
-        let a_idle = queues(&s);
-        let a_queues = if policy == RequestQueuePolicy::BoundedLanes {
-            a_idle
-                .iter()
-                .filter(|entry| !canonical.contains(entry))
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            canonical.clone()
-        };
-        let b = s.begin_request(None).unwrap();
-        let all_idle = queues(&s);
-        if policy == RequestQueuePolicy::BoundedLanes {
-            assert_eq!(a_queues.len(), 2);
-            // Idle diagnostics keep canonical, A, then B within each port.
-            assert_eq!(all_idle.len(), 6);
-            for (position, port) in ["a", "b"].into_iter().enumerate() {
-                assert_eq!(all_idle[position * 3], canonical[position]);
-                assert_eq!(all_idle[position * 3 + 1], a_queues[position]);
-                assert_eq!(all_idle[position * 3 + 2].0, port);
-            }
-        } else {
-            assert_eq!(all_idle, canonical);
-        }
-
-        s.inject_request(a, "a", Value::of(1_i64)).unwrap();
-        assert_eq!(s.run_until_idle(10).steps, 1);
-        assert_eq!(*lane.lock().unwrap(), Some(0));
-        assert_eq!(queues(&s), waited_ports(&a_queues));
-        s.inject_request(b, "b", Value::of(99_i64)).unwrap();
-        assert_eq!(s.run_until_idle(10).steps, 0);
-        assert_eq!(s.request_work(a).unwrap().waiting_input, 1);
-        assert_eq!(total.load(Ordering::SeqCst), 0);
-        // Shared FIFO's occupied b queue is not an empty-queue dependency.
-        let expected = if policy == RequestQueuePolicy::SharedFifo {
-            waited_ports(&canonical)
-                .into_iter()
-                .filter(|(port, _)| port != "b")
-                .collect()
-        } else {
-            waited_ports(&a_queues)
-        };
-        assert_eq!(queues(&s), expected);
-        s.cancel_request(b).unwrap();
-        s.release_request(b).unwrap();
-        assert_eq!(queues(&s), waited_ports(&a_queues));
-        s.cancel_request(a).unwrap();
-        s.release_request(a).unwrap();
-        assert_eq!(queues(&s), canonical);
-
-        let reused = s.begin_request(None).unwrap();
-        assert_eq!(queues(&s), a_idle);
-        s.inject_request(reused, "a", Value::of(2_i64)).unwrap();
-        assert_eq!(s.run_until_idle(10).steps, 1);
-        assert_eq!(*lane.lock().unwrap(), Some(0));
-        assert_eq!(queues(&s), waited_ports(&a_queues));
-        s.inject_request(reused, "b", Value::of(3_i64)).unwrap();
-        assert_eq!(s.run_until_idle(10).steps, 1);
-        assert_eq!(total.load(Ordering::SeqCst), 3);
-        assert_eq!(queues(&s), waited_ports(&a_queues));
-        s.cancel_request(reused).unwrap();
-        s.release_request(reused).unwrap();
-
-        let _a = s.begin_request(None).unwrap();
-        let b = s.begin_request(None).unwrap();
-        assert_eq!(queues(&s), all_idle);
-        s.inject("a", Value::of(4_i64)).unwrap();
-        assert_eq!(s.run_until_idle(10).steps, 1);
-        assert_eq!(*lane.lock().unwrap(), None);
-        assert_eq!(queues(&s), waited_ports(&canonical));
-        s.inject_request(b, "b", Value::of(99_i64)).unwrap();
-        assert_eq!(s.run_until_idle(10).steps, 0);
-        if policy == RequestQueuePolicy::SharedFifo {
-            assert_eq!(queues(&s), expected);
-        } else {
-            assert_eq!(queues(&s), waited_ports(&canonical));
-        }
-        assert_eq!(total.load(Ordering::SeqCst), 3);
-        if policy == RequestQueuePolicy::BoundedLanes {
-            s.inject("b", Value::of(5_i64)).unwrap();
-            assert_eq!(s.run_until_idle(10).steps, 1);
-            assert_eq!(total.load(Ordering::SeqCst), 8);
-            assert_eq!(queues(&s), waited_ports(&canonical));
-        }
-    }
 }
 
 #[test]
@@ -861,64 +481,6 @@ fn ingress_fanout_is_atomic_when_one_branch_is_slow() {
     assert_eq!(effects[0].load(Ordering::SeqCst), 4);
 }
 
-struct Inspect {
-    expected: usize,
-    seen: Arc<AtomicUsize>,
-}
-impl Process for Inspect {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        assert_eq!(cx.inputs().count(), self.expected);
-        self.seen.fetch_add(1, Ordering::SeqCst);
-        Ok(Step::Complete)
-    }
-}
-#[test]
-fn at_least_policy_requires_distinct_ports_and_reserves_exactly_n() {
-    let mut b = NetworkBuilder::new();
-    let seen = Arc::new(AtomicUsize::new(0));
-    let shared = seen.clone();
-    let p = b
-        .node(
-            "n",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("a").unwrap(),
-                        PortDef::wire::<i64>("b").unwrap(),
-                        PortDef::wire::<i64>("c").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || Inspect {
-                expected: 2,
-                seen: shared.clone(),
-            }),
-        )
-        .unwrap();
-    for port in ["a", "b", "c"] {
-        b.expose_input(port, p.wire_input::<i64>(port).unwrap(), one())
-            .unwrap();
-    }
-    let mut options = options();
-    options.readiness.insert(
-        "n".into(),
-        Readiness::at_least(NonZeroUsize::new(2).unwrap()),
-    );
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(options);
-    s.inject("a", Value::of(1_i64)).unwrap();
-    assert_eq!(s.run_until_idle(10).steps, 0);
-    s.inject("b", Value::of(2_i64)).unwrap();
-    s.run_until_idle(10);
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
-}
-
 #[test]
 fn step_budget_and_rejected_jobs_preserve_reservation() {
     let effects = Arc::new(AtomicUsize::new(0));
@@ -943,7 +505,13 @@ fn capture_and_step_metadata_use_actual_compiled_producer_origin() {
     use phenix_graph::compose::{Composer, Edit, NetworkPatch, Registration};
     use phenix_graph::{GraphOrigin, component::ComponentDef};
     let origin = GraphOrigin::default();
-    let interface = Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap());
+    let interface = Arc::new(
+        Interface::new(
+            [PortDef::local::<()>("run")],
+            [PortDef::local::<i64>("out")],
+        )
+        .unwrap(),
+    );
     let definition = ComponentDef::primitive(interface, Arc::new(|| Source { emitted: false }));
     let mut composer = Composer::default();
     let mut s = composer
@@ -953,19 +521,19 @@ fn capture_and_step_metadata_use_actual_compiled_producer_origin() {
             origin.clone(),
             NetworkPatch::new([
                 Edit::add("source", definition),
-                Edit::AddSource("source".into()),
+                Edit::expose_input("run", [("source", "run")], one()),
                 Edit::expose_output("out", ("source", "out")),
             ]),
         ))
         .unwrap()
         .start();
+    s.inject_local("run", ()).unwrap();
     let (index, job) = s.next_job().unwrap();
+    let metadata = job.metadata().unwrap().clone();
     let ticket = job.ticket();
     s.complete(index, job.run()).unwrap();
-    let metadata = s.last_step().unwrap();
     assert_eq!(metadata.origin.as_ref(), Some(&origin));
     assert_eq!(metadata.path, "source");
-    assert_eq!(metadata.output.as_deref(), Some("out"));
     assert_eq!(metadata.activation, ticket.activation());
     assert_eq!(s.run_until_idle(10).publications, 1);
     assert_eq!(s.take_output("out").unwrap().unwrap().origin, Some(origin));
@@ -1006,14 +574,17 @@ fn wrong_emitted_schema_fails_even_with_no_output_consumers() {
                 let p = b
                     .node(
                         "bad",
-                        Arc::new(Interface::new([], [port.clone()]).unwrap()),
+                        Arc::new(
+                            Interface::new([PortDef::local::<()>("run")], [port.clone()]).unwrap(),
+                        ),
                         Arc::new(move || BadEmission {
                             output,
                             value: emitted.clone(),
                         }),
                     )
                     .unwrap();
-                b.start(&p).unwrap();
+                b.expose_input("run", p.input::<()>("run").unwrap(), one())
+                    .unwrap();
                 let mut opts = options();
                 if discard {
                     opts.discard_outputs.insert(("bad".into(), "out".into()));
@@ -1024,6 +595,7 @@ fn wrong_emitted_schema_fails_even_with_no_output_consumers() {
                     .compile()
                     .unwrap()
                     .start_with_options(opts);
+                s.inject_local("run", ()).unwrap();
                 let report = s.run_until_idle(10);
                 assert_eq!(report.state, SessionState::Failed);
                 assert_eq!(report.publications, 0);
@@ -1098,7 +670,7 @@ impl Drop for DropPayload {
 struct Hold;
 impl Process for Hold {
     fn step(&mut self, _: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        Ok(Step::Yield)
+        Ok(Step::WaitWake)
     }
 }
 #[test]
@@ -1224,7 +796,7 @@ fn correlated_join_with(policy: Readiness) -> phenix_graph::runtime::NetworkSess
                 )
                 .unwrap(),
             ),
-            Arc::new(|| CorrelatedJoin { emitted: false }),
+            Arc::new(Ready(policy, || CorrelatedJoin { emitted: false })),
         )
         .unwrap();
     for port in ["a", "b"] {
@@ -1239,7 +811,6 @@ fn correlated_join_with(policy: Readiness) -> phenix_graph::runtime::NetworkSess
         .unwrap();
     let mut options = options();
     options.capture_capacity = NonZeroUsize::new(2).unwrap();
-    options.readiness.insert("join".into(), policy);
     b.build()
         .unwrap()
         .compile()
@@ -1247,14 +818,14 @@ fn correlated_join_with(policy: Readiness) -> phenix_graph::runtime::NetworkSess
         .start_with_options(options)
 }
 fn correlated_join() -> phenix_graph::runtime::NetworkSession {
-    correlated_join_with(Readiness::ALL)
+    correlated_join_with(Readiness::All)
 }
 
 #[test]
 fn correlated_all_crossed_heads_settle_in_one_bounded_shared_session() {
     use phenix_graph::runtime::RequestStatus;
 
-    let mut session = correlated_join_with(Readiness::CORRELATED_ALL);
+    let mut session = correlated_join_with(correlated_all());
     let a = session.begin_request(Some("out")).unwrap();
     let b = session.begin_request(Some("out")).unwrap();
     for (request, port, value) in [(a, "a", 1_i64), (b, "b", 20), (b, "a", 10), (a, "b", 2)] {
@@ -1291,7 +862,7 @@ fn correlated_all_crossed_heads_settle_in_one_bounded_shared_session() {
 fn correlated_all_cancelled_request_releases_only_its_own_packets() {
     use phenix_graph::runtime::RequestStatus;
 
-    let mut session = correlated_join_with(Readiness::CORRELATED_ALL);
+    let mut session = correlated_join_with(correlated_all());
     let a = session.begin_request(Some("out")).unwrap();
     let b = session.begin_request(Some("out")).unwrap();
     session.inject_request(a, "a", Value::of(1_i64)).unwrap();
@@ -1507,11 +1078,18 @@ fn wake_latch_notifies_before_wait_cross_thread_and_invalidates() {
     let p = b
         .node(
             "source",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
-            Arc::new(|| Source { emitted: false }),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<i64>("out")],
+                )
+                .unwrap(),
+            ),
+            Arc::new(|| WakeSource { phase: 0 }),
         )
         .unwrap();
-    b.start(&p).unwrap();
+    b.expose_input("run", p.input::<()>("run").unwrap(), one())
+        .unwrap();
     let mut opts = options();
     opts.discard_outputs.insert(("source".into(), "out".into()));
     let mut s = b
@@ -1520,6 +1098,7 @@ fn wake_latch_notifies_before_wait_cross_thread_and_invalidates() {
         .compile()
         .unwrap()
         .start_with_options(opts);
+    s.inject_local("run", ()).unwrap();
     s.run_until_idle(100);
     let mut listener = s.wake_listener();
     let wake = s.wake_handle("source").unwrap();
@@ -1572,59 +1151,6 @@ impl Process for WakeSource {
         }
     }
 }
-#[test]
-fn request_source_wake_preserves_scope_and_activation_without_spinning() {
-    use phenix_graph::runtime::{RequestError, RequestStatus};
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "async",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
-            Arc::new(|| WakeSource { phase: 0 }),
-        )
-        .unwrap();
-    b.start(&p).unwrap();
-    b.expose_output("out", p.output::<i64>("out").unwrap())
-        .unwrap();
-    let mut opts = options();
-    opts.auto_start_sources = false;
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    assert_eq!(s.run_until_idle(100).steps, 0);
-    let wake = s.wake_handle("async").unwrap();
-    for _ in 0..2 {
-        let id = s.begin_request(Some("out")).unwrap();
-        s.start_request_source(id, "async").unwrap();
-        assert_eq!(
-            s.start_request_source(id, "async").unwrap_err(),
-            RequestError::Busy
-        );
-        s.close_request(id).unwrap();
-        let report = s.run_until_idle(100);
-        assert_eq!(report.steps, 1);
-        assert_eq!(report.state, SessionState::Waiting);
-        assert_eq!(s.request_work(id).unwrap().waiting_wake, 1);
-        assert_eq!(s.run_until_idle(100).steps, 0);
-        let activation = s.last_step().unwrap().activation;
-        let other = wake.clone();
-        assert!(std::thread::spawn(move || other.wake()).join().unwrap());
-        s.run_until_idle(100);
-        let packet = s.take_request_output(id, "out").unwrap().unwrap();
-        assert_eq!(packet.metadata().unwrap().activation(), activation);
-        assert_eq!(packet.value().borrow::<i64>(), Some(&42));
-        assert_eq!(
-            s.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 1 }
-        );
-        s.release_request(id).unwrap();
-        assert_eq!(s.state(), SessionState::Quiescent);
-    }
-}
-
 struct ResourceUser;
 impl Process for ResourceUser {
     fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
@@ -1645,22 +1171,26 @@ fn resources_require_explicit_per_process_capabilities() {
     let p = b
         .node(
             "user",
-            Arc::new(Interface::new([], []).unwrap()),
+            Arc::new(Interface::new([PortDef::local::<()>("run")], []).unwrap()),
             Arc::new(|| ResourceUser),
         )
         .unwrap();
-    b.start(&p).unwrap();
+    b.expose_input("run", p.input::<()>("run").unwrap(), one())
+        .unwrap();
     let c = b.build().unwrap().compile().unwrap();
     let mut opts = options();
     opts.resources.insert(
         "user".into(),
         ValidatedResourceSet::try_new(vec![ResourceGrant::new("value", 7_i64)]).unwrap(),
     );
-    assert_eq!(
-        c.start_with_options(opts).run_until_idle(10).state,
-        SessionState::Completed
-    );
-    assert_eq!(c.start().run_until_idle(10).state, SessionState::Failed);
+    for (mut s, state) in [
+        (c.start_with_options(opts), SessionState::Completed),
+        (c.start(), SessionState::Failed),
+    ] {
+        s.inject_local("run", ()).unwrap();
+        s.close_input("run").unwrap();
+        assert_eq!(s.run_until_idle(10).state, state);
+    }
     let state = Arc::new(AtomicUsize::new(7));
     let cx = ProcessContext::default().with_resources(
         ValidatedResourceSet::try_new(vec![ResourceGrant::new("value", state.clone())]).unwrap(),
@@ -1718,14 +1248,21 @@ fn native_source(alive: Arc<AtomicUsize>) -> CompiledNetwork {
     let p = b
         .node(
             "native",
-            Arc::new(Interface::new([], [PortDef::local::<NativePayload>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<NativePayload>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(move || NativeSource {
                 alive: alive.clone(),
                 emitted: false,
             }),
         )
         .unwrap();
-    b.start(&p).unwrap();
+    b.expose_input("run", p.input::<()>("run").unwrap(), one())
+        .unwrap();
     b.expose_output("out", p.output::<NativePayload>("out").unwrap())
         .unwrap();
     b.build().unwrap().compile().unwrap()
@@ -1737,6 +1274,7 @@ fn session_lease_outlives_capture_and_late_completion_payloads() {
     let mut opts = options();
     opts.lease = Some(Arc::new(NativeLease(alive.clone())));
     let mut s = c.start_with_options(opts);
+    s.inject_local("run", ()).unwrap();
     s.run_until_idle(100);
     let packet = s.take_output("out").unwrap().unwrap();
     drop(s);
@@ -1747,6 +1285,7 @@ fn session_lease_outlives_capture_and_late_completion_payloads() {
     let mut opts = options();
     opts.lease = Some(Arc::new(NativeLease(alive.clone())));
     let mut s = c.start_with_options(opts);
+    s.inject_local("run", ()).unwrap();
     let (_, job) = s.next_job().unwrap();
     s.cancel();
     drop(s);
@@ -1799,11 +1338,12 @@ fn dispatcher_and_execution_guard_run_on_actual_worker_and_return_same_handoff()
     let p = b
         .node(
             "guarded",
-            Arc::new(Interface::new([], []).unwrap()),
+            Arc::new(Interface::new([PortDef::local::<()>("run")], []).unwrap()),
             Arc::new(|| Guarded),
         )
         .unwrap();
-    b.start(&p).unwrap();
+    b.expose_input("run", p.input::<()>("run").unwrap(), one())
+        .unwrap();
     let mut opts = options();
     opts.dispatcher = Arc::new(Delayed(pending.clone()));
     opts.execution_guards
@@ -1814,6 +1354,7 @@ fn dispatcher_and_execution_guard_run_on_actual_worker_and_return_same_handoff()
         .compile()
         .unwrap()
         .start_with_options(opts);
+    s.inject_local("run", ()).unwrap();
     let report = s.run_until_idle(100);
     assert_eq!(report.steps, 1);
     assert_eq!(report.state, SessionState::Waiting);
@@ -1833,241 +1374,8 @@ fn dispatcher_and_execution_guard_run_on_actual_worker_and_return_same_handoff()
     assert_eq!(enters.load(Ordering::SeqCst), 1);
     assert!(!IN_NATIVE_GUARD.get());
     s.complete_job(completion).unwrap();
+    s.close_input("run").unwrap();
     assert_eq!(s.state(), SessionState::Completed);
-}
-
-#[test]
-fn deferred_timeout_invalidates_late_completion_and_preserves_runner_ownership() {
-    struct Hold(Arc<Mutex<Option<ActivationJob>>>);
-    impl ProcessDispatcher for Hold {
-        fn dispatch(&self, job: ActivationJob) -> DispatchResult {
-            *self.0.lock().unwrap() = Some(job);
-            DispatchResult::Deferred
-        }
-    }
-
-    assert!(SessionOptions::default().deferred_timeout.is_none());
-    let held = Arc::new(Mutex::new(None));
-    let mut builder = NetworkBuilder::new();
-    let node = builder
-        .node(
-            "worker",
-            Arc::new(Interface::new([PortDef::wire::<i64>("in").unwrap()], []).unwrap()),
-            Arc::new(|| Omit),
-        )
-        .unwrap();
-    builder
-        .expose_input("input", node.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    let mut session_options = options();
-    session_options.deferred_timeout = Some(Duration::ZERO);
-    session_options.dispatcher = Arc::new(Hold(held.clone()));
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(session_options);
-    let request = session.begin_request(None).unwrap();
-    session
-        .inject_request(request, "input", Value::of(7_i64))
-        .unwrap();
-    session.close_request(request).unwrap();
-
-    assert_eq!(session.run_until_idle(1).state, SessionState::Failed);
-    assert_eq!(
-        session.request_status(request).unwrap(),
-        phenix_graph::runtime::RequestStatus::Failed
-    );
-    assert!(
-        session
-            .request_failure(request)
-            .map(|failure| failure.map(phenix_graph::Failure::summary))
-            .unwrap()
-            .unwrap()
-            .contains("deferred job timeout")
-    );
-    let job = held.lock().unwrap().take().unwrap();
-    let ticket = job.ticket();
-    assert!(
-        session
-            .request_cancelled_jobs(request)
-            .unwrap()
-            .contains(&ticket)
-    );
-
-    let completion = job.run();
-    let Err((error, completion)) = session.complete_job(completion) else {
-        panic!("a timed-out job regained completion authority");
-    };
-    assert_eq!(error, phenix_graph::process::HandoffError::StaleCompletion);
-    drop(completion);
-}
-
-#[test]
-fn deferred_timeout_restarts_only_the_failed_request_and_rejects_its_late_worker() {
-    struct HoldSlow(Arc<Mutex<Option<ActivationJob>>>);
-    impl ProcessDispatcher for HoldSlow {
-        fn dispatch(&self, job: ActivationJob) -> DispatchResult {
-            if job.metadata().unwrap().path == "slow" {
-                *self.0.lock().unwrap() = Some(job);
-                DispatchResult::Deferred
-            } else {
-                DispatchResult::Completed(job.run())
-            }
-        }
-    }
-
-    let held = Arc::new(Mutex::new(None));
-    let interface = Arc::new(Interface::new([PortDef::wire::<i64>("in").unwrap()], []).unwrap());
-    let mut builder = NetworkBuilder::new();
-    let slow = builder
-        .node("slow", interface.clone(), Arc::new(|| Omit))
-        .unwrap();
-    let fast = builder.node("fast", interface, Arc::new(|| Omit)).unwrap();
-    builder
-        .expose_input("slow-input", slow.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_input("fast-input", fast.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    let mut session_options = options();
-    session_options.deferred_timeout = Some(Duration::ZERO);
-    session_options.request_failure_policy =
-        phenix_graph::runtime::RequestFailurePolicy::RestartAffectedProcess;
-    session_options.dispatcher = Arc::new(HoldSlow(held.clone()));
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(session_options);
-    let slow_request = session.begin_request(None).unwrap();
-    let fast_request = session.begin_request(None).unwrap();
-    session
-        .inject_request(slow_request, "slow-input", Value::of(1_i64))
-        .unwrap();
-    session
-        .inject_request(fast_request, "fast-input", Value::of(2_i64))
-        .unwrap();
-    session.close_request(slow_request).unwrap();
-    session.close_request(fast_request).unwrap();
-
-    let report = session.run_until_idle(8);
-    assert_ne!(report.state, SessionState::Failed);
-    assert_eq!(
-        session.request_status(slow_request).unwrap(),
-        phenix_graph::runtime::RequestStatus::Failed
-    );
-    assert_eq!(
-        session.request_status(fast_request).unwrap(),
-        phenix_graph::runtime::RequestStatus::Settled { captures: 0 }
-    );
-
-    let job = held.lock().unwrap().take().unwrap();
-    let completion = job.run();
-    let Err((error, completion)) = session.complete_job(completion) else {
-        panic!("restarted request accepted the retired worker's completion");
-    };
-    assert_eq!(
-        error,
-        phenix_graph::process::HandoffError::ForeignCompletion
-    );
-    drop(completion);
-    assert_eq!(
-        session.request_status(fast_request).unwrap(),
-        phenix_graph::runtime::RequestStatus::Settled { captures: 0 }
-    );
-}
-
-struct Staged {
-    phase: usize,
-    total: Arc<AtomicUsize>,
-}
-impl Process for Staged {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        match self.phase {
-            0 => {
-                cx.take("start").unwrap();
-                self.phase = 1;
-                Ok(Step::WaitInputs(Readiness::at_least(
-                    NonZeroUsize::new(2).unwrap(),
-                )))
-            }
-            _ => {
-                assert_eq!(cx.inputs().count(), 2);
-                self.total.fetch_add(1, Ordering::SeqCst);
-                Ok(Step::Complete)
-            }
-        }
-    }
-}
-struct StartOnly;
-impl phenix_graph::runtime::ReadinessPolicy for StartOnly {
-    fn select(&self, s: &phenix_graph::runtime::ReadinessSnapshot) -> Vec<String> {
-        s.heads
-            .iter()
-            .filter(|h| h.port == "start" && h.available)
-            .map(|h| h.port.clone())
-            .collect()
-    }
-}
-#[test]
-fn custom_initial_policy_and_staged_reservation_keep_request_activation() {
-    use phenix_graph::runtime::RequestStatus;
-    let total = Arc::new(AtomicUsize::new(0));
-    let shared = total.clone();
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "stage",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("start").unwrap(),
-                        PortDef::wire::<i64>("a").unwrap(),
-                        PortDef::wire::<i64>("b").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || Staged {
-                phase: 0,
-                total: shared.clone(),
-            }),
-        )
-        .unwrap();
-    for name in ["start", "a", "b"] {
-        b.expose_input(name, p.wire_input::<i64>(name).unwrap(), one())
-            .unwrap();
-    }
-    let mut opts = options();
-    opts.readiness
-        .insert("stage".into(), Readiness::new(Arc::new(StartOnly)));
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    let id = s.begin_request(None).unwrap();
-    s.inject_request(id, "start", Value::of(1_i64)).unwrap();
-    s.run_until_idle(100);
-    let activation = s.last_step().unwrap().activation;
-    assert_eq!(s.request_work(id).unwrap().waiting_input, 1);
-    s.inject_request(id, "a", Value::of(2_i64)).unwrap();
-    assert_eq!(s.run_until_idle(100).steps, 0);
-    s.inject_request(id, "b", Value::of(3_i64)).unwrap();
-    s.close_request(id).unwrap();
-    s.run_until_idle(100);
-    assert_eq!(s.last_step().unwrap().activation, activation);
-    assert_eq!(s.last_step().unwrap().request, Some(id));
-    assert_eq!(total.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        s.request_status(id).unwrap(),
-        RequestStatus::Settled { captures: 0 }
-    );
 }
 
 struct AlwaysSelectMissing;
@@ -2107,7 +1415,7 @@ fn custom_readiness_rejects_unavailable_open_port_from_same_snapshot() {
                 )
                 .unwrap(),
             ),
-            Arc::new(|| Omit),
+            Arc::new(Ready(Readiness::from_policy(AlwaysSelectMissing), || Omit)),
         )
         .unwrap();
     for name in ["start", "missing"] {
@@ -2115,11 +1423,7 @@ fn custom_readiness_rejects_unavailable_open_port_from_same_snapshot() {
             .expose_input(name, stage.wire_input::<i64>(name).unwrap(), one())
             .unwrap();
     }
-    let mut opts = options();
-    opts.readiness.insert(
-        "stage".into(),
-        Readiness::new(Arc::new(AlwaysSelectMissing)),
-    );
+    let opts = options();
     let mut session = builder
         .build()
         .unwrap()
@@ -2138,65 +1442,6 @@ fn custom_readiness_rejects_unavailable_open_port_from_same_snapshot() {
             .unwrap()
             .contains("invalid readiness selection for missing")
     );
-}
-
-struct OptionalSink(Arc<AtomicUsize>);
-impl Process for OptionalSink {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        if let Some(value) = cx.take("required") {
-            assert!(cx.is_closed("optional"));
-            self.0
-                .fetch_add(value.get::<i64>()? as usize, Ordering::SeqCst);
-            Ok(Step::Complete)
-        } else {
-            Ok(Step::Complete)
-        }
-    }
-}
-#[test]
-fn optional_input_is_omitted_only_at_real_eos_not_open_idle() {
-    let total = Arc::new(AtomicUsize::new(0));
-    let shared = total.clone();
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "optional",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("required").unwrap(),
-                        PortDef::wire::<i64>("optional").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || OptionalSink(shared.clone())),
-        )
-        .unwrap();
-    for name in ["required", "optional"] {
-        b.expose_input(name, p.wire_input::<i64>(name).unwrap(), one())
-            .unwrap();
-    }
-    let mut opts = options();
-    opts.readiness.insert(
-        "optional".into(),
-        Readiness::optional(vec!["required".into()], vec!["optional".into()]),
-    );
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    s.inject("required", Value::of(4_i64)).unwrap();
-    assert_eq!(s.run_until_idle(100).steps, 0);
-    s.close_input("optional").unwrap();
-    s.run_until_idle(100);
-    assert_eq!(total.load(Ordering::SeqCst), 4);
-    assert_ne!(s.state(), SessionState::Completed);
-    s.close_input("required").unwrap();
-    assert_eq!(s.run_until_idle(100).state, SessionState::Completed);
 }
 
 struct ClosureJoin {
@@ -2237,10 +1482,10 @@ fn closure_join(finish: bool) -> phenix_graph::runtime::NetworkSession {
                 )
                 .unwrap(),
             ),
-            Arc::new(move || ClosureJoin {
+            Arc::new(Ready(Readiness::All, move || ClosureJoin {
                 finish,
                 emitted: false,
-            }),
+            })),
         )
         .unwrap();
     for name in ["a", "b"] {
@@ -2249,8 +1494,7 @@ fn closure_join(finish: bool) -> phenix_graph::runtime::NetworkSession {
     }
     b.expose_output("out", p.wire_output::<i64>("out").unwrap())
         .unwrap();
-    let mut opts = options();
-    opts.readiness.insert("join".into(), Readiness::ALL);
+    let opts = options();
     b.build()
         .unwrap()
         .compile()
@@ -2271,14 +1515,6 @@ fn closure_finished_and_complete_report_undelivered_input_without_capture_rollba
         s.close_input("b").unwrap();
         let report = s.run_until_idle(20);
         assert_eq!(report.state, SessionState::Failed);
-        assert_eq!(report.disposed_packets, 1);
-        assert_eq!(
-            s.stranded_inputs()
-                .iter()
-                .map(|q| q.occupancy)
-                .sum::<usize>(),
-            1
-        );
         assert!(
             s.failure()
                 .map(phenix_graph::Failure::summary)
@@ -2306,14 +1542,13 @@ fn closure_finished_and_complete_report_undelivered_input_without_capture_rollba
 }
 
 #[test]
-fn open_join_and_correlated_fifo_head_blocking_are_not_stranded_eos() {
+fn only_packets_that_can_never_be_taken_are_stranded() {
     let mut s = closure_join(false);
     s.inject("a", Value::of(77_i64)).unwrap();
     assert_eq!(s.run_until_idle(20).state, SessionState::Waiting);
     s.close_input("b").unwrap();
     assert_eq!(s.run_until_idle(20).state, SessionState::Waiting);
     assert!(s.failure().map(phenix_graph::Failure::summary).is_none());
-    assert_eq!(s.disposed_packets(), 0);
     let mut blocked = correlated_join();
     let a = blocked.begin_request(None).unwrap();
     let b = blocked.begin_request(None).unwrap();
@@ -2324,69 +1559,9 @@ fn open_join_and_correlated_fifo_head_blocking_are_not_stranded_eos() {
     blocked.close_request(b).unwrap();
     blocked.close_input("a").unwrap();
     blocked.close_input("b").unwrap();
-    assert_eq!(blocked.run_until_idle(20).state, SessionState::Waiting);
-    assert!(
-        blocked
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .is_none()
-    );
-}
-
-struct ObserveClosure(Arc<AtomicUsize>);
-impl Process for ObserveClosure {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        assert!(cx.is_closed("opt"));
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(Step::Complete)
-    }
-}
-#[test]
-fn optional_excluded_input_does_not_replay_eos_only_activations() {
-    let count = Arc::new(AtomicUsize::new(0));
-    let shared = count.clone();
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "optional",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("unused").unwrap(),
-                        PortDef::wire::<i64>("opt").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || ObserveClosure(shared.clone())),
-        )
-        .unwrap();
-    for name in ["unused", "opt"] {
-        b.expose_input(name, p.wire_input::<i64>(name).unwrap(), one())
-            .unwrap();
-    }
-    let mut opts = options();
-    opts.readiness.insert(
-        "optional".into(),
-        Readiness::optional(vec![], vec!["opt".into()]),
-    );
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    s.inject("unused", Value::of(77_i64)).unwrap();
-    s.close_input("opt").unwrap();
-    let report = s.run_until_idle(20);
-    assert_eq!(report.steps, 1);
-    assert!(!report.budget_exhausted);
-    assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(s.run_until_idle(20).steps, 0);
-    s.close_input("unused").unwrap();
-    assert_eq!(s.state(), SessionState::Failed);
-    assert_eq!(s.disposed_packets(), 1);
+    assert_eq!(blocked.run_until_idle(20).state, SessionState::Failed);
+    let failure = blocked.failure().map(phenix_graph::Failure::summary);
+    assert!(failure.unwrap().contains("stranded"));
 }
 
 #[test]
@@ -2395,17 +1570,24 @@ fn unconnected_output_requires_explicit_physical_discard_permission() {
     let p = b
         .node(
             "source",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<i64>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(|| Source { emitted: false }),
         )
         .unwrap();
-    b.start(&p).unwrap();
+    b.expose_input("run", p.input::<()>("run").unwrap(), one())
+        .unwrap();
     let compiled = b.build().unwrap().compile().unwrap();
     let mut rejected = compiled.start();
+    rejected.inject_local("run", ()).unwrap();
     let report = rejected.run_until_idle(20);
     assert_eq!(report.state, SessionState::Failed);
     assert_eq!(report.publications, 0);
-    assert_eq!(report.discarded_emissions, 0);
     assert!(
         rejected
             .failure()
@@ -2416,714 +1598,15 @@ fn unconnected_output_requires_explicit_physical_discard_permission() {
     let mut opts = options();
     opts.discard_outputs.insert(("source".into(), "out".into()));
     let mut allowed = compiled.start_with_options(opts);
+    allowed.inject_local("run", ()).unwrap();
     let report = allowed.run_until_idle(20);
     assert_eq!(report.state, SessionState::Quiescent);
     assert_eq!(report.publications, 1);
-    assert_eq!(report.discarded_emissions, 1);
     let mut bad = options();
     bad.discard_outputs.insert(("source".into(), "typo".into()));
     assert_eq!(
         compiled.start_with_options(bad).state(),
         SessionState::Failed
-    );
-}
-
-struct DelayedOptional {
-    phase: usize,
-    value: i64,
-}
-impl Process for DelayedOptional {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        match self.phase {
-            0 => {
-                self.value = cx.take("in").unwrap().get()?;
-                self.phase = 1;
-                Ok(Step::WaitWake)
-            }
-            1 if self.value != 0 => {
-                self.phase = 2;
-                Ok(Step::Emit(ProcessEmission::new(
-                    "out",
-                    Value::of(self.value),
-                )))
-            }
-            _ => {
-                self.phase = 0;
-                Ok(Step::Complete)
-            }
-        }
-    }
-}
-type OptionalValues = (i64, Option<i64>);
-struct ScopedOptional(Arc<std::sync::Mutex<Vec<OptionalValues>>>);
-impl Process for ScopedOptional {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        let required = cx.take("required").unwrap().get::<i64>()?;
-        let optional = cx.take("optional").map(|v| v.get::<i64>()).transpose()?;
-        if optional.is_none() {
-            assert!(cx.is_request_closed("optional"));
-            assert!(!cx.is_eos("optional"));
-        }
-        self.0.lock().unwrap().push((required, optional));
-        Ok(Step::Complete)
-    }
-}
-struct ScopedOptionalPolicy(Arc<AtomicUsize>);
-impl phenix_graph::runtime::ReadinessPolicy for ScopedOptionalPolicy {
-    fn closure_ports(&self, _: usize) -> Vec<String> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        vec!["optional".into()]
-    }
-
-    fn select(&self, snapshot: &phenix_graph::runtime::ReadinessSnapshot) -> Vec<String> {
-        let available_or_closed = |name: &str| {
-            snapshot
-                .heads
-                .iter()
-                .find(|head| head.port == name)
-                .is_some_and(|head| head.available || head.closed)
-        };
-        if snapshot
-            .heads
-            .iter()
-            .any(|head| head.port == "required" && head.available)
-            && available_or_closed("optional")
-        {
-            vec!["required".into(), "optional".into()]
-        } else {
-            vec![]
-        }
-    }
-}
-#[test]
-fn scoped_optional_uses_real_upstream_work_and_retires_absence_between_requests() {
-    use phenix_graph::runtime::RequestStatus;
-    let log = Arc::new(std::sync::Mutex::new(vec![]));
-    let shared = log.clone();
-    let mut b = NetworkBuilder::new();
-    let iface = Arc::new(
-        Interface::new(
-            [PortDef::wire::<i64>("in").unwrap()],
-            [PortDef::wire::<i64>("out").unwrap()],
-        )
-        .unwrap(),
-    );
-    let required = b
-        .node(
-            "a_required",
-            iface.clone(),
-            Arc::new(|| Counter {
-                sum: 0,
-                emitted: false,
-                effects: Arc::new(AtomicUsize::new(0)),
-            }),
-        )
-        .unwrap();
-    let optional = b
-        .node(
-            "b_optional",
-            iface,
-            Arc::new(|| DelayedOptional { phase: 0, value: 0 }),
-        )
-        .unwrap();
-    let join = b
-        .node(
-            "z_join",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("required").unwrap(),
-                        PortDef::wire::<i64>("optional").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || ScopedOptional(shared.clone())),
-        )
-        .unwrap();
-    for p in [&required, &optional] {
-        b.expose_input("in", p.wire_input::<i64>("in").unwrap(), one())
-            .unwrap();
-    }
-    b.connect(
-        required.wire_output::<i64>("out").unwrap(),
-        join.wire_input::<i64>("required").unwrap(),
-        one(),
-    )
-    .unwrap();
-    b.connect(
-        optional.wire_output::<i64>("out").unwrap(),
-        join.wire_input::<i64>("optional").unwrap(),
-        one(),
-    )
-    .unwrap();
-    let mut opts = options();
-    let closure_calls = Arc::new(AtomicUsize::new(0));
-    opts.readiness.insert(
-        "z_join".into(),
-        Readiness::new(Arc::new(ScopedOptionalPolicy(closure_calls.clone()))),
-    );
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    let wake = s.wake_handle("b_optional").unwrap();
-    for (iteration, value) in [0_i64, 5].into_iter().enumerate() {
-        let id = s.begin_request(None).unwrap();
-        s.inject_request(id, "in", Value::of(value)).unwrap();
-        s.close_request(id).unwrap();
-        s.run_until_idle(30);
-        assert_eq!(log.lock().unwrap().len(), iteration);
-        assert_eq!(s.request_work(id).unwrap().waiting_wake, 1);
-        assert_eq!(s.request_status(id).unwrap(), RequestStatus::Pending);
-        wake.wake();
-        let (index, job) = s.next_job().unwrap();
-        s.complete(index, job.run()).unwrap();
-        if value != 0 {
-            assert_eq!(s.request_work(id).unwrap().publication_pending, 1);
-            assert_eq!(log.lock().unwrap().len(), iteration);
-        }
-        s.run_until_idle(30);
-        assert_eq!(
-            s.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 0 }
-        );
-        s.release_request(id).unwrap();
-        assert_eq!(s.state(), SessionState::Quiescent);
-    }
-    assert_eq!(*log.lock().unwrap(), vec![(0, None), (5, Some(5))]);
-    assert_eq!(closure_calls.load(Ordering::SeqCst), 2);
-}
-
-struct CorrelatedPair {
-    seen: Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
-    emitted: bool,
-}
-impl Process for CorrelatedPair {
-    fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        if self.emitted {
-            self.emitted = false;
-            return Ok(Step::Complete);
-        }
-        let a = *context.take("a").unwrap().borrow::<i64>().ok_or_else(|| {
-            phenix_graph::Failure::application_message("wrong correlated a input type")
-        })?;
-        let b = match context.take("b") {
-            Some(value) => *value.borrow::<i64>().ok_or_else(|| {
-                phenix_graph::Failure::application_message("wrong correlated b input type")
-            })?,
-            None => {
-                assert!(context.is_request_closed("b"));
-                0
-            }
-        };
-        self.seen.lock().unwrap().push((a, b));
-        self.emitted = true;
-        Ok(Step::Emit(ProcessEmission::new("out", Value::local(a + b))))
-    }
-}
-
-#[test]
-fn bounded_request_lanes_demultiplex_crossed_join_arrivals_and_reuse_credits() {
-    use phenix_graph::runtime::{RequestQueuePolicy, RequestStatus};
-
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let factory_seen = seen.clone();
-    let interface = Arc::new(
-        Interface::new(
-            [PortDef::local::<i64>("a"), PortDef::local::<i64>("b")],
-            [PortDef::local::<i64>("out")],
-        )
-        .unwrap(),
-    );
-    let mut builder = NetworkBuilder::new();
-    let join = builder
-        .node(
-            "join",
-            interface,
-            Arc::new(move || CorrelatedPair {
-                seen: factory_seen.clone(),
-                emitted: false,
-            }),
-        )
-        .unwrap();
-    builder
-        .expose_input("a", join.input::<i64>("a").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_input("b", join.input::<i64>("b").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_output("out", join.output::<i64>("out").unwrap())
-        .unwrap();
-    let compiled = builder.build().unwrap().compile().unwrap();
-    let mut session_options = options();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    session_options.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    session_options
-        .readiness
-        .insert("join".into(), Readiness::ALL);
-    let mut session = compiled.start_with_options(session_options);
-
-    let waiting = session.begin_request(Some("out")).unwrap();
-    let runnable = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(waiting, "a", Value::local(10_i64))
-        .unwrap();
-    session
-        .inject_request(runnable, "a", Value::local(20_i64))
-        .unwrap();
-    session
-        .inject_request(runnable, "b", Value::local(2_i64))
-        .unwrap();
-    session.close_request(runnable).unwrap();
-
-    let mut output = None;
-    for _ in 0..32 {
-        session.run_until_idle(1);
-        if output.is_none() {
-            output = session.take_request_output(runnable, "out").unwrap();
-        }
-        if session.request_status(runnable).unwrap() == (RequestStatus::Settled { captures: 1 }) {
-            break;
-        }
-    }
-    let packet = output.expect("request lane bypassed the incomplete request's FIFO head");
-    assert_eq!(packet.metadata().unwrap().request(), Some(runnable));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&22));
-    assert_eq!(*seen.lock().unwrap(), [(20, 2)]);
-    session.release_request(runnable).unwrap();
-
-    session
-        .inject_request(waiting, "b", Value::local(1_i64))
-        .unwrap();
-    session.close_request(waiting).unwrap();
-    let mut output = None;
-    for _ in 0..32 {
-        session.run_until_idle(1);
-        if output.is_none() {
-            output = session.take_request_output(waiting, "out").unwrap();
-        }
-        if session.request_status(waiting).unwrap() == (RequestStatus::Settled { captures: 1 }) {
-            break;
-        }
-    }
-    let packet = output.expect("the earlier request completed without losing its FIFO order");
-    assert_eq!(packet.metadata().unwrap().request(), Some(waiting));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&11));
-    assert_eq!(*seen.lock().unwrap(), [(20, 2), (10, 1)]);
-    session.release_request(waiting).unwrap();
-
-    let reused = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(reused, "a", Value::local(6_i64))
-        .unwrap();
-    session
-        .inject_request(reused, "b", Value::local(3_i64))
-        .unwrap();
-    session.close_request(reused).unwrap();
-    session.run_until_idle(32);
-    let packet = session
-        .take_request_output(reused, "out")
-        .unwrap()
-        .expect("reused bounded lane retained no prior request packets");
-    assert_eq!(packet.metadata().unwrap().request(), Some(reused));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&9));
-    session.release_request(reused).unwrap();
-
-    let cancelled = session.begin_request(None).unwrap();
-    session
-        .inject_request(cancelled, "a", Value::local(99_i64))
-        .unwrap();
-    session.cancel_request(cancelled).unwrap();
-    session.release_request(cancelled).unwrap();
-
-    let after_cancel = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(after_cancel, "a", Value::local(4_i64))
-        .unwrap();
-    session
-        .inject_request(after_cancel, "b", Value::local(5_i64))
-        .unwrap();
-    session.close_request(after_cancel).unwrap();
-    session.run_until_idle(32);
-    let packet = session
-        .take_request_output(after_cancel, "out")
-        .unwrap()
-        .expect("cancelled lane contents did not leak into its replacement");
-    assert_eq!(packet.metadata().unwrap().request(), Some(after_cancel));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&9));
-}
-
-#[test]
-fn bounded_request_lanes_isolate_repeated_input_backlog_from_later_ready_request() {
-    use phenix_graph::runtime::{RequestQueuePolicy, RequestStatus};
-
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let factory_seen = seen.clone();
-    let interface = Arc::new(
-        Interface::new(
-            [PortDef::local::<i64>("a"), PortDef::local::<i64>("b")],
-            [PortDef::local::<i64>("out")],
-        )
-        .unwrap(),
-    );
-    let mut builder = NetworkBuilder::new();
-    let join = builder
-        .node(
-            "join",
-            interface,
-            Arc::new(move || CorrelatedPair {
-                seen: factory_seen.clone(),
-                emitted: false,
-            }),
-        )
-        .unwrap();
-    builder
-        .expose_input(
-            "a",
-            join.input::<i64>("a").unwrap(),
-            NonZeroUsize::new(2).unwrap(),
-        )
-        .unwrap();
-    builder
-        .expose_input(
-            "b",
-            join.input::<i64>("b").unwrap(),
-            NonZeroUsize::new(2).unwrap(),
-        )
-        .unwrap();
-    builder
-        .expose_output("out", join.output::<i64>("out").unwrap())
-        .unwrap();
-    let mut session_options = options();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    session_options.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    session_options
-        .readiness
-        .insert("join".into(), Readiness::ALL);
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(session_options);
-    let blocked = session.begin_request(None).unwrap();
-    let later = session.begin_request(Some("out")).unwrap();
-    session
-        .inject_request(blocked, "a", Value::local(10_i64))
-        .unwrap();
-    session
-        .inject_request(blocked, "a", Value::local(11_i64))
-        .unwrap();
-    session
-        .inject_request(later, "a", Value::local(20_i64))
-        .unwrap();
-    session
-        .inject_request(later, "b", Value::local(2_i64))
-        .unwrap();
-    session.close_request(later).unwrap();
-
-    let mut output = None;
-    for _ in 0..32 {
-        session.run_until_idle(1);
-        if output.is_none() {
-            output = session.take_request_output(later, "out").unwrap();
-        }
-        if session.request_status(later).unwrap() == (RequestStatus::Settled { captures: 1 }) {
-            break;
-        }
-    }
-    let packet = output.expect("repeated packets in one request did not block another lane");
-    assert_eq!(packet.metadata().unwrap().request(), Some(later));
-    assert_eq!(packet.value().borrow::<i64>(), Some(&22));
-    assert_eq!(*seen.lock().unwrap(), [(20, 2)]);
-    assert_eq!(
-        session.request_status(blocked).unwrap(),
-        RequestStatus::Open
-    );
-}
-
-#[test]
-fn bounded_request_lanes_round_robin_ready_requests_at_a_shared_process() {
-    use phenix_graph::runtime::RequestQueuePolicy;
-
-    struct Record(Arc<std::sync::Mutex<Vec<(usize, i64)>>>);
-    impl Process for Record {
-        fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-            let Some(value) = context.take("in") else {
-                return Ok(Step::Finished);
-            };
-            self.0.lock().unwrap().push((
-                context.correlation_lane().unwrap(),
-                *value
-                    .borrow::<i64>()
-                    .ok_or_else(|| phenix_graph::Failure::application_message("wrong input"))?,
-            ));
-            Ok(Step::Complete)
-        }
-    }
-
-    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let factory_seen = seen.clone();
-    let mut builder = NetworkBuilder::new();
-    let node = builder
-        .node(
-            "record",
-            Arc::new(Interface::new([PortDef::local::<i64>("in")], []).unwrap()),
-            Arc::new(move || Record(factory_seen.clone())),
-        )
-        .unwrap();
-    builder
-        .expose_input(
-            "input",
-            node.input::<i64>("in").unwrap(),
-            NonZeroUsize::new(3).unwrap(),
-        )
-        .unwrap();
-    let mut session_options = options();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    session_options.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(session_options);
-    let first = session.begin_request(None).unwrap();
-    let second = session.begin_request(None).unwrap();
-    for (request, values) in [(first, [10_i64, 11, 12]), (second, [20_i64, 21, 22])] {
-        for value in values {
-            session
-                .inject_request(request, "input", Value::local(value))
-                .unwrap();
-        }
-        session.close_request(request).unwrap();
-    }
-
-    session.run_until_idle(6);
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [(0, 10), (1, 20), (0, 11), (1, 21), (0, 12), (1, 22)]
-    );
-}
-
-#[test]
-fn bounded_request_capture_lanes_isolate_different_consumer_speeds() {
-    use phenix_graph::runtime::{RequestQueuePolicy, RequestStatus};
-
-    struct Echo(bool);
-    impl Process for Echo {
-        fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-            if self.0 {
-                self.0 = false;
-                return Ok(Step::Complete);
-            }
-            let Some(value) = context.take("in") else {
-                return Ok(Step::Finished);
-            };
-            self.0 = true;
-            Ok(Step::Emit(ProcessEmission::new("out", value)))
-        }
-    }
-
-    let mut builder = NetworkBuilder::new();
-    let node = builder
-        .node(
-            "echo",
-            Arc::new(
-                Interface::new(
-                    [PortDef::local::<i64>("in")],
-                    [PortDef::local::<i64>("out")],
-                )
-                .unwrap(),
-            ),
-            Arc::new(|| Echo(false)),
-        )
-        .unwrap();
-    builder
-        .expose_input("input", node.input::<i64>("in").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_output("output", node.output::<i64>("out").unwrap())
-        .unwrap();
-    let mut session_options = options();
-    session_options.capture_capacity = one();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    session_options.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(session_options);
-    let slow_reader = session.begin_request(Some("output")).unwrap();
-    let fast_reader = session.begin_request(Some("output")).unwrap();
-    session
-        .inject_request(slow_reader, "input", Value::local(1_i64))
-        .unwrap();
-    session
-        .inject_request(fast_reader, "input", Value::local(2_i64))
-        .unwrap();
-    session.close_request(slow_reader).unwrap();
-    session.close_request(fast_reader).unwrap();
-    session.run_until_idle(32);
-
-    let fast = session
-        .take_request_output(fast_reader, "output")
-        .unwrap()
-        .expect("slow reader's lane did not occupy the fast reader's capture");
-    assert_eq!(fast.metadata().unwrap().request(), Some(fast_reader));
-    assert_eq!(fast.value().borrow::<i64>(), Some(&2));
-    assert_eq!(
-        session.request_status(fast_reader).unwrap(),
-        RequestStatus::Settled { captures: 1 }
-    );
-    assert_eq!(
-        session.request_status(slow_reader).unwrap(),
-        RequestStatus::Pending
-    );
-    let slow = session
-        .take_request_output(slow_reader, "output")
-        .unwrap()
-        .expect("slow reader retained its own bounded capture");
-    assert_eq!(slow.metadata().unwrap().request(), Some(slow_reader));
-    assert_eq!(slow.value().borrow::<i64>(), Some(&1));
-}
-
-#[test]
-fn bounded_request_lanes_route_internal_edges_without_crossing_payloads() {
-    use phenix_graph::runtime::{RequestQueuePolicy, RequestStatus};
-
-    struct Add {
-        amount: i64,
-        emitted: bool,
-    }
-    impl Process for Add {
-        fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-            if self.emitted {
-                self.emitted = false;
-                return Ok(Step::Complete);
-            }
-            let Some(value) = context.take("in") else {
-                return Ok(Step::Finished);
-            };
-            self.emitted = true;
-            Ok(Step::Emit(ProcessEmission::new(
-                "out",
-                Value::local(
-                    *value
-                        .borrow::<i64>()
-                        .ok_or_else(|| phenix_graph::Failure::application_message("wrong input"))?
-                        + self.amount,
-                ),
-            )))
-        }
-    }
-
-    let interface = || {
-        Arc::new(
-            Interface::new(
-                [PortDef::local::<i64>("in")],
-                [PortDef::local::<i64>("out")],
-            )
-            .unwrap(),
-        )
-    };
-    let mut builder = NetworkBuilder::new();
-    let first = builder
-        .node(
-            "first",
-            interface(),
-            Arc::new(|| Add {
-                amount: 1,
-                emitted: false,
-            }),
-        )
-        .unwrap();
-    let second = builder
-        .node(
-            "second",
-            interface(),
-            Arc::new(|| Add {
-                amount: 10,
-                emitted: false,
-            }),
-        )
-        .unwrap();
-    builder
-        .connect(
-            first.output::<i64>("out").unwrap(),
-            second.input::<i64>("in").unwrap(),
-            one(),
-        )
-        .unwrap();
-    builder
-        .expose_input("input", first.input::<i64>("in").unwrap(), one())
-        .unwrap();
-    builder
-        .expose_output("output", second.output::<i64>("out").unwrap())
-        .unwrap();
-    let mut session_options = options();
-    session_options.capture_capacity = one();
-    session_options.max_requests = NonZeroUsize::new(2).unwrap();
-    session_options.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(session_options);
-    let first_request = session.begin_request(Some("output")).unwrap();
-    let second_request = session.begin_request(Some("output")).unwrap();
-    session
-        .inject_request(first_request, "input", Value::local(1_i64))
-        .unwrap();
-    session
-        .inject_request(second_request, "input", Value::local(2_i64))
-        .unwrap();
-    session.close_request(first_request).unwrap();
-    session.close_request(second_request).unwrap();
-
-    let mut outputs = Vec::new();
-    for _ in 0..32 {
-        session.run_until_idle(1);
-        for request in [first_request, second_request] {
-            if let Some(packet) = session.take_request_output(request, "output").unwrap() {
-                outputs.push((request, *packet.value().borrow::<i64>().unwrap()));
-            }
-        }
-        if session.request_status(first_request).unwrap()
-            == (RequestStatus::Settled { captures: 1 })
-            && session.request_status(second_request).unwrap()
-                == (RequestStatus::Settled { captures: 1 })
-        {
-            break;
-        }
-    }
-    outputs.sort_by_key(|(request, _)| *request);
-    assert_eq!(outputs, [(first_request, 12), (second_request, 13)]);
-}
-
-#[test]
-fn bounded_request_lanes_reject_packet_capacity_overflow_before_start() {
-    use phenix_graph::runtime::RequestQueuePolicy;
-
-    let compiled = counter(Arc::new(AtomicUsize::new(0)));
-    let mut session_options = options();
-    session_options.max_requests = NonZeroUsize::new(usize::MAX).unwrap();
-    session_options.request_queue_policy = RequestQueuePolicy::BoundedLanes;
-    let session = compiled.start_with_options(session_options);
-    assert_eq!(session.state(), SessionState::Failed);
-    assert!(
-        session
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .unwrap()
-            .contains("request lane packet capacity overflows")
     );
 }
 
@@ -3134,437 +1617,6 @@ impl Process for Omit {
         Ok(Step::Complete)
     }
 }
-#[test]
-fn panicking_request_closure_policy_rejects_admission_without_partial_scope() {
-    struct PanickingClosure;
-    impl phenix_graph::runtime::ReadinessPolicy for PanickingClosure {
-        fn closure_ports(&self, _: usize) -> Vec<String> {
-            panic!("closure policy panic")
-        }
-
-        fn select(&self, _: &phenix_graph::runtime::ReadinessSnapshot) -> Vec<String> {
-            vec![]
-        }
-    }
-
-    let mut builder = NetworkBuilder::new();
-    let node = builder
-        .node(
-            "node",
-            Arc::new(Interface::new([PortDef::wire::<i64>("in").unwrap()], []).unwrap()),
-            Arc::new(|| Omit),
-        )
-        .unwrap();
-    builder
-        .expose_input("input", node.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    let mut options = options();
-    options
-        .readiness
-        .insert("node".into(), Readiness::new(Arc::new(PanickingClosure)));
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(options);
-
-    assert_eq!(
-        session.begin_request(None),
-        Err(phenix_graph::runtime::RequestError::ReadinessPolicyPanicked)
-    );
-}
-
-#[test]
-fn invalid_request_closure_ports_are_rejected_before_scope_admission() {
-    struct UnknownClosure;
-    impl phenix_graph::runtime::ReadinessPolicy for UnknownClosure {
-        fn closure_ports(&self, _: usize) -> Vec<String> {
-            vec!["missing".into()]
-        }
-
-        fn select(&self, _: &phenix_graph::runtime::ReadinessSnapshot) -> Vec<String> {
-            vec![]
-        }
-    }
-
-    let mut builder = NetworkBuilder::new();
-    builder
-        .node(
-            "node",
-            Arc::new(Interface::new([PortDef::wire::<i64>("in").unwrap()], []).unwrap()),
-            Arc::new(|| Omit),
-        )
-        .unwrap();
-    let mut options = options();
-    options
-        .readiness
-        .insert("node".into(), Readiness::new(Arc::new(UnknownClosure)));
-    let mut session = builder
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(options);
-
-    let Err(phenix_graph::runtime::RequestError::InvalidClosurePorts(details)) =
-        session.begin_request(None)
-    else {
-        panic!("unknown closure port was admitted");
-    };
-    assert_eq!(details.process, "node");
-    assert_eq!(details.ports, ["missing"]);
-}
-
-struct ClosureRelay {
-    name: &'static str,
-    log: Arc<std::sync::Mutex<Vec<&'static str>>>,
-}
-impl Process for ClosureRelay {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        assert!(cx.is_request_closed("opt"));
-        assert!(!cx.is_eos("opt"));
-        self.log.lock().unwrap().push(self.name);
-        Ok(Step::Complete)
-    }
-}
-#[test]
-fn all_optional_closure_obligations_settle_in_upstream_order_without_new_packets() {
-    use phenix_graph::runtime::RequestStatus;
-    let log = Arc::new(std::sync::Mutex::new(vec![]));
-    let mut b = NetworkBuilder::new();
-    let root = b
-        .node(
-            "z_root",
-            Arc::new(
-                Interface::new(
-                    [PortDef::wire::<i64>("in").unwrap()],
-                    [PortDef::wire::<i64>("out").unwrap()],
-                )
-                .unwrap(),
-            ),
-            Arc::new(|| Omit),
-        )
-        .unwrap();
-    let mut refs = vec![];
-    for name in ["m_first", "a_last"] {
-        let shared = log.clone();
-        refs.push(
-            b.node(
-                name,
-                Arc::new(
-                    Interface::new(
-                        [PortDef::wire::<i64>("opt").unwrap()],
-                        [PortDef::wire::<i64>("out").unwrap()],
-                    )
-                    .unwrap(),
-                ),
-                Arc::new(move || ClosureRelay {
-                    name,
-                    log: shared.clone(),
-                }),
-            )
-            .unwrap(),
-        );
-    }
-    b.expose_input("in", root.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    b.connect(
-        root.wire_output::<i64>("out").unwrap(),
-        refs[0].wire_input::<i64>("opt").unwrap(),
-        one(),
-    )
-    .unwrap();
-    b.connect(
-        refs[0].wire_output::<i64>("out").unwrap(),
-        refs[1].wire_input::<i64>("opt").unwrap(),
-        one(),
-    )
-    .unwrap();
-    let mut opts = options();
-    for name in ["m_first", "a_last"] {
-        opts.readiness
-            .insert(name.into(), Readiness::optional(vec![], vec!["opt".into()]));
-    }
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    for _ in 0..2 {
-        let id = s.begin_request(None).unwrap();
-        s.inject_request(id, "in", Value::of(1_i64)).unwrap();
-        s.close_request(id).unwrap();
-        assert_eq!(s.request_work(id).unwrap().closure_pending, 2);
-        assert_eq!(s.run_until_idle(30).steps, 3);
-        assert_eq!(
-            s.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 0 }
-        );
-        assert_eq!(s.run_until_idle(30).steps, 0);
-        s.release_request(id).unwrap();
-    }
-    assert_eq!(
-        *log.lock().unwrap(),
-        vec!["m_first", "a_last", "m_first", "a_last"]
-    );
-}
-
-struct ScopedStage {
-    phase: usize,
-    log: Arc<std::sync::Mutex<Vec<Option<i64>>>>,
-}
-impl Process for ScopedStage {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        if self.phase == 0 {
-            cx.take("start").unwrap();
-            self.phase = 1;
-            return Ok(Step::WaitInput("late".into()));
-        }
-        let late = cx.take("late").map(|v| v.get::<i64>()).transpose()?;
-        if late.is_none() {
-            assert!(cx.is_request_closed("late"));
-            assert!(!cx.is_eos("late"));
-        } else {
-            assert!(!cx.is_request_closed("late"));
-        }
-        self.log.lock().unwrap().push(late);
-        self.phase = 0;
-        Ok(Step::Complete)
-    }
-}
-#[test]
-fn scoped_staged_closure_preserves_activation_and_does_not_leak_history() {
-    use phenix_graph::runtime::RequestStatus;
-    let log = Arc::new(std::sync::Mutex::new(vec![]));
-    let shared = log.clone();
-    let mut b = NetworkBuilder::new();
-    let stage = b
-        .node(
-            "stage",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("start").unwrap(),
-                        PortDef::wire::<i64>("late").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || ScopedStage {
-                phase: 0,
-                log: shared.clone(),
-            }),
-        )
-        .unwrap();
-    let branch = b
-        .node(
-            "branch",
-            Arc::new(
-                Interface::new(
-                    [PortDef::wire::<i64>("in").unwrap()],
-                    [PortDef::wire::<i64>("out").unwrap()],
-                )
-                .unwrap(),
-            ),
-            Arc::new(|| DelayedOptional { phase: 0, value: 0 }),
-        )
-        .unwrap();
-    b.expose_input("in", stage.wire_input::<i64>("start").unwrap(), one())
-        .unwrap();
-    b.expose_input("in", branch.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    b.connect(
-        branch.wire_output::<i64>("out").unwrap(),
-        stage.wire_input::<i64>("late").unwrap(),
-        one(),
-    )
-    .unwrap();
-    let mut opts = options();
-    opts.readiness
-        .insert("stage".into(), Readiness::new(Arc::new(StartOnly)));
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    let wake = s.wake_handle("branch").unwrap();
-    for value in [0_i64, 5] {
-        let id = s.begin_request(None).unwrap();
-        s.inject_request(id, "in", Value::of(value)).unwrap();
-        s.close_request(id).unwrap();
-        s.run_until_idle(30);
-        let activation = s.last_step().unwrap().activation;
-        assert_eq!(s.request_work(id).unwrap().waiting_input, 1);
-        assert_eq!(s.request_work(id).unwrap().waiting_wake, 1);
-        assert!(log.lock().unwrap().len() < 2);
-        wake.wake();
-        s.run_until_idle(30);
-        assert_eq!(s.last_step().unwrap().activation, activation);
-        assert_eq!(
-            s.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 0 }
-        );
-        s.release_request(id).unwrap();
-    }
-    assert_eq!(*log.lock().unwrap(), vec![None, Some(5)]);
-}
-
-#[test]
-fn optional_scope_cannot_settle_behind_another_requests_handed_job() {
-    use phenix_graph::runtime::RequestStatus;
-    let log = Arc::new(std::sync::Mutex::new(vec![]));
-    let mut b = NetworkBuilder::new();
-    let root = b
-        .node(
-            "root",
-            Arc::new(
-                Interface::new(
-                    [PortDef::wire::<i64>("in").unwrap()],
-                    [PortDef::wire::<i64>("out").unwrap()],
-                )
-                .unwrap(),
-            ),
-            Arc::new(|| Omit),
-        )
-        .unwrap();
-    let mut consumer = None;
-    for name in ["consumer", "unrelated"] {
-        let shared = log.clone();
-        let p = b
-            .node(
-                name,
-                Arc::new(Interface::new([PortDef::wire::<i64>("opt").unwrap()], []).unwrap()),
-                Arc::new(move || ClosureRelay {
-                    name,
-                    log: shared.clone(),
-                }),
-            )
-            .unwrap();
-        if name == "consumer" {
-            consumer = Some(p);
-        } else {
-            b.expose_input("unrelated", p.wire_input::<i64>("opt").unwrap(), one())
-                .unwrap();
-        }
-    }
-    b.expose_input("in", root.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    b.connect(
-        root.wire_output::<i64>("out").unwrap(),
-        consumer.unwrap().wire_input::<i64>("opt").unwrap(),
-        one(),
-    )
-    .unwrap();
-    let mut opts = options();
-    for name in ["consumer", "unrelated"] {
-        opts.readiness
-            .insert(name.into(), Readiness::optional(vec![], vec!["opt".into()]));
-    }
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    let a = s.begin_request(None).unwrap();
-    s.inject_request(a, "in", Value::of(1_i64)).unwrap();
-    s.close_request(a).unwrap();
-    assert_eq!(s.run_until_idle(1).steps, 1);
-    let (_, held) = s.next_job().unwrap();
-    assert_eq!(held.metadata().unwrap().path, "consumer");
-    let b = s.begin_request(None).unwrap();
-    s.inject_request(b, "in", Value::of(2_i64)).unwrap();
-    s.close_request(b).unwrap();
-    s.run_until_idle(20);
-    let work = s.request_work(b).unwrap();
-    assert_eq!(work.queued, 0);
-    assert_eq!(work.closure_pending, 1);
-    assert_eq!(s.request_status(b).unwrap(), RequestStatus::Pending);
-    s.complete_job(held.run()).unwrap();
-    s.run_until_idle(20);
-    for id in [a, b] {
-        assert_eq!(
-            s.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 0 }
-        );
-        s.release_request(id).unwrap();
-    }
-    assert_eq!(*log.lock().unwrap(), vec!["consumer", "consumer"]);
-}
-
-struct ObserveOptionalData(Arc<std::sync::Mutex<Vec<Option<i64>>>>);
-impl Process for ObserveOptionalData {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        let value = cx.take("opt").map(|v| v.get::<i64>()).transpose()?;
-        self.0.lock().unwrap().push(value);
-        Ok(Step::Complete)
-    }
-}
-#[test]
-fn all_optional_data_does_not_replay_as_a_missing_branch_after_settlement() {
-    use phenix_graph::runtime::RequestStatus;
-    let log = Arc::new(std::sync::Mutex::new(vec![]));
-    let shared = log.clone();
-    let mut b = NetworkBuilder::new();
-    let root = b
-        .node(
-            "root",
-            Arc::new(
-                Interface::new(
-                    [PortDef::wire::<i64>("in").unwrap()],
-                    [PortDef::wire::<i64>("out").unwrap()],
-                )
-                .unwrap(),
-            ),
-            Arc::new(|| Counter {
-                sum: 0,
-                emitted: false,
-                effects: Arc::new(AtomicUsize::new(0)),
-            }),
-        )
-        .unwrap();
-    let sink = b
-        .node(
-            "sink",
-            Arc::new(Interface::new([PortDef::wire::<i64>("opt").unwrap()], []).unwrap()),
-            Arc::new(move || ObserveOptionalData(shared.clone())),
-        )
-        .unwrap();
-    b.expose_input("in", root.wire_input::<i64>("in").unwrap(), one())
-        .unwrap();
-    b.connect(
-        root.wire_output::<i64>("out").unwrap(),
-        sink.wire_input::<i64>("opt").unwrap(),
-        one(),
-    )
-    .unwrap();
-    let mut opts = options();
-    opts.readiness.insert(
-        "sink".into(),
-        Readiness::optional(vec![], vec!["opt".into()]),
-    );
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
-    let id = s.begin_request(None).unwrap();
-    s.inject_request(id, "in", Value::of(7_i64)).unwrap();
-    s.close_request(id).unwrap();
-    assert_eq!(s.run_until_idle(30).steps, 3);
-    assert_eq!(*log.lock().unwrap(), vec![Some(7)]);
-    assert_eq!(
-        s.request_status(id).unwrap(),
-        RequestStatus::Settled { captures: 0 }
-    );
-    assert_eq!(s.run_until_idle(30).steps, 0);
-}
-
 fn cancellable_counter(
     effects: Arc<AtomicUsize>,
     spawns: Arc<AtomicUsize>,
@@ -3601,19 +1653,13 @@ fn cancellable_counter(
         .unwrap();
     b.build().unwrap().compile().unwrap()
 }
-fn restarting_options() -> SessionOptions {
-    SessionOptions {
-        request_failure_policy: phenix_graph::runtime::RequestFailurePolicy::RestartAffectedProcess,
-        ..options()
-    }
-}
 
 #[test]
 fn queued_request_cancellation_preserves_other_requests_fifo_and_process_state() {
     use phenix_graph::runtime::{RequestError, RequestStatus};
     let effects = Arc::new(AtomicUsize::new(0));
     let spawns = Arc::new(AtomicUsize::new(0));
-    // Queued-only cancellation is local even with the default FailSession policy.
+    // Queued-only cancellation is local.
     let mut s = cancellable_counter(effects.clone(), spawns.clone(), 4).start();
     let held = s.begin_request(Some("output")).unwrap();
     s.inject_request(held, "input", Value::of(1_i64)).unwrap();
@@ -3633,7 +1679,6 @@ fn queued_request_cancellation_preserves_other_requests_fifo_and_process_state()
         s.request_status(cancelled).unwrap(),
         RequestStatus::Cancelled
     );
-    assert_eq!(s.request_disposal(cancelled).unwrap().queued_packets, 2);
     assert_eq!(spawns.load(Ordering::SeqCst), 1);
     assert_eq!(s.request_work(held).unwrap().dispatched, 1);
     s.release_request(cancelled).unwrap();
@@ -3711,7 +1756,7 @@ fn cancelling_pending_atomic_fanout_preserves_older_captures_and_restarts_only_a
         .unwrap()
         .compile()
         .unwrap()
-        .start_with_options(restarting_options());
+        .start_with_options(options());
     let old = s.begin_request(None).unwrap();
     s.inject_request(old, "input", Value::of(1_i64)).unwrap();
     s.close_request(old).unwrap();
@@ -3726,10 +1771,6 @@ fn cancelling_pending_atomic_fanout_preserves_older_captures_and_restarts_only_a
     s.inject_request(next, "input", Value::of(4_i64)).unwrap();
     s.close_request(next).unwrap();
     assert!(s.cancel_request(cancelled).unwrap().is_empty());
-    let disposal = s.request_disposal(cancelled).unwrap();
-    assert_eq!(disposal.prepared_packets, 2);
-    assert_eq!(disposal.queued_packets, 0);
-    assert_eq!(disposal.activations, 1);
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
     for name in ["a", "b"] {
         let packet = s.take_request_output(old, name).unwrap().unwrap();
@@ -3797,7 +1838,7 @@ impl Process for FaultyCounter {
 }
 #[test]
 fn tagged_panic_and_error_recover_with_fresh_state_without_resetting_unrelated_instance() {
-    use phenix_graph::runtime::{RequestQueuePolicy, RequestStatus};
+    use phenix_graph::runtime::RequestStatus;
     let spawns = Arc::new(AtomicUsize::new(0));
     let shared = spawns.clone();
     let mut b = NetworkBuilder::new();
@@ -3843,91 +1884,82 @@ fn tagged_panic_and_error_recover_with_fresh_state_without_resetting_unrelated_i
             .unwrap();
     }
     let compiled = b.build().unwrap().compile().unwrap();
-    for policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        spawns.store(0, Ordering::SeqCst);
-        let mut opts = restarting_options();
-        opts.capture_capacity = NonZeroUsize::new(4).unwrap();
-        opts.request_queue_policy = policy;
-        let mut s = compiled.start_with_options(opts);
-        s.inject("stable", Value::of(10_i64)).unwrap();
-        s.run_until_idle(30);
-        s.take_output("stable").unwrap().unwrap();
-        for (iteration, value) in [-1_i64, -2, -3, -4].into_iter().enumerate() {
-            let failed = s.begin_request(Some("faulty")).unwrap();
-            let good = s.begin_request(Some("stable")).unwrap();
-            s.inject_request(failed, "faulty", Value::of(value))
+    spawns.store(0, Ordering::SeqCst);
+    let mut opts = options();
+    opts.capture_capacity = NonZeroUsize::new(4).unwrap();
+    let mut s = compiled.start_with_options(opts);
+    s.inject("stable", Value::of(10_i64)).unwrap();
+    s.run_until_idle(30);
+    s.take_output("stable").unwrap().unwrap();
+    for (iteration, value) in [-1_i64, -2, -3, -4].into_iter().enumerate() {
+        let failed = s.begin_request(Some("faulty")).unwrap();
+        let good = s.begin_request(Some("stable")).unwrap();
+        s.inject_request(failed, "faulty", Value::of(value))
+            .unwrap();
+        s.inject_request(good, "stable", Value::of(3_i64)).unwrap();
+        s.close_request(failed).unwrap();
+        s.close_request(good).unwrap();
+        let report = s.run_until_idle(50);
+        assert_ne!(report.state, SessionState::Failed);
+        assert_eq!(report.publications, 1);
+        assert_eq!(s.request_status(failed).unwrap(), RequestStatus::Failed);
+        assert!(
+            s.request_failure(failed)
+                .map(|failure| failure.map(phenix_graph::Failure::summary))
+                .unwrap()
+                .unwrap()
+                .contains(match value {
+                    -1 => "panicked",
+                    -2 => "rejected",
+                    -3 => "incompatible value identity",
+                    _ => "unknown output",
+                })
+        );
+        if value <= -3 {
+            let failure = s
+                .request_failure(failed)
+                .map(|failure| failure.map(phenix_graph::Failure::summary))
+                .unwrap()
                 .unwrap();
-            s.inject_request(good, "stable", Value::of(3_i64)).unwrap();
-            s.close_request(failed).unwrap();
-            s.close_request(good).unwrap();
-            let report = s.run_until_idle(50);
-            assert_ne!(report.state, SessionState::Failed);
-            assert_eq!(report.publications, 1);
-            assert_eq!(s.request_status(failed).unwrap(), RequestStatus::Failed);
-            assert!(
-                s.request_failure(failed)
-                    .map(|failure| failure.map(phenix_graph::Failure::summary))
-                    .unwrap()
-                    .unwrap()
-                    .contains(match value {
-                        -1 => "panicked",
-                        -2 => "rejected",
-                        -3 => "incompatible value identity",
-                        _ => "unknown output",
-                    })
-            );
-            if value <= -3 {
-                let failure = s
-                    .request_failure(failed)
-                    .map(|failure| failure.map(phenix_graph::Failure::summary))
-                    .unwrap()
-                    .unwrap();
-                assert!(failure.contains("process 0 (faulty)"), "{failure}");
-                if value == -3 {
-                    let expected = format!(
-                        "expected {:?}, actual {:?}",
-                        PortDef::wire::<i64>("out").unwrap().value,
-                        Value::local(0_i64).identity()
-                    );
-                    assert!(failure.contains(&expected), "{failure}");
-                }
-            }
-            assert_eq!(s.request_disposal(failed).unwrap().activations, 1);
-            assert_eq!(s.request_disposal(failed).unwrap().prepared_packets, 0);
-            assert_eq!(s.request_disposal(failed).unwrap().queued_packets, 0);
-            assert_eq!(spawns.load(Ordering::SeqCst), 3 + iteration);
-            assert_eq!(
-                s.take_request_output(good, "stable")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .get::<i64>()
-                    .unwrap(),
-                13 + iteration as i64 * 3
-            );
-            let next = s.begin_request(Some("faulty")).unwrap();
-            s.inject_request(next, "faulty", Value::of(7_i64)).unwrap();
-            s.close_request(next).unwrap();
-            s.run_until_idle(30);
-            assert_eq!(
-                s.take_request_output(next, "faulty")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .get::<i64>()
-                    .unwrap(),
-                7
-            );
-            for id in [failed, good, next] {
-                s.release_request(id).unwrap();
+            assert!(failure.contains("process 0 (faulty)"), "{failure}");
+            if value == -3 {
+                let expected = format!(
+                    "expected {:?}, actual {:?}",
+                    PortDef::wire::<i64>("out").unwrap().value,
+                    Value::local(0_i64).identity()
+                );
+                assert!(failure.contains(&expected), "{failure}");
             }
         }
-        s.inject("faulty", Value::of(-1_i64)).unwrap();
-        assert_eq!(s.run_until_idle(30).state, SessionState::Failed);
+        assert_eq!(spawns.load(Ordering::SeqCst), 3 + iteration);
+        assert_eq!(
+            s.take_request_output(good, "stable")
+                .unwrap()
+                .unwrap()
+                .value()
+                .get::<i64>()
+                .unwrap(),
+            13 + iteration as i64 * 3
+        );
+        let next = s.begin_request(Some("faulty")).unwrap();
+        s.inject_request(next, "faulty", Value::of(7_i64)).unwrap();
+        s.close_request(next).unwrap();
+        s.run_until_idle(30);
+        assert_eq!(
+            s.take_request_output(next, "faulty")
+                .unwrap()
+                .unwrap()
+                .value()
+                .get::<i64>()
+                .unwrap(),
+            7
+        );
+        for id in [failed, good, next] {
+            s.release_request(id).unwrap();
+        }
     }
+    s.inject("faulty", Value::of(-1_i64)).unwrap();
+    assert_eq!(s.run_until_idle(30).state, SessionState::Failed);
 }
 
 #[test]
@@ -3935,20 +1967,17 @@ fn cancelled_handed_job_rejects_late_emission_and_retains_code_lease_after_scope
     use phenix_graph::runtime::{RequestError, RequestStatus};
     let alive = Arc::new(AtomicUsize::new(1));
     let compiled = native_source(alive.clone());
-    let mut opts = restarting_options();
-    opts.auto_start_sources = false;
+    let mut opts = options();
     opts.lease = Some(Arc::new(NativeLease(alive.clone())));
     let mut s = compiled.start_with_options(opts);
     let old_wake = s.wake_handle("native").unwrap();
     let notifier = s.notifier();
     let id = s.begin_request(Some("out")).unwrap();
-    s.start_request_source(id, "native").unwrap();
+    s.inject_request_local(id, "run", ()).unwrap();
     s.close_request(id).unwrap();
     let (_, job) = s.next_job().unwrap();
     let ticket = job.ticket();
     assert_eq!(s.cancel_request(id).unwrap(), vec![ticket]);
-    assert_eq!(s.request_cancelled_jobs(id).unwrap(), &[ticket]);
-    assert_eq!(s.request_disposal(id).unwrap().handed_jobs, 1);
     assert_eq!(s.request_status(id).unwrap(), RequestStatus::Cancelled);
     assert!(!old_wake.wake());
     assert!(notifier.notify());
@@ -3957,7 +1986,7 @@ fn cancelled_handed_job_rejects_late_emission_and_retains_code_lease_after_scope
     let returned = s.complete_job(job.run()).unwrap_err().1;
     assert!(s.take_output("out").unwrap().is_none());
     let next = s.begin_request(Some("out")).unwrap();
-    s.start_request_source(next, "native").unwrap();
+    s.inject_request_local(next, "run", ()).unwrap();
     s.close_request(next).unwrap();
     s.run_until_idle(30);
     let packet = s.take_request_output(next, "out").unwrap().unwrap();
@@ -3982,7 +2011,7 @@ fn budget_exhaustion_is_resumable_and_explicit_cancellation_allows_followup_requ
         Arc::new(AtomicUsize::new(0)),
         one().get(),
     )
-    .start_with_options(restarting_options());
+    .start_with_options(options());
     let id = s.begin_request(Some("output")).unwrap();
     s.inject_request(id, "input", Value::of(1_i64)).unwrap();
     s.close_request(id).unwrap();
@@ -3999,7 +2028,6 @@ fn budget_exhaustion_is_resumable_and_explicit_cancellation_allows_followup_requ
     s.close_request(cancelled).unwrap();
     assert!(s.run_until_idle(1).budget_exhausted);
     s.cancel_request(cancelled).unwrap();
-    assert_eq!(s.request_disposal(cancelled).unwrap().prepared_packets, 1);
     s.release_request(cancelled).unwrap();
     let next = s.begin_request(Some("output")).unwrap();
     s.inject_request(next, "input", Value::of(3_i64)).unwrap();
@@ -4071,7 +2099,7 @@ fn factory_panics_fail_session_at_start_and_during_recovery() {
         .unwrap()
         .compile()
         .unwrap()
-        .start_with_options(restarting_options());
+        .start_with_options(options());
     let id = s.begin_request(None).unwrap();
     s.inject_request(id, "input", Value::of(-1_i64)).unwrap();
     s.close_request(id).unwrap();
@@ -4091,52 +2119,35 @@ fn factory_panics_fail_session_at_start_and_during_recovery() {
 }
 
 #[test]
-fn factory_readiness_and_correlation_panics_fail_initialization_cleanly() {
+fn a_factory_readiness_panic_fails_initialization_cleanly() {
     struct Empty;
     impl Process for Empty {
         fn step(&mut self, _: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
             Ok(Step::Finished)
         }
     }
-    struct Factory(bool, bool);
+    struct Factory;
     impl phenix_graph::process::ProcessFactory for Factory {
         fn spawn(&self) -> Box<dyn Process> {
             Box::new(Empty)
         }
-
         fn readiness(&self) -> Readiness {
-            assert!(!self.0, "readiness factory panic");
-            Readiness::default()
-        }
-
-        fn correlation_lanes(&self) -> Option<NonZeroUsize> {
-            assert!(!self.1, "correlation factory panic");
-            None
+            panic!("readiness factory panic");
         }
     }
 
-    for (readiness, correlation, expected) in [
-        (true, false, "readiness panicked"),
-        (false, true, "correlation bound panicked"),
-    ] {
-        let mut builder = NetworkBuilder::new();
-        builder
-            .node(
-                "factory",
-                Arc::new(Interface::new([], []).unwrap()),
-                Arc::new(Factory(readiness, correlation)),
-            )
-            .unwrap();
-        let session = builder.build().unwrap().compile().unwrap().start();
-        assert_eq!(session.state(), SessionState::Failed);
-        assert!(
-            session
-                .failure()
-                .map(phenix_graph::Failure::summary)
-                .unwrap()
-                .contains(expected)
-        );
-    }
+    let mut builder = NetworkBuilder::new();
+    builder
+        .node(
+            "factory",
+            Arc::new(Interface::new([], []).unwrap()),
+            Arc::new(Factory),
+        )
+        .unwrap();
+    let session = builder.build().unwrap().compile().unwrap().start();
+    assert_eq!(session.state(), SessionState::Failed);
+    let failure = session.failure().map(phenix_graph::Failure::summary);
+    assert!(failure.unwrap().contains("readiness panicked"));
 }
 
 #[test]
@@ -4203,8 +2214,6 @@ fn cancelling_committed_capture_is_explicit_disposal_not_state_or_publication_ro
     }
     let cancelled = scopes[1];
     assert!(s.cancel_request(cancelled).unwrap().is_empty());
-    assert_eq!(s.request_disposal(cancelled).unwrap().queued_packets, 1);
-    assert_eq!(s.request_disposal(cancelled).unwrap().activations, 0);
     assert_eq!(spawns.load(Ordering::SeqCst), 1);
     // Scope 2's committed capture remains accessible despite scope 0's
     // older buffered capture; cancellation only disposed scope 1.
@@ -4223,7 +2232,6 @@ fn cancelling_committed_capture_is_explicit_disposal_not_state_or_publication_ro
         RequestStatus::Settled { captures: 1 }
     );
     assert_eq!(s.run_until_idle(30).publications, 0);
-    assert_eq!(s.disposed_packets(), 1);
     let next = s.begin_request(Some("output")).unwrap();
     s.inject_request(next, "input", Value::of(4_i64)).unwrap();
     s.close_request(next).unwrap();
@@ -4247,16 +2255,22 @@ fn cancelling_wake_wait_invalidates_only_affected_registration_and_scope() {
         let p = b
             .node(
                 name,
-                Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+                Arc::new(
+                    Interface::new(
+                        [PortDef::local::<()>("run")],
+                        [PortDef::local::<i64>("out")],
+                    )
+                    .unwrap(),
+                ),
                 Arc::new(|| WakeSource { phase: 0 }),
             )
             .unwrap();
-        b.start(&p).unwrap();
+        b.expose_input(name, p.input::<()>("run").unwrap(), one())
+            .unwrap();
         b.expose_output(name, p.output::<i64>("out").unwrap())
             .unwrap();
     }
-    let mut opts = restarting_options();
-    opts.auto_start_sources = false;
+    let opts = options();
     let mut s = b
         .build()
         .unwrap()
@@ -4268,7 +2282,7 @@ fn cancelling_wake_wait_invalidates_only_affected_registration_and_scope() {
     let a = s.begin_request(Some("a")).unwrap();
     let other = s.begin_request(Some("b")).unwrap();
     for (id, path) in [(a, "a"), (other, "b")] {
-        s.start_request_source(id, path).unwrap();
+        s.inject_request_local(id, path, ()).unwrap();
         s.close_request(id).unwrap();
     }
     s.run_until_idle(30);
@@ -4292,7 +2306,7 @@ fn cancelling_wake_wait_invalidates_only_affected_registration_and_scope() {
         RequestStatus::Settled { captures: 1 }
     );
     let next = s.begin_request(Some("a")).unwrap();
-    s.start_request_source(next, "a").unwrap();
+    s.inject_request_local(next, "a", ()).unwrap();
     s.close_request(next).unwrap();
     s.run_until_idle(30);
     assert!(s.wake_handle("a").unwrap().wake());
@@ -4349,7 +2363,7 @@ fn scoped_failure_exposes_sibling_runner_inventory_and_rejects_late_publication(
         .unwrap()
         .compile()
         .unwrap()
-        .start_with_options(restarting_options());
+        .start_with_options(options());
     let id = s.begin_request(None).unwrap();
     s.inject_request(id, "input", Value::of(-1_i64)).unwrap();
     s.close_request(id).unwrap();
@@ -4359,9 +2373,6 @@ fn scoped_failure_exposes_sibling_runner_inventory_and_rejects_late_publication(
     let ticket = late.ticket();
     s.complete_job(bad.run()).unwrap();
     assert_eq!(s.request_status(id).unwrap(), RequestStatus::Failed);
-    assert_eq!(s.request_cancelled_jobs(id).unwrap(), &[ticket]);
-    assert_eq!(s.request_disposal(id).unwrap().handed_jobs, 1);
-    assert_eq!(s.request_disposal(id).unwrap().activations, 2);
     assert_eq!(s.cancel_request(id).unwrap(), vec![ticket]);
     s.release_request(id).unwrap();
     drop(s.complete_job(late.run()).unwrap_err());
@@ -4387,68 +2398,6 @@ fn scoped_failure_exposes_sibling_runner_inventory_and_rejects_late_publication(
         RequestStatus::Settled { captures: 2 }
     );
     assert_eq!(effects.load(Ordering::SeqCst), 2);
-}
-
-#[test]
-fn request_cancellation_restarts_input_continuation_without_reusing_staged_state() {
-    use phenix_graph::runtime::{RequestError, RequestStatus};
-    let total = Arc::new(AtomicUsize::new(0));
-    let shared = total.clone();
-    let mut b = NetworkBuilder::new();
-    let p = b
-        .node(
-            "waiter",
-            Arc::new(
-                Interface::new(
-                    [
-                        PortDef::wire::<i64>("a").unwrap(),
-                        PortDef::wire::<i64>("b").unwrap(),
-                    ],
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || Waiter {
-                phase: 0,
-                total: shared.clone(),
-                wait_inputs: false,
-                lane: Arc::new(Mutex::new(None)),
-            }),
-        )
-        .unwrap();
-    for name in ["a", "b"] {
-        b.expose_input(name, p.wire_input::<i64>(name).unwrap(), one())
-            .unwrap();
-    }
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(restarting_options());
-    let id = s.begin_request(None).unwrap();
-    s.inject_request(id, "a", Value::of(1_i64)).unwrap();
-    s.run_until_idle(30);
-    assert_eq!(s.request_work(id).unwrap().waiting_input, 1);
-    s.cancel_request(id).unwrap();
-    assert_eq!(
-        s.inject_request(id, "b", Value::of(99_i64))
-            .unwrap_err()
-            .reason,
-        RequestError::Stale
-    );
-    s.release_request(id).unwrap();
-    let next = s.begin_request(None).unwrap();
-    s.inject_request(next, "a", Value::of(2_i64)).unwrap();
-    s.run_until_idle(1);
-    s.inject_request(next, "b", Value::of(3_i64)).unwrap();
-    s.close_request(next).unwrap();
-    s.run_until_idle(30);
-    assert_eq!(total.load(Ordering::SeqCst), 3);
-    assert_eq!(
-        s.request_status(next).unwrap(),
-        RequestStatus::Settled { captures: 0 }
-    );
 }
 
 #[test]
@@ -4518,7 +2467,7 @@ fn panicking_disposed_payloads_cannot_skip_request_wake_and_process_retirement()
         .unwrap()
         .compile()
         .unwrap()
-        .start_with_options(restarting_options());
+        .start_with_options(options());
     let request = session.begin_request(None).unwrap();
     session
         .inject_request(request, "trigger", Value::local(1_i64))
@@ -4563,9 +2512,6 @@ fn panicking_disposed_payloads_cannot_skip_request_wake_and_process_retirement()
     );
     assert_eq!(session.request_work(request).unwrap().queued, 0);
     assert_eq!(session.request_work(request).unwrap().waiting_wake, 0);
-    let disposal = session.request_disposal(request).unwrap();
-    assert_eq!(disposal.queued_packets, 1);
-    assert_eq!(disposal.prepared_packets, 0);
 
     let fresh = session.begin_request(None).unwrap();
     session
@@ -4612,64 +2558,6 @@ fn panicking_disposed_payloads_cannot_skip_request_wake_and_process_retirement()
     );
 }
 
-#[test]
-fn active_cancellation_defaults_to_fail_session_and_host_failure_can_opt_into_restart() {
-    use phenix_graph::runtime::{RequestError, RequestStatus};
-    let compiled = cancellable_counter(
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicUsize::new(0)),
-        1,
-    );
-    let mut default = compiled.start();
-    let id = default.begin_request(None).unwrap();
-    default
-        .inject_request(id, "input", Value::of(1_i64))
-        .unwrap();
-    default.cancel_request(id).unwrap();
-    assert_eq!(default.state(), SessionState::Failed);
-    assert_eq!(
-        default.request_status(id).unwrap(),
-        RequestStatus::Cancelled
-    );
-    default.release_request(id).unwrap();
-    let mut s = compiled.start_with_options(restarting_options());
-    let failed = s.begin_request(None).unwrap();
-    s.inject_request(failed, "input", Value::of(99_i64))
-        .unwrap();
-    s.fail_request(
-        failed,
-        phenix_graph::Failure::application_message("host validation failed"),
-    )
-    .unwrap();
-    assert_eq!(s.request_status(failed).unwrap(), RequestStatus::Failed);
-    assert_eq!(
-        s.request_failure(failed)
-            .map(|failure| failure.map(phenix_graph::Failure::summary))
-            .unwrap(),
-        Some("host validation failed")
-    );
-    assert_eq!(s.state(), SessionState::Quiescent);
-    s.release_request(failed).unwrap();
-    assert_eq!(
-        s.fail_request(failed, phenix_graph::Failure::application_message("again"))
-            .unwrap_err(),
-        RequestError::Stale
-    );
-    let next = s.begin_request(Some("output")).unwrap();
-    s.inject_request(next, "input", Value::of(5_i64)).unwrap();
-    s.close_request(next).unwrap();
-    s.run_until_idle(20);
-    assert_eq!(
-        s.take_request_output(next, "output")
-            .unwrap()
-            .unwrap()
-            .value()
-            .get::<i64>()
-            .unwrap(),
-        5
-    );
-}
-
 struct PanicOnceDispatcher(std::sync::atomic::AtomicBool);
 impl phenix_graph::process::ProcessDispatcher for PanicOnceDispatcher {
     fn dispatch(
@@ -4684,9 +2572,9 @@ impl phenix_graph::process::ProcessDispatcher for PanicOnceDispatcher {
     }
 }
 #[test]
-fn tagged_dispatcher_panic_invalidates_owned_job_and_allows_followup_under_restart_policy() {
+fn tagged_dispatcher_panic_invalidates_owned_job_and_allows_followup() {
     use phenix_graph::runtime::RequestStatus;
-    let mut opts = restarting_options();
+    let mut opts = options();
     opts.dispatcher = Arc::new(PanicOnceDispatcher(std::sync::atomic::AtomicBool::new(
         true,
     )));
@@ -4708,7 +2596,6 @@ fn tagged_dispatcher_panic_invalidates_owned_job_and_allows_followup_under_resta
             .unwrap()
             .contains("dispatcher panicked")
     );
-    assert_eq!(s.request_cancelled_jobs(id).unwrap().len(), 1);
     s.release_request(id).unwrap();
     let next = s.begin_request(Some("output")).unwrap();
     s.inject_request(next, "input", Value::of(5_i64)).unwrap();
@@ -4723,120 +2610,6 @@ fn tagged_dispatcher_panic_invalidates_owned_job_and_allows_followup_under_resta
             .unwrap(),
         5
     );
-}
-
-struct ForeignReturnDispatcher {
-    returned: std::sync::Mutex<Option<phenix_graph::process::DispatchResult>>,
-    accepted: std::sync::Mutex<Option<phenix_graph::process::ActivationJob>>,
-    calls: AtomicUsize,
-}
-impl phenix_graph::process::ProcessDispatcher for ForeignReturnDispatcher {
-    fn dispatch(
-        &self,
-        job: phenix_graph::process::ActivationJob,
-    ) -> phenix_graph::process::DispatchResult {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        *self.accepted.lock().unwrap() = Some(job);
-        self.returned.lock().unwrap().take().unwrap()
-    }
-}
-#[test]
-fn driver_retains_foreign_completion_or_rejected_job_without_panic_publication_or_rerun() {
-    use phenix_graph::{
-        process::{DispatchResult, HandoffError, ProcessHandoff},
-        runtime::DispatchReturn,
-    };
-    for completed in [true, false] {
-        let alive = Arc::new(AtomicUsize::new(1));
-        let foreign_effects = Arc::new(AtomicUsize::new(0));
-        let own_effects = Arc::new(AtomicUsize::new(0));
-        let mut foreign = ProcessHandoff::new(Box::new(Counter {
-            sum: 0,
-            emitted: false,
-            effects: foreign_effects.clone(),
-        }))
-        .with_lease(Arc::new(NativeLease(alive.clone())));
-        foreign
-            .admit(ProcessContext::new(
-                std::collections::BTreeMap::from([("in".into(), Value::of(7_i64))]),
-                vec![],
-            ))
-            .unwrap();
-        let foreign_job = foreign.next_job().unwrap();
-        let ticket = foreign_job.ticket();
-        let returned = if completed {
-            DispatchResult::Completed(foreign_job.run())
-        } else {
-            DispatchResult::Rejected(foreign_job)
-        };
-        let dispatcher = Arc::new(ForeignReturnDispatcher {
-            returned: std::sync::Mutex::new(Some(returned)),
-            accepted: std::sync::Mutex::new(None),
-            calls: AtomicUsize::new(0),
-        });
-        let mut opts = restarting_options();
-        opts.dispatcher = dispatcher.clone();
-        let mut session = counter(own_effects.clone()).start_with_options(opts);
-        let id = session.begin_request(Some("output")).unwrap();
-        session
-            .inject_request(id, "input", Value::of(1_i64))
-            .unwrap();
-        session.close_request(id).unwrap();
-        let report = session.run_until_idle(20);
-        assert_eq!(report.state, SessionState::Failed);
-        assert_eq!(report.steps, 1);
-        assert_eq!(report.publications, 0);
-        assert_eq!(own_effects.load(Ordering::SeqCst), 0);
-        assert!(
-            session
-                .failure()
-                .map(phenix_graph::Failure::summary)
-                .unwrap()
-                .contains(if completed {
-                    "invalid completion"
-                } else {
-                    "invalid rejected job"
-                })
-        );
-        assert!(session.take_output("output").unwrap().is_none());
-        assert_eq!(session.run_until_idle(20).steps, 0);
-        assert_eq!(dispatcher.calls.load(Ordering::SeqCst), 1);
-        let refused = session.take_dispatch_return().unwrap();
-        assert!(session.take_dispatch_return().is_none());
-        drop(dispatcher.accepted.lock().unwrap().take());
-        drop(session);
-        assert_eq!(alive.load(Ordering::SeqCst), 1);
-        let result = match refused {
-            DispatchReturn::Completed { error, completion } => {
-                assert!(completed);
-                assert_eq!(error, HandoffError::ForeignCompletion);
-                assert_eq!(completion.ticket(), ticket);
-                foreign.complete(*completion).unwrap().unwrap()
-            }
-            DispatchReturn::Rejected { error, job } => {
-                assert!(!completed);
-                assert_eq!(error, HandoffError::ForeignCompletion);
-                assert_eq!(job.ticket(), ticket);
-                assert_eq!(foreign_effects.load(Ordering::SeqCst), 0);
-                foreign.reject(job).unwrap().unwrap();
-                let job = foreign.next_job().unwrap();
-                assert_eq!(job.ticket().activation(), ticket.activation());
-                foreign.complete(job.run()).unwrap().unwrap()
-            }
-        };
-        let Step::Emit(emission) = result else {
-            panic!("foreign emission was not retained");
-        };
-        assert_eq!(foreign_effects.load(Ordering::SeqCst), 1);
-        assert_eq!(own_effects.load(Ordering::SeqCst), 0);
-        let typed = emission.value.decoded::<i64>().unwrap();
-        drop(foreign);
-        drop(emission);
-        assert_eq!(*typed, 7);
-        assert_eq!(alive.load(Ordering::SeqCst), 1);
-        drop(typed);
-        assert_eq!(alive.load(Ordering::SeqCst), 0);
-    }
 }
 
 struct RejectOnceDispatcher(std::sync::atomic::AtomicBool);
@@ -4862,7 +2635,6 @@ fn driver_accepts_ordinary_rejection_without_retaining_a_protocol_error() {
     let mut session = counter(effects.clone()).start_with_options(opts);
     session.inject("input", Value::of(3_i64)).unwrap();
     assert_eq!(session.run_until_idle(20).state, SessionState::Runnable);
-    assert!(session.take_dispatch_return().is_none());
     assert!(
         session
             .failure()
@@ -4882,357 +2654,4 @@ fn driver_accepts_ordinary_rejection_without_retaining_a_protocol_error() {
         3
     );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
-    assert!(session.take_dispatch_return().is_none());
-}
-
-struct SelectRequiredB;
-impl phenix_graph::runtime::ReadinessPolicy for SelectRequiredB {
-    fn select(&self, snapshot: &phenix_graph::runtime::ReadinessSnapshot) -> Vec<String> {
-        snapshot
-            .heads
-            .iter()
-            .filter(|head| head.port == "b" && head.available)
-            .map(|head| head.port.clone())
-            .collect()
-    }
-}
-struct RequiredStage {
-    phase: bool,
-    policy: Readiness,
-    resumed: Arc<AtomicUsize>,
-    scoped: bool,
-}
-impl Process for RequiredStage {
-    fn step(&mut self, cx: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        if !self.phase {
-            if cx.take("a").is_none() {
-                assert!(cx.is_eos("a"));
-                return Ok(Step::Finished);
-            }
-            self.phase = true;
-            return Ok(Step::WaitInputs(self.policy.clone()));
-        }
-        self.resumed.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(
-            cx.take("b")
-                .expect("resumed without required b")
-                .get::<i64>()?,
-            22
-        );
-        if matches!(
-            self.policy.declaration().rule,
-            Some(SelectionRule::Optional { .. })
-        ) {
-            assert!(cx.is_closed("c"));
-            assert_eq!(cx.is_request_closed("c"), self.scoped);
-            assert_eq!(cx.is_eos("c"), !self.scoped);
-        }
-        self.phase = false;
-        Ok(Step::Complete)
-    }
-}
-struct RequiredBSource(u8);
-impl Process for RequiredBSource {
-    fn step(&mut self, _: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        self.0 += 1;
-        Ok(match self.0 {
-            1 => Step::WaitWake,
-            2 => Step::Emit(ProcessEmission::new("out", Value::of(22_i64))),
-            _ => Step::Complete,
-        })
-    }
-}
-fn required_stage_session(
-    policy: Readiness,
-    live_b: bool,
-    scoped: bool,
-    resumed: Arc<AtomicUsize>,
-) -> phenix_graph::runtime::NetworkSession {
-    let mut b = NetworkBuilder::new();
-    let stage = b
-        .node(
-            "stage",
-            Arc::new(
-                Interface::new(
-                    ["a", "b", "c"].map(|name| PortDef::wire::<i64>(name).unwrap()),
-                    [],
-                )
-                .unwrap(),
-            ),
-            Arc::new(move || RequiredStage {
-                phase: false,
-                policy: policy.clone(),
-                resumed: resumed.clone(),
-                scoped,
-            }),
-        )
-        .unwrap();
-    for name in ["a", "c"] {
-        b.expose_input(name, stage.wire_input::<i64>(name).unwrap(), one())
-            .unwrap();
-    }
-    if live_b {
-        let source = b
-            .node(
-                "source",
-                Arc::new(Interface::new([], [PortDef::wire::<i64>("out").unwrap()]).unwrap()),
-                Arc::new(|| RequiredBSource(0)),
-            )
-            .unwrap();
-        b.start(&source).unwrap();
-        b.connect(
-            source.wire_output::<i64>("out").unwrap(),
-            stage.wire_input::<i64>("b").unwrap(),
-            one(),
-        )
-        .unwrap();
-    } else {
-        b.expose_input("b", stage.wire_input::<i64>("b").unwrap(), one())
-            .unwrap();
-    }
-    let mut opts = restarting_options();
-    opts.auto_start_sources = false;
-    b.build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts)
-}
-fn required_b_optional_c() -> Readiness {
-    Readiness::optional(vec!["b".into()], vec!["c".into()])
-}
-
-#[test]
-fn staged_optional_and_custom_groups_wait_for_live_required_producer_not_optional_closure() {
-    use phenix_graph::runtime::RequestStatus;
-    for policy in [
-        required_b_optional_c(),
-        Readiness::new(Arc::new(SelectRequiredB)),
-    ] {
-        let resumed = Arc::new(AtomicUsize::new(0));
-        let mut session = required_stage_session(policy, true, true, resumed.clone());
-        let request = session.begin_request(None).unwrap();
-        session.start_request_source(request, "source").unwrap();
-        session
-            .inject_request(request, "a", Value::of(1_i64))
-            .unwrap();
-        session.close_request(request).unwrap();
-        let report = session.run_until_idle(20);
-        assert_eq!(report.state, SessionState::Waiting);
-        assert_eq!(resumed.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            session.request_status(request).unwrap(),
-            RequestStatus::Pending
-        );
-        assert_eq!(session.request_work(request).unwrap().waiting_input, 1);
-        assert_eq!(session.request_work(request).unwrap().waiting_wake, 1);
-        assert_eq!(session.run_until_idle(20).steps, 0);
-        session.wake_handle("source").unwrap().wake();
-        session.run_until_idle(20);
-        assert_eq!(resumed.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            session.request_status(request).unwrap(),
-            RequestStatus::Settled { captures: 0 }
-        );
-    }
-}
-
-#[test]
-fn invalid_staged_declarations_fail_without_resuming_the_process() {
-    use phenix_graph::runtime::RequestStatus;
-    for (policy, expected) in [
-        (
-            Readiness::at_least(NonZeroUsize::new(4).unwrap()),
-            "readiness threshold exceeds input port count",
-        ),
-        (
-            Readiness::optional(vec!["missing".into()], vec![]),
-            "invalid optional readiness port missing",
-        ),
-    ] {
-        let resumed = Arc::new(AtomicUsize::new(0));
-        let mut session = required_stage_session(policy, false, true, resumed.clone());
-        assert!(session.failure().is_none());
-        let request = session.begin_request(None).unwrap();
-        session
-            .inject_request(request, "a", Value::of(1_i64))
-            .unwrap();
-        session.close_request(request).unwrap();
-        session.run_until_idle(20);
-        assert_eq!(resumed.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            session.request_status(request).unwrap(),
-            RequestStatus::Failed
-        );
-        assert!(
-            session
-                .request_failure(request)
-                .unwrap()
-                .unwrap()
-                .summary()
-                .contains(expected)
-        );
-        session.release_request(request).unwrap();
-        assert!(session.failure().is_none());
-    }
-}
-
-#[test]
-fn invalid_unscoped_wait_fails_even_when_all_input_writers_remain_open() {
-    let resumed = Arc::new(AtomicUsize::new(0));
-    let mut session = required_stage_session(
-        Readiness::optional(vec!["missing".into()], vec![]),
-        false,
-        false,
-        resumed.clone(),
-    );
-    session.inject("a", Value::of(1_i64)).unwrap();
-    session.run_until_idle(20);
-    assert_eq!(session.state(), SessionState::Failed);
-    assert_eq!(resumed.load(Ordering::SeqCst), 0);
-    assert!(
-        session
-            .failure()
-            .unwrap()
-            .summary()
-            .contains("invalid optional readiness port missing")
-    );
-}
-
-#[test]
-fn staged_missing_required_groups_fail_request_without_successful_continuation() {
-    use phenix_graph::runtime::RequestStatus;
-    for policy in [
-        required_b_optional_c(),
-        Readiness::new(Arc::new(SelectRequiredB)),
-        Readiness::ALL,
-        Readiness::at_least(NonZeroUsize::new(2).unwrap()),
-    ] {
-        let resumed = Arc::new(AtomicUsize::new(0));
-        let mut session = required_stage_session(policy, false, true, resumed.clone());
-        let request = session.begin_request(None).unwrap();
-        session
-            .inject_request(request, "a", Value::of(1_i64))
-            .unwrap();
-        session.close_request(request).unwrap();
-        session.run_until_idle(20);
-        assert_eq!(resumed.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            session.request_status(request).unwrap(),
-            RequestStatus::Failed
-        );
-        assert!(
-            session
-                .request_failure(request)
-                .map(|failure| failure.map(phenix_graph::Failure::summary))
-                .unwrap()
-                .unwrap()
-                .contains("required")
-        );
-        assert_eq!(session.request_work(request).unwrap().waiting_input, 0);
-        session.release_request(request).unwrap();
-    }
-}
-
-#[test]
-fn staged_global_optional_eos_waits_for_required_data_and_exhausted_required_eos_fails() {
-    let resumed = Arc::new(AtomicUsize::new(0));
-    let mut session =
-        required_stage_session(required_b_optional_c(), false, false, resumed.clone());
-    session.inject("a", Value::of(1_i64)).unwrap();
-    session.run_until_idle(20);
-    session.close_input("c").unwrap();
-    assert_eq!(session.run_until_idle(20).steps, 0);
-    assert_eq!(resumed.load(Ordering::SeqCst), 0);
-    session.inject("b", Value::of(22_i64)).unwrap();
-    session.run_until_idle(20);
-    assert_eq!(resumed.load(Ordering::SeqCst), 1);
-    assert!(
-        session
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .is_none()
-    );
-    session.close_input("a").unwrap();
-    session.close_input("b").unwrap();
-    assert_eq!(session.run_until_idle(20).state, SessionState::Completed);
-    let resumed = Arc::new(AtomicUsize::new(0));
-    let mut missing =
-        required_stage_session(required_b_optional_c(), false, false, resumed.clone());
-    missing.inject("a", Value::of(1_i64)).unwrap();
-    missing.run_until_idle(20);
-    missing.close_input("c").unwrap();
-    missing.close_input("b").unwrap();
-    assert_eq!(missing.state(), SessionState::Failed);
-    assert_eq!(resumed.load(Ordering::SeqCst), 0);
-    assert!(
-        missing
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .unwrap()
-            .contains("required input b")
-    );
-}
-
-#[test]
-fn idle_input_prefilter_preserves_eos_and_custom_policy_rechecks() {
-    use phenix_graph::component::ComponentDef;
-
-    let mut builder = NetworkBuilder::new();
-    let idle = builder
-        .add("idle", Arc::new(ComponentDef::sink(|_: &i64| {})))
-        .unwrap();
-    builder
-        .expose_input("input", idle.input::<i64>("input").unwrap(), one())
-        .unwrap();
-    let compiled = builder.build().unwrap().compile().unwrap();
-
-    let mut session = compiled.start();
-    for _ in 0..3 {
-        let report = session.run_until_idle(5);
-        assert_eq!(report.steps, 0);
-        assert_eq!(report.state, SessionState::Quiescent);
-    }
-    session.close_input("input").unwrap();
-    assert_eq!(session.run_until_idle(16).state, SessionState::Completed);
-
-    // Custom readiness only runs when an actual packet/request candidate
-    // exists. Keep a packet pending under a closed policy, then open the
-    // policy without admitting another packet: the next driver pass retries.
-    struct CountCalls(Arc<AtomicUsize>, Arc<AtomicBool>);
-    impl ReadinessPolicy for CountCalls {
-        fn select(&self, snapshot: &ReadinessSnapshot) -> Vec<String> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            if !self.1.load(Ordering::SeqCst) {
-                return vec![];
-            }
-            snapshot
-                .heads
-                .iter()
-                .filter(|head| head.available)
-                .map(|head| head.port.clone())
-                .collect()
-        }
-    }
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let enabled = Arc::new(AtomicBool::new(false));
-    let mut options = SessionOptions::default();
-    options.readiness.insert(
-        "idle".into(),
-        Readiness::new(Arc::new(CountCalls(calls.clone(), enabled.clone()))),
-    );
-    let mut custom = compiled.start_with_options(options);
-    custom.inject_local("input", 17_i64).unwrap();
-    let before = calls.load(Ordering::SeqCst);
-    let blocked = custom.run_until_idle(5);
-    assert_eq!(blocked.steps, 0);
-    assert_eq!(blocked.state, SessionState::Waiting);
-    assert!(calls.load(Ordering::SeqCst) > before);
-    let before = calls.load(Ordering::SeqCst);
-    enabled.store(true, Ordering::SeqCst);
-    let resumed = custom.run_until_idle(5);
-    assert!(resumed.steps > 0);
-    assert_eq!(resumed.state, SessionState::Quiescent);
-    assert!(calls.load(Ordering::SeqCst) > before);
 }

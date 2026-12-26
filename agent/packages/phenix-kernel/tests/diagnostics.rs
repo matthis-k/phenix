@@ -36,7 +36,7 @@ impl PluginInstance for Case {
             })?;
         }
         let mut patch = match self {
-            Self::Compilation => NetworkPatch::new([Edit::AddSource("missing".into())]),
+            Self::Compilation => support::patch("a/b", true, 0, "diagnostics/test@1"),
             Self::Catalog => support::patch("service", true, 0, "different@1"),
             _ => support::patch("service", false, 0, "diagnostics/test@1"),
         };
@@ -117,7 +117,7 @@ fn compilation_preserves_structured_cause_and_source() {
         error.source().unwrap().downcast_ref::<NetworkError>(),
         Some(cause)
     );
-    assert!(matches!(cause, NetworkError::UnknownProcess(path) if path == "missing"));
+    assert!(matches!(cause, NetworkError::InvalidName(name) if name == "a/b"));
 }
 #[test]
 fn interface_failures_identify_offer_or_catalog_and_preserve_source() {

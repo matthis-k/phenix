@@ -3,8 +3,8 @@ use phenix_graph::{
     ComponentDef, GraphOrigin, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
     ProcessEmission, Step, Value,
     compose::{Composer, Edit, NetworkPatch, Registration},
-    connection::{ConnectionError, ConnectionQueue, ConnectionSet, FanoutTarget, Packet},
-    runtime::{Readiness, SessionOptions, SessionState},
+    connection::{ConnectionError, ConnectionQueue, ConnectionSet, Packet},
+    runtime::{Readiness, SessionState},
 };
 use std::{
     hint::black_box,
@@ -15,6 +15,10 @@ use std::{
     },
     time::Instant,
 };
+
+#[path = "../tests/support/ready.rs"]
+mod ready;
+use ready::Ready;
 
 const ITEMS: usize = 1_000;
 fn one() -> NonZeroUsize {
@@ -34,13 +38,6 @@ fn pipeline() {
     let seen = Arc::new(AtomicUsize::new(0));
     let sum = Arc::new(AtomicUsize::new(0));
     let mut b = NetworkBuilder::new();
-    // The repeat count belongs to the source iterator, not an alternate executor.
-    let source = b
-        .add(
-            "source",
-            Arc::new(ComponentDef::source(|| std::iter::repeat_n(1_i64, ITEMS))),
-        )
-        .unwrap();
     let map = b
         .add("map", Arc::new(ComponentDef::map(|v: i64| v + 1)))
         .unwrap();
@@ -54,13 +51,8 @@ fn pipeline() {
             })),
         )
         .unwrap();
-    b.start(&source).unwrap();
-    b.connect(
-        source.output::<i64>("output").unwrap(),
-        map.input::<i64>("input").unwrap(),
-        one(),
-    )
-    .unwrap();
+    b.expose_input("in", map.input::<i64>("input").unwrap(), one())
+        .unwrap();
     b.connect(
         map.output::<i64>("output").unwrap(),
         sink.input::<i64>("input").unwrap(),
@@ -68,39 +60,27 @@ fn pipeline() {
     )
     .unwrap();
     let mut s = b.build().unwrap().compile().unwrap().start();
-    assert_eq!(s.run_until_idle(ITEMS * 10).state, SessionState::Completed);
+    for _ in 0..ITEMS {
+        s.inject_local("in", 1_i64).unwrap();
+        assert_eq!(s.run_until_idle(20).state, SessionState::Quiescent);
+    }
     assert_eq!(seen.load(Ordering::Relaxed), ITEMS);
     assert_eq!(sum.load(Ordering::Relaxed), ITEMS * 2);
     black_box(sum);
 }
 
 fn fanout_retry() {
-    let preparations = Arc::new(AtomicUsize::new(0));
     let mut queues = ConnectionSet::new(
         (0..2)
             .map(|_| ConnectionQueue::new(one(), Value::local(0_i64).identity()))
             .collect(),
     );
-    let targets: Vec<_> = (0..2)
-        .map(|connection| {
-            let count = preparations.clone();
-            FanoutTarget {
-                connection,
-                preparation: phenix_graph::connection::AdapterRef::Owned(Arc::new(
-                    move |v: &Value| {
-                        count.fetch_add(1, Ordering::Relaxed);
-                        Ok(v.clone())
-                    },
-                )),
-            }
-        })
-        .collect();
     let mut deliveries = [0; 2];
     let mut effects = 0;
     for n in 0..ITEMS {
         effects += 1;
         let mut tx = queues
-            .prepare(&Packet::new(Value::local(n as i64)), &targets)
+            .prepare(&Packet::new(Value::local(n as i64)), &[0, 1])
             .unwrap();
         if n != 0 {
             // Fast reader drained first; slow reader still holds the previous item.
@@ -128,7 +108,6 @@ fn fanout_retry() {
     deliveries[1] += 1;
     assert_eq!(deliveries, [ITEMS; 2]);
     assert_eq!(effects, ITEMS);
-    assert_eq!(preparations.load(Ordering::Relaxed), ITEMS * 2);
 }
 
 struct Split {
@@ -181,10 +160,10 @@ fn split_join() {
         .node(
             "join",
             interface(&["a", "b"], &[]),
-            Arc::new(move || Join {
+            Arc::new(Ready(Readiness::All, move || Join {
                 count: shared.clone(),
                 sum: 0,
-            }),
+            })),
         )
         .unwrap();
     for p in ["a", "b"] {
@@ -197,14 +176,7 @@ fn split_join() {
     }
     b.expose_input("in", split.input::<i64>("in").unwrap(), one())
         .unwrap();
-    let mut opts = SessionOptions::default();
-    opts.readiness.insert("join".into(), Readiness::ALL);
-    let mut s = b
-        .build()
-        .unwrap()
-        .compile()
-        .unwrap()
-        .start_with_options(opts);
+    let mut s = b.build().unwrap().compile().unwrap().start();
     for _ in 0..ITEMS {
         s.inject_local("in", 1_i64).unwrap();
         assert_eq!(s.run_until_idle(20).state, SessionState::Quiescent);
@@ -289,7 +261,7 @@ fn main() {
         "native_fbp: warmup=2 samples=7; elapsed includes setup, validation and teardown; no allocation instrumentation"
     );
     for (name, run) in [
-        ("source_map_sink_1000", pipeline as fn()),
+        ("map_sink_1000", pipeline as fn()),
         ("capacity1_fanout_1000_retry8", fanout_retry),
         ("stateful_split_join_1000", split_join),
         ("finite_feedback_1001", finite_feedback),

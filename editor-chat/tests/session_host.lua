@@ -1,7 +1,7 @@
 -- A scripted ACP host with managed sessions, for tests of the chat windows.
 -- Nothing is answered before the test says so.
 local META = "io.github.matthis-k.phenix-ai/"
-local M = { prompts = {}, loads = {}, listed = {}, cancelled = {} }
+local M = { prompts = {}, loads = {}, listed = {}, cancelled = {}, closed = {} }
 local process, created = nil, 0
 
 function M.send(message)
@@ -13,7 +13,7 @@ local handlers = {
   initialize = function(_, params)
     assert(params.clientCapabilities._meta[META .. "managedSessions"] == true)
     return { protocolVersion = 1, agentCapabilities = {
-      loadSession = true, sessionCapabilities = { list = vim.empty_dict() },
+      loadSession = true, sessionCapabilities = { list = vim.empty_dict(), close = vim.empty_dict() },
       promptCapabilities = { image = true }, _meta = { [META .. "managedSessions"] = true },
     } }
   end,
@@ -31,6 +31,10 @@ local handlers = {
   end,
   ["session/load"] = function(id, params)
     M.loads[#M.loads + 1] = { id = id, session = params.sessionId }
+  end,
+  ["session/close"] = function(_, params)
+    M.closed[#M.closed + 1] = params.sessionId
+    return vim.empty_dict()
   end,
   ["session/prompt"] = function(id, params)
     M.prompts[#M.prompts + 1] = { id = id, session = params.sessionId, prompt = params.prompt }

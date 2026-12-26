@@ -7,6 +7,10 @@ use phenix_graph::{
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
+#[path = "support/ready.rs"]
+mod ready;
+use ready::Ready;
+
 struct Relay;
 impl Process for Relay {
     fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
@@ -259,7 +263,7 @@ fn network_schema_metadata_and_captures_release_after_unload() {
 #[test]
 fn generated_dags_match_an_independent_reference() {
     use phenix_graph::network::ConnectionDef;
-    use phenix_graph::runtime::{Readiness, SessionOptions};
+    use phenix_graph::runtime::Readiness;
     use phenix_graph::{
         ComponentDef, Composer, Edit, GraphOrigin, NetworkPatch, PortPath, Registration,
     };
@@ -289,7 +293,6 @@ fn generated_dags_match_an_independent_reference() {
         let mut parents = Vec::<Vec<usize>>::new();
         let mut biases = Vec::new();
         let mut registrations = Vec::new();
-        let mut options = SessionOptions::default();
         for index in 0..count {
             let mut incoming = Vec::new();
             for predecessor in 0..index {
@@ -319,7 +322,7 @@ fn generated_dags_match_an_independent_reference() {
             );
             let definition = Arc::new(ComponentDef::primitive(
                 interface,
-                Arc::new(move || Sum { bias }),
+                Arc::new(Ready(Readiness::All, move || Sum { bias })),
             ));
             let mut edits = vec![
                 Edit::Add {
@@ -365,7 +368,6 @@ fn generated_dags_match_an_independent_reference() {
                 GraphOrigin::default(),
                 patch,
             ));
-            options.readiness.insert(path, Readiness::ALL);
             parents.push(incoming);
             biases.push(bias);
         }
@@ -376,7 +378,7 @@ fn generated_dags_match_an_independent_reference() {
         for registration in registrations {
             composer.register(registration).unwrap();
         }
-        let mut session = composer.compiled().start_with_options(options);
+        let mut session = composer.compiled().start();
         for input in [-7_i64, 0, 19] {
             let mut expected = Vec::<i64>::new();
             for index in 0..count {

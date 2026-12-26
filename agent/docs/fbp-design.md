@@ -28,7 +28,7 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 
 - A network is flat: component instances and the connections between them. One runtime executes them.
 - Typed and dynamic authoring share one declaration model. Local type, portable schema, contract, provenance, and authority remain distinct. Validate dynamic lookups.
-- Processes run cooperatively and hold state within a session. Factories create fresh process state. Support bounded FIFO connections, branches, joins, feedback, and explicit sources and closure. Permit network cycles.
+- Processes run cooperatively and hold state within a session. Factories create fresh process state. Support bounded FIFO connections, branches, joins, feedback, and explicit closure. Permit network cycles. A packet or a wake starts work; nothing starts by itself.
 - Compile deterministically. Every change compiles the whole network again and issues new handles. Authenticate each bound handle against its exact declaration and compiled network. Authenticate each request against its network session.
 - Inspection is passive. Process readiness callbacks run through the runtime, not through inspection. A process instance runs one activation at a time.
 - Keep the common component library small. Express application-specific behavior through composition.
@@ -45,10 +45,11 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 
 ## Execution and lifecycle
 
+- An activation reserves its input packets once, when it starts. It can emit, wait for a wake and continue, but cannot ask for more input.
 - Admit one pending emission per process. Prepare and commit selected fanout atomically. Retry blocked publication without replaying process effects.
 - Authenticate owned work tickets. Return refused jobs and completions intact. Preserve the primary typed failure and ordered cleanup failures. Carry execution context across worker handoff.
-- Admit, close, settle, capture, and release request scopes explicitly. Default to shared FIFO and head-only readiness. Opt-in `CorrelatedAll` matches request packets across foreign heads while preserving their per-request order. Unscoped packets remain head-only. Bounded lanes isolate queue and capture capacity, not process state or effects.
-- Respect queue capacity. Drain accepted packets before end of stream (EOS). Account for disposal separately from success. Prove request-local absence from upstream work rather than from global idleness. Distinguish runnable, waiting, quiescent, and terminal states. Current inspection is not a proof of future progress.
+- Admit, close, settle, capture, and release request scopes explicitly. Requests of one session share its queues, so a slow request can hold up the others; use a session per independent conversation. A component's factory chooses when its inputs are ready: any port, every port, or a policy of its own. By default a process sees only the head of each queue. A correlated policy takes the packets of one request from behind those of others, in their order. Packets outside a request keep the queue order. A failed or cancelled request restarts the processes that it occupied.
+- Respect queue capacity. Drain accepted packets before end of stream (EOS). Account for disposal separately from success. Distinguish runnable, waiting, quiescent, and terminal states. Current inspection is not a proof of future progress.
 - Fail fast on session contention and callback or worker reentry. The host cannot prevent application-owned lock cycles or non-yielding callbacks.
 
 ### Lifecycle decisions
@@ -56,7 +57,7 @@ Graph, Plugin, Storage, and Schema work without Kernel. Graph has no dependency 
 | Policy | Requirement |
 | --- | --- |
 | Leased code | Retained kernel, session and job capabilities keep the code of their plugins alive. |
-| Cooperative supervision | Supervise optional deferred-job deadlines while the session is driven. Do not promise an autonomous watchdog, worker preemption, effect rollback, or forced reclamation. |
+| Cooperative supervision | The session sets no deadline for a job. The host that runs the job limits its time. Do not promise worker preemption, effect rollback, or forced reclamation. |
 | Restart and persist | Start a successor with fresh process state. Preserve continuity through compatible durable grants. Reject incompatible schemas. Live migration, fencing, and exclusive successor writers are out of scope. |
 | Trusted native code | Run trusted Rust plugins in-process. Neither untrusted-code isolation nor a dynamic-library ABI is in scope. |
 
@@ -76,17 +77,20 @@ Start with executable mocks. Exercise real contribution selection, extension, ev
 - Bind durable history to its session, workspace, selected provider and model, and tool grants before replay or admission. Require explicit host adoption of populated, unbound journals. Adoption cannot change a stored binding.
 - Admit and cancel ACP prompts independently across sessions. Within a session admit one prompt at a time, queue the others and retain ownership of any cancelled native job until it returns.
 - A session can start others, through a session plugin that the host selected. The host decides which accounts, models and files a started session gets. It limits their number, parallel turns, turns without the user and tokens. Stopping a session stops the sessions it started. A started session cannot start others.
+- The user can close a session. That stops it and the sessions it started, and frees what they hold. They stay stored and can be opened again. A started session closes only with its parent.
 - Sessions exchange messages only through the session that started them. A message keeps its origin, so a frontend never shows it as the user's. The user can open every session and write to it.
 - Only the host moves write access between sessions that share a worktree, commits their work and decides that a review has ended. No model output can do that.
-- An interrupted attempt normally waits for the user's review. A host may acknowledge it itself if it confines every effect to state that the next turn can inspect, such as other sessions or a private worktree. The model is told that the outcome is unknown.
+- An interrupted attempt with an unknown tool outcome normally waits for the user's review. A host may acknowledge it itself if it confines every effect to state that the next turn can inspect, such as other sessions or a private worktree. The model is told that the outcome is unknown.
 - Native and ACP frontends use the same host turn limits. Output bytes, tool calls, consecutive jobs without model progress, and total jobs are independently opt-in. A host that enables a tool limit enforces it before recording and forwarding a new intent. Count output bytes independently of stream fragmentation.
+
+- An account is signed out, signing in, signed in or rejected. If it cannot be checked, for example offline, say so and never call it signed out. An account has at most one sign-in in progress. A new one, or any other change to the account, cancels it, and its client is told.
 
 Keep provider selection, credentials, and durable application state outside Graph.
 
 - The launcher loads plugins and runs the subcommands they contribute; it knows no agent, provider or protocol. Two plugins cannot provide the same subcommand.
 - Select launcher plugins from a declarative manifest at build time. Default plugins are ordinary entries that can be removed. Adding a provider for an existing protocol must not require Rust changes. Providers refer to protocols by ID; neither depends on the crate of the other.
 
-- Record a durable tool attempt before dispatch and its checked outcome before model continuation. Preserve incomplete attempts after failure, cancellation, or process exit. An absent outcome remains unknown. Require explicit recovery review before another turn can follow a dispatched tool in an incomplete attempt. Review does not retry tools or fence outstanding native effects.
+- Record a durable tool attempt before dispatch and its checked outcome before model continuation. Preserve incomplete attempts after failure, cancellation, or process exit. An absent outcome remains unknown. An interrupted attempt whose tool outcomes are all recorded needs no review: the next turn is told of it. If a dispatched tool has no outcome, require explicit recovery review before another turn. Review does not retry tools or fence outstanding native effects.
 
 - Use maintained upstream Rust crates for standard protocol implementations and provider API clients wherever they satisfy the required contract. Keep dependencies in the adapter/application layer; Phenix owns authority, lifecycle, and translation into its native contracts. A handwritten standard protocol requires a documented gap in suitable crates. Verify explicit credentials and endpoints, bounded work, cancellation, error handling, and tool correlation before replacing an adapter. Remove superseded implementations; do not add compatibility fallbacks.
 - A host may bind provider-format adapters published alongside selected tool offers. Key each mapping by environment, tool offer and complete native schema. Retain the contributing revision through adapter use and escaping failures. Historical encoding grants no execution authority.
@@ -98,10 +102,9 @@ These requirements retain the scope of the original acceptance findings. Track i
 
 | Finding | Acceptance requirement |
 | --- | --- |
-| H4 | Measure scheduling work and latency on representative workloads. Change mandatory source, custom, staged, or global scans only with sound invalidation. |
-| H5 | Measure repeated upstream closure proofs and global EOS. Preserve exact closure results and witnesses. |
+| H4 | The scheduler looks at every process after each step. Measure latency on representative networks before making it selective, and then only with sound invalidation. |
 | H6 | Establish representative latency, throughput, allocation, live-memory, and concurrency budgets. Local measurements alone do not establish a portable service-level objective. |
-| H7 | Define supported independent progress, state and effect continuity, capture backpressure, and resource bounds before choosing shared state, independent sessions, or request-local process instances. |
+| H7 | Define supported independent progress, state and effect continuity, capture backpressure, and resource bounds before choosing shared state or independent sessions. |
 
 ## Acceptance
 

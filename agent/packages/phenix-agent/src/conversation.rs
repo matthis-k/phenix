@@ -346,7 +346,7 @@ impl Conversation {
             .unwrap_or(0))
     }
 
-    /// Freeze completed history and explicitly reviewed interruption context
+    /// Freeze completed history and reviewed interruption context
     /// at the next prompt. Unreviewed attempts are rejected at admission.
     fn add_history(&self, context: &mut ModelContext) -> Result<(), Failure> {
         let records = self

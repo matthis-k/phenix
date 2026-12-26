@@ -34,7 +34,7 @@ One window holds any number of chats. Showing another one stops nothing: the hid
 | `:Phenix session next`, `previous` | `]b` `L`, `[b` `H`, or click a tab | Swap |
 | `:Phenix session select` | | Open a saved session, or go to it if it is open |
 | `:Phenix session workers` | | Choose among the sessions that this one started |
-| `:Phenix session close` | middle click on a tab | Take the chat out of the window; the session stays |
+| `:Phenix session close` | middle click on a tab | Take the chat out of the window; its session goes on, or closes if it is idle and many are open. It stays stored |
 
 A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that another session wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
 

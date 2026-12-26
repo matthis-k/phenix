@@ -5,7 +5,10 @@ use phenix_graph::{
     process::{Process, ProcessContext, ProcessEmission, ProcessFactory, Step},
     runtime::SessionOptions,
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+};
 
 type Events = Arc<Mutex<Vec<&'static str>>>;
 
@@ -60,14 +63,26 @@ fn declaration(events: &Events) -> CompiledNetwork {
     let source = builder
         .node(
             "source",
-            Arc::new(Interface::new([], [PortDef::local::<Probe>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<Probe>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(Factory(Probe {
                 events: events.clone(),
                 name: "factory",
             })),
         )
         .unwrap();
-    builder.start(&source).unwrap();
+    builder
+        .expose_input(
+            "run",
+            source.input::<()>("run").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
     builder
         .expose_output("out", source.output::<Probe>("out").unwrap())
         .unwrap();
@@ -144,6 +159,7 @@ fn detached_start_propagates_leases_to_escaped_value_and_typed_payload() {
         };
         drop(caller);
         drop(compiled);
+        session.inject_local("run", ()).unwrap();
         session.run_until_idle(100);
         let packet = session.take_output("out").unwrap().unwrap();
         let value = packet.value().clone();
@@ -171,6 +187,7 @@ fn detached_job_survives_session_cancellation_and_drop() {
     let compiled = attach(&declaration(&events), &events);
     let mut session = compiled.start();
     drop(compiled);
+    session.inject_local("run", ()).unwrap();
     let (_, job) = session.next_job().unwrap();
     session.cancel();
     drop(session);

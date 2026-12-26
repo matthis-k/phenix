@@ -976,6 +976,16 @@ function M.cycle_chat(offset, surface, index)
 end
 
 ---Take a chat out of its window. Its session stays saved and keeps running.
+---Whether a chat in any window shows this session.
+function M.has_chat(session_id)
+  for _, surface in pairs(surfaces) do
+    for _, chat in ipairs(surface.closing and {} or surface.deck.chats) do
+      if chat.session_id == session_id then return true end
+    end
+  end
+  return false
+end
+
 function M.remove_chat(chat, surface)
   surface = surface or M.surface_for_chat(chat)
   if surface == nil then

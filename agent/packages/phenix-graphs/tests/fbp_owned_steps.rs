@@ -437,70 +437,6 @@ fn late_completion_drops_process_before_code_lease() {
     assert_eq!(alive.load(Ordering::SeqCst), 0);
 }
 
-struct Continuation(u8);
-impl Process for Continuation {
-    fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
-        self.0 += 1;
-        Ok(match self.0 {
-            1 => Step::Yield,
-            2 => Step::WaitInput("later".into()),
-            3 => {
-                assert_eq!(context.take("later").unwrap().get::<i64>()?, 10);
-                assert!(context.is_closed("later"));
-                Step::Emit(ProcessEmission::new("first", Value::of(1_i64)))
-            }
-            4 => Step::Emit(ProcessEmission::new("second", Value::of(2_i64))),
-            5 => Step::Complete,
-            _ => Step::Finished,
-        })
-    }
-}
-
-#[test]
-fn yields_input_waits_and_multiple_outputs_preserve_one_activation() {
-    let mut handoff = ProcessHandoff::new(Box::new(Continuation(0)));
-    handoff.admit(ProcessContext::default()).unwrap();
-    let first = handoff.next_job().unwrap();
-    let activation = first.ticket().activation();
-    assert!(matches!(
-        handoff.complete(first.run()).unwrap().unwrap(),
-        Step::Yield
-    ));
-    assert!(matches!(step(&mut handoff), Step::WaitInput(name) if name == "later"));
-    assert!(handoff.next_job().is_err());
-    handoff
-        .resume_input(ProcessContext::new(
-            BTreeMap::from([("later".into(), Value::of(10_i64))]),
-            vec!["later".into()],
-        ))
-        .unwrap();
-    for output in ["first", "second"] {
-        let job = handoff.next_job().unwrap();
-        assert_eq!(job.ticket().activation(), activation);
-        assert!(
-            matches!(handoff.complete(job.run()).unwrap().unwrap(), Step::Emit(emission) if emission.output == output)
-        );
-        assert!(handoff.next_job().is_err());
-        handoff.publication_committed().unwrap();
-    }
-    assert!(matches!(step(&mut handoff), Step::Complete));
-    assert_eq!(handoff.state(), HandoffState::Idle);
-    handoff.admit(ProcessContext::default()).unwrap();
-    assert!(matches!(step(&mut handoff), Step::Finished));
-    assert_eq!(handoff.state(), HandoffState::Finished);
-}
-
-#[test]
-fn publication_failure_is_terminal_and_never_reexecutes_action() {
-    let mut handoff = ProcessHandoff::new(Box::new(counter()));
-    handoff.admit(inputs(1)).unwrap();
-    assert_eq!(emission_value(step(&mut handoff)), 1);
-    handoff.publication_failed().unwrap();
-    assert_eq!(handoff.state(), HandoffState::Failed);
-    assert!(handoff.publication_committed().is_err());
-    assert!(handoff.next_job().is_err());
-}
-
 #[test]
 fn local_dispatcher_uses_the_same_owned_job() {
     let dispatcher: &dyn ProcessDispatcher = &LocalProcessDispatcher;
@@ -518,12 +454,10 @@ fn local_dispatcher_uses_the_same_owned_job() {
 
 #[test]
 fn idle_process_cannot_run_without_explicit_admission() {
-    let mut handoff = ProcessHandoff::new(Box::new(Continuation(0)));
+    let mut handoff = ProcessHandoff::new(Box::new(counter()));
     assert_eq!(handoff.state(), HandoffState::Idle);
     assert!(handoff.next_job().is_err());
-    assert!(handoff.resume_input(ProcessContext::default()).is_err());
     assert!(handoff.publication_committed().is_err());
-    assert!(handoff.publication_failed().is_err());
 }
 
 #[test]
@@ -537,36 +471,6 @@ fn failed_admission_returns_owned_arguments_without_touching_live_activation() {
         99
     );
     assert_eq!(emission_value(step(&mut handoff)), 1);
-}
-
-#[test]
-fn failed_input_resume_returns_owned_arguments_without_overwriting_reservation() {
-    let mut handoff = ProcessHandoff::new(Box::new(Continuation(0)));
-    let (_, returned) = handoff.resume_input(inputs(7)).unwrap_err();
-    assert_eq!(
-        returned.input("increment").unwrap().get::<i64>().unwrap(),
-        7
-    );
-    handoff.admit(inputs(8)).unwrap();
-    assert!(matches!(step(&mut handoff), Step::Yield));
-    assert!(matches!(step(&mut handoff), Step::WaitInput(_)));
-    let (error, returned) = handoff.resume_input(inputs(9)).unwrap_err();
-    assert_eq!(
-        error,
-        HandoffError::InvalidState(HandoffState::WaitingInput)
-    );
-    assert_eq!(
-        returned.input("increment").unwrap().get::<i64>().unwrap(),
-        9
-    );
-    assert_eq!(handoff.state(), HandoffState::WaitingInput);
-    handoff
-        .resume_input(ProcessContext::new(
-            BTreeMap::from([("later".into(), Value::of(10_i64))]),
-            vec!["later".into()],
-        ))
-        .unwrap();
-    assert!(matches!(step(&mut handoff), Step::Emit(_)));
 }
 
 struct EmitsLeaseGuard {
@@ -613,7 +517,7 @@ fn capacity_one_stall_and_resume_preserve_effect_and_activation_exactly_once() {
         NonZeroUsize::new(1).unwrap(),
         Value::of(0_i64).identity(),
     )]);
-    let targets = [FanoutTarget::identity(0)];
+    let targets = [0];
     handoff.admit(inputs(1)).unwrap();
     let Step::Emit(first) = step(&mut handoff) else {
         panic!("missing first emission")
@@ -828,7 +732,6 @@ fn specialized_process_disposal_preserves_reports_and_contains_panics_on_every_t
             "context-failure",
             "reject",
             "cancel",
-            "publication-failed",
             "finish-idle",
             "drop-handoff",
             "drop-job",
@@ -850,9 +753,6 @@ fn specialized_process_disposal_preserves_reports_and_contains_panics_on_every_t
             let result = match path {
                 "step-failure" => Err(primary),
                 "context-failure" | "finish-idle" => Ok(Step::Complete),
-                "publication-failed" => {
-                    Ok(Step::Emit(ProcessEmission::new("out", Value::local(()))))
-                }
                 _ => Ok(Step::Finished),
             };
             let mut handoff = ProcessHandoff::new(Box::new(SpecializedDisposal {
@@ -959,13 +859,9 @@ fn specialized_process_disposal_preserves_reports_and_contains_panics_on_every_t
                     assert_eq!(handoff.state(), HandoffState::Cancelled);
                     assert_eq!(handoff.cancel(), Ok(None));
                 }
-                "publication-failed" | "finish-idle" => {
+                "finish-idle" => {
                     handoff.complete(job.unwrap().run()).unwrap().unwrap();
-                    let result = if path == "publication-failed" {
-                        handoff.publication_failed()
-                    } else {
-                        handoff.finish_idle()
-                    };
+                    let result = handoff.finish_idle();
                     assert_eq!(
                         result,
                         if panicked {

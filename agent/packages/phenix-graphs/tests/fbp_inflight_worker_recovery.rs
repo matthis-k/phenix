@@ -9,10 +9,7 @@ use phenix_graph::{
     process::{
         CompletedStep, HandoffError, Process, ProcessContext, ProcessEmission, Step, StepTicket,
     },
-    runtime::{
-        ActivationMetadata, RequestFailurePolicy, RequestQueuePolicy, RequestStatus,
-        SessionOptions, SessionState,
-    },
+    runtime::{ActivationMetadata, RequestStatus, SessionOptions, SessionState},
 };
 use std::{
     num::NonZeroUsize,
@@ -102,13 +99,12 @@ fn in_flight_worker_effect_survives_cancel_but_its_completion_cannot_cross_recov
         .compile()
         .unwrap()
         .start_with_options(SessionOptions {
-            request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
             capture_capacity: NonZeroUsize::new(1).unwrap(),
             ..SessionOptions::default()
         });
 
     // Repeat three concrete orderings 16 times each in the *same session*.
-    // Reused process IDs must never mean reused generation or step tickets.
+    // Reused process IDs must never mean reused step tickets.
     for round in 0..48_usize {
         let old = session.begin_request(Some("output")).unwrap();
         let old_value = (round as u64) * 2 + 1;
@@ -119,7 +115,6 @@ fn in_flight_worker_effect_survives_cancel_but_its_completion_cannot_cross_recov
         let (index, held) = session.next_job().unwrap();
         let old_ticket = held.ticket();
         let old_wake = session.wake_handle("worker").unwrap();
-        let old_notifier = session.process_notifier("worker").unwrap();
         let notifier = session.notifier();
         let mut listener = session.wake_listener();
         let thread = thread::spawn(move || {
@@ -137,9 +132,7 @@ fn in_flight_worker_effect_survives_cancel_but_its_completion_cannot_cross_recov
             session.request_status(old).unwrap(),
             RequestStatus::Cancelled
         );
-        assert_eq!(session.request_disposal(old).unwrap().handed_jobs, 1);
         assert!(!old_wake.wake());
-        assert!(!old_notifier.notify());
 
         let new = session.begin_request(Some("output")).unwrap();
         let new_value = old_value + 1;
@@ -172,7 +165,6 @@ fn in_flight_worker_effect_survives_cancel_but_its_completion_cannot_cross_recov
                 session.complete_job(fresh_job.run()).unwrap();
                 assert_eq!(session.run_until_idle(16).steps, 1);
                 assert!(!old_wake.wake());
-                assert!(!old_notifier.notify());
                 let packet = session.take_request_output(new, "output").unwrap().unwrap();
                 assert_eq!(packet.value().get::<u64>().unwrap(), new_value);
                 assert_eq!(packet.metadata().unwrap().request(), Some(new));
@@ -199,7 +191,6 @@ fn in_flight_worker_effect_survives_cancel_but_its_completion_cannot_cross_recov
             assert_eq!(session.run_until_idle(16).steps, 2);
         }
         assert!(!old_wake.wake());
-        assert!(!old_notifier.notify());
         let packet = session.take_request_output(new, "output").unwrap().unwrap();
         assert_eq!(packet.value().get::<u64>().unwrap(), new_value);
         assert_eq!(packet.metadata().unwrap().request(), Some(new));
@@ -328,7 +319,6 @@ fn emission_publication_recovery_order(publication_before_late_return: bool) {
         .unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
     let mut session = compiled.start_with_options(SessionOptions {
-        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
         capture_capacity: NonZeroUsize::new(1).unwrap(),
         lease: Some(code_lease),
         ..SessionOptions::default()
@@ -350,7 +340,6 @@ fn emission_publication_recovery_order(publication_before_late_return: bool) {
     session.close_request(old).unwrap();
     let (index, old_job) = session.next_job().unwrap();
     let old_ticket = old_job.ticket();
-    let old_notifier = session.process_notifier("worker").unwrap();
     let global_notifier = session.notifier();
     let mut listener = session.wake_listener();
     let worker = thread::spawn(move || {
@@ -360,9 +349,7 @@ fn emission_publication_recovery_order(publication_before_late_return: bool) {
     });
     entered.wait();
     assert_eq!(session.cancel_request(old).unwrap(), vec![old_ticket]);
-    assert!(!old_notifier.notify());
 
-    let fresh_notifier = session.process_notifier("worker").unwrap();
     let new = session.begin_request(Some("output")).unwrap();
     session
         .inject_request(
@@ -416,8 +403,6 @@ fn emission_publication_recovery_order(publication_before_late_return: bool) {
         let (_, job) = session.next_job().unwrap();
         finish_job = job;
     }
-    assert!(!old_notifier.notify());
-    assert!(fresh_notifier.notify());
     assert_eq!(old_returned.ticket(), old_ticket);
     assert_eq!(probes.old_effects.load(Ordering::SeqCst), 1);
     assert_eq!(probes.new_effects.load(Ordering::SeqCst), 1);
@@ -447,9 +432,7 @@ fn emission_publication_recovery_order(publication_before_late_return: bool) {
     drop(packet);
     session.release_request(old).unwrap();
     session.release_request(new).unwrap();
-    drop(session);
-    drop(compiled);
-    drop((old_notifier, fresh_notifier, listener));
+    drop((session, compiled, listener));
     assert_eq!(*probes.process_drops.lock().unwrap(), [1]);
     assert_eq!(*probes.context_drops.lock().unwrap(), [1]);
     // The returned old completion still owns its process, context, and lease
@@ -614,7 +597,7 @@ impl Process for WakeEcho {
 }
 
 #[test]
-fn same_compiled_path_in_two_sessions_keeps_completion_wake_and_notifier_local() {
+fn same_compiled_path_in_two_sessions_keeps_completion_and_wake_local() {
     let effects = Arc::new(AtomicUsize::new(0));
     let mut builder = NetworkBuilder::new();
     let worker = builder
@@ -659,10 +642,8 @@ fn same_compiled_path_in_two_sessions_keeps_completion_wake_and_notifier_local()
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     let mut b_listener = b.wake_listener();
     let a_wake = a.wake_handle("worker").unwrap();
-    let a_notifier = a.process_notifier("worker").unwrap();
     // Same path and index in A gives no authority to wake or notify B.
     assert!(a_wake.wake());
-    assert!(a_notifier.notify());
     let b_report = b.run_until_idle(8);
     assert_eq!((b_report.steps, b_report.publications), (0, 0));
     assert!(!b_listener.wait_timeout(Duration::ZERO));
@@ -699,7 +680,7 @@ fn same_compiled_path_in_two_sessions_keeps_completion_wake_and_notifier_local()
     );
     assert_eq!(effects.load(Ordering::SeqCst), 2);
     eprintln!(
-        "Q5 cross-session identity: wrong_session_foreign_returns=1 rightful_completions=2 isolated_wake_calls=1 isolated_notifier_calls=1"
+        "Q5 cross-session identity: wrong_session_foreign_returns=1 rightful_completions=2 isolated_wake_calls=1"
     );
 }
 
@@ -747,126 +728,114 @@ impl Process for PreparedWorker {
 }
 
 #[test]
-fn cancelled_publication_pending_disposes_prepared_old_output_for_each_queue_policy() {
-    for queue_policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        let old_effects = Arc::new(AtomicUsize::new(0));
-        let new_effects = Arc::new(AtomicUsize::new(0));
-        let old_drops = Arc::new(AtomicUsize::new(0));
-        let new_drops = Arc::new(AtomicUsize::new(0));
-        let mut builder = NetworkBuilder::new();
-        let worker = builder
-            .node(
-                "worker",
-                Arc::new(
-                    Interface::new(
-                        [PortDef::wire::<u64>("in").unwrap()],
-                        [PortDef::local::<PreparedPayload>("out")],
-                    )
-                    .unwrap(),
-                ),
-                Arc::new({
-                    let old_effects = old_effects.clone();
-                    let new_effects = new_effects.clone();
-                    let old_drops = old_drops.clone();
-                    let new_drops = new_drops.clone();
-                    move || PreparedWorker {
-                        emitted: false,
-                        old_effects: old_effects.clone(),
-                        new_effects: new_effects.clone(),
-                        old_drops: old_drops.clone(),
-                        new_drops: new_drops.clone(),
-                    }
-                }),
-            )
-            .unwrap();
-        builder
-            .expose_input(
-                "input",
-                worker.wire_input::<u64>("in").unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            )
-            .unwrap();
-        builder
-            .expose_output("output", worker.output::<PreparedPayload>("out").unwrap())
-            .unwrap();
-        let mut session = builder
-            .build()
-            .unwrap()
-            .compile()
-            .unwrap()
-            .start_with_options(SessionOptions {
-                request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
-                request_queue_policy: queue_policy,
-                capture_capacity: NonZeroUsize::new(1).unwrap(),
-                ..SessionOptions::default()
-            });
+fn cancelled_publication_pending_disposes_prepared_old_output() {
+    let old_effects = Arc::new(AtomicUsize::new(0));
+    let new_effects = Arc::new(AtomicUsize::new(0));
+    let old_drops = Arc::new(AtomicUsize::new(0));
+    let new_drops = Arc::new(AtomicUsize::new(0));
+    let mut builder = NetworkBuilder::new();
+    let worker = builder
+        .node(
+            "worker",
+            Arc::new(
+                Interface::new(
+                    [PortDef::wire::<u64>("in").unwrap()],
+                    [PortDef::local::<PreparedPayload>("out")],
+                )
+                .unwrap(),
+            ),
+            Arc::new({
+                let old_effects = old_effects.clone();
+                let new_effects = new_effects.clone();
+                let old_drops = old_drops.clone();
+                let new_drops = new_drops.clone();
+                move || PreparedWorker {
+                    emitted: false,
+                    old_effects: old_effects.clone(),
+                    new_effects: new_effects.clone(),
+                    old_drops: old_drops.clone(),
+                    new_drops: new_drops.clone(),
+                }
+            }),
+        )
+        .unwrap();
+    builder
+        .expose_input(
+            "input",
+            worker.wire_input::<u64>("in").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
+    builder
+        .expose_output("output", worker.output::<PreparedPayload>("out").unwrap())
+        .unwrap();
+    let mut session = builder
+        .build()
+        .unwrap()
+        .compile()
+        .unwrap()
+        .start_with_options(SessionOptions {
+            capture_capacity: NonZeroUsize::new(1).unwrap(),
+            ..SessionOptions::default()
+        });
 
-        let old = session.begin_request(Some("output")).unwrap();
+    let old = session.begin_request(Some("output")).unwrap();
+    session
+        .inject_request(old, "input", Value::of(51_u64))
+        .unwrap();
+    session.close_request(old).unwrap();
+    let (index, old_job) = session.next_job().unwrap();
+    session.complete_job(old_job.run()).unwrap();
+    assert_eq!(old_effects.load(Ordering::SeqCst), 1);
+    assert_eq!(old_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(session.request_work(old).unwrap().publication_pending, 1);
+    assert!(
         session
-            .inject_request(old, "input", Value::of(51_u64))
-            .unwrap();
-        session.close_request(old).unwrap();
-        let (index, old_job) = session.next_job().unwrap();
-        session.complete_job(old_job.run()).unwrap();
-        assert_eq!(old_effects.load(Ordering::SeqCst), 1);
-        assert_eq!(old_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(session.request_work(old).unwrap().publication_pending, 1);
-        assert!(
-            session
-                .take_request_output(old, "output")
-                .unwrap()
-                .is_none()
-        );
-        let old_notifier = session.process_notifier("worker").unwrap();
-
-        // Cancellation owns and disposes the retained prepared value; no job is
-        // outstanding in PublicationPending and no old publication can commit.
-        assert!(session.cancel_request(old).unwrap().is_empty());
-        let disposal = session.request_disposal(old).unwrap();
-        assert_eq!(disposal.prepared_packets, 1);
-        assert_eq!(disposal.handed_jobs, 0);
-        assert!(!old_notifier.notify());
-        assert_eq!(old_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(old_effects.load(Ordering::SeqCst), 1);
-
-        let new = session.begin_request(Some("output")).unwrap();
-        session
-            .inject_request(new, "input", Value::of(52_u64))
-            .unwrap();
-        session.close_request(new).unwrap();
-        let (new_index, new_emission) = session.next_job().unwrap();
-        assert_eq!(new_index, index);
-        session.complete_job(new_emission.run()).unwrap();
-        let report = session.run_until_idle(8);
-        assert_eq!((report.steps, report.publications), (1, 1));
-        assert_eq!(new_effects.load(Ordering::SeqCst), 1);
-        let packet = session
-            .take_request_output(new, "output")
+            .take_request_output(old, "output")
             .unwrap()
-            .expect("only the fresh publication");
-        assert_eq!(
-            packet.value().borrow::<PreparedPayload>().unwrap().value,
-            52
-        );
-        assert_eq!(packet.metadata().unwrap().request(), Some(new));
-        assert_eq!(
-            session.request_status(new).unwrap(),
-            RequestStatus::Settled { captures: 1 }
-        );
-        assert!(session.take_output("output").unwrap().is_none());
-        drop(packet);
-        assert_eq!(new_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(old_effects.load(Ordering::SeqCst), 1);
-        assert_eq!(new_effects.load(Ordering::SeqCst), 1);
-        session.release_request(old).unwrap();
-        session.release_request(new).unwrap();
-        eprintln!(
-            "Q5 publication-pending recovery {queue_policy:?}: old_prepared_disposed=1 old_publications=0 old_effects=1 fresh_publications=1 fresh_effects=1 handed_jobs=0"
-        );
-    }
+            .is_none()
+    );
+
+    // Cancellation owns and disposes the retained prepared value; no job is
+    // outstanding in PublicationPending and no old publication can commit.
+    assert!(session.cancel_request(old).unwrap().is_empty());
+    assert_eq!(old_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(old_effects.load(Ordering::SeqCst), 1);
+
+    let new = session.begin_request(Some("output")).unwrap();
+    session
+        .inject_request(new, "input", Value::of(52_u64))
+        .unwrap();
+    session.close_request(new).unwrap();
+    let (new_index, new_emission) = session.next_job().unwrap();
+    assert_eq!(new_index, index);
+    session.complete_job(new_emission.run()).unwrap();
+    let report = session.run_until_idle(8);
+    assert_eq!((report.steps, report.publications), (1, 1));
+    assert_eq!(new_effects.load(Ordering::SeqCst), 1);
+    let packet = session
+        .take_request_output(new, "output")
+        .unwrap()
+        .expect("only the fresh publication");
+    assert_eq!(
+        packet.value().borrow::<PreparedPayload>().unwrap().value,
+        52
+    );
+    assert_eq!(packet.metadata().unwrap().request(), Some(new));
+    assert_eq!(
+        session.request_status(new).unwrap(),
+        RequestStatus::Settled { captures: 1 }
+    );
+    assert!(session.take_output("output").unwrap().is_none());
+    drop(packet);
+    assert_eq!(new_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(old_effects.load(Ordering::SeqCst), 1);
+    assert_eq!(new_effects.load(Ordering::SeqCst), 1);
+    session.release_request(old).unwrap();
+    session.release_request(new).unwrap();
+    eprintln!(
+        "Q5 publication-pending recovery: old_prepared_disposed=1 old_publications=0 old_effects=1 fresh_publications=1 fresh_effects=1 handed_jobs=0"
+    );
 }
 
 struct LateCompleteWorker {
@@ -928,13 +897,11 @@ fn foreign_complete_at_checkpoint(
     assert_eq!(returned.ticket(), old_ticket);
     let metadata = returned.metadata().expect("old completion metadata");
     assert_eq!(metadata.session, old_metadata.session);
-    assert_eq!(metadata.generation, old_metadata.generation);
     assert_eq!(metadata.request, old_metadata.request);
     assert_eq!(metadata.process, old_metadata.process);
     assert_eq!(metadata.path, old_metadata.path);
     assert_eq!(metadata.activation, old_metadata.activation);
     assert_eq!(metadata.step, old_metadata.step);
-    assert_eq!(metadata.output, old_metadata.output);
     assert_eq!(metadata.origin, old_metadata.origin);
     assert_eq!(probes.old_effects.load(Ordering::SeqCst), 1);
     assert!(probes.process_drops.lock().unwrap().is_empty());
@@ -951,7 +918,7 @@ fn foreign_complete_at_checkpoint(
     returned
 }
 
-fn late_complete_checkpoint_history(queue_policy: RequestQueuePolicy) {
+fn late_complete_checkpoint_history() {
     let probes = Arc::new(LeaseProbes::default());
     let code_lease = Arc::new(CodeLease);
     let code_weak = Arc::downgrade(&code_lease);
@@ -990,8 +957,6 @@ fn late_complete_checkpoint_history(queue_policy: RequestQueuePolicy) {
         .unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
     let mut session = compiled.start_with_options(SessionOptions {
-        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
-        request_queue_policy: queue_policy,
         capture_capacity: NonZeroUsize::new(1).unwrap(),
         lease: Some(code_lease),
         ..SessionOptions::default()
@@ -1017,12 +982,8 @@ fn late_complete_checkpoint_history(queue_policy: RequestQueuePolicy) {
     let mut late = Box::new(old_job.run());
     assert_eq!(probes.old_effects.load(Ordering::SeqCst), 1);
     assert_eq!(probes.new_effects.load(Ordering::SeqCst), 0);
-    let old_notifier = session.process_notifier("worker").unwrap();
     // The non-emitting old Complete really ran, but remains runner-owned.
     assert_eq!(session.cancel_request(old).unwrap(), vec![old_ticket]);
-    assert_eq!(session.request_disposal(old).unwrap().handed_jobs, 1);
-    assert_eq!(session.request_disposal(old).unwrap().prepared_packets, 0);
-    assert!(!old_notifier.notify());
 
     let mut checkpoints = 0;
     // 1/5: before any fresh admission.
@@ -1155,7 +1116,6 @@ fn late_complete_checkpoint_history(queue_policy: RequestQueuePolicy) {
     session.release_request(new).unwrap();
     drop(session);
     drop(compiled);
-    drop(old_notifier);
     assert_eq!(*probes.process_drops.lock().unwrap(), [1]);
     assert_eq!(*probes.context_drops.lock().unwrap(), [1]);
     assert!(code_weak.upgrade().is_some());
@@ -1166,16 +1126,11 @@ fn late_complete_checkpoint_history(queue_policy: RequestQueuePolicy) {
     assert_eq!(probes.new_effects.load(Ordering::SeqCst), 1);
     assert!(code_weak.upgrade().is_none());
     eprintln!(
-        "Q5 late Complete history {queue_policy:?}: checkpoints=5 complete_calls=3 complete_job_calls=2 foreign_returns=5 old_effects=1 fresh_publications=1 fresh_effects=1"
+        "Q5 late Complete history: checkpoints=5 complete_calls=3 complete_job_calls=2 foreign_returns=5 old_effects=1 fresh_publications=1 fresh_effects=1"
     );
 }
 
 #[test]
 fn one_non_emitting_old_completion_stays_foreign_through_all_five_fresh_boundaries() {
-    for queue_policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        late_complete_checkpoint_history(queue_policy);
-    }
+    late_complete_checkpoint_history();
 }
