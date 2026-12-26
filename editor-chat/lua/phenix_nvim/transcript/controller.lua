@@ -47,6 +47,9 @@ local function refresh_view(view)
   if runtime.queued ~= nil then
     buffer.set_queued(view.key, runtime.queued(session_id))
   end
+  if runtime.workers ~= nil then
+    buffer.set_agents(view.key, runtime.workers(session_id))
+  end
   if session_id == nil then
     if view.projection.session_id ~= nil then
       empty_projection(view, nil)
@@ -86,6 +89,10 @@ local function refresh_view(view)
   end
 
   buffer.remember_projection(view.projection, view.key)
+  if view.projection.folded then
+    view.projection.folded = nil
+    buffer.remove_folded(view.projection, view.key)
+  end
   for _, node_id in ipairs(changed) do
     buffer.render_node(view.projection.nodes[node_id], view.key)
   end

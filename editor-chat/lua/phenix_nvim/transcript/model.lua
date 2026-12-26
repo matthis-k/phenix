@@ -89,7 +89,59 @@ function M.new(session_id)
     -- stay in the order they happened.
     pieces = {},
     open_piece = {},
+    -- The names of the agents that this session started, with their numbers.
+    started = {},
+    -- The node for the work with agents since the last prompt, and for each
+    -- agent the latest such node that it is part of.
+    agents = nil,
+    latest = {},
   }
+end
+
+-- `workspace-read (local)` is the tool `workspace-read` of the environment `local`.
+local function split_title(title)
+  title = tostring(title or "unknown")
+  local name, environment = title:match("^(%S+) %(([^()]+)%)$")
+  return name or title, environment
+end
+
+-- A remark such as "I passed it on." is part of directing agents once that goes
+-- on. A longer text may be a result, and a question needs the user.
+local REMARK = 200
+
+local function is_remark(node)
+  return node ~= nil and node.kind == "message" and node.role == "assistant" and #node.text <= REMARK
+    and not vim.trim(node.text):find("[\n?]")
+end
+
+-- Calls and reports of agents would bury the conversation with the user, so
+-- they share a node. It stays where the first one was.
+local function add_to_agents(projection, node)
+  local group = projection.nodes[projection.agents]
+  if group == nil then
+    group = { id = node.id .. ":agents", kind = "agents", children = {} }
+    projection.agents = upsert(projection, group)
+  else
+    local last = projection.nodes[projection.order[#projection.order]]
+    if group.reported and last.id ~= group.announcement and is_remark(last) then
+      table.remove(projection.order)
+      table.insert(group.children, last.id)
+      last.group = group.id
+      projection.folded = true
+    end
+  end
+  projection.open_piece = {}
+  if node.agent ~= nil then
+    projection.latest[node.agent] = group.id
+  end
+  table.insert(group.children, node.id)
+  node.group = group.id
+  if node.kind == "report" and not group.reported then
+    -- What the user heard about the start stays.
+    group.reported, group.announcement = true, projection.order[#projection.order]
+  end
+  projection.nodes[node.id] = node
+  return group.id
 end
 
 local function apply_execution(projection, execution_id, change)
@@ -112,15 +164,29 @@ local function apply_execution(projection, execution_id, change)
   end
   if kind == "tool_call" then
     projection.open_piece = {}
-    return upsert(projection, {
+    local name, environment = split_title(change.callable_id)
+    local node = {
       id = tool_id(projection, execution_id, change.call_id),
       kind = "tool",
       execution_id = execution_id,
       call_id = change.call_id,
       callable_id = change.callable_id,
+      name = name,
+      environment = environment,
       state = "running",
       input = change.input,
-    })
+    }
+    if not name:find("^agent%-") then
+      return upsert(projection, node)
+    end
+    local agent = type(node.input) == "table" and node.input.name or nil
+    if type(agent) == "string" then
+      if name == "agent-start" and projection.started[agent] == nil then
+        projection.started[agent] = vim.tbl_count(projection.started) + 1
+      end
+      node.agent, node.number = agent, projection.started[agent]
+    end
+    return add_to_agents(projection, node)
   end
   if kind == "tool_result" or kind == "tool_failed" then
     local node_id = tool_id(projection, execution_id, change.call_id)
@@ -189,7 +255,7 @@ function M.apply(projection, update)
       end
     end
     if changed == nil then
-      changed = upsert(projection, {
+      local node = {
         id = message_id(projection, update.sequence),
         kind = "message",
         role = role,
@@ -197,7 +263,19 @@ function M.apply(projection, update)
         text = text,
         content = change.message and change.message.content or {},
         final = true,
-      })
+      }
+      -- An agent of this session answers. In the chat of an agent, the words
+      -- of the session that started it are the prompt.
+      if node.origin ~= nil and projection.started[node.origin.name] then
+        node.kind, node.agent = "report", node.origin.name
+        node.number = projection.started[node.agent]
+        changed = add_to_agents(projection, node)
+      else
+        if role == "user" then
+          projection.agents = nil
+        end
+        changed = upsert(projection, node)
+      end
     end
   elseif kind == "attachment" then
     local node = projection.nodes[projection.order[#projection.order]]
@@ -227,7 +305,7 @@ function M.apply(projection, update)
           content = {},
           final = false,
           execution_id = execution_id,
-          continued = piece > 1,
+          continued = piece > 1 and projection.order[#projection.order] ~= projection.agents,
         }
         projection.open_piece[execution_id] = upsert(projection, node)
       end
@@ -272,7 +350,7 @@ function M.apply(projection, update)
     return nil, err
   end
   projection.sequence = update.sequence
-  return changed
+  return changed and projection.nodes[changed].group or changed
 end
 
 function M.rebuild(session_projection)

@@ -115,16 +115,15 @@ local function activity(status)
   return "DiagnosticOk", "● ready"
 end
 
--- The other sessions that this one started. The state that needs the user
--- most is the one worth a place.
+-- The other sessions that this one started, as long as something is going on
+-- there. The state that needs the user most is the one worth a place.
 local function agents(session_id)
-  local count, asking, blocked, running = 0, 0, 0, 0
+  local asking, blocked, running = 0, 0, 0
   for _, agent in pairs(session_id and runtime.workers and runtime.workers(session_id) or {}) do
-    if agent.state ~= "stopped" and agent.state ~= "stored" then
-      count = count + 1
-      if agent.asking then asking = asking + 1
-      elseif agent.state == "blocked" then blocked = blocked + 1
-      elseif agent.state == "running" then running = running + 1 end
+    if agent.asking then asking = asking + 1
+    elseif agent.state == "blocked" then blocked = blocked + 1
+    elseif agent.state and agent.state ~= "idle" and agent.state ~= "stopped" and agent.state ~= "stored" then
+      running = running + 1
     end
   end
   local function part(number, suffix, group)
@@ -132,8 +131,7 @@ local function agents(session_id)
   end
   if asking > 0 then return part(asking, asking == 1 and " waits for you" or " wait for you", "DiagnosticInfo") end
   if blocked > 0 then return part(blocked, " blocked", "DiagnosticError") end
-  if running > 0 then return part(running, " running", "DiagnosticWarn") end
-  return count > 0 and part(count, "", "Comment") or nil
+  return running > 0 and part(running, " running", "DiagnosticWarn") or nil
 end
 
 local function clickable(surface, index, value)

@@ -9,6 +9,8 @@ local defaults = {
   side = "right",
   width = 0.4,
   compose_height = 8,
+  ---@type table<string, phenix.ToolView> how calls of a tool look, by its name
+  tool_views = {},
 }
 local current = vim.deepcopy(defaults)
 

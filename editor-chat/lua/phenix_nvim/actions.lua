@@ -137,6 +137,11 @@ function M.follow_marker(document)
 end
 
 function M.follow_transcript()
+  local agent = transcript.agent_under_cursor(vim.api.nvim_get_current_win())
+  if agent ~= nil then
+    M.load_session(agent)
+    return
+  end
   local target = transcript.link(vim.api.nvim_get_current_win())
   if target == nil then
     vim.cmd.normal({ bang = true, args = { "gd" } })

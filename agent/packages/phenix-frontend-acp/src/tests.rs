@@ -826,3 +826,59 @@ fn default_acp_turn_persists_large_output_and_survives_long_quiet_streams() {
         );
     }
 }
+
+#[test]
+fn a_client_sees_what_a_tool_was_called_with() {
+    use phenix_agent::{ToolCall, ToolOutcome, ToolValue};
+    use phenix_graph::ContractValue;
+    #[derive(ContractValue)]
+    #[contract(schema = "test.nested")]
+    struct Nested {
+        on: bool,
+        count: u32,
+    }
+    #[derive(ContractValue)]
+    #[contract(schema = "test.arguments")]
+    struct Arguments {
+        name: String,
+        absent: Option<String>,
+        given: Option<i64>,
+        ratio: f64,
+        large: u128,
+        nested: Vec<Nested>,
+        nothing: (),
+    }
+    let nested = |on, count| Nested { on, count };
+    let arguments = ToolValue::new(&Arguments {
+        name: "haiku: größer".into(),
+        absent: None,
+        given: Some(-3),
+        ratio: 0.5,
+        large: u128::MAX,
+        nested: vec![nested(true, 1), nested(false, 2)],
+        nothing: (),
+    });
+    let shown = json!({
+        "name": "haiku: größer", "given": -3, "ratio": 0.5, "large": u128::MAX.to_string(),
+        "nested": [{"on": true, "count": 1}, {"on": false, "count": 2}], "nothing": null,
+    });
+    let update = |notice| serde_json::to_value(notice).unwrap()["update"].take();
+    let input = |arguments: ToolValue| {
+        let call = ToolCall {
+            name: "agent-message".into(),
+            environment: "local".into(),
+            arguments,
+        };
+        update(Projection("test").tool("1", &call))["rawInput"].take()
+    };
+    assert_eq!(input(arguments.clone()), shown);
+    assert_eq!(input("notes.md".into()), "notes.md");
+
+    let outcome = ToolOutcome::Succeeded { output: arguments };
+    let finished = update(Projection("test").finished("1", &outcome));
+    let text = finished["content"][0]["content"]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        shown
+    );
+}

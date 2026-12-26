@@ -3,6 +3,7 @@ use base64::prelude::{BASE64_STANDARD, Engine};
 use phenix_agent::{
     PromptImage, ToolCall, ToolOutcome, UserPrompt, conversation::ConversationHistory, model::Need,
 };
+use phenix_graph::View;
 use phenix_sessions::{
     Event, Frontend, Message, Origin, Outcome, Problem, ProblemKind, Refusal, RefusalKind, Stats,
     TurnResult,
@@ -131,6 +132,32 @@ fn single(key: &str, value: Value) -> Map<String, Value> {
     Map::from_iter([(key.to_owned(), value)])
 }
 
+/// A tool's arguments or result for the user to read. This is not the JSON that
+/// a provider's codec exchanges with a model.
+fn shown(value: View) -> Value {
+    // JSON readers lose digits of larger numbers.
+    let number = |small: Option<Value>, text: String| small.unwrap_or_else(|| text.into());
+    match value {
+        View::Unit => Value::Null,
+        View::Bool(value) => value.into(),
+        View::Signed(value) => number(
+            i64::try_from(value).ok().map(Value::from),
+            value.to_string(),
+        ),
+        View::Unsigned(value) => number(
+            u64::try_from(value).ok().map(Value::from),
+            value.to_string(),
+        ),
+        View::Float(value) => value.into(),
+        View::Text(text) => text.into(),
+        View::Sequence(items) => items.into_iter().map(shown).collect(),
+        View::Record(fields) => fields
+            .into_iter()
+            .map(|(name, value)| (name, shown(value)))
+            .collect(),
+    }
+}
+
 /// Turns the events of one session into ACP updates.
 struct Projection<'a>(&'a str);
 
@@ -167,17 +194,23 @@ impl Projection<'_> {
 
     fn tool(&self, id: &str, call: &ToolCall) -> SessionNotification {
         let title = format!("{} ({})", call.name, call.environment);
-        let call = WireToolCall::new(id.to_owned(), title).status(ToolCallStatus::Pending);
+        let call = WireToolCall::new(id.to_owned(), title)
+            .status(ToolCallStatus::Pending)
+            .raw_input(call.arguments.view().map(shown));
         self.update(SessionUpdate::ToolCall(call))
     }
 
     fn finished(&self, id: &str, outcome: &ToolOutcome) -> SessionNotification {
         let (status, output) = match outcome {
-            ToolOutcome::Failed { reason, .. } => (ToolCallStatus::Failed, reason.as_str()),
-            ToolOutcome::Succeeded { output } => (
-                ToolCallStatus::Completed,
-                output.as_text().unwrap_or("Structured tool result"),
-            ),
+            ToolOutcome::Failed { reason, .. } => (ToolCallStatus::Failed, reason.clone()),
+            ToolOutcome::Succeeded { output } => {
+                let output = match output.view() {
+                    Some(View::Text(text)) => text.to_owned(),
+                    Some(value) => shown(value).to_string(),
+                    None => "Structured tool result".into(),
+                };
+                (ToolCallStatus::Completed, output)
+            }
         };
         let content = ContentBlock::Text(TextContent::new(output));
         let fields = ToolCallUpdateFields::new()

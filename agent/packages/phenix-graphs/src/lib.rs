@@ -86,7 +86,7 @@ pub use network::{
     ComponentRef, IngressHandle, InputRef, NetworkBuilder, NetworkDef, NetworkError, OutputRef,
     PortPath,
 };
-pub use phenix_schema::Schema;
+pub use phenix_schema::{Schema, View};
 pub use port_keys::{InputKey, OutputKey};
 pub use process::{Process, ProcessContext, ProcessEmission, ProcessFactory, Step};
 pub use provenance::GraphOrigin;
