@@ -11,6 +11,8 @@ local ANSWER = table.concat({
   "3. Load on demand.", "",
   "I would take the second one.", "",
 }, "\n")
+local TASK = "Please do this: **%s**.\n\n- Look at `lua/parser.lua` first.\n- Report what you are not sure about."
+local THANKS = "Thank you, that helps.\n\nI will tell the user:\n\n1. what you found\n2. what is still open"
 local sessions, order = {}, {}
 
 local function send(message)
@@ -46,11 +48,16 @@ local function update(session, kind, content, origin)
   end
 end
 
-local function call(session, tool)
+local calls = 0
+
+local function call(session, tool, input, output)
+  calls = calls + 1
+  local id = "call-" .. calls
   for _, value in ipairs({
-    { sessionUpdate = "tool_call", toolCallId = tool, title = tool .. " (local)", status = "pending" },
-    { sessionUpdate = "tool_call_update", toolCallId = tool, status = "completed", content = {
-      { type = "content", content = { type = "text", text = "ok" } } } },
+    { sessionUpdate = "tool_call", toolCallId = id, title = tool .. " (local)", status = "pending",
+      rawInput = input },
+    { sessionUpdate = "tool_call_update", toolCallId = id, status = "completed", content = {
+      { type = "content", content = { type = "text", text = output or "ok" } } } },
   }) do
     table.insert(session.log, value)
     send({ method = "session/update", params = { sessionId = session.id, update = value } })
@@ -89,21 +96,37 @@ local function turn(session, prompt, answer, origin)
     end
   end
   if words:find("Fix", 1, true) then
-    for _, step in ipairs({ { "I read the test first.\n\n", "workspace-read" },
-      { "\n\nNow I edit the parser.\n\n", "workspace-edit" } }) do
-      say(step[1])
-      call(session, step[2])
-    end
+    say("I read the test first.\n\n")
+    call(session, "workspace-read", "tests/parser.lua", 'local parser = require("parser")\nassert(parser.sum("1 + 2 * 3") == 7)\n')
+    say("\n\nNow I edit the parser.\n\n")
+    call(session, "workspace-edit", { path = "lua/parser.lua",
+      old = "function M.sum(text)\n  return add(text)\nend\n",
+      new = "function M.sum(text)\n  -- Products first.\n  return add(multiply(text))\nend\n" }, "edited")
+    call(session, "run-command", "tests", "exit: exit status: 1\nstdout:\nparser *sum* ok\nparser *product* ok\n"
+      .. "\nstderr:\nlint: 1 warning\n")
     answer = "\n\nThe test passes."
+  end
+  local names = {}
+  if session.parent == nil and words:find("split", 1, true) then
+    names = { "review-parser", "write-tests" }
+  end
+  for _, name in ipairs(names) do
+    call(session, "agent-start", { name = name, task = TASK:format(name) }, '{"started":"' .. name .. '"}')
   end
   say(answer)
   changed(session, "idle")
-  if session.parent == nil and words:find("split", 1, true) then
-    for _, name in ipairs({ "review the parser", "write the tests" }) do
-      local worker = create(session.cwd, session.id, name)
-      turn(worker, { { type = "text", text = "Please " .. name .. "." } }, "Done: " .. name .. ".",
-        { kind = "agent", session = session.id, name = "orchestrator" })
-    end
+  local parent = { kind = "agent", session = session.id, name = "orchestrator" }
+  for _, name in ipairs(names) do
+    local worker = create(session.cwd, session.id, name)
+    turn(worker, { { type = "text", text = TASK:format(name) } }, "Done: " .. name .. ".", parent)
+    -- The report starts a turn, in which the orchestrator writes back once.
+    changed(session, "running")
+    update(session, "user_message_chunk", { type = "text",
+      text = "Report from agent " .. name .. ":\n\nDone: " .. name .. "." },
+      { kind = "agent", session = worker.id, name = name })
+    call(session, "agent-message", { name = name, text = THANKS }, "sent")
+    say("I thanked " .. name .. ".")
+    changed(session, "idle")
   end
 end
 

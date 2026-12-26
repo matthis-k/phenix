@@ -15,10 +15,10 @@ return scenario("follow what the agent does step by step", {
     end
     local shown = {}
     for _, line in ipairs(lines) do
-      if line ~= "" then shown[#shown + 1] = line:match("Tool  (%S+)") or line end
+      if line ~= "" then shown[#shown + 1] = line:match("^ ▸ (.-)%s%s") or line end
     end
     assert(vim.deep_equal(shown, { "You", "Fix the parser", "Assistant", "I read the test first.",
-      "workspace-read", "Now I edit the parser.", "workspace-edit", "The test passes." }), vim.inspect(shown))
+      "Read tests/parser.lua", "Now I edit the parser.", "Edit lua/parser.lua", "$ tests", "The test passes." }), vim.inspect(shown))
   ]]),
   look(),
 }, chat.open)

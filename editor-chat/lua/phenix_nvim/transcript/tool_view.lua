@@ -1,234 +1,198 @@
+-- How tool calls look in the transcript. Each tool can have a view of its own;
+-- the ones that come with the chat are in `views.lua` and use the same
+-- `register` as any other plugin.
+local rows = require("phenix_nvim.transcript.rows")
+
 local M = {}
 
-local MAX_HUMAN_LINES = 14
+---@class phenix.ToolCall
+---@field name string
+---@field environment? string where the tool runs, such as "local"
+---@field state "running"|"completed"|"failed"
+---@field input? any what the agent reports, often a table or a string
+---@field output? any the result, or the reason why it failed
+---@field output_streams? { stdout?: string, stderr?: string }
+---@field open boolean whether the details stand below the summary
 
-local function inspect(value)
+---@class phenix.ToolView
+---@field summary? fun(call: phenix.ToolCall): phenix.Chunk[] the call in one line
+---@field details? fun(call: phenix.ToolCall): phenix.Row[] what opening it shows
+---@field status? fun(call: phenix.ToolCall): phenix.Chunk? if the state does not say it all
+
+---@alias phenix.ViewMode "compact"|"human"|"protocol" closed, opened, everything as it was sent
+
+---@type table<string, phenix.ToolView>
+local views = {}
+-- As wide as the marker. Markdown takes four spaces for a code block.
+local INDENT = "   "
+local LIMIT = 14
+
+---Show calls of these tools with this view. A later view replaces an earlier
+---one; `nil` returns to the plain one.
+---@param names string|string[]
+---@param view? phenix.ToolView
+function M.register(names, view)
+  for _, name in ipairs(type(names) == "table" and names or { names }) do
+    views[name] = view
+  end
+end
+
+---@return phenix.ToolCall
+local function call_of(node, mode)
+  return { open = mode ~= "compact", name = node.name or tostring(node.callable_id or "unknown"), environment = node.environment,
+    state = node.state, input = node.input, output = node.output, output_streams = node.output_streams }
+end
+
+local function readable(value)
   if value == nil then
     return nil
   end
   return type(value) == "string" and value or vim.inspect(value)
 end
 
-local function lines(value)
-  return vim.split(tostring(value or ""), "\n", { plain = true })
-end
-
-local function text_width(text)
-  return vim.fn.strdisplaywidth(text)
-end
-
-local function truncate(text, width)
-  if text_width(text) <= width then
-    return text
+---The output as text, also if the tool gave its streams apart.
+---@param call phenix.ToolCall
+---@return string? output
+---@return string? errors
+function M.output(call)
+  local streams = call.output_streams or type(call.output) == "table" and call.output or {}
+  local out, err = streams.stdout or streams.output or streams.text, streams.stderr
+  if out == nil and err == nil then
+    out = readable(call.output)
   end
-  local result = ""
-  for index = 0, vim.fn.strchars(text) - 1 do
-    local character = vim.fn.strcharpart(text, index, 1)
-    if text_width(result .. character .. "…") > width then
-      break
+  return out ~= "" and readable(out) or nil, err ~= "" and readable(err) or nil
+end
+
+---A field with its name in front, and below it if it has several lines.
+---@param options? phenix.TextOptions
+---@return phenix.Row[]
+function M.field(name, value, options)
+  local shown = rows.text(readable(value), options)
+  local label = { name .. ": ", "PhenixToolLabel" }
+  if #shown == 1 and not shown[1].markdown then
+    table.insert(shown[1], 1, label)
+  else
+    table.insert(shown, 1, { label })
+  end
+  return shown
+end
+
+local function plain_details(call, limit)
+  local result = {}
+  local function add(name, value, options)
+    vim.list_extend(result, M.field(name, value, vim.tbl_extend("force", { limit = limit }, options or {})))
+  end
+  if type(call.input) == "table" and not vim.islist(call.input) then
+    local names = vim.tbl_keys(call.input)
+    table.sort(names, function(left, right) return tostring(left) < tostring(right) end)
+    for _, name in ipairs(names) do
+      add(tostring(name), call.input[name])
     end
-    result = result .. character
+  elseif call.input ~= nil then
+    add("input", call.input)
+  else
+    result[1] = { { "input: ", "PhenixToolLabel" }, { "the agent did not send it", "Comment" } }
   end
-  return result .. "…"
+  local out, err = M.output(call)
+  if out ~= nil then
+    local failed = call.state == "failed"
+    add(failed and "error" or "output", out, { group = failed and "DiagnosticError" or nil })
+  end
+  if err ~= nil then
+    add("stderr", err, { group = "DiagnosticWarn" })
+  end
+  return result
 end
 
-local function clean(text)
-  -- These lines are rendered in a normal Neovim buffer. Strip terminal escapes,
-  -- not ordinary UTF-8 text, so tool output cannot alter the terminal display.
-  return tostring(text):gsub("\27%[[0-9;?]*[%a]", ""):gsub("[%z\1-\8\11\12\14-\31\127]", "�")
+---@type phenix.ToolView
+local plain = {
+  summary = function(call)
+    local input = call.input
+    if type(input) == "table" then
+      local key = next(input)
+      input = key ~= nil and next(input, key) == nil and input[key] or nil
+    end
+    return { { call.name, "PhenixToolName" },
+      { input ~= nil and "  " .. rows.first_line(readable(input)) or "", "Comment" } }
+  end,
+  details = function(call) return plain_details(call, LIMIT) end,
+}
+
+-- A view is code of a plugin. If it fails, the call shows as without it.
+local function ask(part, call)
+  local view = views[call.name]
+  if view == nil or view[part] == nil then
+    return plain[part] and plain[part](call) or nil
+  end
+  local ok, result = pcall(view[part], call)
+  if ok and (type(result) == "table" or part == "status" and result == nil) then
+    return result
+  end
+  local shown = plain[part] and plain[part](call) or nil
+  if part == "details" then
+    table.insert(shown, { { "The view of this tool failed: " .. rows.first_line(result), "DiagnosticWarn" } })
+  end
+  return shown
 end
 
+---@return phenix.Chunk
 function M.status(state)
   if state == "completed" then
-    return "completed", "PhenixToolCompleted", "✓"
+    return { "✓", "PhenixToolCompleted" }
   elseif state == "failed" then
-    return "failed", "PhenixToolFailed", "✗"
+    return { "✗ failed", "PhenixToolFailed" }
   end
-  return "running", "PhenixToolRunning", "◌"
+  return { "◌ running", "PhenixToolRunning" }
 end
 
-function M.header(node, width, mode)
-  local status, _, symbol = M.status(node.state)
-  local name = tostring(node.callable_id or "unknown")
-  local marker = mode == "compact" and "▸" or "▾"
-  local prefix = marker .. " Tool  "
-  local suffix = "  " .. symbol .. " " .. status
-  width = math.max(20, width or 80)
-  local available = math.max(1, width - text_width(prefix .. suffix) - 2)
-  name = truncate(name, available)
-  local lead = prefix .. name .. " "
-  local fill = math.max(1, width - text_width(lead .. suffix))
-  return lead .. string.rep("─", fill) .. suffix
+---The one line that every call has.
+---@param mode phenix.ViewMode
+---@return phenix.Row
+function M.header(node, mode)
+  local call = call_of(node, mode)
+  local row = { { mode == "compact" and " ▸ " or " ▾ ", "PhenixToolMarker" },
+    fill = "PhenixTool", right = { ask("status", call) or M.status(call.state) } }
+  return vim.list_extend(row, ask("summary", call))
 end
 
-local function command(input)
-  if type(input) ~= "table" then
-    return nil
-  end
-  if type(input.command) == "string" then
-    return input.command
-  end
-  if type(input.arguments) == "table" and type(input.arguments.command) == "string" then
-    return input.arguments.command
-  end
-  return nil
-end
-
-local function add(result, value)
-  if value ~= nil and tostring(value) ~= "" then
-    for _, line in ipairs(lines(value)) do
-      table.insert(result, line)
-    end
-  end
-end
-
-local function fields(input)
-  if type(input) ~= "table" then
-    return nil
-  end
-  if type(input.arguments) == "table" then
-    return input.arguments
-  end
-  return input
-end
-
-local function scope_name(value)
-  if type(value) == "table" then
-    return tostring(value.kind or value.scope or "unknown")
-  end
-  return tostring(value)
-end
-
-local function friendly_output(output)
-  if type(output) ~= "table" then
-    return inspect(output)
-  end
-  local stdout = output.stdout or output.output or output.text
-  local stderr = output.stderr
-  if stdout ~= nil or stderr ~= nil then
-    local result = {}
-    add(result, inspect(stdout))
-    if stderr ~= nil and stderr ~= "" then
-      table.insert(result, "stderr:")
-      add(result, inspect(stderr))
-    end
-    return table.concat(result, "\n")
-  end
-  return inspect(output)
-end
-
-local function human_input(node, result)
-  local input = fields(node.input)
-  local name = tostring(node.callable_id or "")
-  if name == "bash" or name == "workspace.shell" then
-    local cmd = command(node.input)
-    if cmd ~= nil then
-      add(result, "$ " .. cmd)
-      return
-    end
-  end
-  if (name == "workspace.read" or name:match("%.read$")) and type(input) == "table" then
-    local path = input.path or input.resource or input.uri
-    if type(path) == "string" then
-      add(result, "Read  " .. path)
-      return
-    end
-  end
-  if name == "memory.record" and type(input) == "table" then
-    if input.scope ~= nil then
-      add(result, "Scope  " .. scope_name(input.scope))
-    end
-    if input.content ~= nil then
-      add(result, "Content  " .. tostring(input.content))
-    end
-    if #result > 0 then
-      return
-    end
-  end
-  if node.input ~= nil then
-    add(result, inspect(node.input))
-  end
-end
-
-local function human_output(node, result)
-  if type(node.output_streams) == "table" then
-    if node.output_streams.stdout ~= "" and node.output_streams.stdout ~= nil then
-      add(result, node.output_streams.stdout)
-    end
-    if node.output_streams.stderr ~= "" and node.output_streams.stderr ~= nil then
-      add(result, "stderr:")
-      add(result, node.output_streams.stderr)
-    end
-    -- The final structured output is still available in protocol mode. Avoid
-    -- duplicating stdout already streamed into the human-readable view.
-    if #result > 0 and (node.callable_id == "bash" or node.callable_id == "workspace.shell") then
-      return
-    end
-  end
-  if node.output ~= nil then
-    add(result, friendly_output(node.output))
-  elseif node.state == "running" and #result == 0 then
-    add(result, "Running…")
-  end
-end
-
-local function bounded_human(body, width)
-  local max_width = math.max(16, math.min(width - 3, 160))
-  local result = {}
-  for _, value in ipairs(body) do
-    if #result == MAX_HUMAN_LINES then
-      table.insert(result, "  … more details: press 3 for protocol")
-      break
-    end
-    table.insert(result, "  " .. truncate(clean(value), max_width))
-  end
-  return result
-end
-
-function M.lines(node, mode, width)
-  mode = mode or "compact"
-  width = math.max(20, width or 80)
-  local result = { M.header(node, width, mode) }
+---What stands below that line.
+---@param mode phenix.ViewMode
+---@return phenix.Row[]
+function M.details(node, mode)
+  local call = call_of(node, mode)
   if mode == "compact" then
-    return result
+    return {}
+  elseif mode == "human" then
+    return ask("details", call)
   end
-
-  if mode == "human" then
-    local body = {}
-    human_input(node, body)
-    human_output(node, body)
-    for _, line in ipairs(bounded_human(body, width)) do
-      table.insert(result, line)
-    end
-    return result
-  end
-
-  table.insert(result, "Input")
-  add(result, inspect(node.input) or "(none)")
-  if type(node.output_streams) == "table" then
-    if node.output_streams.stdout ~= "" then
-      table.insert(result, "Stream · stdout")
-      add(result, node.output_streams.stdout)
-    end
-    if node.output_streams.stderr ~= "" then
-      table.insert(result, "Stream · stderr")
-      add(result, node.output_streams.stderr)
-    end
-  end
-  if node.output ~= nil then
-    table.insert(result, node.state == "failed" and "Error" or "Output")
-    add(result, inspect(node.output))
-  end
-  return result
+  local where = call.environment and ("  in " .. call.environment) or ""
+  local result = { { { "tool: ", "PhenixToolLabel" }, { call.name }, { where, "Comment" } } }
+  return vim.list_extend(result, plain_details(call))
 end
 
-function M.next_mode(current)
-  if current == "compact" then
-    return "human"
-  elseif current == "human" then
-    return "protocol"
-  end
-  return "compact"
+---@param mode? phenix.ViewMode
+---@param width? integer
+---@return phenix.Row[]
+function M.rows(node, mode, width)
+  mode, width = mode or "compact", math.max(20, width or 80)
+  local result = { rows.fit(M.header(node, mode), width) }
+  return vim.list_extend(result, M.below(M.details(node, mode), "PhenixToolBody"))
+end
+
+---Rows below a line that opened, with a bar at their left.
+---@param body phenix.Row[]
+---@param fill string for rows without their own
+---@return phenix.Row[]
+function M.below(body, fill)
+  return vim.tbl_map(function(row)
+    local result = vim.tbl_extend("force", {}, row, { fill = row.fill or fill, bar = true })
+    -- One row is one line of the buffer, whatever a view returned.
+    for index, chunk in ipairs(row) do
+      result[index] = { rows.clean(chunk[1]):gsub("\n", " "), chunk[2] }
+    end
+    table.insert(result, 1, { INDENT })
+    return result
+  end, body)
 end
 
 return M

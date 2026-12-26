@@ -4,7 +4,7 @@ use crate::{
     CONTRACTS_PLUGIN, TOOL_CONTRACT, TOOL_FEEDBACK, ToolInvocation, ToolOutcome, ToolResult,
     UNAVAILABLE, capacity, invocation_router,
 };
-use phenix_graph::{ComponentDef, ContractValue, Schema, compose::Edit};
+use phenix_graph::{ComponentDef, ContractValue, Schema, View, compose::Edit};
 use phenix_kernel::{
     BuildOptions, CallbackError, CandidateContext, Contribution, Key, component_offers,
 };
@@ -42,6 +42,11 @@ impl ToolValue {
             ));
         }
         T::decode(&self.bytes)
+    }
+
+    /// The parts of the value, to show them. See [`Schema::view`].
+    pub fn view(&self) -> Option<View<'_>> {
+        self.schema.view(&self.bytes)
     }
 
     pub fn as_text(&self) -> Option<&str> {

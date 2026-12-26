@@ -5,6 +5,7 @@ local runtime = require("phenix_nvim.runtime")
 local state = require("phenix_nvim.state")
 local status = require("phenix_nvim.status")
 local tools = require("phenix_nvim.tools")
+local tool_view = require("phenix_nvim.transcript.tool_view")
 local transcript = require("phenix_nvim.transcript.controller")
 
 local M = {
@@ -15,6 +16,9 @@ local M = {
 
 function M.setup(options)
   local resolved = config.setup(options)
+  for name, view in pairs(resolved.tool_views) do
+    tool_view.register(name, view)
+  end
   runtime.configure(resolved)
   compose.ensure(state.compose)
   transcript.start()
@@ -24,6 +28,7 @@ function M.setup(options)
   return M
 end
 
+M.tool_view = tool_view.register
 M.connect = runtime.connect
 M.disconnect = runtime.disconnect
 M.reference = actions.reference

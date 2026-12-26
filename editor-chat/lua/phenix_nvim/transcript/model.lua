@@ -89,7 +89,34 @@ function M.new(session_id)
     -- stay in the order they happened.
     pieces = {},
     open_piece = {},
+    -- What the agents of this session did since the last prompt, as one node,
+    -- and the names of the agents it started.
+    agents = nil,
+    started = {},
   }
+end
+
+-- `workspace-read (local)` is the tool `workspace-read` of the environment `local`.
+local function split_title(title)
+  title = tostring(title or "unknown")
+  local name, environment = title:match("^(%S+) %(([^()]+)%)$")
+  return name or title, environment
+end
+
+-- Calls and reports of agents would bury the conversation with the user, so
+-- they share a node. It stays where the first one was.
+local function add_to_agents(projection, node)
+  local group = projection.nodes[projection.agents]
+  if group == nil then
+    group = { id = node.id .. ":agents", kind = "agents", children = {} }
+    projection.agents = upsert(projection, group)
+  end
+  if projection.nodes[node.id] == nil then
+    table.insert(group.children, node.id)
+  end
+  node.group = group.id
+  projection.nodes[node.id] = node
+  return group.id
 end
 
 local function apply_execution(projection, execution_id, change)
@@ -112,15 +139,25 @@ local function apply_execution(projection, execution_id, change)
   end
   if kind == "tool_call" then
     projection.open_piece = {}
-    return upsert(projection, {
+    local name, environment = split_title(change.callable_id)
+    local node = {
       id = tool_id(projection, execution_id, change.call_id),
       kind = "tool",
       execution_id = execution_id,
       call_id = change.call_id,
       callable_id = change.callable_id,
+      name = name,
+      environment = environment,
       state = "running",
       input = change.input,
-    })
+    }
+    if name:find("^agent%-") then
+      if name == "agent-start" and type(node.input) == "table" and node.input.name ~= nil then
+        projection.started[node.input.name] = true
+      end
+      return add_to_agents(projection, node)
+    end
+    return upsert(projection, node)
   end
   if kind == "tool_result" or kind == "tool_failed" then
     local node_id = tool_id(projection, execution_id, change.call_id)
@@ -130,7 +167,7 @@ local function apply_execution(projection, execution_id, change)
     end
     node.state = kind == "tool_result" and "completed" or "failed"
     node.output = kind == "tool_result" and change.output or change.error
-    return node_id
+    return node.group or node_id
   end
   if kind == "progress" then
     local node_id = execution_state_id(projection, execution_id)
@@ -149,6 +186,12 @@ local function apply_execution(projection, execution_id, change)
     return node_id
   end
   return nil, "unsupported execution change " .. tostring(kind)
+end
+
+-- Between two answers there can be a report that is shown with the agents.
+local function follows_answer(projection)
+  local last = projection.nodes[projection.order[#projection.order]]
+  return last ~= nil and last.kind == "message" and last.role == "assistant"
 end
 
 function M.apply(projection, update)
@@ -189,7 +232,7 @@ function M.apply(projection, update)
       end
     end
     if changed == nil then
-      changed = upsert(projection, {
+      local node = {
         id = message_id(projection, update.sequence),
         kind = "message",
         role = role,
@@ -197,7 +240,15 @@ function M.apply(projection, update)
         text = text,
         content = change.message and change.message.content or {},
         final = true,
-      })
+      }
+      if node.origin ~= nil and projection.started[node.origin.name] then
+        changed = add_to_agents(projection, node)
+      else
+        if role == "user" then
+          projection.agents = nil
+        end
+        changed = upsert(projection, node)
+      end
     end
   elseif kind == "attachment" then
     local node = projection.nodes[projection.order[#projection.order]]
@@ -227,7 +278,7 @@ function M.apply(projection, update)
           content = {},
           final = false,
           execution_id = execution_id,
-          continued = piece > 1,
+          continued = piece > 1 or follows_answer(projection),
         }
         projection.open_piece[execution_id] = upsert(projection, node)
       end

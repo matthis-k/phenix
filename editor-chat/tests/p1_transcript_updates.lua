@@ -2,6 +2,7 @@ vim.deprecate = function(name)
   error("deprecated API: " .. name)
 end
 local buffer = require("phenix_nvim.transcript.buffer")
+local rows = require("phenix_nvim.transcript.rows")
 local tool_view = require("phenix_nvim.transcript.tool_view")
 local key = {}
 local projection = { order = { "first", "middle", "last" }, nodes = {} }
@@ -19,7 +20,8 @@ local function check(label)
   for _, id in ipairs(projection.order) do
     local node = projection.nodes[id]
     if node.kind == "tool" then
-      vim.list_extend(expected, tool_view.lines(node, "compact", vim.api.nvim_win_get_width(win)))
+      vim.list_extend(expected, vim.tbl_map(rows.line,
+        tool_view.rows(node, "compact", vim.api.nvim_win_get_width(win))))
       table.insert(expected, "")
     else
       vim.list_extend(expected, { "Assistant", "" })

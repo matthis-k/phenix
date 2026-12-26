@@ -70,7 +70,7 @@ local buffer = require("phenix_nvim.transcript.buffer")
 buffer.render_projection(assert(model.rebuild(adapter:session("order"))), "order")
 local shown = {}
 for _, line in ipairs(vim.api.nvim_buf_get_lines(buffer.ensure("order"), 0, -1, false)) do
-  if line ~= "" then shown[#shown + 1] = line:match("Tool  (%S+)") or line end
+  if line ~= "" then shown[#shown + 1] = line:match("^ ▸ (%S+)") or line end
 end
 assert(vim.deep_equal(shown, { "You", "fix it", "Assistant", "First I look.", "read", "edit",
   "Now the", "tests.", "test", "All pass." }), vim.inspect(shown))
@@ -132,3 +132,85 @@ buffer.render_projection(rebuilt)
 local lines = vim.api.nvim_buf_get_lines(buffer.ensure(), 0, -1, false)
 assert(vim.tbl_contains(lines, "Prompt: greet") and vim.tbl_contains(lines, "answer"))
 print("Interrupted attempts stay separate from completed and partial answers")
+
+-- What a session tells its agents and hears from them shares one line per
+-- prompt. The chat of an agent shows the same messages in full.
+local ORIGIN = "io.github.matthis-k.phenix-ai/origin"
+local function agent_call(id, call, name, input)
+  update(id, "tool_call", { toolCallId = call, title = name .. " (local)", status = "pending", rawInput = input })
+  update(id, "tool_call_update", { toolCallId = call, status = "completed",
+    content = { { type = "content", content = { type = "text", text = "sent" } } } })
+end
+local function message(id, value, from)
+  update(id, "user_message_chunk", { content = { type = "text", text = value },
+    _meta = from and { [ORIGIN] = { kind = "agent", session = "id-" .. from, name = from } } })
+end
+message("lead", "Let them talk")
+said("lead", "I start two.")
+agent_call("lead", "1", "agent-start", { name = "haiku", task = "Say hello" })
+agent_call("lead", "2", "agent-start", { name = "deepseek", task = "Say hello" })
+message("lead", "Report from agent haiku:\n\nHello *there*", "haiku")
+agent_call("lead", "3", "agent-message", { name = "deepseek", text = "hey deepseek\n\nHaiku says hello" })
+said("lead", "I passed it on.")
+agent_call("lead", "4", "agent-stop", { name = "haiku" })
+message("lead", "Thanks")
+agent_call("lead", "5", "agent-message", { name = "haiku", text = "bye" })
+-- Not one of its agents, so it belongs to the conversation.
+message("lead", "Look at this", "someone")
+
+local lead = assert(model.rebuild(adapter:session("lead")))
+buffer.render_projection(lead, "lead")
+local win = vim.api.nvim_get_current_win()
+vim.api.nvim_win_set_buf(win, buffer.ensure("lead"))
+buffer.attach_window("lead", win)
+local function text() return vim.api.nvim_buf_get_lines(buffer.ensure("lead"), 0, -1, false) end
+local function filled()
+  return vim.tbl_filter(function(line) return line ~= "" end, vim.tbl_map(function(line)
+    return (line:gsub("%s%s+", "  "))
+  end, text()))
+end
+local function shows(expected)
+  assert(vim.deep_equal(filled(), expected), vim.inspect(filled()))
+end
+shows({ "You", "Let them talk", "Assistant", "I start two.",
+  " ▸ 2 subagents  ○ haiku  ○ deepseek  4 messages", "I passed it on.",
+  "You", "Thanks", " ▸ 1 subagent  ○ haiku  1 message", "From someone", "Look at this" })
+
+local function on(value)
+  for row, line in ipairs(text()) do
+    if line:find(value, 1, true) then
+      vim.api.nvim_win_set_cursor(win, { row, 0 })
+      return line
+    end
+  end
+  error("not shown: " .. value .. "\n" .. table.concat(text(), "\n"))
+end
+buffer.set_agents("lead", {
+  ["id-haiku"] = { name = "haiku", state = "running", parent = "lead", model = "claude/haiku" },
+  ["id-deepseek"] = { name = "deepseek", state = "idle", parent = "lead" },
+})
+on("◌ haiku working   ● deepseek")
+assert(buffer.toggle_tool(win))
+assert(#vim.tbl_filter(function(line) return line:find("subagent") end, text()) == 2)
+on("◌ haiku  working  claude/haiku")
+assert(select(2, buffer.link(win)) == "id-haiku", "the line of an agent leads to its chat")
+on("← haiku  Hello *there*")
+assert(select(2, buffer.link(win)) == nil)
+on("→ deepseek  hey deepseek")
+assert(buffer.toggle_tool(win))
+assert(vim.api.nvim_get_current_line():find("→ deepseek", 1, true), "the cursor stays on what was opened")
+on("   Haiku says hello")
+assert(buffer.toggle_tool(win), "it closes from inside, too")
+assert(vim.api.nvim_get_current_line():find("→ deepseek", 1, true))
+assert(not table.concat(text(), "\n"):find("Haiku says hello", 1, true))
+on("■ haiku  stopped")
+assert(buffer.set_tool_mode(win, nil, "protocol"))
+on("tool: agent-stop  in local")
+on("▾ 2 subagents")
+assert(buffer.toggle_tool(win))
+on("▸ 2 subagents")
+message("lead", "Report from agent haiku:\n\nBye", "haiku")
+assert(model.sync(lead, adapter:session("lead")))
+local newest = lead.nodes[lead.order[#lead.order]]
+assert(newest.kind == "agents" and #newest.children == 1, "a report after another prompt starts a new line")
+print("The work of agents shares one line of the conversation")
