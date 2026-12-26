@@ -730,6 +730,10 @@ mod interaction;
 pub use interaction::*;
 mod scenario;
 pub use scenario::*;
+mod catalog;
+pub use catalog::*;
+mod request;
+pub use request::*;
 mod diagnostic;
 pub use diagnostic::*;
 mod geometry;
@@ -826,6 +830,8 @@ pub struct Contributions {
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
+    catalogs: Vec<ContributionHandle<ToolCatalog>>,
+    requests: BTreeMap<String, ContributionHandle<PluginRequest>>,
     hit_bounds:std::sync::Mutex<BTreeMap<u64,(Object,Option<[f64;4]>)>>,
     geometry_cache:std::sync::Mutex<GeometryCache>,
     selection_hulls:std::sync::Mutex<selection_frame::HullCache>,
@@ -861,13 +867,17 @@ impl Contributions {
             intersection_solvers:self.intersection_solvers.clone(),
             mathematical_conversions:self.mathematical_conversions.clone(),
             objects:self.objects.clone(),tools:self.tools.clone(),
-            workspaces:self.workspaces.clone(),
+            workspaces:self.workspaces.clone(),catalogs:self.catalogs.clone(),requests:self.requests.clone(),
             ..Self::default()
         }
     }
-    pub fn resolve(set: &PluginSet) -> Result<Self> {
+    pub fn resolve(set: &PluginSet) -> Result<Self> { Self::resolve_in_order(set, &[]) }
+    /// Resolve with the plugin list's order, which the tool catalog follows.
+    pub fn resolve_in_order(set: &PluginSet, order: &[&str]) -> Result<Self> {
         let mut result = Self::default();
-        for snapshot in set.snapshots() {
+        let mut snapshots: Vec<_> = set.snapshots().collect();
+        snapshots.sort_by_key(|s| order.iter().position(|id| *id == s.name()).unwrap_or(usize::MAX));
+        for snapshot in snapshots {
             for (_, kind, id) in snapshot.keys() {
                 match kind {
                     ObjectContribution::KIND => {
@@ -891,6 +901,13 @@ impl Contributions {
                     Workspace::KIND => {
                         let handle = snapshot.get::<Workspace>(id).ok_or("invalid workspace contribution")?;
                         if result.workspaces.insert(id.into(), handle).is_some() { return Err(format!("ambiguous workspace {id}").into()); }
+                    }
+                    PluginRequest::KIND => {
+                        let handle = snapshot.get::<PluginRequest>(id).ok_or("invalid plugin request")?;
+                        if result.requests.insert(id.into(), handle).is_some() { return Err(format!("ambiguous plugin request {id}").into()); }
+                    }
+                    ToolCatalog::KIND => {
+                        result.catalogs.push(snapshot.get::<ToolCatalog>(id).ok_or("invalid tool catalog")?);
                     }
                     _ => {}
                 }
@@ -921,6 +938,9 @@ impl Contributions {
     pub fn workspace_tools<'a>(&self, workspaces: impl IntoIterator<Item = &'a Workspace>) -> Vec<&'a str> {
         Workspace::compose(workspaces).into_iter().filter(|id| self.tools.contains_key(*id)).collect()
     }
+    pub fn request(&self, id: &str) -> Option<PluginRequest> { self.requests.get(id).map(|r| **r) }
+    pub fn catalogs(&self) -> impl Iterator<Item = &ToolCatalog> { self.catalogs.iter().map(|c| &**c) }
+    pub fn tool(&self, id: &str) -> Option<&dyn Tool> { Some(self.tools.get(id)?.0.as_ref()) }
     pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
     pub fn uniform_coverage(&self,o:&Object)->bool{

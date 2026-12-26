@@ -1,0 +1,6 @@
+{
+  "rust": {
+    "package": "canvas-media",
+    "entry": "canvas_media::MediaPlugin"
+  }
+}

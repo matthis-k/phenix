@@ -4,8 +4,8 @@ use canvas_core::*;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 const FRAME:&str="phenix.geometry.measurement-frame";
-const FRAME_TOOL:&str="phenix.geometry.measurement-frame-tool";
-const CALIBRATE:&str="phenix.geometry.calibrate";
+pub const FRAME_TOOL:&str="phenix.geometry.measurement-frame-tool";
+pub const CALIBRATE:&str="phenix.geometry.calibrate";
 #[derive(Serialize,Deserialize)]
 struct Frame{rect:[f64;4],units_per_mm:Option<f64>}
 fn decode(s:u32,p:&Value)->Result<Frame>{

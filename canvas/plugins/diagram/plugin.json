@@ -1,0 +1,9 @@
+{
+  "requires": [
+    "text"
+  ],
+  "rust": {
+    "package": "canvas-diagram",
+    "entry": "canvas_diagram::DiagramPlugin"
+  }
+}

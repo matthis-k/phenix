@@ -337,74 +337,52 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
-mod construction_scenarios;
-// Composed workflows complement plugin-owned scenarios, without adding
-// a runtime tool or a separate rendering path.
-fn gallery_cases(tool:&dyn canvas_core::Tool)->Result<Vec<canvas_core::ToolScenario>>{
-    let mut cases=tool.scenarios()?;
-    if tool.id()==canvas_ink::TOOL{cases.extend(construction_scenarios::cases());}
-    Ok(cases)
+/// Run `change` on a new document and make it the open one, without saving it.
+/// For the visual gallery, which replays tool scenarios.
+pub fn open_replay(path:PathBuf,change:impl FnOnce(&mut Editor)->Result<()>)->Result<()>{
+    let mut s=Session::open(path)?;
+    change(&mut s.editor)?;
+    // Never persist diagnostic state or write over another notebook.
+    s.dirty=false;
+    *SESSION.lock().map_err(|_|"session poisoned")?=Some(s);
+    Ok(())
 }
-// Diagnostic replay uses plugin fixtures and composed workflows.
-// No fixture-specific rendering or persistent user notebook is involved.
-#[no_mangle]
-pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
-    result_string(||{
-        let composition=canvas_standard::contributions()?;
-        let mut rows=Vec::new();
-        for tool in composition.tools(){
-            let cases=gallery_cases(tool)?;
-            for group in canvas_core::scenario_replay_groups(&cases){
-                let index=group[0];let case=&cases[index];
-                let devices:Vec<_>=group.iter().map(|&i|cases[i].device.as_str()).collect();
-                rows.push(json!({"tool":tool.id(),"method":case.method,"device":devices.join(", "),"devices":devices,"index":index}));
-            }
-        }
-        Ok(json!({"cases":rows}))
-    })
-}
+/// Ask a plugin's Rust part, by the ID of the request it contributed.
 /// # Safety
-/// Both inputs are valid NUL-terminated UTF-8. Only the diagnostic process
-/// calls this, with a private temporary notebook path.
+/// Both inputs are valid NUL-terminated UTF-8; the second is JSON. Free the
+/// result with canvas_free_string.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,path:*const c_char)->bool{
-    guard(false,||{
-        // SAFETY: The diagnostic tool id stays NUL-terminated and readable until copied.
-        let id=unsafe{string(tool)}?;
-        let path=PathBuf::from(unsafe {
-            // SAFETY: The private notebook path stays NUL-terminated and readable until copied.
-            string(path)
-        }?);
-        let composition=canvas_standard::contributions()?;
-        let provider=composition.tools().find(|t|t.id()==id).ok_or("unknown scenario tool")?;
-        let cases=gallery_cases(provider)?;
-        let case=cases.get(index).ok_or("unknown scenario index")?;
-        let mut s=Session::open(path)?;
-        canvas_core::run_tool_scenario(&mut s.editor,&id,case)?;
-        // Never persist diagnostic state or write over another notebook.
-        s.dirty=false;
-        *SESSION.lock().map_err(|_|"session poisoned")?=Some(s);
-        Ok(true)
+pub unsafe extern "C" fn canvas_plugin_request(id:*const c_char,input:*const c_char)->*mut c_char{
+    result_string(||{
+        let answer=(||{
+            // SAFETY: The request ID stays NUL-terminated and readable until copied.
+            let id=unsafe{string(id)}?;
+            let input=serde_json::from_str(&unsafe {
+                // SAFETY: The request JSON stays NUL-terminated and readable until copied.
+                string(input)
+            }?)?;
+            session(|s|{
+                let request=s.editor.contributions().request(&id).ok_or_else(||format!("no plugin answers {id}"))?;
+                let page=s.page.id.get().to_string();
+                let revision=s.editor.document_revision();
+                let answer=(request.handle)(&mut s.editor,&canvas_core::RequestContext{page:&page},input);
+                if s.editor.document_revision()!=revision{
+                    s.mark_recording_partial(&id);
+                    s.dirty=true;
+                }
+                answer
+            })
+        })();
+        Ok(match answer{
+            Ok(value)=>json!({"ok":true,"value":value}),
+            Err(error)=>json!({"ok":false,"error":error.to_string()}),
+        })
     })
 }
-mod benchmark_fixture;
 mod page_output;
 mod frontend;
-mod pdf_notebook;
-mod pdf_frame;
-mod media_frame;
 mod saved_views;
 mod notebook_resources;
-/// # Safety
-/// `path` must point to a readable NUL-terminated UTF-8 string that stays unchanged for the
-/// call. Use a private fixture path.
-#[no_mangle]
-pub unsafe extern "C" fn canvas_benchmark_fixture(path:*const c_char,visible:usize,remote:usize,detail:usize,seed:u64,randomized:bool,mixed_remote:bool)->bool{
-    guard(false,||benchmark_fixture::write_fixture(PathBuf::from(unsafe {
-        // SAFETY: The fixture path stays NUL-terminated and readable until copied.
-        string(path)
-    }?),visible,remote,detail,seed,randomized,mixed_remote).map(|_|true))
-}
 // Keep composition policy out of geometry and object identity. The
 // ordinary and compact scene transports share the same group metadata.
 fn attach_coverage_policy(editor:&canvas_core::Editor,value:&mut Value){
@@ -767,31 +745,30 @@ pub unsafe extern "C" fn canvas_notebook_page_action(input:*const c_char)->bool{
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = canvas_standard::catalog_tools(contributions).into_iter().map(|g| {
-            let group=g.group().map(|group| match canvas_standard::geometry_mode(group.id) {
-                Some(mode)=>json!({"id":canvas_standard::GEOMETRY_GROUP,"label":"Geometry","mode":mode}),
+        let pinned = contributions.pinned_tools();
+        let tools: Vec<_> = contributions.catalog_tools().into_iter().map(|g| {
+            let id=g.id();
+            let group=g.group().map(|group| match contributions.group_mode(group.id) {
+                Some(shown)=>json!({"id":shown.shown_as.id,"label":shown.shown_as.label,"mode":shown.mode}),
                 None=>json!({"id":group.id,"label":group.label}),
             });
-            let variant=canvas_standard::tool_variant(g.id()).map(|(family,label)|json!({
+            let variant=contributions.tool_family(id).map(|(family,label)|json!({
                 "family":family.id,"family_label":family.label,"label":label,"primary":family.members[0].0,
-                "selector":family.selector,"shared_parameters":canvas_standard::preset_shared_parameters(family.id),
-                "axes":canvas_standard::preset_axes(g.id()).into_iter().map(|axis|json!({
+                "selector":family.selector,"shared_parameters":family.shared_parameters,
+                "axes":(family.axes)(id).into_iter().map(|axis|json!({
                     "key":axis.key,"label":axis.label,
                     "choices":axis.options.map(|(label,target,_)|(label,target)),
-                    "icons":axis.options.map(|(_,_,icon)|contributions.tools().find(|t|t.id()==icon).and_then(|t|t.icon())),
+                    "icons":axis.options.map(|(_,_,icon)|contributions.tool(icon).and_then(|t|t.icon())),
                 })).collect::<Vec<_>>(),
-                "group_pin":canvas_standard::DEFAULT_SHORTCUTS.contains(&g.id()),
-                "polygon":canvas_standard::polygon_variant(g.id()).map(|p|json!({
-                    "sides":p.sides,"limits":canvas_standard::POLYGON_SIDES,"alias_for":p.alias_for,
+                "group_pin":pinned.contains(&id),
+                "polygon":(family.sides)(id).map(|p|json!({
+                    "sides":p.sides,"limits":p.limits,"alias_for":p.alias_for,
                     "default_fallback":p.default_fallback,"side_fallbacks":p.side_fallbacks,
                 })),
             }));
-            json!({"id":g.id(),"label":g.label(),"browse_label":canvas_standard::browse_tool_label(g.id()),"variant":variant,"icon":g.icon(),"icon_color_sample":g.icon_color_sample(),"palette_foreground":g.palette_foreground(),"surfaces":g.surfaces(),"group":group,"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu(),"readiness":canvas_standard::tool_readiness(g.id())})
+            json!({"id":id,"label":g.label(),"browse_label":contributions.library_label(id),"variant":variant,"icon":g.icon(),"icon_color_sample":g.icon_color_sample(),"palette_foreground":g.palette_foreground(),"surfaces":g.surfaces(),"group":group,"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu(),"readiness":if contributions.is_approved(id){"approved"}else{"work_in_progress"}})
         }).collect();
-        let workspaces: Vec<_> = contributions.workspaces().collect();
-        let bindings:Vec<_>=canvas_standard::DEFAULT_INPUT_BINDINGS.iter().map(|(source,mode,target)|
-            json!({"source":source,"mode":mode,"target":target})).collect();
-        Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES,"default_shortcuts":canvas_standard::DEFAULT_SHORTCUTS,"previous_default_workspaces":canvas_standard::PREVIOUS_DEFAULT_WORKSPACES,"default_input_bindings":bindings}))
+        Ok(json!({"plugins":canvas_standard::PLUGINS,"tools":tools,"default_shortcuts":pinned}))
     }))
 }
 /// # Safety
@@ -2413,7 +2390,7 @@ mod input_ffi {
     use canvas_input::{Binding,Frame,Router};
     #[no_mangle]
     pub extern "C" fn canvas_input_defaults()->*mut c_char {
-        result_string(||Ok(serde_json::to_value(canvas_standard::desktop_input_profile())?))
+        result_string(||Ok(serde_json::to_value(canvas_standard::contributions()?.input_profile())?))
     }
     /// # Safety
     /// Valid NUL-terminated profile JSON; returned handle is owned by caller.

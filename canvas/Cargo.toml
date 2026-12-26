@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/media", "plugins/layers", "plugins/table", "plugins/diagram", "plugins/text", "plugins/wireframe"]
+members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "crates/canvas-verification", "plugins/navigation", "plugins/selection", "plugins/media", "plugins/layers", "plugins/table", "plugins/diagram", "plugins/text", "plugins/wireframe"]
 exclude = ["tools/canvas-mcp"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ license = "MIT"
 canvas-render = { path = "crates/canvas-render" }
 phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "a71acd8e0de8f03ddf8803c015510e617fd22eb6" }
 canvas-input = { path = "crates/canvas-input" }
+canvas-app = { path = "crates/canvas-app" }
 canvas-standard = { path = "crates/canvas-standard" }
 canvas-navigation = { path = "plugins/navigation" }
 canvas-selection = { path = "plugins/selection" }

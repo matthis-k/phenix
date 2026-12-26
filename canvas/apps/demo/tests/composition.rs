@@ -948,14 +948,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(e.undo());assert_eq!(*e.document(),previous);
 }
 
-#[test] fn compact_defaults_do_not_hide_registered_tools(){
+#[test] fn selection_offers_its_two_tools_and_tables_stay_deferred(){
     let c=canvas_standard::contributions().unwrap();
-    assert_eq!(canvas_standard::DEFAULT_SHORTCUTS,&[
-        "phenix.ink.pen","phenix.ink.eraser","phenix.geometry.construct.line",
-        "phenix.selection.select","phenix.layers.manage","phenix.diagram.edit","phenix.text.edit",
-    ]);
-    assert!(canvas_standard::DEFAULT_WORKSPACES.is_empty());
-    assert!(canvas_standard::DEFAULT_SHORTCUTS.iter().all(|id|c.tool_ids().any(|t|t==*id)));
     assert_eq!(c.tool_ids().filter(|id|id.starts_with("phenix.selection.")).collect::<std::collections::BTreeSet<_>>(),
         ["phenix.selection.select","phenix.selection.delete"].into_iter().collect());
     assert!(!c.tool_ids().any(|id|id=="phenix.table.create"));

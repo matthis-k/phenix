@@ -198,6 +198,17 @@ impl Tool for ResourceTool {
     fn apply(&self,_:&mut ToolContext<'_>,_:Value)->Result<()>{Err("resources require a file presenter".into())}
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![])}
 }
+mod media_requests;
+mod pdf_notebook;
+mod pdf_requests;
+/// This plugin alone, which is all that building and testing its documents needs.
+fn contributions()->Result<canvas_core::Contributions>{
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let plugin=catalog.register("media",|()|Ok(MediaPlugin))?;
+    let mut set=catalog.instance();
+    set.load(&plugin,())?;
+    canvas_core::Contributions::resolve(&set)
+}
 pub struct MediaPlugin;
 impl phenix_plugin::PluginInstance for MediaPlugin{
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
@@ -207,6 +218,8 @@ impl phenix_plugin::PluginInstance for MediaPlugin{
         r.add(ToolContribution(Box::new(ImportTool{pdf:false})))?;
         r.add(ToolContribution(Box::new(ImportTool{pdf:true})))?;
         r.add(ToolContribution(Box::new(ResourceTool)))?;
-        r.add(Workspace::new("phenix.media.workspace","Media / PDF",&[RESOURCE_TOOL,IMPORT,PDF_IMPORT]))
+        for request in pdf_requests::REQUESTS.into_iter().chain(media_requests::REQUESTS){r.add(request)?;}
+        r.add(Workspace::new("phenix.media.workspace","Media / PDF",&[RESOURCE_TOOL,IMPORT,PDF_IMPORT]))?;
+        r.add(canvas_core::ToolCatalog{id:"media",tools:&[RESOURCE_TOOL,IMPORT,PDF_IMPORT],..Default::default()})
     }
 }

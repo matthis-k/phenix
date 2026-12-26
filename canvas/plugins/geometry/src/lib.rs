@@ -443,6 +443,8 @@ impl PayloadEditing for CircleType{
         Ok(serde_json::to_value(decode(s,v)?.with_points(&std::collections::BTreeMap::from([(key.to_owned(),p)]))?)?)
     }
 }
+mod catalog;
+pub use catalog::GROUP;
 pub struct GeometryPlugin;
 impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
@@ -478,7 +480,7 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         regions::register(into)?;
         symmetry::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
-        Ok(())
+        into.add(catalog::catalog())
     }
 }
 

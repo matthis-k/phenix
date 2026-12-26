@@ -21,6 +21,12 @@ if(NOT PHENIX_UI_QML_DIR)
     set(PHENIX_UI_QML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../qt/Phenix/Ui")
 endif()
 add_subdirectory("${PHENIX_UI_QML_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/Phenix/Ui")
+if(ANDROID)
+    set(_verification_default OFF)
+else()
+    set(_verification_default ON)
+endif()
+option(CANVAS_BUILD_VERIFICATION "Include developer/CI verification commands" ${_verification_default})
 find_program(CARGO cargo REQUIRED)
 get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 include("${REPO}/plugins/frame-ui/qt/frames.cmake")
@@ -53,9 +59,15 @@ if(ANDROID)
     list(APPEND RUST_ARGS --target "${RUST_TRIPLE}")
     set(RUST_OUTPUT "${RUST_TARGET_DIR}/${RUST_TRIPLE}/release")
 endif()
-set(RUST_ARCHIVE "${RUST_OUTPUT}/${CMAKE_STATIC_LIBRARY_PREFIX}canvas_app${CMAKE_STATIC_LIBRARY_SUFFIX}")
+# Verification builds link the same application plus its replays and fixtures.
+set(RUST_PACKAGE canvas-app)
+if(CANVAS_BUILD_VERIFICATION)
+    set(RUST_PACKAGE canvas-verification)
+endif()
+string(REPLACE "-" "_" RUST_LIBRARY "${RUST_PACKAGE}")
+set(RUST_ARCHIVE "${RUST_OUTPUT}/${CMAKE_STATIC_LIBRARY_PREFIX}${RUST_LIBRARY}${CMAKE_STATIC_LIBRARY_SUFFIX}")
 add_custom_target(canvas_rust
-    COMMAND "${CMAKE_COMMAND}" -E env ${RUST_ENV} "${CARGO}" build --release --locked -p canvas-app ${RUST_ARGS}
+    COMMAND "${CMAKE_COMMAND}" -E env ${RUST_ENV} "${CARGO}" build --release --locked -p ${RUST_PACKAGE} ${RUST_ARGS}
     WORKING_DIRECTORY "${REPO}"
     BYPRODUCTS "${RUST_ARCHIVE}"
     VERBATIM)
@@ -70,15 +82,10 @@ qt_add_resources(phenix-canvas "canvas_frame_action_glyphs"
     FILES "${REPO}/plugins/frame-ui/qt/VectorAction.qml"
           "${REPO}/plugins/frame-ui/qt/FrameGlyphs.js")
 
-if(ANDROID)
-    set(_verification_default OFF)
-else()
-    set(_verification_default ON)
-endif()
-option(CANVAS_BUILD_VERIFICATION "Include developer/CI verification commands" ${_verification_default})
 if(CANVAS_BUILD_VERIFICATION)
     target_sources(phenix-canvas PRIVATE qt_verification_runner.cpp canvas_verification.cpp canvas_control.cpp)
     target_compile_definitions(phenix-canvas PRIVATE CANVAS_BUILD_VERIFICATION)
+    target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-verification/include")
 endif()
 # Flat contact attributes need modern GLSL, and the Qt Quick renderer
 # expects a batchable vertex shader variant even for custom materials.

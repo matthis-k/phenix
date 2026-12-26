@@ -1,11 +1,11 @@
 //! Build an independent, staged notebook; never touch the live editor.
 //! The client publishes the staging file only after all pages succeed.
-use super::{result_string, string, Document, Editor, Notebook, PageId, PageLayout, PageSize, Result};
+use crate::PDF_IMPORT;
+use canvas_core::{notebook::{Notebook, PageId, PageLayout, PageSize}, Document, Editor, Result};
 use serde::Deserialize;
 use serde_json::json;
-use std::{ffi::c_char, path::Path};
+use std::{ffi::{c_char, CStr, CString}, path::Path};
 
-const PDF_MIME: &str = "application/pdf";
 const POINT_TO_MM: f64 = 25.4 / 72.;
 const POINT_TO_CANVAS: f64 = 96. / 72.;
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024 * 1024;
@@ -14,8 +14,7 @@ const MAX_PREVIEW_BYTES: u64 = 256 * 1024 * 1024;
 struct PdfNotebook {
     source: String,
     pages: Vec<PdfPage>,
-    grid_columns:Option<usize>,
-    tool_id:Option<String>,
+    grid_columns: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -26,28 +25,7 @@ struct PdfPage {
     page: u32,
 }
 
-fn pdf_import_tool(contributions: &canvas_core::Contributions, choice: Option<&str>) -> Result<String> {
-    let mut matching = contributions.tools().filter(|tool| {
-        choice.is_none_or(|id| tool.id() == id) &&
-            tool.file_input().is_some_and(|types| types.contains(&PDF_MIME))
-    });
-    let tool = matching.next().ok_or("PDF import tool is not enabled")?;
-    if matching.next().is_some() {
-        return Err("select a PDF import tool".into());
-    }
-    Ok(tool.id().to_owned())
-}
-
 fn stage(path: &Path, pdf: PdfNotebook) -> Result<()> {
-    stage_with(path, pdf, canvas_standard::contributions)
-}
-
-fn stage_with(
-    path: &Path,
-    pdf: PdfNotebook,
-    providers: impl Fn() -> Result<canvas_core::Contributions>,
-) -> Result<()> {
-    let selected = pdf_import_tool(&providers()?, pdf.tool_id.as_deref())?;
     if pdf.pages.is_empty() || pdf.pages.len() > 64 {
         return Err("PDF must contain 1–64 pages".into());
     }
@@ -78,8 +56,8 @@ fn stage_with(
             "path":page.path,"width":page.width*POINT_TO_CANVAS,
             "height":page.height*POINT_TO_CANVAS,"page":page.page
         })).collect::<Vec<_>>();
-        let mut editor=Editor::new(Document::default(),providers()?)?;
-        editor.apply(&selected,editor.active_layer(),json!({
+        let mut editor=Editor::new(Document::default(),crate::contributions()?)?;
+        editor.apply(PDF_IMPORT,editor.active_layer(),json!({
             "source":pdf.source,"mime":"application/pdf","origin":{"x":0.,"y":0.},
             "grid_columns":columns,"previews":previews
         }))?;
@@ -89,8 +67,8 @@ fn stage_with(
     let notebook = Notebook::create(path, layouts[0])?;
     let mut previous = PageId::FIRST;
     for (index, (page, layout)) in pdf.pages.into_iter().zip(layouts).enumerate() {
-        let mut editor = Editor::new(Document::default(), providers()?)?;
-        editor.apply(&selected, editor.active_layer(), json!({
+        let mut editor = Editor::new(Document::default(), crate::contributions()?)?;
+        editor.apply(PDF_IMPORT, editor.active_layer(), json!({
             "source": pdf.source,
             "mime": "application/pdf",
             "origin": {"x":0.,"y":0.},
@@ -118,26 +96,25 @@ fn stage_with(
     Ok(())
 }
 
-/// Stage a PDF in a caller-owned temporary directory.
+/// Stage a PDF in a caller-owned temporary directory, off the UI thread.
+/// Returns null on success or the error, which the host's canvas_free_string
+/// releases.
 ///
 /// # Safety
-/// Both pointers must reference NUL-terminated UTF-8. The result follows
-/// canvas_free_string ownership, like the other JSON C ABI functions.
+/// Both pointers must reference NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_stage_pdf_notebook(path: *const c_char, input: *const c_char) -> *mut c_char {
-    result_string(|| {
-        // SAFETY: The staging path stays NUL-terminated and readable until copied.
-        let path = unsafe { string(path) }?;
-        // SAFETY: The notebook request JSON stays NUL-terminated and readable until copied.
-        let input = unsafe { string(input) }?;
-        let result = serde_json::from_str(&input)
-            .map_err(Into::into)
-            .and_then(|pdf| stage(Path::new(&path), pdf));
-        Ok(match result {
-            Ok(()) => json!({"ok":true}),
-            Err(err) => json!({"ok":false,"error":err.to_string()}),
-        })
-    })
+pub unsafe extern "C" fn phenix_media_stage_pdf_notebook(path: *const c_char, input: *const c_char) -> *mut c_char {
+    if path.is_null() || input.is_null() {
+        return c"null input".to_owned().into_raw();
+    }
+    // SAFETY: Neither pointer is null, and the caller keeps both strings readable during the call.
+    let (path, input) = unsafe { (CStr::from_ptr(path), CStr::from_ptr(input)) };
+    let staged = std::panic::catch_unwind(|| stage(Path::new(path.to_str()?), serde_json::from_slice(input.to_bytes())?))
+        .unwrap_or_else(|_| Err("cannot import this PDF".into()));
+    match staged {
+        Ok(()) => std::ptr::null_mut(),
+        Err(error) => CString::new(error.to_string().replace('\0', " ")).unwrap_or_default().into_raw(),
+    }
 }
 
 #[cfg(test)]
@@ -159,54 +136,12 @@ mod tests {
     }
 
     #[test]
-    fn staged_pdf_uses_the_selected_mime_provider_not_a_standard_tool_id() -> Result<()> {
-        struct ExternalPdf;
-        impl canvas_core::Tool for ExternalPdf {
-            fn id(&self) -> &'static str { "external.pdf.import" }
-            fn label(&self) -> &'static str { "External import" }
-            fn file_input(&self) -> Option<&'static [&'static str]> { Some(&[PDF_MIME]) }
-            fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:serde_json::Value)->Result<()> {
-                assert_eq!(input["mime"],PDF_MIME);
-                ctx.document.add_layer("External PDF provider ran")?;
-                Ok(())
-            }
-        }
-        impl phenix_plugin::PluginInstance for ExternalPdf {
-            fn contribute(&self,registrar:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
-                registrar.add(canvas_core::ToolContribution(Box::new(ExternalPdf)))?;
-                Ok(())
-            }
-        }
-        let providers=|| -> Result<canvas_core::Contributions>{
-            let mut catalog=phenix_plugin::PluginCatalog::new();
-            let plugin=catalog.register("external.pdf",|()|Ok(ExternalPdf))?;
-            let mut runtime=catalog.instance();
-            runtime.load(&plugin,())?;
-            canvas_core::Contributions::resolve(&runtime)
-        };
-        let scratch=Scratch::new()?;
-        let preview=scratch.0.join("preview.png");
-        fs::write(&preview,b"test preview")?;
-        let pdf=|tool_id|PdfNotebook{
-            source:"fixture.pdf".into(),grid_columns:None,tool_id:Some(tool_id),
-            pages:vec![PdfPage{path:preview.to_string_lossy().into_owned(),width:300.,height:450.,page:0}],
-        };
-        let target=scratch.0.join("external.canvas");
-        assert!(stage_with(&target,pdf("phenix.media.import-pdf".into()),providers).is_err());
-        assert!(!target.exists());
-        stage_with(&target,pdf("external.pdf.import".into()),providers)?;
-        let page=Notebook::open(&target)?.active_page()?;
-        assert!(page.document.layers().iter().any(|layer|layer.name=="External PDF provider ran"));
-        Ok(())
-    }
-
-    #[test]
     fn staged_pdf_preserves_order_size_locked_rasters_and_only_one_source() -> Result<()> {
         let scratch=Scratch::new()?;
         let source=scratch.0.join("original.pdf");
         let preview=scratch.0.join("preview.png");
-        let original=include_bytes!("../../../plugins/media/fixtures/page.pdf");
-        let raster=include_bytes!("../../../plugins/media/fixtures/pixel.png");
+        let original=include_bytes!("../fixtures/page.pdf");
+        let raster=include_bytes!("../fixtures/pixel.png");
         fs::write(&source,original)?;
         fs::write(&preview,raster)?;
         let pages=vec![
@@ -214,7 +149,7 @@ mod tests {
             PdfPage {path:preview.to_string_lossy().into_owned(),width:500.,height:250.,page:1},
         ];
         let target=scratch.0.join("staging.canvas");
-        stage(&target,PdfNotebook {source:source.to_string_lossy().into_owned(),pages,grid_columns:None,tool_id:None})?;
+        stage(&target,PdfNotebook {source:source.to_string_lossy().into_owned(),pages,grid_columns:None})?;
         let notebook=Notebook::open(&target)?;
         let catalog=notebook.catalog()?;
         assert_eq!(catalog.active,PageId::FIRST);
@@ -241,7 +176,7 @@ mod tests {
             PdfPage{path:preview.to_string_lossy().into_owned(),width:500.,height:250.,page:2},
             PdfPage{path:preview.to_string_lossy().into_owned(),width:430.,height:350.,page:3},
         ];
-        stage(&grid,PdfNotebook {source:source.to_string_lossy().into_owned(),pages,grid_columns:Some(2),tool_id:None})?;
+        stage(&grid,PdfNotebook {source:source.to_string_lossy().into_owned(),pages,grid_columns:Some(2)})?;
         let grid=Notebook::open(&grid)?.active_page()?;
         assert_eq!(grid.info.layout.size,PageSize::Infinite);
         let objects=grid.document.objects();
@@ -257,7 +192,7 @@ mod tests {
             PdfPage{path:preview.to_string_lossy().into_owned(),width:300.,height:450.,page:1},
             PdfPage{path:preview.to_string_lossy().into_owned(),width:300.,height:450.,page:3},
         ];
-        assert!(stage(&invalid,PdfNotebook{source:source.to_string_lossy().into_owned(),pages,grid_columns:None,tool_id:None}).is_err());
+        assert!(stage(&invalid,PdfNotebook{source:source.to_string_lossy().into_owned(),pages,grid_columns:None}).is_err());
         assert!(!invalid.exists());
         Ok(())
     }

@@ -18,10 +18,6 @@ bool canvas_notebook_check_open(const char *path);
 bool canvas_contact_rendering(bool enabled);
 char *canvas_tools(void);
 char *canvas_frontend_presenters(const char *manifest);
-// Test-only replay, using the ordinary session and renderer.
-char *canvas_scenario_catalog(void);
-bool canvas_scenario_replay(const char *tool,size_t index,const char *temporary_path);
-bool canvas_benchmark_fixture(const char *path,size_t visible,size_t remote,size_t detail,uint64_t seed,bool randomized,bool mixed_remote);
 char *canvas_scene(const char *tool);
 char *canvas_scene_update(const char *tool, bool reset);
 // On an unchanged revision, order and live_ids are omitted.
@@ -79,12 +75,8 @@ bool canvas_screen_extent(double width,double height);
 bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor, double rotation);
 char *canvas_document_paint(void);
 bool canvas_set_document_paint(const char *catalog_json);
-char *canvas_stage_pdf_notebook(const char *path, const char *input_json);
-char *canvas_pdf_frame_create(const char *source_path,const char *input_json);
-char *canvas_pdf_frame_update(uint64_t id,const char *input_json);
-char *canvas_pdf_frames(void);
-char *canvas_media_frame_create(const char *source_path,const char *input_json);
-char *canvas_media_frames(void);
+// Ask the Rust part of a plugin: {"ok":true,"value":...} or {"ok":false,"error":...}.
+char *canvas_plugin_request(const char *id,const char *input_json);
 char *canvas_frame_rows(const char *type_id);
 char *canvas_index_placements(const char *types);
 char *canvas_context_placement(double x,double y,bool selected);
@@ -225,9 +217,7 @@ typedef struct CanvasCoverageTile { int32_t x,y,width,height; } CanvasCoverageTi
 bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle *triangles,size_t count,const size_t *indices,size_t index_count,uint8_t *out,size_t out_len);
 // Experimental renderer-neutral swept contact mesh. Vertices are packed
 // float attributes matching the generic shader pipeline.
-typedef struct CanvasTexturedMesh CanvasTexturedMesh;
 typedef struct CanvasTexturedVertex { float position[2],sweep[3],transfer[4],grain[4],material[4]; } CanvasTexturedVertex;
-CanvasTexturedMesh *canvas_textured_mesh(const char *payload);
 // 20 doubles per contact; at most 128 contacts per indexed chunk.
 typedef struct CanvasContactChunk CanvasContactChunk;
 typedef struct CanvasContactChunkView { const CanvasTexturedVertex *vertices; size_t vertex_count; const uint16_t *indices; size_t index_count; } CanvasContactChunkView;
@@ -237,8 +227,6 @@ void canvas_contact_chunk_free(CanvasContactChunk *mesh);
 typedef struct CanvasContactAccumulationPlan { bool clear; size_t first,end,live_first,live_end,checkpoint; } CanvasContactAccumulationPlan;
 CanvasContactAccumulationPlan canvas_contact_accumulation_plan(bool has_cache,size_t cached,bool same_target,size_t common,size_t stable,size_t count);
 size_t canvas_contact_accumulation_bytes(uint32_t width,uint32_t height,size_t bytes_per_pixel,size_t budget);
-const CanvasTexturedVertex *canvas_textured_vertices(const CanvasTexturedMesh *mesh,size_t *count);
-void canvas_textured_free(CanvasTexturedMesh *mesh);
 // Local-space geometry is retained independently of the chosen renderer.
 // Values are a suffix of five doubles per section; keep counts sections.
 typedef struct CanvasRibbonGeometry CanvasRibbonGeometry;
