@@ -11,7 +11,7 @@ use phenix_agent::{
     harness::{Composition, Environment},
 };
 use phenix_agent::{local::grant::open_grant, model::status::ProviderStatus};
-use phenix_credentials::{SecretError, SecretSource, SecretStore};
+use phenix_credentials::{IssuerProblem, SecretError, SecretSource, SecretStore};
 use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
@@ -337,6 +337,15 @@ fn unusable(problem: &Value, signing_in: bool) -> Value {
 fn credential_problem(error: SecretError) -> Refusal {
     match error {
         SecretError::OAuthExchangeFailed => unavailable_because("TokenRefresh", None),
+        SecretError::Issuer(IssuerProblem::Unreachable) => unavailable_because("Network", None),
+        SecretError::Issuer(IssuerProblem::Status(status)) => {
+            unavailable_because("HttpStatus", Some(status.into()))
+        }
+        SecretError::Issuer(IssuerProblem::Answer(part)) => {
+            let mut refusal = unavailable_because("Response", None);
+            refusal.data["part"] = json!(part);
+            refusal
+        }
         SecretError::Locked => unavailable_because("Locked", None),
         _ => unavailable_because("CredentialStore", None),
     }
@@ -350,7 +359,21 @@ fn sign_in_failure(label: &str, problem: &Value) -> String {
              Unlock your keyring, then sign in again."
         );
     }
-    format!("{label} did not complete the sign-in. Sign in again.")
+    match problem["reason"].as_str() {
+        Some("Network") => format!(
+            "Phenix could not reach {label} to complete the sign-in. \
+             Check the connection, then sign in again."
+        ),
+        Some("HttpStatus") => format!(
+            "{label} could not complete the sign-in (HTTP {}). Try again later.",
+            problem["status"]
+        ),
+        Some("Response") => format!(
+            "Phenix could not verify the sign-in to {label}: {}.",
+            problem["part"].as_str().unwrap_or("unknown answer")
+        ),
+        _ => format!("{label} did not complete the sign-in. Sign in again."),
+    }
 }
 
 /// Explain a failed account request to the provider, or a failed key import.
@@ -1743,6 +1766,11 @@ mod tests {
         assert!(problem(SecretError::Unavailable).contains("Unlock your keyring"));
         assert!(problem(SecretError::Locked).contains("Unlock your keyring"));
         assert!(problem(SecretError::OAuthExchangeFailed).contains("did not complete"));
+        // What the issuer did not decide is no refusal, and says what went wrong.
+        let issuer = |cause| problem(SecretError::Issuer(cause));
+        assert!(issuer(IssuerProblem::Unreachable).contains("could not reach"));
+        assert!(issuer(IssuerProblem::Status(503)).contains("HTTP 503"));
+        assert!(issuer(IssuerProblem::Answer("identity token")).ends_with(": identity token."));
     }
 
     #[test]

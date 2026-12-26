@@ -6,7 +6,7 @@
 //! keep the callback open until the exact verified account is saved.
 //! <https://developers.openai.com/siwc/token-sharing-open-source/sign-in>
 use phenix_credentials::{
-    SecretError, SecretSource, SecretStore,
+    IssuerProblem, SecretError, SecretSource, SecretStore,
     oauth::{CallbackError, GeneratedPkce, LoopbackHost, OAuthLoopbackListener},
 };
 use phenix_provider::sign_in::{AccountSession, Begun, PendingSignIn, Pin, Progress};
@@ -24,9 +24,10 @@ mod siwc_verified;
 
 use SecretError::{InvalidEncoding, InvalidOAuthCallback, OAuthExchangeFailed, Unavailable};
 use siwc::{AuthorizationAttempt, Registration};
-use siwc_transport::{exchange_token, issuer_jwks};
+use siwc_transport::{TransportError, exchange_token, issuer_jwks};
 use siwc_verified::{
-    TokenEnvelope, refresh_form, verify_chatgpt_identity, verify_chatgpt_persisted_identity,
+    TokenEnvelope, VerificationError, refresh_form, verify_chatgpt_identity,
+    verify_chatgpt_persisted_identity,
 };
 
 pub const METHOD: &str = "chatgpt-sign-in";
@@ -46,6 +47,38 @@ struct Login {
     nonce: String,
     expires: u64,
     tokens: TokenEnvelope,
+}
+
+fn exchange_problem(problem: TransportError) -> SecretError {
+    match problem {
+        TransportError::Rejected => OAuthExchangeFailed,
+        other => issuer_problem(other, "sign-in tokens"),
+    }
+}
+
+/// These keys are public, so a refusal says nothing about the account.
+fn keys_problem(problem: TransportError) -> SecretError {
+    issuer_problem(problem, "signing keys")
+}
+
+fn issuer_problem(problem: TransportError, part: &'static str) -> SecretError {
+    SecretError::Issuer(match problem {
+        TransportError::Network | TransportError::Timeout | TransportError::Tls => {
+            IssuerProblem::Unreachable
+        }
+        TransportError::HttpStatus(status) => IssuerProblem::Status(status),
+        _ => IssuerProblem::Answer(part),
+    })
+}
+
+fn identity_problem(problem: VerificationError) -> SecretError {
+    SecretError::Issuer(IssuerProblem::Answer(match problem {
+        VerificationError::InvalidTokenResponse => "sign-in tokens",
+        VerificationError::InvalidJwks => "signing keys",
+        VerificationError::InvalidIdToken => "identity token",
+        VerificationError::MissingPlanPermission => "permission to use the plan",
+        VerificationError::IncorrectAccount => "account",
+    }))
 }
 
 fn now() -> Result<u64, SecretError> {
@@ -254,8 +287,8 @@ impl Pending {
                 registration
             }
         };
-        let tokens = exchange_token(&form).map_err(|_| OAuthExchangeFailed)?;
-        let jwks = issuer_jwks().map_err(|_| OAuthExchangeFailed)?;
+        let tokens = exchange_token(&form).map_err(exchange_problem)?;
+        let jwks = issuer_jwks().map_err(keys_problem)?;
         self.account
             .enroll(record, self.pkce.nonce(), tokens, &jwks)
     }
@@ -276,7 +309,7 @@ impl Account {
             nonce,
             record.subject.as_deref(),
         )
-        .map_err(|_| OAuthExchangeFailed)?;
+        .map_err(identity_problem)?;
         debug_assert_eq!(record.client, identity.issued_client_id());
         record.subject = Some(identity.subject().to_owned());
         record.login = Some(Login {
@@ -316,8 +349,8 @@ impl SecretSource for Access {
                 refresh_form(&record.client, &login.tokens.refresh_token)
                     .map_err(|_| InvalidEncoding)?,
             );
-            let jwks = issuer_jwks().map_err(|_| OAuthExchangeFailed)?;
-            let tokens = exchange_token(&form).map_err(|_| OAuthExchangeFailed)?;
+            let jwks = issuer_jwks().map_err(keys_problem)?;
+            let tokens = exchange_token(&form).map_err(exchange_problem)?;
             verify_chatgpt_persisted_identity(
                 &tokens,
                 &jwks,
@@ -325,7 +358,7 @@ impl SecretSource for Access {
                 &login.nonce,
                 &self.subject,
             )
-            .map_err(|_| OAuthExchangeFailed)?;
+            .map_err(identity_problem)?;
             login.expires = now.saturating_add(tokens.expires_in);
             login.tokens = tokens;
             let value = Zeroizing::new(login.tokens.access_token.clone());
