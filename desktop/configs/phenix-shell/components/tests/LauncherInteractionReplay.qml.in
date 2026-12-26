@@ -37,6 +37,7 @@ ShellRoot {
     Launcher.Launcher {
         id: launcher
         features: features
+        actionExtensions: features.actions
         dashboardNavigation: routes
         sessionCommands: session
         applicationEntries: root.catalog

@@ -6,16 +6,18 @@ import QtTest
 import Quickshell
 import qs.kernel
 import qs.services
+import "plugins/audio"
+import "plugins/power"
 import qs.components as ShellUi
 import "plugins/bar" as Bar
 import "plugins/vpn"
-import "plugins/vpn" as Vpn
+import "plugins/bluetooth"
 import "plugins/launcher" as Launcher
 import Phenix.Style as Style
 
 ShellRoot {
     id: root
-    Vpn.Plugin { id: vpnPlugin; pluginId: "vpn"; Component.onCompleted: Shell.plugins = [vpnPlugin] }
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
     readonly property string out: Quickshell.env("PHENIX_TOOLTIP_OUT")
     property int step: 0
     property int coveredClicks: 0

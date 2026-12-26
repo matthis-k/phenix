@@ -2,13 +2,18 @@
 import QtQuick
 import Quickshell
 import QtTest
+import qs.kernel
 import qs.services
+import "plugins/audio"
+import "plugins/power"
+import "plugins/power" as Power
 import "plugins/dashboard" as Dashboard
 import "plugins/bar" as Bar
 import "plugins/launcher/logic" as LauncherState
 
 ShellRoot {
     id: root
+    Plugins { id: plugins; Component.onCompleted: Shell.plugins = plugins.list }
     readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
     readonly property var cases: [
         {height: 1080, scrollable: false, mode: "overview"},
@@ -22,8 +27,7 @@ ShellRoot {
 
     LauncherState.LauncherControlPresentation {
         id: launcherBrightness
-        audio: ShellDomains.audio
-        energy: ShellDomains.energy
+        extensions: Shell.contributions("launcher.actions")
         control: ({ kind: "slider", target: "brightness" })
     }
 
@@ -42,8 +46,8 @@ ShellRoot {
         shellScreenState: state
     }
 
-    Bar.EnergyIcon {
-        domain: ShellDomains.energy
+    Power.EnergyIcon {
+        domain: ShellDomains.feature("energy")
         id: batteryStatus
         parent: dashboard.contentItem
         x: dashboard.width - 392 - width - 18
@@ -282,7 +286,7 @@ ShellRoot {
             if (!root.check(Brightness.previewReleases.length === writes + 1
                 && Brightness.previewReleases[writes] === 57, "Energy exact brightness was not written once")) return;
             console.log("QUICK_SETTINGS_PASS Energy shares Overview accent, keyboard, exact entry and live drag");
-            if (!root.check(launcherBrightness.enabled && launcherBrightness.value === ShellDomains.energy.brightness.value
+            if (!root.check(launcherBrightness.enabled && launcherBrightness.value === ShellDomains.feature("energy").brightness.value
                 && launcherBrightness.sliderTint === rail.accentColor, "Launcher and Power & Display use different brightness"))
                 return;
             writes = Brightness.previewReleases.length;

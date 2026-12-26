@@ -13,22 +13,6 @@ QtObject {
         return { service: "dashboard", tab: tab };
     }
 
-    // Only providers that opt into a direct settings query register here.
-    // These are navigation results, not radio or device controls.
-    readonly property var directSettings: [
-        { tab: "bluetooth", names: ["bluetooth", "bt"], label: qsTr("Bluetooth Settings") }
-    ]
-
-    function directSettingsMatch(query) {
-        const text = String(query || "").trim().toLowerCase().replace(/\s+/g, " ");
-        if (!text.endsWith(" settings")) return null;
-        const subject = text.slice(0, -" settings".length);
-        const page = directSettings.find(entry => entry.names.includes(subject));
-        if (!page || !navigation.tabOrder.includes(page.tab)) return null;
-        return { tab: page.tab, label: page.label, icon: navigation.navigationGlyph(page.tab),
-            payload: tabAction(page.tab) };
-    }
-
     function roots() {
         tracer.trace("roots", function() { return {}; });
         const tabs = navigation.tabOrder;

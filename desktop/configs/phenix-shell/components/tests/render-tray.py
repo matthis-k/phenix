@@ -67,6 +67,7 @@ def run(args):
         tmp = Path(workdir)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
+        base["keep_feature_plugins"](config)
         stage(config, args.icon_root)
         fixture_bin = base["add_preview_data"](config, tmp)
         base["add_preview_audio"](config)

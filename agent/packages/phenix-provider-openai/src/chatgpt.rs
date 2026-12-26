@@ -11,7 +11,7 @@ use phenix_credentials::{
 };
 use phenix_provider::sign_in::{AccountSession, Begun, PendingSignIn, Pin, Progress};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -56,13 +56,17 @@ fn now() -> Result<u64, SecretError> {
 }
 
 /// Share this coordinator between every model and catalog in one account.
-/// The launcher holds its private account registry lock for the whole process.
+/// Other processes may use the account too, so a renewal also holds the slot: the
+/// issuer accepts each refresh token once.
 #[derive(Clone)]
 pub struct Account {
     slot: Arc<dyn SecretStore>,
     operation: Arc<Mutex<()>>,
     host: Uuid,
 }
+
+/// The right to change the account, in this process and among all.
+type Turn<'a> = (MutexGuard<'a, ()>, Option<std::fs::File>);
 
 impl Account {
     pub fn new(slot: Arc<dyn SecretStore>, host: Uuid) -> Self {
@@ -71,6 +75,11 @@ impl Account {
             operation: Arc::default(),
             host,
         }
+    }
+
+    fn turn(&self) -> Result<Turn<'_>, SecretError> {
+        let guard = self.operation.lock().map_err(|_| Unavailable)?;
+        Ok((guard, self.slot.hold()?))
     }
 
     fn read(&self) -> Result<Option<Record>, SecretError> {
@@ -139,7 +148,7 @@ impl AccountSession for Account {
 
     /// Always clear local tokens, retaining just the registration for reauthorization.
     fn sign_out(&self) -> Result<bool, SecretError> {
-        let _guard = self.operation.lock().map_err(|_| Unavailable)?;
+        let _turn = self.turn()?;
         let mut record = self.read()?.ok_or(Unavailable)?;
         let Some(login) = record.login.take() else {
             return Ok(true);
@@ -211,7 +220,7 @@ impl Pending {
         let form = callback
             .exchange_form(self.pkce.verifier())
             .map_err(|_| InvalidOAuthCallback)?;
-        let _guard = self.account.operation.lock().map_err(|_| Unavailable)?;
+        let _turn = self.account.turn()?;
         let saved = self.account.read()?;
         if saved.as_ref().map(|r| &r.client) != self.client.as_ref()
             || saved
@@ -281,7 +290,7 @@ struct Access {
 
 impl SecretSource for Access {
     fn load(&self) -> Result<Zeroizing<String>, SecretError> {
-        let _guard = self.account.operation.lock().map_err(|_| Unavailable)?;
+        let _turn = self.account.turn()?;
         let mut record = self.account.read()?.ok_or(Unavailable)?;
         let login = record.login.as_mut().ok_or(Unavailable)?;
         if login.enrollment != self.enrollment

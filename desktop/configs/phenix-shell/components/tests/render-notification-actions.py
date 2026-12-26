@@ -20,7 +20,8 @@ def run(args):
         tmp = Path(workdir)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
-        notifications = config / "services/NotificationCenter.qml"
+        BASE["keep_feature_plugins"](config)
+        notifications = config / "plugins/notifications/NotificationCenter.qml"
         notifications.write_text(BASE["replace_once"](
             notifications.read_text(),
             "readonly property var notifications: server.trackedNotifications.values || []",

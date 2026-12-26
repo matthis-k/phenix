@@ -266,8 +266,8 @@ opens and the chat goes on with the model that you choose. Re-enter keys from ea
 cannot be resumed.
 
 The launcher keeps plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`
-or `~/.local/state/phenix/fbp-managed`. Only one process can own this
-directory at a time. Both FBP presets share this account registry. The older
+or `~/.local/state/phenix/fbp-managed`. Several Neovim windows
+can use it at once, but each chat is open in one window at a time. Both FBP presets share this account registry. The older
 default launcher has separate credentials.
 
 ### Agents in a chat
@@ -302,5 +302,5 @@ read a specific file and summarize it.
 - Use `:Phenix usage` for the account's usage limits and the last completed live
   turn. Token counts are the last provider report, with `?` for missing values. Replay clears the turn.
 
-Managed and Advanced share account storage and the launcher lock. Each
+Managed and Advanced share account storage and can run at the same time. Each
 preset lists and reopens only its own conversations.

@@ -663,7 +663,8 @@ function M.resume_session(session_id, callback)
     end, function(value, problem)
       -- The host refuses a chat whose account signed out or whose model is
       -- gone. The conversation is still there and can go on with another one.
-      if problem and problem.code == -32602 and revision == state.active_revision
+      if problem and problem.code == -32602 and not problem.in_use
+        and revision == state.active_revision
         and selects_models(client) and management_of(client).session_model_switch == true
       then
         switch_model(client, session_id, {

@@ -31,6 +31,11 @@ in
     (plugin "radial")
     (plugin "launcher")
     (plugin "vpn")
+    (plugin "bluetooth")
+    (plugin "audio")
+    (plugin "notifications")
+    (plugin "power")
+    (plugin "stats")
   ];
 
   check = pluginList "shell";

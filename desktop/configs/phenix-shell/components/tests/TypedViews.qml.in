@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
+import "components" as Components
 import "plugins/dashboard/overview" as View
 import "services/domains" as Model
 
@@ -44,7 +45,7 @@ ShellRoot {
             anchors.fill: parent
             anchors.margins: 12
 
-            View.OverviewLevel {
+            Components.OverviewLevel {
                 id: level
                 Layout.fillWidth: true
                 domain: volume

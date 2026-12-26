@@ -6,19 +6,15 @@ import qs.services
 import qs.components
 import "overview"
 import "../../services/domains" as Model
-import "../../media" as Media
 
 DashboardPage {
     id: root
 
     property var screenState: null
     required property DashboardDomain pageSummary
-    required property Model.LevelDomain volume
-    required property Media.PlayerState nowPlaying
-    required property int extraPlayers
+    required property list<Model.Feature> sections
     required property Model.SessionState session
     signal sessionOperationRequested(string operation)
-    required property Model.LevelDomain brightness
     required property list<Model.ToggleDomain> quickToggles
     required property list<DashboardDomain> quickStatus
 
@@ -30,15 +26,13 @@ DashboardPage {
 
     function openDetails(page) { screenState?.openDashboard(page); }
     function closeLocalView() { return sessionActions.cancelConfirmation(); }
-    function sessionActionLayout() { return sessionActions.actionLayout(); }
-
-    component Level: OverviewLevel {
-        compactLayout: root.compactLayout
-        navigationAvailable: root.screenState !== null
-        onOpenRequested: page => root.openDetails(page)
-        onMuteRequested: domain.muteRequested()
-        onValueRequested: value => domain.valueModified(value)
+    function layoutReport() {
+        const report = {};
+        for (let i = 0; i < sectionItems.count; ++i)
+            Object.assign(report, sectionItems.itemAt(i)?.item?.layoutReport?.());
+        return report;
     }
+    function sessionActionLayout() { return sessionActions.actionLayout(); }
 
     component DomainGrid: SemanticGrid {
         id: grid
@@ -65,22 +59,17 @@ DashboardPage {
     SemanticColumn {
         Layout.fillWidth: true
 
-        Level { domain: root.volume }
-
-        MediaPlayerCard {
-            objectName: "quickSettingsNowPlaying"
-            Layout.fillWidth: true
-            implicitHeight: root.tileHeight
-            compact: true
-            playback: root.nowPlaying
-            extraPlayers: root.extraPlayers
-            monitoring: root.visible
-            onDetailsRequested: root.openDetails(root.volume.page)
-        }
-
-        Level {
-            domain: root.brightness
-            visible: domain.available
+        Repeater {
+            id: sectionItems
+            model: root.sections
+            delegate: Loader {
+                required property Model.Feature modelData
+                Layout.fillWidth: true
+                active: modelData.overviewShown
+                visible: active
+                sourceComponent: modelData.overview
+                onLoaded: item.page = root
+            }
         }
     }
 

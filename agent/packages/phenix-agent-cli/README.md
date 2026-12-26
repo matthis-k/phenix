@@ -706,7 +706,9 @@ grants, because nothing would ask you before each use.
 
 If a turn is interrupted while the result of a tool is unknown, it requires explicit review before the next prompt.
 Review never repeats the operation.
-Run one launcher per session root at a time. A chat keeps what it was created
+Several launchers can share a session root and its accounts. A chat is open in one
+of them at a time; the others answer `InUse` until it is closed there. With
+`--provider`, a launcher needs the session root for itself. A chat keeps what it was created
 with: a launcher without `--workspace` does not list or open chats that can read
 the project, and the reverse.
 

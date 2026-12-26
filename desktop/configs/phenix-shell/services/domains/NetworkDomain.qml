@@ -8,6 +8,8 @@ QtObject {
 
     required property QtObject backend
     required property QtObject interfaceBackend
+    required property QtObject trafficBackend
+    readonly property TrafficState traffic: StatsTraffic { backend: network.trafficBackend }
 
     readonly property WifiDomain wifi: WifiDomain { backend: network.backend }
     // Connections from plugins: NetworkLink objects.

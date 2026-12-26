@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtTest
+import "qs/plugins/audio" as Audio
+import "qs/plugins/power" as Power
 import qs.services
 import "qs/plugins/launcher" as Launcher
 import "qs/plugins/launcher/logic" as State
@@ -24,6 +26,7 @@ Item {
     Launcher.LauncherController {
         id: controller
         features: fixtureFeatures
+        actionExtensions: [audioActions, brightnessActions, powerActions]
         sessionCommands: SessionController
         dashboardCommands: fakeDashboard
         backends: {
@@ -138,25 +141,12 @@ Item {
         copyText: text => calculator.clipboardWrites = calculator.clipboardWrites.concat([text])
     }
     Backends.WebSearchBackend { id: web; controller: controller }
+    Audio.AudioActions { id: audioActions; audio: AudioService }
+    Power.BrightnessActions { id: brightnessActions; brightness: Brightness }
+    Power.PowerActions { id: powerActions; energy: PowerService }
     Model.FeatureSet {
         id: fixtureFeatures
         network: QtObject {}
-        bluetooth: BluetoothService
-        notifications: NotificationCenter
-        audio: AudioService
-        energy: QtObject {
-            readonly property var brightness: Brightness
-            readonly property int profile: PowerService.profile
-            readonly property string glyph: "power-profile-balanced-symbolic"
-            function profileLabel(value) { return PowerService.profileLabel(value); }
-            function profileIconName(value) { return PowerService.profileIconName(value); }
-            function profileColor(value) { return PowerService.profileColor(value); }
-            function profileIndex(value) { return PowerService.profileIndex(value); }
-            function profileFromIndex(index) { return PowerService.profileFromIndex(index); }
-            function setProfile(value) { return PowerService.setProfile(value); }
-            function executePayload(payload) { return PowerService.executePayload(payload); }
-        }
-        stats: QtObject {}
     }
     Backends.TreeBackendBase {
         id: controlBackend
@@ -221,6 +211,7 @@ Item {
     Launcher.LauncherController {
         id: controlController
         features: fixtureFeatures
+        actionExtensions: [audioActions, brightnessActions, powerActions]
         sessionCommands: SessionController
         dashboardCommands: fakeDashboard
         backends: [controlBackend]
@@ -250,7 +241,7 @@ Item {
         launcherOpen: true
         allowNetworkAccess: false
     }
-    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; bluetooth: BluetoothService }
+    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel }
     Backends.TreeBackendBase {
         id: networking
         controller: controller

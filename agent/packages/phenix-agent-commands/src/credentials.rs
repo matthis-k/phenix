@@ -66,7 +66,13 @@ pub(super) fn store(spec: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
 }
 
 /// Where managed accounts keep their secrets, chosen by the launcher.
-pub enum AccountStore {
+pub struct AccountStore {
+    backend: Backend,
+    /// The session root. Launchers that share it share the accounts.
+    root: Option<PathBuf>,
+}
+
+enum Backend {
     #[cfg(target_os = "linux")]
     Keyring,
     /// Private files in this directory, plaintext at rest.
@@ -77,42 +83,57 @@ pub enum AccountStore {
 }
 
 impl AccountStore {
-    /// Files stay under the private session root, whose lock gives this
-    /// process exclusive use of them.
+    /// Files stay under the private session root.
     pub fn new(kind: &str, root: Option<&Path>) -> Result<Self, LaunchError> {
         let files = || {
             root.map(|root| root.join(".credentials"))
                 .ok_or_else(|| io::Error::other("credential files require a private session root"))
         };
-        Ok(match kind {
+        let backend = match kind {
             #[cfg(target_os = "linux")]
-            "keyring" => Self::Keyring,
-            "file" => Self::File(files()?),
+            "keyring" => Backend::Keyring,
+            "file" => Backend::File(files()?),
             #[cfg(target_os = "linux")]
-            "auto" => Self::Auto(files()?),
+            "auto" => Backend::Auto(files()?),
             #[cfg(not(target_os = "linux"))]
-            "auto" => Self::File(files()?),
+            "auto" => Backend::File(files()?),
             _ => {
                 return Err(
                     io::Error::other("expected credential store auto, keyring or file").into(),
                 );
             }
+        };
+        Ok(Self {
+            backend,
+            root: root.map(Path::to_owned),
         })
     }
 
     pub fn slot(&self, name: &str) -> Result<Arc<dyn SecretStore>, LaunchError> {
         #[cfg(target_os = "linux")]
         use phenix_credentials_secret_service::KeyringSecret;
-        Ok(match self {
+        Ok(match &self.backend {
             #[cfg(target_os = "linux")]
-            Self::Keyring => Arc::new(KeyringSecret::new(name)?),
-            Self::File(directory) => Arc::new(private_file(directory, name)?),
+            Backend::Keyring => self.shared(name, KeyringSecret::new(name)?),
+            Backend::File(directory) => self.shared(name, private_file(directory, name)?),
             #[cfg(target_os = "linux")]
-            Self::Auto(directory) => Arc::new(phenix_credentials::FallbackSecret::new(
-                KeyringSecret::new(name)?,
-                private_file(directory, name)?,
-            )),
+            Backend::Auto(directory) => {
+                let files = private_file(directory, name)?;
+                let slot =
+                    phenix_credentials::FallbackSecret::new(KeyringSecret::new(name)?, files);
+                self.shared(name, slot)
+            }
         })
+    }
+
+    fn shared(&self, name: &str, store: impl SecretStore + 'static) -> Arc<dyn SecretStore> {
+        match &self.root {
+            Some(root) => {
+                let lock = root.join(format!(".{name}.lock"));
+                Arc::new(phenix_credentials::HeldSecret::new(store, lock))
+            }
+            None => Arc::new(store),
+        }
     }
 }
 

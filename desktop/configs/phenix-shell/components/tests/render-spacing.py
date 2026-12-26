@@ -4,6 +4,7 @@ Only top-level window plumbing is swapped. No system actions are exercised.
 """
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -70,13 +71,13 @@ esac
         path = bin_dir / name
         path.write_text(script)
         path.chmod(0o755)
-    power = config / "services/PowerService.qml"
+    power = config / "plugins/power/PowerService.qml"
     seeded = replace_once(power.read_text(), "battery: UPower.displayDevice",
                           "battery: ({ isLaptopBattery: true, percentage: 0.76, timeToEmpty: 16920, iconName: 'battery-level-80-symbolic' })")
     seeded = replace_once(seeded, "hasBattery && UPower.onBattery", "hasBattery")
     seeded = replace_once(seeded, "profile: PowerProfiles.profile", "profile: PowerProfile.Balanced")
     power.write_text(seeded)
-    notifications = config / "services/NotificationCenter.qml"
+    notifications = config / "plugins/notifications/NotificationCenter.qml"
     notifications.write_text(replace_once(
         notifications.read_text(), "notifications: server.trackedNotifications.values || []",
         """notifications: [
@@ -89,9 +90,20 @@ esac
     ]"""))
     return bin_dir
 
+def keep_feature_plugins(config):
+    """Leave out plugins with windows, which need a compositor. Fixtures show those themselves."""
+    path = config / "Plugins.qml"
+    lines = path.read_text().splitlines()
+    for plugin in (config / "plugins").glob("*/Plugin.qml"):
+        if re.search(r"^    surface:", plugin.read_text(), re.M):
+            name = plugin.parent.name
+            lines = [line for line in lines if f'"plugins/{name}"' not in line and f'pluginId: "{name}"' not in line]
+    path.write_text("\n".join(lines) + "\n")
+
+
 def add_preview_audio(config):
     """Populate the default output control without opening a PipeWire session."""
-    audio = config / "services/AudioService.qml"
+    audio = config / "plugins/audio/AudioService.qml"
     source = replace_once(audio.read_text(),
         "    readonly property var defaultSink: Pipewire.defaultAudioSink",
         """    readonly property var defaultSink: QtObject {
@@ -151,6 +163,7 @@ def main():
         tmp = Path(tmp)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
+        keep_feature_plugins(config)
         style = config / "services/PhenixTheme.qml"
         content = style.read_text()
         for value, declaration in ((f'"{args.density}"' if args.density else None, 'density: "standard"'),
@@ -177,7 +190,7 @@ def main():
     }
 
     function realSetWifiEnabledIsNeverCalled(enabled) {"""))
-            power = config / "services/PowerService.qml"
+            power = config / "plugins/power/PowerService.qml"
             power.write_text(replace_once(power.read_text(),
                 "readonly property var battery: ({ isLaptopBattery: true, percentage: 0.76, timeToEmpty: 16920, iconName: 'battery-level-80-symbolic' })",
                 """readonly property var battery: QtObject {
@@ -199,7 +212,7 @@ def main():
 
     function realExecuteIsNeverCalled(operation) {""")
             session.write_text(qml)
-            brightness = config / "services/Brightness.qml"
+            brightness = config / "plugins/power/Brightness.qml"
             brightness.write_text(replace_once(brightness.read_text(),
                 "    function setPercent(targetPercent) {", """    property var previewReleases: []
     function setPercent(targetPercent) {

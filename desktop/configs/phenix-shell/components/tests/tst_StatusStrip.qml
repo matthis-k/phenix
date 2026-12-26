@@ -31,7 +31,7 @@ Rectangle {
                 objectName: "cell" + index
                 visible: index !== 4 || tests.hasBattery
 
-                Bar.StatusCellChrome {
+                Components.StatusCellChrome {
                     anchors.fill: parent
                     indicatorStyle: strip.effectiveStyle
                     stripRadius: strip.radius
