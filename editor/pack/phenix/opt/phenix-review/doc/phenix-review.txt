@@ -44,16 +44,20 @@ yank or search code, because side by side every line of the page has both.
                                                              *phenix.review.review()*
 In Lua, `require("phenix.review").review({diffs}, {options})` takes such a name, the
 text of a patch, or a list of patches that become one review. `options.ai` says
-whether the current chat may help if no agent made the change. `E` then asks it for an
-explanation, and `S` sends it your comments. Nothing goes to it before you press one
-of them, because a diff can have more in it than you want to share.
+whether an agent explains it:
 
-  nil      yes if the code is in the current directory. A patch that does not apply
-           there is only shown. One that only adds files applies anywhere, so
-           the keys ask with |vim.ui.select()|
-  true     yes; without the code, the agent sees only the patch
-  false    no, `S` copies your comments
-  "ask"    ask when you press a key
+  nil      ask, once the page is there. A patch that does not apply is only shown,
+           and what has an explanation keeps it
+  true     yes, with the model that a new chat would get
+  "ChatGPT/gpt6.3-sol"
+           yes, with this model, named like in the list of models. If there is no
+           such model or no access to it, the list opens
+  false    no, and `S` copies your comments
+
+The agent gets the diff, in a session of its own, so your open chat stays as it is.
+Of `--uncommitted` it does not get files that Git does not know, because they may
+hold secrets. The question names them and lets you share them, too. The page says
+what the agent did not get. Without the code of a patch it sees only the patch.
 
 A patch can come from anywhere. If it applies to your files, or already is in
 them, the page shows it like any other change, and `<CR>` opens whole files. This
@@ -82,8 +86,9 @@ KEYS                                                       *phenix-review-keys*
            there is none or the code is not here, see |phenix.review.review()|
   A        approve: merge the commit into your checkout, after a question
   X        discard: delete the branch, after a question
-  E        ask the agent, or the current chat, to explain the change. The chat gets
-           the whole diff
+  <leader>pe
+           choose a model that explains the change, also a second time. The old
+           explanation stays until the new one is complete
   R        load what changed since; the code never changes by itself
   q        close; comments and what you have seen stay
   g?       show the keys

@@ -10,7 +10,7 @@ vim.cmd.PhenixReview(file)
 local view = assert(require("phenix.review").at(vim.api.nvim_get_current_win()), said[1])
 assert(#view.hunks == 1)
 view.record.notes = { { id = "1", text = "Why?", about = "Changes", refs = {} } }
-for _, key in ipairs({ "E", "S", "<Tab>", "R", "s", "q" }) do vim.api.nvim_feedkeys(vim.keycode(key), "x", false) end
+for _, key in ipairs({ "<Bslash>pe", "S", "<Tab>", "R", "s", "q" }) do vim.api.nvim_feedkeys(vim.keycode(key), "x", false) end
 assert(said[1]:find("chat plugin", 1, true) and said[2]:find("unnamed register", 1, true), vim.inspect(said))
 assert(vim.fn.getreg('"'):find("Why?", 1, true) and vim.v.errmsg == "", vim.v.errmsg)
 print("phenix-review without other plugins checks passed")

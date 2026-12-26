@@ -1,5 +1,5 @@
--- Show and annotate diffs that no agent made. An agent is only offered if the code
--- of the diff is here.
+-- Show and annotate diffs that no agent made, and let one explain them. That is only
+-- offered if the code of the diff is here.
 local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
 
 local function patch(old, new)
@@ -33,8 +33,6 @@ return scenario("review any diff", {
   lua([[assert(vim.fn.getreg('"'):find("notes.lua:2:\n```\nreturn other", 1, true), vim.fn.getreg('"'))]]),
   keys("A"),
   wait_for("Only a branch can be merged"),
-  keys("E"),
-  wait_for("no agent is asked"),
   keys("q"),
 
   -- With a chat, but still without its code.
@@ -48,23 +46,27 @@ return scenario("review any diff", {
   keys("q"),
 
   -- Unless the user wants it.
-  lua([[vim.schedule(function() require("phenix.review").review("foreign.patch", { ai = "ask" }) end)]]),
+  lua([[vim.schedule(function() require("phenix.review").review("foreign.patch", { ai = true }) end)]]),
   wait_for("an agent sees no more than that"),
-  keys("S"),
-  wait_for("Send your comments to the current chat"),
-  look(),
-  keys("<Down><CR>"),
-  wait_for("in the unnamed register"),
+  wait_for("What it returns"),
   keys("q"),
 
-  -- This one fits, so there is the whole file, and the chat gets the comment.
+  -- This one fits, so there is the whole file, and a question. No is remembered.
   keys(":PhenixReview fits.patch<CR>"),
-  wait_for("applies to your files"),
+  wait_for("Explain it with an agent?"),
+  expect("applies to your files"),
+  look(),
+  keys("<Down><CR>"),
+  wait_for_no("Explain it with an agent?"),
   keys("<CR>"),
   wait_for("Before"),
   keys("q"),
-  wait_for("E asks the current chat"),
-  keys("E"),
+  wait_for("<leader>pe lets an agent"),
+  keys("q"),
+  keys(":PhenixReview fits.patch<CR>"),
+  wait_for("<leader>pe lets an agent"),
+  expect_no("Explain it with an agent?"),
+  keys("<Space>pe", { interval_ms = 50 }),
   wait_for("What it returns"),
   expect("Every hunk is explained"),
   look(),
@@ -79,10 +81,22 @@ return scenario("review any diff", {
   wait_for("About the patch fits.patch, which is not applied"),
   look(),
 
+  -- A file that Git does not know stays here unless the user shares it.
+  lua([[vim.fn.writefile({ "key = 1" }, "secret.txt")]]),
+  keys("<Esc>:PhenixReview --uncommitted<CR>"),
+  wait_for("Not in Git: "),
+  look(),
+  keys("<CR>"),
+  wait_for("The agent did not get"),
+  expect("What it returns"),
+  look(),
+  keys("q"),
+  lua([[vim.fn.delete("secret.txt")]]),
+
   -- The whole file shows the exact text, whatever plugins do to such files.
   lua([[vim.fn.writefile({ "*a.txt*", ("="):rep(78), "press `s`" }, "a.txt")
     vim.fn.writefile({ "# Title", "", "- press `s`" }, "a.md")]]),
-  keys("<Esc>:PhenixReview --uncommitted<CR>"),
+  lua([[vim.schedule(function() require("phenix.review").review("--uncommitted", { ai = false }) end)]]),
   wait_for("a.md"),
   lua([[require("phenix.review.code").open(require("phenix.review").at(vim.api.nvim_get_current_win()), "a.txt", "new", 1)]]),
   wait_for("press `s`"),
@@ -104,7 +118,7 @@ return scenario("review any diff", {
 
   -- The files as they are now. R shows what changed after that.
   lua([[vim.fn.writefile({ "local a = 1", "return a + 1" }, "notes.lua")]]),
-  keys("<Esc>:PhenixReview --uncommitted<CR>"),
+  lua([[vim.schedule(function() require("phenix.review").review("--uncommitted", { ai = false }) end)]]),
   wait_for("return a + 1"),
   lua([[vim.fn.writefile({ "local a = 1", "return a + 2" }, "notes.lua")]]),
   keys("R"),

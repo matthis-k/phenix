@@ -519,7 +519,9 @@ function M.start_background(options, callback)
       callback(id, nil, (state.models[id] or {}).label)
     end
     if selects_models(client) then
-      new_managed(client, { model = options.model, ask = options.ask, remember = false },
+      -- A choice for this must not change new chats, but the first one is better
+      -- than to ask again the next time.
+      new_managed(client, { model = options.model, ask = options.ask, remember = LastModel.get() == nil },
         function() return false end, settled)
     elseif options.model then
       callback(nil, { kind = "unavailable", message = "This agent does not let the editor choose a model" })

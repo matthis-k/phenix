@@ -185,7 +185,8 @@ local function render(review)
   local row = old and old[scroll.lnum]
   local line = row and (line_of(review, row.id) or row.hunk and line_of(review, "hunk:" .. row.hunk))
   if line ~= nil then
-    scroll.topline = math.max(1, scroll.topline + line - scroll.lnum)
+    -- At the top, what is new above it shows.
+    if scroll.topline > 1 then scroll.topline = math.max(1, scroll.topline + line - scroll.lnum) end
     scroll.lnum = line
     vim.api.nvim_win_call(win, function() vim.fn.winrestview(scroll) end)
   end

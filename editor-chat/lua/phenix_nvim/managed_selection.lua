@@ -170,14 +170,13 @@ function M.find(client, anonymous, name, callback)
   local cached = catalogs[client] or {}
   catalogs[client] = cached
   local found, close = {}, {}
-  local function consider(selection, label, images)
-    local connection = connection_label(selection)
-    local fits = provider == ""
-    for _, own in ipairs({ connection, selection.provider_id, selection.connection_id,
-      selection.provider_id .. selection.connection_id }) do
-      fits = fits or vim.startswith(plain(own), provider)
+  local function fits(connection)
+    for _, own in ipairs({ connection_label(connection), connection.provider_id, connection.connection_id }) do
+      if vim.startswith(plain(own), provider) then return true end
     end
-    if not fits then return end
+    return false
+  end
+  local function consider(selection, label, images)
     local names = { plain(selection.model_id), plain(label) }
     local full = M.describe(selection, label)
     if vim.list_contains(names, model) then
@@ -190,8 +189,11 @@ function M.find(client, anonymous, name, callback)
   client:credential_capabilities(function(grants)
     client:list_providers(function(page)
       M.learn(page)
-      for _, offer in ipairs(anonymous or {}) do consider(vim.deepcopy(offer), offer.model_id) end
+      for _, offer in ipairs(anonymous or {}) do
+        if fits(offer) then consider(vim.deepcopy(offer), offer.model_id) end
+      end
       local accounts = type(grants) == "table" and type(grants.profiles) == "table" and grants.profiles or {}
+      accounts = vim.tbl_filter(fits, accounts)
       local left = #accounts
       if left == 0 then callback(found, close); return end
       for _, account in ipairs(accounts) do

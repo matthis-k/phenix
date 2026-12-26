@@ -155,7 +155,7 @@ local function turn(session, prompt, answer, origin)
   local diff = words:match("Call diff%-explain with the name (%x+)")
   if diff ~= nil then
     call(session, "diff-explain")
-    session.published = { explained = { diff = diff, overview = "One line changes.",
+    session.published = { explained = { diff = diff, overview = "One line changes, says " .. session.id .. ".",
       segments = { { title = "What it returns", text = "Callers get a second value.", hunks = { 1 } } } } }
     answer = "I explained it."
   elseif words:find("greeting", 1, true) then
