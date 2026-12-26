@@ -380,7 +380,6 @@ pub unsafe extern "C" fn canvas_plugin_request(id:*const c_char,input:*const c_c
     })
 }
 mod page_output;
-mod frontend;
 mod saved_views;
 mod notebook_resources;
 // Keep composition policy out of geometry and object identity. The
@@ -750,7 +749,7 @@ pub extern "C" fn canvas_tools() -> *mut c_char {
             let id=g.id();
             let group=g.group().map(|group| match contributions.group_mode(group.id) {
                 Some(shown)=>json!({"id":shown.shown_as.id,"label":shown.shown_as.label,"mode":shown.mode}),
-                None=>json!({"id":group.id,"label":group.label}),
+                None=>json!({"id":group.id,"label":group.label,"compact_label":contributions.compact_label(group.id)}),
             });
             let variant=contributions.tool_family(id).map(|(family,label)|json!({
                 "family":family.id,"family_label":family.label,"label":label,"primary":family.members[0].0,
@@ -766,7 +765,7 @@ pub extern "C" fn canvas_tools() -> *mut c_char {
                     "default_fallback":p.default_fallback,"side_fallbacks":p.side_fallbacks,
                 })),
             }));
-            json!({"id":id,"label":g.label(),"browse_label":contributions.library_label(id),"variant":variant,"icon":g.icon(),"icon_color_sample":g.icon_color_sample(),"palette_foreground":g.palette_foreground(),"surfaces":g.surfaces(),"group":group,"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu(),"readiness":if contributions.is_approved(id){"approved"}else{"work_in_progress"}})
+            json!({"id":id,"label":g.label(),"browse_label":contributions.library_label(id),"variant":variant,"icon":g.icon(),"icon_color_sample":g.icon_color_sample(),"palette_foreground":g.palette_foreground(),"surfaces":g.surfaces(),"group":group,"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"beyond_page":g.beyond_page(),"file_input":g.file_input(),"menu":g.has_menu(),"readiness":if contributions.is_approved(id){"approved"}else{"work_in_progress"}})
         }).collect();
         Ok(json!({"plugins":canvas_standard::PLUGINS,"tools":tools,"default_shortcuts":pinned}))
     }))
@@ -2296,16 +2295,6 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
         if let Some(panel)=panel{menu["panel"]=serde_json::to_value(panel)?;}
         Ok(menu)
     })})
-}
-
-/// # Safety
-/// manifest must be NUL-terminated UTF-8. Only the trusted frontend supplies it.
-#[no_mangle]
-pub unsafe extern "C" fn canvas_frontend_presenters(manifest: *const c_char) -> *mut c_char {
-    result_string(|| frontend::resolve(&unsafe {
-        // SAFETY: The manifest JSON stays NUL-terminated and readable until copied.
-        string(manifest)
-    }?))
 }
 
 /// Independent lifetime for parameter preview workers. Capturing the

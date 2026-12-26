@@ -3,12 +3,13 @@ import QtQuick.Controls
 
 Item {
     id:host
-    required property var registration
+    // The plugin that fills the popup slot, if any.
+    property var entry:null
     required property var services
     readonly property Popup presenter:loader.status===Loader.Ready&&
         loader.item instanceof Popup&&typeof loader.item.openFor==="function"?loader.item:null
     readonly property bool opened:!!presenter&&presenter.visible
-    readonly property string capability:presenter?registration.capability:""
+    readonly property string capability:presenter?"canvas.surface.wheel":""
     function supports(tool) {
         return !!tool && !!capability && !!tool.surfaces && tool.surfaces.includes(capability)
     }
@@ -19,7 +20,7 @@ Item {
     function dismiss(){if(opened)presenter.close()}
     function reload(){
         dismiss()
-        if(registration)loader.setSource(registration.component,{services:host.services})
+        if(entry)loader.setSource(entry.component,{services:host.services})
         else loader.source=""
     }
     Connections {
@@ -28,7 +29,7 @@ Item {
             Qt.callLater(()=>{if(!host.opened)host.services.returnFocus()})
         }
     }
-    onRegistrationChanged:reload()
+    onEntryChanged:reload()
     Component.onCompleted:reload()
     Loader {
         id:loader

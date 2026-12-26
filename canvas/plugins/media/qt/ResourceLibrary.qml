@@ -3,8 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
-import "../../frame-ui/qt" as FrameUi
-import "../../frame-ui/qt/FrameGlyphs.js" as Icons
+import Phenix.Canvas
 
 ColumnLayout {
     id: library
@@ -81,7 +80,7 @@ ColumnLayout {
                     wrapMode: Text.Wrap
                 }
             }
-            FrameUi.VectorAction {
+            VectorAction {
                 objectName: "resourcePlacementClose"
                 symbol: "close"
                 Layout.minimumWidth: library.chrome.touchTarget
@@ -118,7 +117,7 @@ ColumnLayout {
                 height: implicitHeight
                 anchors.verticalCenter: parent.verticalCenter
             }
-            FrameUi.VectorAction {
+            VectorAction {
                 id: clearSearch
                 objectName: "resourceClearSearch"
                 visible: search.text.length > 0
@@ -231,7 +230,7 @@ ColumnLayout {
                                 }
                             }
                         }
-                        FrameUi.VectorAction {
+                        VectorAction {
                             visible: !library.placing
                             enabled: !library.runtime.resourceBusy
                             symbol: "close"
@@ -259,7 +258,7 @@ ColumnLayout {
             implicitHeight: 1
             color: library.chrome.outline
         }
-        FrameUi.VectorAction {
+        VectorAction {
             id: addButton
             objectName: "resourceAdd"
             visible: !library.placing
@@ -312,7 +311,7 @@ ColumnLayout {
             strokeWidth: 1.6
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
-            PathSvg { path: Icons.path(glyph.symbol) }
+            PathSvg { path: FrameGlyphs.path(glyph.symbol) }
         }
     }
 }

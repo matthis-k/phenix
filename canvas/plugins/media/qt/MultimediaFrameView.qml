@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
-import "../../frame-ui/qt" as FrameUi
+import Phenix.Canvas
 
 Item {
     id: view
@@ -351,7 +351,7 @@ Item {
                 color: view.textColor
                 font.weight: Font.DemiBold
             }
-            FrameUi.VectorAction {
+            VectorAction {
                 id: closeActivity
                 objectName: "multimedia-close"
                 visible: view.inlineActive || !!String(view.localUrl)
@@ -547,7 +547,7 @@ Item {
                       qsTr("Load preview")
                 onClicked: view.requestPreview(true)
             }
-            FrameUi.VectorAction {
+            VectorAction {
                 id: browserFallback
                 objectName: "multimedia-youtube-browser"
                 visible: view.youTube && view.youtubeInlineSupported

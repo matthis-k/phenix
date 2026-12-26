@@ -174,36 +174,6 @@ mod tests{
 
 }
 
-// The historical stock writer marked generated guide points in construction data.
-// Independent providers own their settings, including those in unversioned files.
-#[derive(serde::Deserialize)]
-pub(super) struct StoredDocument {
-    #[serde(default)] object_lifetime_version: u8,
-    next_id: u64,
-    layers: std::sync::Arc<Vec<super::Layer>>,
-    objects: Vec<Object>,
-    #[serde(default)] measurement: super::MeasurementSettings,
-    #[serde(default)] named_palette: super::NamedPalette,
-    #[serde(default)] paint_catalog: super::PaintCatalog,
-}
-impl From<StoredDocument> for super::Document {
-    fn from(mut record: StoredDocument) -> Self {
-        if record.object_lifetime_version==0 {
-            for item in record.objects.iter_mut().filter(|o|o.type_id=="phenix.geometry.guide.point") {
-                let Some(settings)=item.construction.as_mut().and_then(serde_json::Value::as_object_mut) else {continue};
-                if settings.get("generated_defining_point")==Some(&serde_json::Value::Bool(true)) {
-                    settings.remove("generated_defining_point");
-                    if settings.is_empty(){item.construction=None;}
-                    item.lifetime=super::ObjectLifetime::OwnedByGeometryUsers;
-                }
-            }
-        }
-        Self {object_lifetime_version:record.object_lifetime_version.max(1),next_id:record.next_id,
-            layers:record.layers,objects:record.objects.into(),measurement:record.measurement,
-            named_palette:record.named_palette,paint_catalog:record.paint_catalog,assets:Default::default()}
-    }
-}
-
 #[test]
 fn providers_can_define_lifetime_without_geometry_specific_payload() {
     use crate::{Document, FeatureCoordinate, GeometryAnchor, ObjectLifetime};
@@ -217,15 +187,6 @@ fn providers_can_define_lifetime_without_geometry_specific_payload() {
     }};
     document.bind_geometry(first,"source",anchor.clone()).unwrap();
     document.bind_geometry(second,"source",anchor).unwrap();
-    let mut legacy=serde_json::to_value(&document).unwrap();
-    legacy.as_object_mut().unwrap().remove("object_lifetime_version");
-    let item=legacy["objects"][0].as_object_mut().unwrap();
-    item.insert("type_id".into(),serde_json::json!("phenix.geometry.guide.point"));
-    assert!(item.remove("lifetime").is_some());
-    item.insert("construction".into(),serde_json::json!({"generated_defining_point":true}));
-    let restored:Document=serde_json::from_value(legacy).unwrap();
-    assert_eq!(restored.object(source).unwrap().lifetime,ObjectLifetime::OwnedByGeometryUsers);
-    assert!(restored.object(source).unwrap().construction.is_none());
     document.remove(first).unwrap();
     assert!(document.object(source).is_some());
     document.remove(second).unwrap();
@@ -243,13 +204,8 @@ fn external_construction_metadata_survives_round_trip() {
     doc.set_object_lifetime(marker,ObjectLifetime::Independent).unwrap();
     doc.bind_geometry(route,"start",GeometryAnchor{object_id:marker,weak:false,feature:FeatureCoordinate{
         feature:"placement".into(),coordinate:serde_json::Value::Null}}).unwrap();
-    let mut stored=serde_json::to_value(&doc).unwrap();
-    {
-        let mut loaded: Document=serde_json::from_value(stored.clone()).unwrap();
-        assert_eq!(loaded,doc);
-        loaded.remove(route).unwrap();
-        assert_eq!(loaded.object(marker).unwrap().construction.as_ref(),Some(&settings));
-        stored.as_object_mut().unwrap().remove("object_lifetime_version");
-        assert_eq!(serde_json::from_value::<Document>(stored).unwrap().object(marker).unwrap().lifetime,ObjectLifetime::Independent);
-    }
+    let mut loaded: Document=serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+    assert_eq!(loaded,doc);
+    loaded.remove(route).unwrap();
+    assert_eq!(loaded.object(marker).unwrap().construction.as_ref(),Some(&settings));
 }

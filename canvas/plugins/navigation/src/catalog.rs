@@ -8,6 +8,7 @@ pub fn catalog()->ToolCatalog{
     ToolCatalog{
         id:"navigation",
         tools:&[PAN,ZOOM],
+        compact_labels:&[("phenix.navigation.tools","View")],
         bindings:vec![
             hold(&["mouse.middle"],&["mouse","trackpad"],PAN,80),
             Binding{exact_modifiers:true,..hold(&["key.space"],any,PAN,20)},

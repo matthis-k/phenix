@@ -5,7 +5,7 @@
 QImage CanvasItem::renderPage(CanvasPageOutput *snapshot,QColor fallback,int longest,const QRectF &region,bool paper,
                              QSizeF *physicalSize,double rotation,
                              const std::function<void(QPainter&,const QString&,const QJsonObject&)> &composite,
-                             const char *placementType,bool camera) {
+                             bool camera) {
     using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
     Packet packet(canvas_page_output_scene(snapshot),canvas_geometry_free);
     if(!packet)return {};
@@ -26,7 +26,7 @@ QImage CanvasItem::renderPage(CanvasPageOutput *snapshot,QColor fallback,int lon
         *physicalSize=sheet.size()/UnitsPerMillimetre;
     std::vector<PreparedGroup> groups;
     std::vector<QString> groupIds;
-    const auto placements=placementType?object(canvas_page_output_placements(snapshot,placementType)):QJsonObject{};
+    const auto placements=composite?object(canvas_page_output_cameras(snapshot)):QJsonObject{};
     QRectF artwork;
     QRectF sourceEnvelope;
     if(composite&&region.isValid()){

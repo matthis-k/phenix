@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QtMath>
+#include <QPdfDocument>
 #include <QPdfWriter>
 #include <QMouseEvent>
 #include <QClipboard>
@@ -268,6 +269,12 @@ static bool compareContactScenes(const QString &dir){
     }
     out.flush();return ok&&out.status()==QTextStream::Ok;
 }
+static MediaFrameRuntime *mediaRuntime(QQuickItem *item) {
+    if (auto *found = item->findChild<MediaFrameRuntime *>("mediaFrameRuntime", Qt::FindDirectChildrenOnly)) return found;
+    for (auto *child : item->childItems())
+        if (auto *found = mediaRuntime(child)) return found;
+    return nullptr;
+}
 std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearance &appearance) {
     const int parityIndex=args.indexOf("--compare-contact-scenes");
     if(parityIndex>=0)return parityIndex+1<args.size()&&compareContactScenes(args.at(parityIndex+1))?0:9;
@@ -434,7 +441,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         QTemporaryDir scratch;
         if(!scratch.isValid())return 8;
         QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,scratch.path());
-        QSettings().setValue("ui/pins",R"(["phenix.ink.pen","phenix.diagram.edit"])");
+        QSettings().setValue("ui/sidebarPins",QByteArray(R"(["phenix.ink.pen","phenix.diagram.edit"])"));
         QSettings().setValue("ui/namedPalettes","[]");
         appearance.setTestScheme(Qt::ColorScheme::Light);
         QQmlApplicationEngine engine;
@@ -1359,6 +1366,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             std::fprintf(stderr,"PDF notebook: %s: %s\n",label,pass?"PASS":"FAIL");
             return pass;
         };
+        auto *media=mediaRuntime(window->contentItem());
+        if(!media)return 8;
         QString toolId;
         for(const auto &candidate:canvas->tools()){
             const auto tool=candidate.toMap();
@@ -1392,7 +1401,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                 result=ok;finished=true;loop.quit();
             });
             QTimer::singleShot(20000,&loop,&QEventLoop::quit);
-            const auto accepted=canvas->startPdfImport(QUrl::fromLocalFile(file),grid,pages,2,intoCurrent,toolId);
+            const auto accepted=media->importPdf(QUrl::fromLocalFile(file),grid,pages,2,intoCurrent);
             const bool stayed=!(accepted&&afterStart)||afterStart();
             if(accepted&&!finished)loop.exec();
             QObject::disconnect(c);
@@ -1453,7 +1462,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         if(!check(canvas->selectNotebookPage("2")&&groups()==1&&capture("pdf-import-second",QColor("#316c52")),
                   "a separate second page shows its own decoded raster without first-page ink"))return 8;
         if(!check(canvas->selectNotebookPage("1")&&groups()==2,"return to the annotated page without losing edits"))return 8;
-        if(!check(!canvas->startPdfImport(QUrl::fromLocalFile(source),false,"2–1",2)&&groups()==2,
+        if(!check(!media->importPdf(QUrl::fromLocalFile(source),false,"2–1",2,false)&&groups()==2,
                   "reject reversed ranges before changing or writing the current notebook")||
            !check(waitForImport(source,false,false,"3")&&groups()==2,
                   "reject out-of-range pages without replacing the annotated notebook"))return 8;
@@ -1463,12 +1472,18 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                   "single-page selection imports only the second PDF page at native dimensions"))return 8;
         const auto uri=QJsonDocument(QJsonArray{QUrl::fromLocalFile(source).toString(),toolId}).toJson(QJsonDocument::Compact);
         const auto setup=QStringLiteral(
-            "(()=>{pdfImportPanel.begin(%1[0],%1[1]);pdfLayout.currentIndex=1;pdfGridColumns.value=2;"
-            "pdfPageScope.currentIndex=1;pdfPageRange.text='1–2';return pdfImportPanel.opened})()").arg(QString::fromUtf8(uri));
+            "framePresenters.importFile(canvas.tools.find(t=>t.id===%1[1]),%1[0])").arg(QString::fromUtf8(uri));
+        const auto choose=[&](const char *name,const char *property,const QVariant &value){
+            auto *control=window->findChild<QObject*>(name);
+            return control&&control->setProperty(property,value);
+        };
         QQmlExpression options(qmlContext(window),window,setup);
         const bool panelOpened=options.evaluate().toBool();
         if(options.hasError())qWarning()<<options.error();
-        if(!check(panelOpened&&!options.hasError(),"PDF options expose the grid and range in the sidebar"))return 8;
+        settle();
+        if(!check(panelOpened&&!options.hasError()&&choose("pdfImportLayout","currentIndex",1)&&choose("pdfImportColumns","value",2)&&
+                  choose("pdfImportPageScope","currentIndex",1)&&choose("pdfImportPageRange","text",QStringLiteral("1–2")),
+                  "PDF options expose the grid and range in the sidebar"))return 8;
         settle();
         if(!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+"/pdf-import-options.png"))return 8;
         auto *confirm=window->findChild<QObject*>("confirmPdfImportButton");
@@ -1500,12 +1515,14 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                 result.push_back(item.toMap().value("id").toString());
             return result;
         };
-        QQmlExpression destination(qmlContext(window),window,QStringLiteral(
-            "(()=>{pdfImportPanel.begin(%1[0],%1[1]);pdfDestination.currentIndex=1;return pdfImportPanel.opened})()")
-            .arg(QString::fromUtf8(uri)));
-        if(!check(destination.evaluate().toBool()&&!destination.hasError(),
+        QQmlExpression destination(qmlContext(window),window,setup);
+        const bool reopened=destination.evaluate().toBool();
+        settle();
+        if(!check(reopened&&!destination.hasError()&&choose("pdfImportDestination","currentIndex",1),
                   "the in-place destination can be chosen in the sidebar"))return 8;
         settle();
+        confirm=window->findChild<QObject*>("confirmPdfImportButton");
+        if(!confirm)return 8;
         if(!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+"/pdf-import-into-current-options.png"))return 8;
         bool inserted=false;
         QEventLoop currentImport;
@@ -1559,25 +1576,21 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         };
         const auto popup=install("ToolPopup.qml","ThirdPartyPopup.qml");
         const auto sidebar=install("Sidebar.qml","ThirdPartySidebar.qml");
-        QFile defaults(":/qt/qml/Phenix/Canvas/presenters.json");
-        if(popup.isEmpty()||sidebar.isEmpty()||!defaults.open(QIODevice::ReadOnly))return 8;
-        const auto bundled=QJsonDocument::fromJson(defaults.readAll()).array();
-        const auto compose=[&](const QString &slot,const QString &capability,const QUrl &component){
-            QJsonArray profile;
-            for(const auto &spec:bundled)if(spec.toObject().value("slot").toString()!=slot)profile.append(spec);
-            if(!component.isEmpty())profile.append(QJsonObject{
-                {"id","example.canvas."+slot},{"slot",slot},{"capability",capability},
-                {"component",component.toString(QUrl::FullyEncoded)}
-            });
-            return QJsonDocument(profile).toJson(QJsonDocument::Compact);
+        QFile built(":/canvas/slots.json");
+        if(popup.isEmpty()||sidebar.isEmpty()||!built.open(QIODevice::ReadOnly))return 8;
+        const auto listed=QJsonDocument::fromJson(built.readAll()).object().toVariantMap();
+        const auto fill=[&](const QString &slot,const QUrl &component){
+            auto replaced=listed;
+            replaced[slot]=component.isEmpty()?QVariantList{}:QVariantList{QVariantMap{{"plugin","example"},{"component",component}}};
+            return replaced;
         };
-        const auto alternate=compose("tool-popup","canvas.surface.wheel",popup);
-        const auto sidebarAlternate=compose("sidebar","canvas.surface.sidebar",sidebar);
-        const auto sidebarOmitted=compose("sidebar","canvas.surface.sidebar",{});
+        const auto alternate=fill("popup",popup);
+        const auto sidebarAlternate=fill("sidebar",sidebar);
+        const auto sidebarOmitted=fill("sidebar",{});
         const auto exercise=[&](int mode)->bool{
             QQmlApplicationEngine engine;
-            const auto profile=(mode==0||mode==5)?std::optional<QByteArray>{}:
-                std::optional<QByteArray>(mode==1?alternate:(mode==3||mode==6)?sidebarAlternate:mode==4?sidebarOmitted:QByteArray("[]"));
+            const auto profile=(mode==0||mode==5)?std::optional<QVariantMap>{}:
+                std::optional<QVariantMap>(mode==1?alternate:(mode==3||mode==6)?sidebarAlternate:mode==4?sidebarOmitted:QVariantMap{});
             if(!loadShell(engine,appearance,profile))return false;
             auto *window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());
             auto *canvas=window?window->findChild<CanvasItem*>("canvasSurface"):nullptr;
@@ -1629,7 +1642,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             }
             if(mode==5){
                 const QStringList expected{selection,eraser,guide,ink};
-                if(!check(orderedRail("dockTool-",expected),"legacy custom pin order keeps the visible Geometry placement"))return false;
+                if(!check(orderedRail("dockTool-",expected),"a saved custom pin order is kept"))return false;
                 QMetaObject::invokeMethod(window,"togglePin",Qt::DirectConnection,Q_ARG(QVariant,QVariant(guide)));
                 settle();
                 return check(!findVisual(findVisual,window->contentItem(),"dockTool-"+guide)&&
@@ -1717,7 +1730,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                          !canvas->menu("phenix.layers.manage").contains("radial"),"sidebar-only tool has no wheel data");
         };
         if(!(exercise(0)&&exercise(1)&&exercise(2)&&exercise(3)&&exercise(4)))return 8;
-        QSettings().setValue("ui/pins",R"(["phenix.selection.select","phenix.ink.eraser","phenix.geometry.construct.circle","phenix.ink.pen"])");
+        QSettings().setValue("ui/sidebarPins",QByteArray(R"(["phenix.selection.select","phenix.ink.eraser","phenix.geometry.construct.line","phenix.ink.pen"])"));
         return exercise(5)&&exercise(6)?0:8;
     }
     if(args.contains("--pen-context-test")){
@@ -4381,12 +4394,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         appearance.setTestScheme(Qt::ColorScheme::Dark);
                         if(!canvas->open(QUrl::fromLocalFile(dir.filePath("resources-review.canvas"))))return 8;
                         settle();
-                        auto findResources=[&](auto &&self,QQuickItem *item)->MediaFrameRuntime*{
-                            if(auto *found=item->findChild<MediaFrameRuntime *>("mediaFrameRuntime",Qt::FindDirectChildrenOnly))return found;
-                            for(auto *child:item->childItems())if(auto *result=self(self,child))return result;
-                            return nullptr;
-                        };
-                        auto *resources=findResources(findResources,window->contentItem());
+                        auto *resources=mediaRuntime(window->contentItem());
                         QImage sample(72,52,QImage::Format_ARGB32_Premultiplied);
                         sample.fill(QColor("#779fba"));
                         const auto source=dir.filePath("Palette sample.payload");

@@ -29,6 +29,7 @@ pub fn contributions() -> Result<Contributions> {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+    use canvas_input::Router;
     use std::collections::BTreeSet;
 
     #[test]
@@ -69,6 +70,24 @@ mod catalog_tests {
         ]);
         let order=active.catalog_tools().iter().map(|t|t.id()).collect::<Vec<_>>();
         assert_eq!(order,active.catalogs().flat_map(|c|c.tools.iter().copied()).collect::<Vec<_>>());
+    }
+    #[test]
+    fn any_plugin_can_be_left_out_with_those_that_require_it(){
+        let requires=|id:&str|->Vec<String>{
+            let path=format!("{}/../../plugins/{id}/plugin.json",env!("CARGO_MANIFEST_DIR"));
+            let plugin:serde_json::Value=serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            plugin["requires"].as_array().into_iter().flatten().map(|id|id.as_str().unwrap().into()).collect()
+        };
+        for left_out in PLUGINS{
+            let kept=PLUGINS.iter().copied()
+                .filter(|id|id!=left_out&&!requires(id).iter().any(|needed|needed==left_out)).collect::<Vec<_>>();
+            let mut catalog=PluginCatalog::new();
+            let keys=selected::register(&mut catalog).unwrap();
+            let mut set=catalog.instance();
+            for (_,key) in PLUGINS.iter().zip(&keys).filter(|(id,_)|kept.contains(id)){set.load(key,()).unwrap();}
+            let without=Contributions::resolve_in_order(&set,&kept).unwrap_or_else(|e|panic!("without {left_out}: {e}"));
+            Router::new(without.input_profile()).unwrap_or_else(|e|panic!("without {left_out}: {e}"));
+        }
     }
     #[test]
     fn only_tools_that_matthis_accepted_are_approved(){

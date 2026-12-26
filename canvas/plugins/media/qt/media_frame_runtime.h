@@ -48,6 +48,7 @@ public:
     Q_INVOKABLE QString clipboardLinkKind(const QString &link) const;
     bool pdfTextSupported()const;
     Q_INVOKABLE bool insertPdfFrame(const QUrl &url,const QRectF &area,const QVariant &position={});
+    Q_INVOKABLE bool importPdf(const QUrl &url,bool grid,const QString &pages,int columns,bool intoCurrent);
     Q_INVOKABLE void requestPdfPage(const QString &id);
     Q_INVOKABLE bool updatePdfFrame(const QString &id,QVariantMap request);
     Q_INVOKABLE QString searchPdfFrame(const QString &id,const QString &query);

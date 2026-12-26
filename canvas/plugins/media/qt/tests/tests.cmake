@@ -1,0 +1,5 @@
+add_executable(canvas-pdf-frame-runtime-test "${CMAKE_CURRENT_LIST_DIR}/pdf_frame_runtime_test.cpp" "${CMAKE_CURRENT_LIST_DIR}/../pdf_frame_runtime.cpp")
+target_include_directories(canvas-pdf-frame-runtime-test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
+target_link_libraries(canvas-pdf-frame-runtime-test PRIVATE Qt6::Core Qt6::Gui Qt6::Pdf)
+add_test(NAME canvas-pdf-frame-runtime COMMAND canvas-pdf-frame-runtime-test)
+set_tests_properties(canvas-pdf-frame-runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

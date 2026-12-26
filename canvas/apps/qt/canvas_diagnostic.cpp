@@ -103,3 +103,32 @@ void CanvasItem::diagnosticKey(const QKeyEvent *e) {
     diagnosticEvent("key",{{"phase",int(e->type())},{"source_ms",double(e->timestamp())},
         {"key",e->key()},{"modifiers",int(e->modifiers())},{"repeat",e->isAutoRepeat()}});
 }
+
+// What a person could tell about the document and the current interaction.
+QJsonObject CanvasItem::visibleState()const{
+    QJsonArray objects;
+    int painted=0;
+    for(const auto &id:m_order){
+        const auto name=key(id);
+        const auto group=m_groups.value(name);
+        const auto prepared=m_preparedGroups.constFind(name);
+        const bool visible=prepared!=m_preparedGroups.cend()?!prepared->primitives.empty():!group.value(QStringLiteral("paths")).toArray().isEmpty();
+        painted+=visible;
+        QJsonObject object{{"id",name},{"painted",visible}};
+        const auto bounds=group.value(QStringLiteral("bounds")).toArray();
+        if(bounds.size()==4)object[QStringLiteral("bounds")]=bounds;
+        objects.append(object);
+    }
+    return {
+        {"tool",m_tool},
+        {"objects",QJsonObject{{"count",m_order.size()},{"painted",painted},{"list",objects}}},
+        {"drawing",m_drawing},
+        {"can_undo",canUndo()},
+        {"can_redo",canRedo()},
+        {"view",QJsonObject{{"scale",viewScale()},{"rotation",viewRotation()},{"offset",m_view.value(QStringLiteral("offset"))}}},
+        {"page",QJsonObject{{"active",m_pages.value(QStringLiteral("active")).toString()},{"count",m_pages.value(QStringLiteral("pages")).toList().size()}}},
+        {"interaction",QJsonArray::fromStringList(m_interaction.keys())},
+        {"hover",!m_hover.value(QStringLiteral("groups")).toArray().isEmpty()},
+        {"error",m_error},
+    };
+}

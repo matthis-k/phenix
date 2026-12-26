@@ -24,6 +24,8 @@ pub struct ToolCatalog {
     pub families: &'static [ToolFamily],
     /// Tool groups to show as modes of one shared group.
     pub modes: &'static [GroupMode],
+    /// Group IDs with a shorter name for tight places.
+    pub compact_labels: &'static [(&'static str, &'static str)],
     /// Initial shortcuts and device bindings.
     pub bindings: Vec<Binding>,
 }
@@ -104,6 +106,9 @@ impl crate::Contributions {
     }
     pub fn group_mode(&self, group: &str) -> Option<&'static GroupMode> {
         self.catalogs().flat_map(|c| c.modes).find(|mode| mode.group == group)
+    }
+    pub fn compact_label(&self, group: &str) -> Option<&'static str> {
+        self.catalogs().flat_map(|c| c.compact_labels).find(|(id, _)| *id == group).map(|(_, label)| *label)
     }
     /// The application's own bindings, then those of each plugin.
     pub fn input_profile(&self) -> Vec<Binding> {

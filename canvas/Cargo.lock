@@ -52,7 +52,6 @@ dependencies = [
  "canvas-media",
  "canvas-render",
  "canvas-standard",
- "phenix-plugin",
  "serde",
  "serde_json",
 ]

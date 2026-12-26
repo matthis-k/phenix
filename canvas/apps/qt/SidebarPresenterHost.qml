@@ -1,12 +1,12 @@
 import QtQuick
 
-// A missing/invalid registration does not fall back to the bundled rail.
 Item {
     id:host
-    required property var registration
+    // The plugin that fills the sidebar slot, if any.
+    property var entry:null
     required property var services
     readonly property Item presenter:loader.status===Loader.Ready&&loader.item instanceof Item?loader.item:null
-    readonly property string capability:presenter?registration.capability:""
+    readonly property string capability:presenter?"canvas.surface.sidebar":""
     readonly property Item inspectorMount:presenter?.inspectorMount||null
     readonly property Item utilityMount:presenter?.utilityMount||null
     readonly property var familyLayouts:presenter?.familyLayouts||[]
@@ -16,10 +16,10 @@ Item {
         return !!tool && !!capability && !!tool.surfaces && tool.surfaces.includes(capability)
     }
     function reload(){
-        if(registration)loader.setSource(registration.component,{services:host.services})
+        if(entry)loader.setSource(entry.component,{services:host.services})
         else loader.source=""
     }
-    onRegistrationChanged:reload()
+    onEntryChanged:reload()
     Component.onCompleted:reload()
     Loader{id:loader}
 }

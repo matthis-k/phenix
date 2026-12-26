@@ -3,7 +3,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Phenix.Canvas
-import "../../frame-ui/qt" as FrameUi
 
 Item {
     id:presenter
@@ -108,7 +107,7 @@ Item {
             RowLayout {
                 Layout.fillWidth:true
                 Label{text:presenter.editingFrame?qsTr("Change source"):qsTr("Viewport");font.pixelSize:23;Layout.fillWidth:true}
-                FrameUi.VectorAction {symbol: "close"; iconColor: presenter.chrome.text;Accessible.name:qsTr("Close");onClicked:presenter.chrome.hidePanel()}
+                VectorAction {symbol: "close"; iconColor: presenter.chrome.text;Accessible.name:qsTr("Close");onClicked:presenter.chrome.hidePanel()}
             }
             Label {
                 Layout.fillWidth:true;wrapMode:Text.Wrap;color:presenter.chrome.secondaryText

@@ -1,6 +1,7 @@
 {
   self,
   nixpkgs,
+  pluginList,
   rust-overlay,
   phenix,
   phenix-qt-lib,
@@ -83,12 +84,36 @@ let
     lockFile = ./Cargo.lock;
     allowBuiltinFetchGit = true;
   };
-  makeQtApp =
-    verification:
+  pluginSource = import ./nix/plugin-source.nix {
+    inherit (pkgs) lib;
+    inherit
+      pkgs
+      rust
+      pluginList
+      src
+      cargoDeps
+      ;
+  };
+  canvasPlugins = pluginSource.own;
+  # What the application ships with, in the order its tools appear.
+  shippedPlugins = map (id: canvasPlugins.${id}) (pkgs.lib.importJSON ./plugins/list.json);
+  # Only the listed plugins are built. An empty list is a canvas without tools.
+  mkPhenixCanvas = pkgs.lib.makeOverridable (
+    {
+      plugins,
+      # Developer commands, which test the plugins of this repository.
+      verification ? false,
+    }:
     pkgs.stdenv.mkDerivation {
       pname = if verification then "phenix-canvas-qt-verification" else "phenix-canvas-qt";
       version = "0.1.0";
-      inherit src cargoDeps;
+      src = pluginSource.sourceFor plugins;
+      inherit cargoDeps;
+      # The build compares these two. The source's own lists only the chosen
+      # plugins, at the same versions.
+      postPatch = ''
+        cp Cargo.lock "$cargoDepsCopy/Cargo.lock"
+      '';
       nativeBuildInputs = [
         rust
         pkgs.cmake
@@ -125,9 +150,13 @@ let
       # prevent installation of a diagnostic build when a scenario fails.
       doCheck = false;
       meta.mainProgram = "phenix-canvas";
-    };
-  qtApp = makeQtApp false;
-  qtVerification = makeQtApp true;
+    }
+  );
+  qtApp = mkPhenixCanvas { plugins = shippedPlugins; };
+  qtVerification = mkPhenixCanvas {
+    plugins = shippedPlugins ++ [ canvasPlugins.control ];
+    verification = true;
+  };
   qtChecks =
     pkgs.runCommand "phenix-canvas-qt-checks"
       {
@@ -171,6 +200,34 @@ let
         python3 ${./tools/canvas-mcp/tests/session.py} \
           "${canvasMcp}/bin/canvas-mcp" "${qtVerification}/bin/phenix-canvas"
       '';
+  # Canvas without plugins, and with one from outside beside two of ours.
+  plugins =
+    let
+      empty = mkPhenixCanvas { plugins = [ ]; };
+      stamp = mkPhenixCanvas {
+        plugins = [
+          canvasPlugins.sidebar
+          canvasPlugins.control
+          {
+            id = "triangle-stamp";
+            requires = [ "sidebar" ];
+            parts.canvas = ./apps/demo/examples/triangle-stamp;
+          }
+        ];
+      };
+      evaluates = plugins: (builtins.tryEval (mkPhenixCanvas { inherit plugins; }).drvPath).success;
+    in
+    # A missing requirement and a repeated plugin fail before anything builds.
+    assert !evaluates [ canvasPlugins.diagram ];
+    assert
+      !evaluates [
+        canvasPlugins.ink
+        canvasPlugins.ink
+      ];
+    pkgs.runCommand "phenix-canvas-plugins" { } ''
+      export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
+      bash ${./nix/test-plugins.sh} ${src} ${empty}/bin/phenix-canvas ${stamp}/bin/phenix-canvas "$out"
+    '';
   # Build the shared Qt application for Android with an installed Qt
   # host/Android kit pair; no separate legacy Android implementation.
   apkBuilder = pkgs.writeShellApplication {
@@ -191,7 +248,7 @@ let
       export PHENIX_GRADLE_HOME="$PWD/build/gradle-qt"
       export PHENIX_CANVAS_REVISION="${self.rev}"
       exec nix develop --accept-flake-config "${phenix}#canvas-qt-android" --command \
-        bash "${src}/nix/build-qt-android.sh" "$abi"
+        bash "${pluginSource.sourceFor shippedPlugins}/nix/build-qt-android.sh" "$abi"
     '';
   };
   signLocal = pkgs.writeShellApplication {
@@ -287,8 +344,9 @@ in
       program = "${signLocal}/bin/phenix-canvas-sign";
     };
   };
+  legacyPackages.${system} = { inherit mkPhenixCanvas canvasPlugins; };
   checks.${system} = {
-    inherit tests scenarios;
+    inherit tests scenarios plugins;
     qt = qtChecks;
     control = controlChecks;
     render = renderChecks;

@@ -80,9 +80,7 @@ pub struct Object {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from="relations::StoredDocument")]
 pub struct Document {
-    object_lifetime_version: u8,
     next_id: u64, layers: Arc<Vec<Layer>>,
     objects: ObjectList,
     #[serde(default)] measurement:MeasurementSettings,
@@ -94,7 +92,7 @@ pub struct Document {
 pub struct Asset { pub mime: String, pub bytes: std::sync::Arc<[u8]> }
 impl Default for Document {
     fn default() -> Self {
-        Self { object_lifetime_version: 1, next_id: 1, layers: Arc::new(vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false, frame:None }]), objects: Default::default(), measurement:MeasurementSettings::default(), named_palette:NamedPalette::default(), paint_catalog:PaintCatalog::default(), assets:Default::default() }
+        Self { next_id: 1, layers: Arc::new(vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false, frame:None }]), objects: Default::default(), measurement:MeasurementSettings::default(), named_palette:NamedPalette::default(), paint_catalog:PaintCatalog::default(), assets:Default::default() }
     }
 }
 impl Document {

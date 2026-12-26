@@ -1,0 +1,9 @@
+{
+  "requires": [
+    "sidebar"
+  ],
+  "rust": {
+    "package": "triangle-stamp",
+    "entry": "triangle_stamp::External"
+  }
+}
