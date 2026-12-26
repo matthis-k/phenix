@@ -8,6 +8,7 @@ local guide = require("phenix.review.guide")
 local page = require("phenix.review.page")
 local paint = require("phenix.review.paint")
 local record = require("phenix.review.record")
+local sides = require("phenix.review.sides")
 
 local M = {}
 
@@ -22,6 +23,8 @@ local M = {}
 ---@field record phenix.review.Record
 ---@field newer? phenix.review.Change what the agent did since
 ---@field asked? boolean
+---@field stacked? boolean both sides of a hunk below each other, although there is room
+---@field fits? boolean whether there is room for two sides
 ---@field tab integer
 ---@field window integer
 ---@field buffer integer
@@ -42,6 +45,8 @@ local HELP = {
   "<CR>     on code: the whole file, before and after",
   "         on a comment or finding: go to its lines",
   "gl       the same file with language servers",
+  "s        before and after side by side, or below each other; side by",
+  "         side, c is about the side that has the cursor",
   "S        send the comments to the agent",
   "A        approve: merge this commit into your checkout",
   "X        discard: delete the branch",
@@ -54,6 +59,8 @@ local namespace = vim.api.nvim_create_namespace("phenix-review")
 local group = vim.api.nvim_create_augroup("phenix-review-view", { clear = true })
 ---@type table<integer, phenix.review.Review> by tab
 local reviews = {}
+-- The user's choice, for every review.
+local stacked = false
 
 local function say(text, level)
   vim.notify(text, level or vim.log.levels.INFO, { title = "Review" })
@@ -96,22 +103,33 @@ function M.colors(review, line, add)
   for _, mark in ipairs(row.marks) do add(mark[1], mark[2], mark[3], 100) end
   if row.head then
     return "PhenixReviewHead", only_layout(review, row.hunk) and "  difftastic: only spaces or line breaks" or nil
-  elseif row.sign == nil then
-    return
   end
-  local colors = review.colors[review.hunks[row.hunk].path]
-  if colors ~= nil then
-    local side = row.sign == "-" and "old" or "new"
-    for _, span in ipairs(colors[side][row[side]] or {}) do
+  local colors = review.colors[review.hunks[row.hunk or 0] and review.hunks[row.hunk].path] or {}
+  local function code(side, sign, number, place)
+    for _, span in ipairs(colors[side] and colors[side][number] or {}) do
       -- Many themes make comments too dark for a colored background.
-      local comments = row.sign ~= " " and vim.startswith(span[3], "@comment")
-      add(span[1], span[2], comments and "PhenixReviewComment" or span[3], 110)
+      local comments = sign ~= " " and vim.startswith(span[3], "@comment")
+      place(span, comments and "PhenixReviewComment" or span[3], 110)
     end
-    if row.sign ~= " " and colors.difference ~= nil then
-      for _, span in ipairs(colors.difference[side][row[side]] or {}) do add(span[1], span[2], WORDS[row.sign], 120) end
+    if sign ~= " " and colors.difference ~= nil then
+      for _, span in ipairs(colors.difference[side][number] or {}) do place(span, WORDS[sign], 120) end
     end
   end
-  return LINES[row.sign]
+  if row.sign ~= nil then
+    local side = page.side(row, 0)
+    code(side, row.sign, row[side], function(span, highlight, priority) add(span[1], span[2], highlight, priority) end)
+    return LINES[row.sign]
+  elseif row.cells ~= nil then
+    for side, cell in pairs(row.cells) do
+      code(side, cell.sign, cell.number, function(span, highlight, priority)
+        local first, last = sides.place(cell, span[1], span[2])
+        if first ~= nil then add(first, last, highlight, priority) end
+      end)
+    end
+    local old, new = row.cells.old, row.cells.new
+    add(0, row.middle, LINES[old and old.sign or " "], 60)
+    return LINES[new and new.sign or " "]
+  end
 end
 
 ---The page in this window.
@@ -154,7 +172,8 @@ end
 local function render(review)
   local win, old = review.window, review.rows
   local scroll = vim.api.nvim_win_call(win, vim.fn.winsaveview)
-  review.rows = page.compose(review, vim.api.nvim_win_get_width(win))
+  review.stacked = stacked
+  review.rows, review.fits = page.compose(review, vim.api.nvim_win_get_width(win))
   page.rows_of[review.buffer] = review.rows
   vim.bo[review.buffer].modifiable = true
   vim.api.nvim_buf_set_lines(review.buffer, 0, -1, false, vim.tbl_map(function(row) return row.text end, review.rows))
@@ -179,6 +198,11 @@ local function changed(review)
   if review.view ~= nil then code.refresh(review.view) end
 end
 
+-- Where the code of the right side begins. Its number and sign are before it.
+local function right(row)
+  return row.cells.new and row.cells.new.at or row.middle
+end
+
 -- Go to a hunk. Its explanation is on the screen too if it is the first one.
 local function show(review, index)
   local line = line_of(review, "hunk:" .. index)
@@ -192,6 +216,11 @@ local function show(review, index)
     vim.fn.winrestview({ lnum = line, col = 0, topline = top })
     -- A long explanation must not push the hunk off the screen.
     vim.api.nvim_win_set_cursor(0, { line, 0 })
+    -- The next key down goes to what is there now, and not to what was before.
+    local row = review.rows[line + 1]
+    if row ~= nil and row.cells ~= nil then
+      vim.fn.winrestview({ curswant = vim.fn.strdisplaywidth(row.text:sub(1, right(row))) })
+    end
   end)
 end
 
@@ -231,22 +260,39 @@ local function toggle_seen(review)
   changed(review)
 end
 
----The selected code as references, one for each hunk and side. Lines that are the
----same on both sides count as after.
+local function toggle_sides(review)
+  if not review.fits then return say("The window is too narrow for two sides") end
+  stacked = not stacked
+  render(review)
+end
+
+---The selected code as references, one for each hunk and side. Two sides beside
+---each other give only the one that has the cursor.
 ---@return phenix.review.Ref[]
-local function selection(review, first, last)
+local function selection(review, first, last, column)
   local refs, by_place = {}, {}
+  -- What is on the other side counts only if this one has no change.
+  local chosen = {}
   for line = first, last do
     local row = review.rows[line]
-    if row.sign ~= nil then
-      local side = row.sign == "-" and "old" or "new"
+    if row.cells ~= nil then
+      local side = page.side(row, column)
+      local on_it = column < row.middle == (side == "old")
+      if chosen[row.hunk] == nil or on_it and row.cells[side].sign ~= " " then chosen[row.hunk] = side end
+    end
+  end
+  for line = first, last do
+    local row = review.rows[line]
+    local side = row.cells and chosen[row.hunk] or page.side(row, column)
+    if side ~= nil and row[side] ~= nil then
       local ref = by_place[side .. row.hunk]
       if ref == nil then
         ref = { path = review.hunks[row.hunk].path, side = side, first = row[side], commit = review.change.commit, code = {} }
         by_place[side .. row.hunk], refs[#refs + 1] = ref, ref
       end
+      -- A long line can have several lines of the page.
+      if ref.last ~= row[side] then ref.code[#ref.code + 1] = page.source(row, side) end
       ref.last = row[side]
-      ref.code[#ref.code + 1] = row.text
     end
   end
   return refs
@@ -273,14 +319,14 @@ local function start_comment(review, refs, about)
 end
 
 local function write_comment(review)
-  local first, last = vim.fn.line("v"), vim.fn.line(".")
+  local first, last, column = vim.fn.line("v"), vim.fn.line("."), vim.fn.col(".") - 1
   if first > last then first, last = last, first end
   if vim.fn.mode() ~= "n" then vim.cmd.normal({ vim.keycode("<Esc>"), bang = true }) end
   local row = review.rows[last]
   if first == last and row.note ~= nil and review.editor == nil then
     return edit(review, vim.deepcopy(row.note), {})
   end
-  start_comment(review, selection(review, first, last), row.about or comment.WHOLE)
+  start_comment(review, selection(review, first, last, column), row.about or comment.WHOLE)
 end
 
 ---Go to lines of the change, wherever they are on the page.
@@ -292,9 +338,9 @@ local function go_to(review, path, side, number)
         changed(review)
       end
       for line, row in ipairs(review.rows) do
-        if row.hunk == index and row[side] == number and (side == "old") == (row.sign == "-") then
+        if row.hunk == index and row[side] == number then
           vim.cmd("normal! m'")
-          return vim.api.nvim_win_set_cursor(review.window, { line, 0 })
+          return vim.api.nvim_win_set_cursor(review.window, { line, side == "new" and row.cells and right(row) or 0 })
         end
       end
     end
@@ -307,7 +353,7 @@ local function open_code(review, servers)
   local row = row_here(review)
   if row.hunk == nil then return end
   local hunk = review.hunks[row.hunk]
-  local side = row.sign == "-" and "old" or "new"
+  local side = page.side(row, vim.api.nvim_win_get_cursor(review.window)[2]) or "new"
   code.open(review, hunk.path, side, row[side] or hunk.at[2], servers)
 end
 
@@ -431,6 +477,7 @@ local function map_keys(review)
   map("c", write_comment, "comment on these lines", { "n", "x" })
   map("<CR>", go, "open the file, or go to the lines")
   map("gl", function() open_code(review, true) end, "open the file with language servers")
+  map("s", toggle_sides, "side by side or below each other")
   map("S", send, "send the comments to the agent")
   map("A", approve, "approve and merge")
   map("X", discard, "discard the branch")

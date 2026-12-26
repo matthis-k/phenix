@@ -2,6 +2,7 @@
 -- user says about it, then the next part. What nobody explained comes last.
 local changes = require("phenix.review.changes")
 local comment = require("phenix.review.comment")
+local sides = require("phenix.review.sides")
 
 local M = {}
 
@@ -13,7 +14,9 @@ local M = {}
 ---@field id string the same after the page changed
 ---@field hunk? integer
 ---@field head? boolean the line above the code of a hunk
----@field sign? "+"|"-"|" "
+---@field sign? "+"|"-"|" " if it is code and has one side
+---@field cells? { old?: phenix.review.Cell, new?: phenix.review.Cell } if it is code and has two sides
+---@field middle? integer the byte where the right side begins
 ---@field old? integer line number
 ---@field new? integer line number
 ---@field about? string the part that a comment here is about
@@ -62,15 +65,21 @@ function M.code(hunk)
   return lines
 end
 
+---Hunks never change, and aligning them again for every key takes time.
+local aligned = setmetatable({}, { __mode = "k" })
+
 ---@param review phenix.review.Review
 ---@param width integer
----@return phenix.review.Row[]
+---@return phenix.review.Row[] rows, boolean fits whether there is room for two sides
 function M.compose(review, width)
   local change, rows = review.change, {}
   local digits = 1
   for _, hunk in ipairs(review.hunks) do
     digits = math.max(digits, #tostring(hunk.old[1] + hunk.old[2]), #tostring(hunk.new[1] + hunk.new[2]))
   end
+  local fits = sides.fit(width - 2 * digits - 6, digits)
+  local split = fits and not review.stacked
+  local half = sides.width(width - 2 * digits - 6, digits)
   local plain = (" "):rep(2)
   local prose = math.max(20, math.min(PROSE, width - 2 * digits - 9))
 
@@ -128,18 +137,68 @@ function M.compose(review, width)
     add("hunk:" .. index, chunks, { hunk = index, head = true, about = part,
       column = "%#PhenixReviewHead#" .. (" "):rep(2 * digits + 5) })
     if seen then return end
-    local code = M.code(hunk)
-    for _, line in ipairs(code) do
-      local mark = marked[("new:%s:%d"):format(hunk.path, line.new or 0)]
-        or marked[("old:%s:%d"):format(hunk.path, line.old or 0)] or " "
-      rows[#rows + 1] = {
-        text = line.text, marks = {}, id = ("code:%d:%d:%d"):format(index, line.old or 0, line.new or 0),
-        column = ("%%#PhenixReviewNumber#%s%%#PhenixReviewNumber#%" .. digits .. "s %" .. digits .. "s %%#%s# %s "):format(
-          mark, line.old or "", line.new or "", SIGNS[line.sign], line.sign),
-        wrapped = ("%%#PhenixReviewNumber#%s%%#%s#   "):format((" "):rep(2 * digits + 2), SIGNS[line.sign]),
-        hunk = index, sign = line.sign, old = line.old, new = line.new, about = part,
-      }
+    local function mark(side, number)
+      return number and marked[("%s:%s:%d"):format(side, hunk.path, number)]
     end
+    -- The left edge of a line: a mark, both numbers and the sign.
+    local function columns(sign, note, old, new)
+      return ("%%#PhenixReviewNumber#%s%%#PhenixReviewNumber#%" .. digits .. "s %" .. digits .. "s %%#%s# %s "):format(
+        note or " ", old or "", new or "", SIGNS[sign], sign),
+        ("%%#PhenixReviewNumber#%s%%#%s#   "):format((" "):rep(2 * digits + 3), SIGNS[sign])
+    end
+    local code = M.code(hunk)
+    local function stacked_rows()
+      for _, line in ipairs(code) do
+        local column, wrapped = columns(line.sign, mark("new", line.new) or mark("old", line.old), line.old, line.new)
+        rows[#rows + 1] = {
+          text = line.text, marks = {}, id = ("code:%d:%d:%d"):format(index, line.old or 0, line.new or 0),
+          column = column, wrapped = wrapped,
+          hunk = index, sign = line.sign, old = line.old, new = line.new, about = part,
+        }
+      end
+    end
+    local function split_rows()
+      aligned[hunk] = aligned[hunk] or sides.align(code)
+      for _, pair in ipairs(aligned[hunk]) do
+        local left = pair.old and sides.cut(pair.old, "old", half) or {}
+        local right = pair.new and sides.cut(pair.new, "new", half) or {}
+        for number = 1, math.max(#left, #right) do
+          local old, new = left[number], right[number]
+          local first = number == 1
+          local note = first and pair.old and pair.old.sign == "-" and mark("old", pair.old.old)
+          local column, wrapped = columns(old and old.sign or " ", note or nil, first and pair.old and pair.old.old)
+          local text = old and old.text or ""
+          text = text .. (" "):rep(half - vim.fn.strdisplaywidth(text))
+          local row = { marks = {}, cells = { old = old, new = new }, middle = #text,
+            id = ("code:%d:%d:%d:%d"):format(index, pair.old and pair.old.old or 0, pair.new and pair.new.new or 0, number),
+            column = first and column or wrapped, hunk = index, about = part,
+            old = old and old.number, new = new and new.number }
+          local function put(piece, group)
+            row.marks[#row.marks + 1] = { #text, #text + #piece, group }
+            text = text .. piece
+          end
+          put("│", "PhenixReviewNumber")
+          local sign = first and mark("new", pair.new and pair.new.new)
+          if sign then
+            local group, symbol = sign:match("^%%#(.-)#(.*)$")
+            put(symbol, group)
+          else
+            put(" ", "PhenixReviewNumber")
+          end
+          put(("%" .. digits .. "s"):format(first and pair.new and pair.new.new or ""), "PhenixReviewNumber")
+          put((" %s "):format(first and new and new.sign or " "), SIGNS[new and new.sign or " "])
+          if new ~= nil then
+            new.at = #text
+            text = text .. new.text
+          end
+          -- 'listchars' would show these spaces as if they were in the code.
+          row.text = text:gsub(" +$", "")
+          rows[#rows + 1] = row
+        end
+      end
+    end
+    -- Nothing is there to compare if a hunk only adds or only removes.
+    if split and hunk.added > 0 and hunk.removed > 0 then split_rows() else stacked_rows() end
     if #code == 0 and (hunk.about or ""):find("binary", 1, true) then
       add("binary:" .. index, { { "Git shows no lines of it. <CR> opens both sides.", "PhenixReviewRest" } },
         { hunk = index, about = part })
@@ -237,7 +296,28 @@ function M.compose(review, width)
     add("earlier", { { "Other comments", "PhenixReviewTitle" } })
     for _, note in ipairs(left) do note_rows(note) end
   end
-  return rows
+  return rows, fits
+end
+
+---The side that a place on the page belongs to. Lines that are the same on both
+---sides count as after.
+---@param row phenix.review.Row
+---@param column integer byte in its text
+---@return "old"|"new"|nil
+function M.side(row, column)
+  if row.sign ~= nil then return row.sign == "-" and "old" or "new" end
+  if row.cells == nil then return nil end
+  local old = row.cells.old
+  if old ~= nil and old.sign == "-" and (column < row.middle or row.cells.new == nil) then return "old" end
+  return row.cells.new and "new" or "old"
+end
+
+---The code of a line of the page on one side.
+---@param row phenix.review.Row
+---@param side "old"|"new"
+function M.source(row, side)
+  if row.sign ~= nil then return row.text end
+  return row.cells[side].source
 end
 
 ---For 'statuscolumn'.

@@ -25,6 +25,12 @@ out: the diffs come from Git, and those that the explanation does not name are
 under "Not explained". So is everything that changed after the explanation was
 written. The page shows the exact commit that you merge.
 
+A hunk has what was before on the left and what is there now on the right. A line
+that is too long for its side goes on below. A hunk that only adds or only removes
+has nothing to compare and gets the whole width. In a window with less than about
+120 columns, or after `s`, both sides are below each other. That is also the way to
+yank or search code, because side by side every line of the page has both.
+
 If `difft` (difftastic) is installed, it marks what is different inside of changed
 lines. It only adds color. To difftastic the indentation or a line break is no
 change, not even in Python, so lines without a mark differ in just that.
@@ -39,6 +45,7 @@ KEYS                                                       *phenix-review-keys*
   <CR>     on code: the whole file before and after, in another tab
            on a comment or finding: go to its lines
   gl       the same file with language servers
+  s        both sides beside each other, or below each other
   S        send your comments to the agent, with the code that they name
   A        approve: merge the commit into your checkout, after a question
   X        discard: delete the branch, after a question
@@ -60,7 +67,8 @@ COMMENTS                                               *phenix-review-comments*
 
 `c` opens a comment below the page and writes the place of the line or of the
 selection into it, such as `src/main.lua:3-5`. On an explanation it comments on
-that part. The page stays usable: go to other lines and press `c` there to add
+that part. With both sides beside each other the comment is about the one that has
+the cursor: `0` goes to the left one, `$` to the right one. The page stays usable: go to other lines and press `c` there to add
 their place to the same comment. The agent gets the code of every place that is
 still in the text.
 

@@ -5,6 +5,7 @@ local comment = require("phenix.review.comment")
 local page = require("phenix.review.page")
 local paint = require("phenix.review.paint")
 local record = require("phenix.review.record")
+local sides = require("phenix.review.sides")
 
 local project = vim.fn.tempname()
 vim.fn.mkdir(project, "p")
@@ -148,6 +149,45 @@ for _, index in ipairs({ 3, 2, 1, 4, 5, 6, 7, 8, 9 }) do
   end
 end
 equal(lines, wanted)
+
+-- Side by side, too, whatever is long, wide or invisible in a line.
+run("switch", "--quiet", "--create", "sides")
+write("code", table.concat({ "a = 1", "call(old)", ("long "):rep(40), "\ttab\tand  ", "same", "gone", "", "end" }, "\n") .. "\n")
+local before = commit("before")
+write("code", table.concat({ "first", "a = 2", "call(new)", ("lang "):rep(40) .. "  ", "\t\ttäb→\r", ("宽"):rep(90), "same",
+  " ", "x", "end" }, "\n") .. "\n")
+local both = hunks(before, commit("after"))
+local function composed(width, stacked)
+  return page.compose({ stacked = stacked, change = { commit = first, findings = {}, checks = {} }, hunks = both, order = {},
+    rest = { 1 }, keys = { "1" }, record = { notes = {}, viewed = {} }, segments = {} }, width)
+end
+local wide, fits = composed(150)
+assert(fits and not select(2, composed(100)))
+local shown = { old = {}, new = {} }
+for _, row in ipairs(wide) do
+  if row.cells ~= nil then
+    assert(vim.fn.strdisplaywidth(row.text) <= 150 - 8 - 2, "a line does not fit")
+    for side, cell in pairs(row.cells) do
+      assert(cell.from == #(shown[side][cell.number] or ""), "a part is missing")
+      shown[side][cell.number] = (shown[side][cell.number] or "") .. cell.source:sub(cell.from + 1, cell.to)
+      -- What the page shows of the part is in its place, without spaces at the end.
+      if cell.to > cell.from then
+        local from, to = sides.place(cell, cell.from, cell.to)
+        assert(vim.trim(row.text:sub(from + 1, to)) == vim.trim(cell.text), row.text)
+      end
+    end
+  end
+end
+equal(shown.old, git.lines(project, before, "code"))
+equal(shown.new, git.lines(project, "sides", "code"))
+local pairs_of = {}
+for _, row in ipairs(wide) do
+  if row.cells and row.cells.old and row.cells.new and row.cells.old.from == 0 then
+    pairs_of[row.cells.old.source] = row.cells.new.source
+  end
+end
+assert(pairs_of["a = 1"] == "a = 2" and pairs_of["call(old)"] == "call(new)", vim.inspect(pairs_of))
+for _, row in ipairs((composed(150, true))) do assert(row.cells == nil) end
 
 -- Difftastic says nothing about layout, and too much about text.
 local found = paint.parse(vim.json.encode({ language = "Text", chunks = { { {

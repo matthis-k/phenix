@@ -49,7 +49,7 @@ return scenario("review what an agent changed", {
   wait_for("2/3 seen"),
   expect("color = false"),
   -- One comment that names a line and, added from the code, a second one.
-  keys("jjjc"),
+  keys("jc"),
   wait_for("settings.lua:1"),
   input("Why is this here?"),
   keys("<Esc><C-w>kjc"),
@@ -59,6 +59,14 @@ return scenario("review what an agent changed", {
   keys("<Esc><CR>"),
   wait_for("● settings.lua:1"),
   look(),
+  -- Before and after are beside each other, and the cursor chooses one.
+  keys("k0c"),
+  wait_for("settings.lua:1 (before)"),
+  keys("<Esc>q"),
+  keys("s"),
+  wait_for("- return { color = true }"),
+  look(),
+  keys("s"),
 
   -- The agent gets the comment with its places and the code.
   keys("S"),
