@@ -250,9 +250,10 @@ assert(prompt:find(explain.id(found), 1, true) and prompt:find("[1] a new, new f
 local secret = explain.prompt(found, hunks(found.base, found.commit), { "a new" })
 assert(secret:find("do not share these files with you", 1, true) and secret:find("[not shared]", 1, true) and prompt:find("+x", 1, true) and not secret:find("+x", 1, true), secret)
 local answer = { diff = explain.id(found), segments = { { title = "One", text = "Text", hunks = { 7, 1 } } } }
-local told = explain.guide(found, hunks(found.base, found.commit), answer)
+local told = explain.guide(found, hunks(found.base, found.commit), answer, {})
 equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 } } })
-assert(explain.guide(found, {}, { diff = "other", segments = {} }) == nil)
+assert(explain.guide(found, {}, { diff = "other", segments = {} }, {}) == nil)
+assert(#explain.guide(found, hunks(found.base, found.commit), answer, { "a new" }).segments[1].hunks == 0)
 local huge = { path = "x", text = ("ä"):rep(100000) }
 assert(#explain.prompt(found, { huge, huge }, {}) < 100 * 1024 and explain.prompt(found, { huge, huge }, {}):find("bytes left out", 1, true))
 

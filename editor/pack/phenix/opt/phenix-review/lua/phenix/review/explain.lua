@@ -45,8 +45,9 @@ end
 ---@param change phenix.review.Change
 ---@param hunks phenix.review.Hunk[]
 ---@param published any what the session of the agent published
+---@param left_out string[] files that the agent did not see, so it cannot have explained them
 ---@return table? guide if it is about this diff
-function M.guide(change, hunks, published)
+function M.guide(change, hunks, published, left_out)
   if type(published) ~= "table" or published.diff ~= M.id(change) or type(published.segments) ~= "table" then return nil end
   local function words(value) return type(value) == "string" and value or "" end
   local segments = {}
@@ -54,7 +55,7 @@ function M.guide(change, hunks, published)
     local own = {}
     for _, number in ipairs(type(segment.hunks) == "table" and segment.hunks or {}) do
       local hunk = hunks[number]
-      if hunk ~= nil then own[#own + 1] = { path = hunk.path, old = hunk.old, new = hunk.new } end
+      if hunk ~= nil and not vim.list_contains(left_out, hunk.path) then own[#own + 1] = { path = hunk.path, old = hunk.old, new = hunk.new } end
     end
     segments[#segments + 1] = { title = words(segment.title), text = words(segment.text), hunks = own }
   end

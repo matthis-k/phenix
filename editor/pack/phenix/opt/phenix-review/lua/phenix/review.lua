@@ -507,7 +507,7 @@ local pending = {}
 local function take_answer(id)
   local wanted = pending[id]
   local agent = wanted and wanted.session and require("phenix_nvim.runtime").agent(wanted.session)
-  local guide = agent and explain_diff.guide(wanted.change, wanted.hunks, (agent.published or {}).explained)
+  local guide = agent and explain_diff.guide(wanted.change, wanted.hunks, (agent.published or {}).explained, wanted.left_out)
   if guide == nil then return false end
   guide.left_out = #wanted.left_out > 0 and wanted.left_out or nil
   pending[id] = nil

@@ -91,6 +91,7 @@ return scenario("review any diff", {
   wait_for("The agent did not get"),
   expect("What it returns"),
   expect("Nothing else uses it"),
+  expect("Not explained"),
   expect_no("···"),
   look(),
   keys("q"),
