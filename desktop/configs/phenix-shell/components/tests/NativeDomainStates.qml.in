@@ -43,10 +43,8 @@ ShellRoot {
         property string activeTab: "overview"
         property string dashboardPhase: "open"
         readonly property bool dashboardOpen: dashboardPhase !== "closed"
-        property string pendingWifiNetworkId: ""
-        property string pendingNetworkLink: ""
-        function openNetworkLink(role) { openDashboard("wifi"); pendingNetworkLink = role; }
-        function openDashboard(page) { activeTab = page; }
+        property var pageTarget: null
+        function openDashboard(page, target) { activeTab = page; pageTarget = target ?? null; }
         function closeDashboard() { dashboardPhase = "closed"; }
         function isIndicatorActive(tab) { return activeTab === tab; }
         readonly property int dashboardTransitionMs: 120
@@ -477,7 +475,7 @@ ShellRoot {
         const studio = port.networks[0], library = port.networks[1], guest = port.networks[2];
         const wifiPassword = item => item.placeholderText === "Wi-Fi password";
         const libraryRow = item => item.title === "Library";
-        screen.pendingWifiNetworkId = library.id;
+        screen.pageTarget = { network: library.id };
         tester.wait(270);
         const row = find(panel, "availableNetworkRow", libraryRow);
         const editor = find(panel, null, wifiPassword);
@@ -534,7 +532,7 @@ ShellRoot {
         if (!require(!find(panel, null, wifiPassword), "vanished network closes its editor")) return false;
         port.scanResults = [studio, refreshedLibrary, guest];
         tester.wait(100);
-        screen.pendingWifiNetworkId = library.id;
+        screen.pageTarget = { network: library.id };
         tester.wait(210);
         const newEditor = find(panel, null, wifiPassword);
         if (!require(newEditor && newEditor.text === "", "returning AP has no stale password")) return false;
@@ -550,7 +548,7 @@ ShellRoot {
                 "a stale secured row cannot send a password after security changes")) return false;
 
         port.scanResults = [studio, refreshedLibrary, guest];
-        screen.pendingWifiNetworkId = library.id;
+        screen.pageTarget = { network: library.id };
         tester.wait(220);
         const radioEditor = find(panel, null, wifiPassword);
         if (!require(radioEditor, "secured Wi-Fi editor can reopen")) return false;
@@ -562,13 +560,13 @@ ShellRoot {
         tester.wait(150);
         if (!require(!find(panel, null, wifiPassword), "radio cycling does not revive an old password prompt"))
             return false;
-        screen.pendingWifiNetworkId = library.id;
+        screen.pageTarget = { network: library.id };
         tester.wait(220);
         if (!require(find(panel, null, wifiPassword)?.text === "", "reopened editor starts empty after radio cycles"))
             return false;
         port.scanResults = [studio, guest];
         tester.wait(100);
-        screen.pendingWifiNetworkId = guest.id;
+        screen.pageTarget = { network: guest.id };
         tester.wait(230);
         const connectAction = controlByText(panel, "Connect");
         if (!require(connectAction && connectAction.borderWidth === 1,
@@ -687,9 +685,9 @@ ShellRoot {
     function captureVpnAction(panel) {
         const open = find(panel, "networkLink:vpn");
         if (!require(open, "Network can open VPN settings")) return false;
-        screen.openNetworkLink("vpn");
+        screen.openDashboard("wifi", { link: "vpn" });
         tester.wait(340);
-        if (!require(!screen.pendingNetworkLink && find(panel, "networkLinkBack")
+        if (!require(!screen.pageTarget && find(panel, "networkLinkBack")
             && fixture.intents.length === 3, "VPN settings deep link opened the subpage without a VPN command")) return false;
         console.log("NATIVE_VPN_SETTINGS_LINK_PASS");
         const primary = find(panel, "vpnPrimaryAction");

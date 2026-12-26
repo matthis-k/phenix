@@ -5,14 +5,12 @@ import "logic/"
 import "logic/RoutingTree.js" as RoutingTree
 import "controllers" as Controllers
 import "policies" as P
-import "../../services/domains" as Model
 
 Item {
     readonly property var tracer: Logger.scope("launcher.controller", { category: "launcher" })
     readonly property var prof: Profiler.scope("launcher.controller", { category: "launcher" })
     id: root
 
-    required property Model.FeatureSet features
     property var actionExtensions: []
     required property QtObject sessionCommands
     property var dashboardCommands: null
@@ -115,7 +113,6 @@ Item {
 
     Controllers.LauncherActionController {
         id: actions
-        features: root.features
         actionExtensions: root.actionExtensions
         sessionCommands: root.sessionCommands
         dashboardCommands: root.dashboardCommands

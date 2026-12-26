@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import Quickshell
-import "../../../services/domains" as Model
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
@@ -10,7 +10,7 @@ import qs.animations as Animations
 
 DashboardRowCard {
     id: rowRoot
-    required property Model.NetworkDomain networkState
+    required property NetworkDomain networkState
     required property Model.TrafficState traffic
     readonly property var presentation: rowRoot.networkState.wifi.describeNetwork(network)
     heading: header

@@ -1,5 +1,5 @@
 .pragma library
-.import "../../../utils/QueryPathRanking.js" as QueryPaths
+.import "../../utils/QueryPathRanking.js" as QueryPaths
 
 // Keep the namespace distinct from global search. Router trimming is
 // independent of the raw-query classification: trailing space is intent.
@@ -7,7 +7,7 @@ var wifiPrefix = "^\\s*:?\\s*[Ww][Ii]-?[Ff][Ii]";
 var routePattern = wifiPrefix + "(?:\\s+|$)(.*)$";
 var connectRoutePattern = wifiPrefix + "\\s+[Cc][Oo][Nn][Nn][Ee][Cc][Tt](?:\\s+|$)(.*)$";
 
-// The same vocabulary drives both the legacy Networking tree and Wi-Fi
+// The same vocabulary drives both the Networking tree and Wi-Fi
 // scope. Never infer additional action synonyms from SSID matches.
 var actions = {
     toggle: ["toggle", "switch"],

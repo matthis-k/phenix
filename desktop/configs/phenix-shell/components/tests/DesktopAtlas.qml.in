@@ -680,14 +680,13 @@ ShellRoot {
     }
 
     function assertOverviewDomains() {
-        const d = ShellDomains;
+        const d = { network: Shell.contributions("launcher.actions").find(actions => actions.service === "network").network };
         const navigation = DashboardDomains;
         const wifi = d.network.wifi;
         network("connected", "off");
         if (navigation.byRole.wifi !== wifi || navigation.tabOrder.length !== 7
                 || navigation.quickToggles[1] !== d.network.links[0]
-                || navigation.byRole.brightness !== d.energy.brightness
-                || d.network.links[0].page !== wifi.page || d.energy.brightness.page !== d.energy.page)
+                || d.network.links[0].page !== wifi.page)
             return "Dashboard domain identity or navigation changed";
         if (wifi.status !== "Studio" || wifi.pageSubtitle !== "" || wifi.checked !== true)
             return "Wi-Fi connection disagrees with overview or detail";

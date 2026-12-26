@@ -8,6 +8,7 @@ import "plugins/dashboard" as Dashboard
 import "plugins/windowPreview" as WindowPreview
 import "plugins/radial" as Radial
 import "plugins/launcher" as Launcher
+import "plugins/network" as Network
 import "plugins/vpn" as Vpn
 import "plugins/bluetooth" as Bluetooth
 import "plugins/audio" as Audio
@@ -23,6 +24,7 @@ QtObject {
         WindowPreview.Plugin { pluginId: "windowPreview" },
         Radial.Plugin { pluginId: "radial" },
         Launcher.Plugin { pluginId: "launcher" },
+        Network.Plugin { pluginId: "network" },
         Vpn.Plugin { pluginId: "vpn" },
         Bluetooth.Plugin { pluginId: "bluetooth" },
         Audio.Plugin { pluginId: "audio" },

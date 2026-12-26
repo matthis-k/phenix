@@ -6,14 +6,13 @@ import "../../services/domains" as Model
 
 import qs.services
 import qs.components
-import "network"
 
 DashboardPage {
     id: root
     // The link whose page is open instead of the network list.
     property var openLink: null
-    required property Model.NetworkDomain networkState
-    required property Model.TrafficState traffic
+    required property NetworkDomain networkState
+    readonly property Model.TrafficState traffic: networkState.traffic
     readonly property var wifiState: networkState.wifi
     readonly property bool showNetworkingSwitch: !root.networkState.networkingEnabled || root.detailed
     readonly property bool showWifi: !openLink && root.networkState.networkingEnabled && root.wifiState.wifiHardwareEnabled
@@ -70,24 +69,21 @@ DashboardPage {
     readonly property int itemTextSize: 16
     readonly property int itemSubtextSize: 12
     readonly property int wifiRowVerticalPadding: 0
-    property var shellScreenState: null
-    readonly property string pendingWifiNetworkId: shellScreenState?.pendingWifiNetworkId ?? ""
+    // What an opener asked this page to show: { link: role } or { network: id }.
+    readonly property var pageTarget: shellScreenState?.activeTab === wifiState.page ? shellScreenState.pageTarget : null
 
-    readonly property string pendingNetworkLink: shellScreenState?.pendingNetworkLink ?? ""
-
-    function consumeNetworkLink() {
-        const role = pendingNetworkLink;
-        if (!role)
+    function consumeTarget() {
+        const target = pageTarget;
+        if (!target)
             return;
-        shellScreenState.pendingNetworkLink = "";
-        openLink = networkState.links.find(link => link.role === role) ?? null;
+        shellScreenState.pageTarget = null;
+        if (target.link)
+            openLink = networkState.links.find(link => link.role === target.link) ?? null;
+        else if (target.network)
+            openNetwork(target.network);
     }
 
-    function consumeWifiTarget() {
-        const id = pendingWifiNetworkId;
-        if (!id)
-            return;
-        shellScreenState.pendingWifiNetworkId = "";
+    function openNetwork(id) {
         const target = root.wifiState.networks.find(item => item.id === id && !item.connected);
         if (!target)
             return;
@@ -97,12 +93,8 @@ DashboardPage {
         Qt.callLater(availableNetworks.revealFirstNetwork);
     }
 
-    onPendingWifiNetworkIdChanged: Qt.callLater(consumeWifiTarget)
-    onPendingNetworkLinkChanged: Qt.callLater(consumeNetworkLink)
-    Component.onCompleted: {
-        Qt.callLater(consumeWifiTarget);
-        Qt.callLater(consumeNetworkLink);
-    }
+    onPageTargetChanged: Qt.callLater(consumeTarget)
+    Component.onCompleted: Qt.callLater(consumeTarget)
 
     NetworkInteractionState {
         id: interactionState

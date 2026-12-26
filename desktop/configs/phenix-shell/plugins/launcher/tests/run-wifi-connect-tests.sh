@@ -4,10 +4,11 @@
 set -euo pipefail
 tests=$(cd "$(dirname "$0")" && pwd)
 launcher=$(dirname "$tests")
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/utils" "$scratch"/{logic,policies,backends/actions,backends/tree,providers,network,tests,imports/Quickshell,imports/qs/services}
-cp "$launcher"/logic/*.{qml,js} "$scratch/logic/"
+root=$(mktemp -d)
+scratch=$root/plugins/launcher
+trap 'rm -rf "$root"' EXIT
+mkdir -p "$root/plugins/network" "$scratch"/{logic,policies,backends/tree,providers,tests,imports/Quickshell,imports/qs/services}
+cp "$launcher"/logic/*.{qml,js,mjs} "$scratch/logic/"
 # Quickshell's directory loader imports singleton files by filename. In
 # stock Qt resolve the same types with qmldir while leaving their code intact.
 for component in "$scratch"/logic/*.qml; do
@@ -23,11 +24,11 @@ done
 cp "$launcher/PolicyRegistry.qml" "$scratch/"
 printf 'singleton PolicyRegistry 1.0 PolicyRegistry.qml\n' > "$scratch/qmldir"
 cp "$launcher"/policies/*.qml "$scratch/policies/"
-cp "$launcher"/backends/{CalculatorBackend,LauncherBackendBase,WifiConnectBackend,TreeBackendBase}.qml "$scratch/backends/"
+cp "$launcher"/backends/{CalculatorBackend,LauncherBackendBase,TreeBackendBase}.qml "$scratch/backends/"
 cp "$launcher"/providers/{Arithmetic.js,CalculatorProvider.qml} "$scratch/providers/"
 cp "$launcher"/backends/tree/*.qml "$scratch/backends/tree/"
-cp "$launcher"/backends/actions/NetworkActions.qml "$scratch/backends/actions/"
-cp "$launcher/../dashboard/network/NetworkInteractionState.qml" "$scratch/network/"
+cp "$launcher"/../network/{NetworkActions.qml,WifiConnectQuery.js,NetworkInteractionState.qml} "$root/plugins/network/"
+cp -r "$launcher/../../utils" "$root/"
 cp "$tests"/wifi-connect/tst_wifi_connect.qml "$scratch/tests/"
 cp "$tests"/tst_calculator_preview.qml "$scratch/tests/"
 cp "$tests"/wifi-connect/stubs/QuickshellSingleton.qml "$scratch/imports/Quickshell/Singleton.qml"

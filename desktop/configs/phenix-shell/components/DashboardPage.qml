@@ -10,6 +10,8 @@ FocusScope {
     property string subtitle: ""
     required property color accentColor
     property Component headerAccessory: null
+    // The DashboardSurface. A page for more than one thing reads its `pageTarget`.
+    property var shellScreenState: null
     property var tabSwipeTarget: null
     property var modeController: null
     property string globalPresentationMode: "overview"
