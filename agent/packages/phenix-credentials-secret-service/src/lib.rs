@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 /// A host-selected item in the default desktop keyring. Attribute values
 /// identify the slot, not the secret; do not put sensitive information there.
 /// Access uses an encrypted D-Bus session. Reading never asks for the keyring's
-/// password. Writing needs an open keyring, so it asks and waits for the answer.
+/// password but reports `Locked`. Writing needs an open keyring, so it asks and waits for the answer.
 /// Without a Secret Service or a default keyring, operations return `NoBackend`.
 /// The host owns the slot exclusively across processes.
 pub struct KeyringSecret {
@@ -83,11 +83,16 @@ fn collection<'a>(service: &'a SecretService<'a>) -> Result<Collection<'a>, Secr
 
 /// Let the desktop ask for the password if the keyring is locked.
 fn unlocked<'a>(service: &'a SecretService<'a>) -> Result<Collection<'a>, SecretError> {
-    let fail = SecretError::Unavailable;
     let collection = collection(service)?;
-    if collection.is_locked().map_err(|_| fail)? {
-        collection.unlock().map_err(|_| fail)?;
-        collection.ensure_unlocked().map_err(|_| fail)?;
+    if collection
+        .is_locked()
+        .map_err(|_| SecretError::Unavailable)?
+    {
+        // Closing the password dialog leaves the keyring locked.
+        collection.unlock().map_err(|_| SecretError::Locked)?;
+        collection
+            .ensure_unlocked()
+            .map_err(|_| SecretError::Locked)?;
     }
     Ok(collection)
 }
@@ -111,7 +116,7 @@ impl SecretStore for KeyringSecret {
             return if items.is_empty() {
                 Ok(None)
             } else {
-                Err(fail)
+                Err(SecretError::Locked)
             };
         }
         let items = collection
@@ -124,7 +129,7 @@ impl SecretStore for KeyringSecret {
             return Err(fail);
         };
         if item.is_locked().map_err(|_| fail)? {
-            return Err(fail);
+            return Err(SecretError::Locked);
         }
         let bytes = Zeroizing::new(item.get_secret().map_err(|_| fail)?);
         if bytes.len() > Self::MAX_BYTES {
@@ -159,7 +164,7 @@ impl SecretStore for KeyringSecret {
             }
             [item] => {
                 if item.is_locked().map_err(|_| fail)? {
-                    return Err(fail);
+                    return Err(SecretError::Locked);
                 }
                 item.set_secret(secret.as_bytes(), "text/plain")
                     .map_err(|_| fail)?;
@@ -167,6 +172,19 @@ impl SecretStore for KeyringSecret {
             _ => return Err(fail),
         }
         Ok(())
+    }
+
+    fn unlock(&self) -> Result<(), SecretError> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| SecretError::Unavailable)?;
+        let opened = connect().and_then(|service| unlocked(&service).map(|_| ()));
+        match opened {
+            // Nothing to open. Saving says what is missing.
+            Err(SecretError::NoBackend) => Ok(()),
+            result => result,
+        }
     }
 
     fn clear(&self) -> Result<(), SecretError> {
@@ -181,7 +199,7 @@ impl SecretStore for KeyringSecret {
             [] => Ok(()),
             [item] => {
                 if item.is_locked().map_err(|_| fail)? {
-                    return Err(fail);
+                    return Err(SecretError::Locked);
                 }
                 item.delete().map_err(|_| fail)
             }

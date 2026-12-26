@@ -21,27 +21,44 @@ pub use private_file::PrivateFileSecret;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
     Unavailable,
+    /// The backend has the secret but needs the user to open it first.
+    Locked,
     /// The backend does not exist here. It is neither locked nor failing.
     NoBackend,
     InvalidEncoding,
     InvalidName,
     InvalidOAuthConfiguration,
     InvalidOAuthCallback,
+    /// The issuer refused the code or the saved sign-in.
     OAuthExchangeFailed,
+    /// The issuer decided nothing, so a saved sign-in may still be good.
+    Issuer(IssuerProblem),
     InsecureFile,
     TooLarge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssuerProblem {
+    Unreachable,
+    Status(u16),
+    /// Which part of the answer did not pass, never its content.
+    Answer(&'static str),
 }
 
 impl fmt::Display for SecretError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Unavailable => "credential unavailable",
+            Self::Locked => "credential backend is locked",
             Self::NoBackend => "credential backend is not present",
             Self::InvalidEncoding => "invalid credential encoding",
             Self::InvalidName => "invalid credential source name",
             Self::InvalidOAuthConfiguration => "invalid OAuth configuration",
             Self::InvalidOAuthCallback => "invalid or expired OAuth callback",
             Self::OAuthExchangeFailed => "OAuth token exchange failed",
+            Self::Issuer(IssuerProblem::Unreachable) => "OAuth issuer cannot be reached",
+            Self::Issuer(IssuerProblem::Status(_)) => "OAuth issuer reported an error",
+            Self::Issuer(IssuerProblem::Answer(_)) => "OAuth issuer sent an unusable answer",
             Self::InsecureFile => "credential file is not private and regular",
             Self::TooLarge => "credential exceeds byte limit",
         })
@@ -66,6 +83,11 @@ pub trait SecretStore: SecretSource {
     }
     fn save(&self, secret: Zeroizing<String>) -> Result<(), SecretError>;
     fn clear(&self) -> Result<(), SecretError>;
+    /// Ask the user to open a locked backend and wait for the answer. Only
+    /// call this for something that the user just asked for.
+    fn unlock(&self) -> Result<(), SecretError> {
+        Ok(())
+    }
     /// Keeps other processes from renewing or replacing the secret until the
     /// result is dropped. Hold it from reading a secret to saving the one
     /// derived from it. `None` if the store belongs to this process alone.

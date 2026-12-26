@@ -2,20 +2,24 @@
 //! inference entitlement, quota, or compatibility with the native Model.
 use super::{Limits, fail};
 use phenix_graph::Failure;
-use phenix_provider::{Authorization, ModelDiscovery, ModelListing, ObservationContext};
-use serde_json::Value;
-use std::{borrow::Cow, collections::BTreeMap};
+use phenix_provider::{
+    Authorization, ModelDiscovery, ModelListing, ObservationContext, parse_models,
+};
+use std::borrow::Cow;
 
-/// Catalog format shared by compatible providers. Its route can differ from
-/// the inference route; credentials and provider identity are not embedded.
+/// The model list of a compatible provider. Its route can differ from the
+/// inference route; credentials and provider identity are not embedded.
 pub struct OpenAiCatalog {
     route: Cow<'static, str>,
+    protocol: &'static str,
 }
 
 impl OpenAiCatalog {
-    pub fn new(route: impl Into<Cow<'static, str>>) -> Self {
+    /// Lists the models that speak `protocol`, if the provider says so.
+    pub fn new(route: impl Into<Cow<'static, str>>, protocol: &'static str) -> Self {
         Self {
             route: route.into(),
+            protocol,
         }
     }
 }
@@ -29,6 +33,7 @@ impl ModelDiscovery for OpenAiCatalog {
         let target = context.authority.target(&self.route)?;
         fetch_models(
             target.url(),
+            self.protocol,
             || target.authorize(),
             context.limits,
             context.cancelled,
@@ -38,6 +43,7 @@ impl ModelDiscovery for OpenAiCatalog {
 
 fn fetch_models(
     url: &str,
+    protocol: &str,
     authorize: impl FnOnce() -> Result<Authorization, Failure>,
     limits: Limits,
     cancelled: impl Fn() -> bool,
@@ -58,7 +64,8 @@ fn fetch_models(
         &cancelled,
     )
     .map_err(|error| fail(error.to_string()))?;
-    let models = parse(&body)?;
+    let mut models = parse_models(&body, protocol)?;
+    models.sort_by(|a, b| a.id.cmp(&b.id));
     if cancelled() {
         return Err(fail("model catalog request cancelled"));
     }
@@ -67,53 +74,6 @@ fn fetch_models(
 
 fn ids(models: Vec<ModelListing>) -> Vec<String> {
     models.into_iter().map(|model| model.id).collect()
-}
-
-/// `name`, `type` and the input types are extensions of compatible providers.
-/// OpenRouter: <https://openrouter.ai/docs/api/api-reference/models/get-models>
-/// OpenCode: <https://opencode.ai/docs/console/api/models>
-fn parse(body: &[u8]) -> Result<Vec<ModelListing>, Failure> {
-    let invalid = || fail("invalid model catalog response");
-    let value: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
-    let data = value["data"].as_array().ok_or_else(invalid)?;
-    let mut models = BTreeMap::new();
-    for entry in data {
-        let id = entry["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace()))
-            .ok_or_else(invalid)?;
-        // Such catalogs also list models for embeddings and decisions.
-        let chat = entry["type"].as_str().is_none_or(|kind| kind == "chat");
-        let label = entry["name"]
-            .as_str()
-            .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control));
-        let inputs = [
-            &entry["modalities"]["input"],
-            &entry["architecture"]["input_modalities"],
-        ];
-        let listing = ModelListing {
-            id: id.to_owned(),
-            label: label.map(str::to_owned),
-            images: inputs
-                .into_iter()
-                .find_map(Value::as_array)
-                .map(|inputs| inputs.iter().any(is_image)),
-        };
-        if models.insert(listing.id.clone(), (chat, listing)).is_some() {
-            return Err(invalid());
-        }
-    }
-    Ok(models
-        .into_values()
-        .filter_map(|(chat, listing)| chat.then_some(listing))
-        .collect())
-}
-
-/// A general type, or a media type such as `image/png`.
-fn is_image(input: &Value) -> bool {
-    input
-        .as_str()
-        .is_some_and(|input| input.split('/').next() == Some("image"))
 }
 
 /// Only the official OpenAI declaration may use this authenticated catalog
@@ -151,7 +111,11 @@ impl AccountCatalog {
 
     fn parse_listings(&self, body: &[u8]) -> Result<Vec<ModelListing>, Failure> {
         match self {
-            Self::Api => parse(body),
+            Self::Api => {
+                let mut models = parse_models(body, super::CHAT_COMPLETIONS)?;
+                models.sort_by(|a, b| a.id.cmp(&b.id));
+                Ok(models)
+            }
             Self::Plan => super::chatgpt::siwc_models::parse_chatgpt_models(body)
                 .map(|entries| {
                     entries
@@ -229,47 +193,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_is_deterministic_and_rejects_malformed_entries() {
-        assert_eq!(
-            ids(parse(br#"{"data":[{"id":"z","extra":1},{"id":"a"}]}"#).unwrap()),
-            vec!["a".to_owned(), "z".to_owned()]
-        );
-        assert!(parse(br#"{"data":[]}"#).unwrap().is_empty());
-        for body in [
-            r#"{"data":[{"id":"valid"},{}]}"#,
-            r#"{"data":[{"id":"a"},{"id":"a"}]}"#,
-            r#"{"data":[{"id":"bad\nname"}]}"#,
-            r#"{"error":{"message":"secret"}}"#,
-        ] {
-            assert!(parse(body.as_bytes()).is_err());
-        }
-    }
-
-    #[test]
-    fn catalog_extensions_name_models_and_their_inputs() {
-        let models = parse(
-            br#"{"data":[
-            {"id":"a","name":"Model A","type":"chat","modalities":{"input":["text","image/png"]}},
-            {"id":"b","name":"Model B","architecture":{"input_modalities":["text"]}},
-            {"id":"c","name":" "},
-            {"id":"d","type":"embedding"}]}"#,
-        )
-        .unwrap();
-        let shown: Vec<_> = models
-            .iter()
-            .map(|m| (m.id.as_str(), m.label.as_deref(), m.images))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("a", Some("Model A"), Some(true)),
-                ("b", Some("Model B"), Some(false)),
-                ("c", None, None),
-            ]
-        );
-    }
-
-    #[test]
     fn catalog_uses_explicit_credential_and_rejects_non_success() {
         for (status, media, budget, succeeds) in [
             ("200 OK", "application/json; charset=utf-8", 1024, true),
@@ -328,6 +251,7 @@ mod tests {
             let credential = MemorySecret::new(Zeroizing::new("fixture-key".into()));
             let result = fetch_models(
                 &url,
+                "chat-completions",
                 || fixture_authorization(&credential),
                 Limits {
                     timeout: Some(Duration::from_secs(5)),
@@ -351,6 +275,7 @@ mod tests {
         assert!(
             fetch_models(
                 "https://example.invalid/models",
+                "chat-completions",
                 || fixture_authorization(&credential),
                 Limits::default(),
                 || true,
