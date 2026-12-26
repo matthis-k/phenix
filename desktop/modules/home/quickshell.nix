@@ -7,7 +7,7 @@
 }:
 let
   system = pkgs.stdenv.hostPlatform.system;
-  shellPackage = inputs.self.packages.${system}.phenix-shell;
+  shellPackage = config.phenix.de.shell.package;
   iconThemeName =
     if config.stylix.polarity == "light" then config.stylix.icons.light else config.stylix.icons.dark;
   useDevConfig = config.phenix.devMode or false;
@@ -22,6 +22,13 @@ let
 in
 {
   options.phenix.de.shell = {
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = inputs.self.packages.${system}.phenix-shell;
+      defaultText = lib.literalExpression "phenix-shell with every plugin";
+      description = "The desktop shell. Override its `plugins` to choose what it loads.";
+    };
+
     trayNativeActions = lib.mkEnableOption ''
       standard StatusNotifier click and scroll actions instead of the menu-only tray
     '';

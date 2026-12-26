@@ -3,11 +3,11 @@ import QtQuick
 import QtTest
 import Quickshell
 import qs.services
-import "modules/quickmenu" as Dashboard
-import "modules/bar" as Bar
+import "plugins/dashboard" as Dashboard
+import "plugins/bar" as Bar
 import "services/domains" as Model
-import "launcher/logic" as LauncherView
-import "launcher/backends" as LauncherBackend
+import "plugins/launcher/logic" as LauncherView
+import "plugins/launcher/backends" as LauncherBackend
 
 ShellRoot {
     id: root

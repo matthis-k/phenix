@@ -20,7 +20,6 @@ def run(args):
         tmp = Path(workdir)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
-        (config / "services/ShellState.qml").unlink()
         notifications = config / "services/NotificationCenter.qml"
         notifications.write_text(BASE["replace_once"](
             notifications.read_text(),

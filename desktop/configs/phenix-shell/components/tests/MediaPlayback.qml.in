@@ -4,7 +4,7 @@ import Quickshell
 import Quickshell.Services.Mpris
 import QtTest
 import qs.services
-import "modules/quickmenu" as Dashboard
+import "plugins/dashboard" as Dashboard
 import "media" as Media
 
 ShellRoot {

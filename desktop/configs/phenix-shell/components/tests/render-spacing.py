@@ -160,10 +160,9 @@ def main():
                 name, _ = declaration.split(":", 1)
                 content = replace_once(content, declaration, f"{name}: {value}")
         style.write_text(content)
-        adapt_window(config / "modules/quickmenu/Window.qml")
-        adapt_window(config / "launcher/Launcher.qml", launcher=True)
+        adapt_window(config / "plugins/dashboard/Window.qml")
+        adapt_window(config / "plugins/launcher/Launcher.qml", launcher=True)
         # This test root supplies screen state and does not start the Wayland bar/background.
-        (config / "services/ShellState.qml").unlink()
         fixture = ("CalculatorReplay.qml.in" if args.calculator else
                    "OverviewGeometry.qml.in" if args.geometry else "SpacingRender.qml.in")
         shutil.copyfile(Path(__file__).with_name(fixture), config / "shell.qml")

@@ -23,9 +23,8 @@ def main():
         tmp = Path(tmp)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
-        base['adapt_window'](config / "modules/quickmenu/Window.qml")
+        base['adapt_window'](config / "plugins/dashboard/Window.qml")
         # This test root supplies screen state and does not start the Wayland bar/background.
-        (config / "services/ShellState.qml").unlink()
         shutil.copyfile(Path(__file__).with_name("MediaPlayback.qml.in"), config / "shell.qml")
         shutil.copyfile(Path(__file__).with_name("media-art.svg"), config / "media-art.svg")
         mpris = config / "media/PrimaryMprisPlayer.qml"

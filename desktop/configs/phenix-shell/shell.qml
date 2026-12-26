@@ -1,11 +1,10 @@
 //@ pragma UseQApplication
-import QtQuick
+import QtQml
 import Quickshell
-import "./services"
-import "./utils"
+import qs.kernel
 
 ShellRoot {
-    property ShellState shellState: ShellState
-    property Stats stats: Stats
-    property DevLogger devLogger: DevLogger {}
+    Plugins { id: plugins }
+
+    Component.onCompleted: Shell.start(plugins.list)
 }
