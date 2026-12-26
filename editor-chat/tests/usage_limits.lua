@@ -74,6 +74,8 @@ local function start(value)
   vim.cmd("Phenix model")
   assert(vim.wait(1000, tree.open, 5))
   tree.pick("Claude plan", "sonnet")
+  -- The numbers belong to a session. The first prompt creates it.
+  require("phenix_nvim").new_session()
   shows("sonnet")
 end
 local function resize(width)
@@ -186,9 +188,15 @@ shows("▰▰▰▰▰▰▰▰▰▱ week 99% left")
 
 -- At the limit a line above the prompt says so, also in a narrow window.
 start({ reported = true, observed_at = now, windows = { percent("week", 0, 86400 * 2) } })
+shows("limit reached")
 assert(resize(100):find("\n week limit reached · resets " .. os.date("%a %H:%M", now + 86400 * 2)
   .. " · :Phenix model to switch", 1, true), bar())
 assert(resize(25):find("\n limit until", 1, true), bar())
+-- The next chat draws from the same account, so it says so before it is used.
+resize(100)
+vim.cmd("Phenix session new")
+assert(require("phenix_nvim.sidebar").current_surface().session_id == nil)
+shows("week limit reached")
 runtime.disconnect()
 print("Usage limits show above the prompt")
 vim.cmd("qa!")

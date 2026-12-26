@@ -71,6 +71,7 @@ client:close()
 package.loaded["phenix_nvim.runtime"] = {
   status = function() return { connection = "ready" } end,
   on_event = function() return function() end end,
+  selects_models = function() return false end,
   list_providers = function(callback) callback(catalog, nil) end,
 }
 local util = require("phenix_nvim.util")

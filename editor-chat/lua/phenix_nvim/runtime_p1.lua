@@ -3,6 +3,7 @@
 local Client = require("phenix_client")
 local ACP = require("phenix_client.acp")
 local Config = require("phenix_nvim.config")
+local LastModel = require("phenix_nvim.last_model")
 local Transcript = require("phenix_client.transcript")
 local auth_ui = require("phenix_nvim.ui.auth")
 local reference = require("phenix_nvim.reference")
@@ -332,16 +333,104 @@ local function refresh_usage_soon(client, session_id)
     asked_at and math.max(0, asked_at + USAGE_INTERVAL - os.time()) or 0)
 end
 
-local function choose_managed(client, session_id, callback)
-  local management = client:capabilities().management
-  local model = session_id and state.models[session_id] or nil
-  require("phenix_nvim.managed_selection").choose(client, {
+local function management_of(client)
+  return (client and client:capabilities() or {}).management or {}
+end
+
+-- Such a host binds an account and a model to each conversation. Its accounts
+-- and models are one list.
+local function selects_models(client)
+  return management_of(client).managed_session_selection == true
+end
+
+---@param options? { accounts?: boolean, note?: string }
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
+local function choose_managed(client, session_id, options, callback)
+  local management = management_of(client)
+  local model = LastModel.get()
+  if session_id then model = state.models[session_id] end
+  require("phenix_nvim.managed_selection").choose(client, vim.tbl_extend("force", {
     anonymous = management.anonymous_models, project_reads_ask = management.project_reads_ask,
     continues = session_id ~= nil, current = model and model.selection,
     authenticate = function(method, done)
       require("phenix_nvim.actions").authenticate_method(method, done)
     end,
-  }, callback)
+    sign_out = function(account, label, done)
+      require("phenix_nvim.actions").revoke_credential(account.provider_id, account.connection_id,
+        account.profile_id, done, label)
+    end,
+  }, options or {}), function(selection, problem, label, images)
+    if selection then
+      LastModel.set({ label = label, selection = selection, images = images })
+      emit("status", M.status())
+    end
+    callback(selection, problem, label, images)
+  end)
+end
+
+---Whether accounts and models are chosen in one list. Known once connected.
+function M.selects_models()
+  return selects_models(state.client)
+end
+
+---What a chat without a session starts with, unless the user is asked for a
+---model first: its name, and the last report about the usage of its account.
+---@return { model_name?: string, usage?: table }
+function M.next_message()
+  local last = LastModel.get()
+  if last == nil or state.connection == "ready" and not selects_models(state.client) then
+    return {}
+  end
+  local newest
+  for session_id, model in pairs(state.models) do
+    local report, other = state.usage[session_id], model.selection
+    if report and other and other.provider_id == last.selection.provider_id
+      and other.connection_id == last.selection.connection_id
+      and other.profile_id == last.selection.profile_id
+      and (newest == nil or (report.asked_at or 0) > (newest.asked_at or 0))
+    then
+      newest = report
+    end
+  end
+  return { model_name = last.label, usage = vim.deepcopy(newest) }
+end
+
+-- Create a session with the model that the user chose last. Ask only if there
+-- is none or its account cannot use it now.
+local function new_managed(client, superseded, settled)
+  local selections = require("phenix_nvim.managed_selection")
+  local function create(selection, label, images, refused)
+    client:new_selected_session(selection, function(result, failure)
+      if failure then
+        selections.forget(client)
+        if refused and failure.code == -32602 then refused(); return end
+      elseif result then
+        state.models[result.session_id] = { label = label, selection = selection, images = images }
+      end
+      settled(result, failure)
+    end)
+  end
+  local function current()
+    if not current_client(client) then settled(nil, nil); return false end
+    if not superseded() then return true end
+    settled(nil, { kind = "superseded", message = "A newer session selection replaced this one" })
+    return false
+  end
+  local function ask(note)
+    choose_managed(client, nil, { note = note }, function(selection, problem, label, images)
+      if not current() then return end
+      if problem then settled(nil, problem) else create(selection, label, images) end
+    end)
+  end
+  local last = LastModel.get()
+  if not last then ask(); return end
+  local function unavailable_now()
+    if current() then ask(last.label .. " is not available now. Choose another.") end
+  end
+  selections.renew(client, management_of(client).anonymous_models, last.selection, function(selection)
+    if not selection then unavailable_now()
+    elseif current() then create(selection, last.label, last.images, unavailable_now) end
+  end)
 end
 
 function M.new_session(callback)
@@ -359,27 +448,8 @@ function M.new_session(callback)
       end
       if callback then callback(result, problem) end
     end
-    local capabilities = client:capabilities() or {}
-    if (capabilities.management or {}).managed_session_selection == true then
-      choose_managed(client, nil, function(selection, problem, label, images)
-        if retired_reply(client, callback) then return end
-        if revision ~= state.active_revision then
-          settled(nil, { kind = "superseded", message = "A newer session selection replaced this one" })
-        elseif problem then
-          settled(nil, problem)
-        else
-          client:new_selected_session(selection, function(result, failure)
-            if failure then
-              require("phenix_nvim.managed_selection").forget(client)
-            elseif result then
-              state.models[result.session_id] = {
-                label = label, selection = selection, images = images,
-              }
-            end
-            settled(result, failure)
-          end)
-        end
-      end)
+    if selects_models(client) then
+      new_managed(client, function() return revision ~= state.active_revision end, settled)
     else
       client:new_session(settled)
     end
@@ -391,7 +461,7 @@ end
 function M.leave_session(callback)
   connected(function(client, err)
     if err then callback(nil, err); return end
-    if ((client:capabilities() or {}).management or {}).managed_session_selection ~= true then
+    if not selects_models(client) then
       callback(false, nil)
       return
     end
@@ -437,19 +507,9 @@ local function reload(client, session_id, revision, load, callback)
   end)
 end
 
-function M.resume_session(session_id, callback)
-  state.active_revision = state.active_revision + 1
-  local revision = state.active_revision
-  connected(function(client, err)
-    if err then if callback then callback(nil, err) end; return end
-    reload(client, session_id, revision, function(done)
-      client:load_session(session_id, done)
-    end, callback)
-  end)
-end
-
 -- Keep the conversation and answer its next prompts with another model.
-local function switch_model(client, session_id, callback)
+---@param options? { accounts?: boolean, note?: string }
+local function switch_model(client, session_id, options, callback)
   local function finish(value, problem)
     if callback then callback(value, problem) end
   end
@@ -459,8 +519,9 @@ local function switch_model(client, session_id, callback)
       message = "Wait for the answer, or stop it with :Phenix cancel, before changing the model" })
     return true
   end
-  if busy() then return end
-  choose_managed(client, session_id, function(selection, problem, label, images)
+  -- Signing in or out does not have to wait for an answer.
+  if not (options and options.accounts) and busy() then return end
+  choose_managed(client, session_id, options, function(selection, problem, label, images)
     if retired_reply(client, callback) then return end
     if problem then finish(nil, problem); return end
     if busy() then return end
@@ -475,6 +536,32 @@ local function switch_model(client, session_id, callback)
       end)
     end, function(value, failure)
       finish(value and { selected = label }, failure)
+    end)
+  end)
+end
+
+function M.resume_session(session_id, callback)
+  state.active_revision = state.active_revision + 1
+  local revision = state.active_revision
+  connected(function(client, err)
+    if err then if callback then callback(nil, err) end; return end
+    reload(client, session_id, revision, function(done)
+      client:load_session(session_id, done)
+    end, function(value, problem)
+      -- The host refuses a chat whose account signed out or whose model is
+      -- gone. The conversation is still there and can go on with another one.
+      if problem and problem.code == -32602 and revision == state.active_revision
+        and selects_models(client) and management_of(client).session_model_switch == true
+      then
+        switch_model(client, session_id, {
+          note = "This chat cannot use its model now. Choose one to go on.",
+        }, function(switched, failure)
+          if failure and failure.kind == "cancelled" then failure = problem end
+          if callback then callback(switched, failure) end
+        end)
+        return
+      end
+      if callback then callback(value, problem) end
     end)
   end)
 end
@@ -732,26 +819,34 @@ function M.cancel_active()
   end)
 end
 
--- A managed host binds one account and model to a conversation when it is
--- created. There, choosing a model means creating a conversation, which the
--- editor owns because it must bind the result to a window.
-function M.choose_model(callback)
+-- Choose the model of the active session, or the one that the next session
+-- starts with. Only a host that binds a model to each conversation can do the
+-- latter; the others keep their models per session and need one first.
+---@param options? { draft?: boolean, accounts?: boolean } `draft` if the chat has no session yet
+function M.choose_model(callback, options)
+  options = options or {}
   connected(function(client, err)
     if err then if callback then callback(nil, err) end; return end
     local management = (client:capabilities() or {}).management or {}
     local fixed = management.managed_session_selection == true and not management.models
-    if not state.active then
-      if callback then callback(nil, fixed and {
-        kind = "session_required",
-        message = "Choosing a model starts a new Phenix session",
-      } or {
-        kind = "not_found",
-        message = "Create a Phenix session with :Phenix session new before choosing a model",
-      }) end
+    local session_id = not options.draft and state.active or nil
+    if fixed and session_id and management.session_model_switch == true then
+      switch_model(client, session_id, { accounts = options.accounts }, callback)
       return
     end
-    if fixed and management.session_model_switch == true then
-      switch_model(client, state.active, callback)
+    if fixed and (session_id == nil or options.accounts) then
+      choose_managed(client, nil, { accounts = options.accounts }, function(_, problem, label)
+        if retired_reply(client, callback) then return end
+        if callback then callback(not problem and { selected = label } or nil, problem) end
+      end)
+      return
+    end
+    if session_id == nil then
+      if callback then callback(nil, management.models and {
+        kind = "session_required", message = "This Phenix runtime lists models per session",
+      } or {
+        kind = "unsupported", message = "This Phenix runtime offers no choice of models",
+      }) end
       return
     end
     if fixed then

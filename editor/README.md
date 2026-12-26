@@ -112,7 +112,7 @@ the explicitly consented file backend outside the Nix store. Successful
 storage is **not** authentication: the native provider must verify the key
 against OpenAI before the account is marked authenticated. Create an active session with `:Phenix new`, then use
 `:Phenix model` to select a currently offered Responses model and send a
-prompt. The model picker requires a session and does not silently create one.
+prompt. Without a session, the picker starts one first.
 Restart and `:Phenix auth revoke openai api personal`
 must invalidate the selected credential. The profile store is an explicitly
 opted-in, locally protected file fallback **not encrypted at rest**.
@@ -207,8 +207,10 @@ Open `:Phenix new`, enter a prompt, then press Enter in normal mode or
 run `:Phenix send`. The picker shows each provider as a folder of models.
 Enter opens a folder or chooses a model, `h` goes back, `/` filters, and `q`
 closes the picker and keeps your draft.
-Providers that you can use come first. `<leader>pn` opens an empty chat, and
-`<leader>pm` opens the picker before you write or in a running chat.
+Providers that you can use come first. A new chat starts with the model that you
+chose last and asks only if it cannot use it. `<leader>pn` opens an empty chat.
+`<leader>pm` chooses a model at any time, also without a chat, and `<leader>pa`
+shows the same list to sign in, or to sign out with `x`.
 Above the prompt you see the model and how much of your Claude Code plan, OpenCode
 Go subscription or OpenRouter budget is left and when it resets. `:Phenix usage` lists every limit.
 
@@ -233,8 +235,8 @@ to choose a saved chat by its title (`session 1`, `session 2`, and so on) and re
 The launcher stores plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`
 or `~/.local/state/phenix/fbp-managed`. Only one process can own this
 directory at a time. Sign-ins and keys stay in your desktop keyring, or in
-private unencrypted files if there is none. Clearing or replacing a
-key prevents replay of chats from the previous enrollment. Re-enter keys
+private unencrypted files if there is none. After you clear or replace a
+key, its chats ask for another model when you open them. Re-enter keys
 from earlier previews. Old unbound chats cannot be resumed.
 
 The managed editor has a separate app name. The default editor is unchanged.

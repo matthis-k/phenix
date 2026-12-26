@@ -14,15 +14,17 @@ end
 
 return scenario("see how much usage is left", {
   chat.start_with_plan,
+  -- The model is chosen before there is a session, and stays with the draft.
   choose_model(),
   wait_for("glm-5.3-flash · OpenCode Go"),
-  wait_for("▰▰▰▰▰▰▰▰▰▱ month 89% left"),
-  expect("● ready"),
+  expect("1 new chat"),
   look(),
 
   -- The bar stays above what the next message refers to.
   chat.ask("How should sessions run?"),
   wait_for("I would take the second one."),
+  wait_for("▰▰▰▰▰▰▰▰▰▱ month 89% left"),
+  expect("● ready"),
   keys("<C-w>kgg/They share<CR><CR>", { interval_ms = 50 }),
   wait_for("[1] “"),
   look(),
@@ -36,11 +38,13 @@ return scenario("see how much usage is left", {
   look(),
   resize(150, 40),
 
-  -- Another chat, when little is left.
+  -- Another chat goes on with the same model and asks nothing.
   keys("<Esc>"),
   click("+ "),
   wait_for("2 new chat"),
-  choose_model(),
+  expect("glm-5.3-flash · OpenCode Go"),
+  chat.ask("And in short?"),
+  expect_no({ type = "window", filetype = "phenix-tree" }),
   wait_for("▰▱▱▱▱▱▱▱▱▱ month 12% left"),
   look(),
 
