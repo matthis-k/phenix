@@ -6,7 +6,7 @@ import "../../services/domains" as Model
 StatusIcon {
     id: root
 
-    required property Model.NetworkDomain networkState
+    required property NetworkDomain networkState
     label: networkState.indicatorLabel
     iconName: networkState.iconName
     hoverStatus: networkState.hoverStatus

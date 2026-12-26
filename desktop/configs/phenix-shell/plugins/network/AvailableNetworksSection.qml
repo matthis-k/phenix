@@ -1,13 +1,13 @@
 import QtQuick
 import QtQuick.Layouts
-import "../../../services/domains" as Model
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
 
 DashboardSection {
     id: root
-    required property Model.NetworkDomain networkState
+    required property NetworkDomain networkState
     required property Model.TrafficState traffic
     property QtObject interactionState: null
     property var networks: []

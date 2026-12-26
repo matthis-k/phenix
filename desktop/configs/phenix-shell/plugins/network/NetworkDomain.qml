@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.services
+import "../../services/domains" as Model
 
 QtObject {
     id: network
@@ -9,9 +10,14 @@ QtObject {
     required property QtObject backend
     required property QtObject interfaceBackend
     required property QtObject trafficBackend
-    readonly property TrafficState traffic: StatsTraffic { backend: network.trafficBackend }
+    readonly property Model.TrafficState traffic: Model.StatsTraffic { backend: network.trafficBackend }
 
-    readonly property WifiDomain wifi: WifiDomain { backend: network.backend }
+    readonly property WifiDomain wifi: WifiDomain {
+        backend: network.backend
+        pageGlyph: network.iconName
+        searchLabel: label
+        alert: network.connected ? 0 : 1
+    }
     // Connections from plugins: NetworkLink objects.
     property var links: []
     readonly property QtObject wired: QtObject {

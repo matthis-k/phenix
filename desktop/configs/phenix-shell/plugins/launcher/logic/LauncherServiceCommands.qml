@@ -7,7 +7,6 @@ import "SystemActionCommands.js" as SystemCommands
 QtObject {
     id: root
 
-    required property var network
     // Services that plugins add: DesktopActionsBackend.extensions.
     property var extensions: []
     required property var session
@@ -26,19 +25,12 @@ QtObject {
             Quickshell.execDetached({ command: command });
             return true;
         }
-        case "network":
-            return network.executePayload(payload);
         case "session":
             return session.executePayload(payload);
         case "dashboard":
             if (!dashboard?.openDashboard)
                 return false;
-            if (payload.link && dashboard.openNetworkLink)
-                dashboard.openNetworkLink(payload.link);
-            else if (payload.tab === "wifi" && dashboard.openWifiNetwork)
-                dashboard.openWifiNetwork("");
-            else
-                dashboard.openDashboard(payload.tab || "overview");
+            dashboard.openDashboard(payload.tab || "overview", payload);
             return true;
         default: {
             const extension = extensions.find(entry => entry.service === payload.service);

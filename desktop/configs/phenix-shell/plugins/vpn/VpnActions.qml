@@ -30,7 +30,7 @@ QtObject {
             return null;
         const scope = { behavior: { providerDiscovery: true } };
         if (intent.kind === "settings") {
-            if (!host.shellScreenState)
+            if (!host.hasPage("wifi"))
                 return null;
             const action = host.actionDto("open-settings", qsTr("Open settings"), { service: "dashboard", tab: "wifi", link: "vpn" });
             return host.backendRootDto([row("settings", qsTr("VPN Settings"), action, 0.99)], scope);

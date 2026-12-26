@@ -13,28 +13,11 @@ Scope {
     property int dashboardWidth: 392
     readonly property var dashboardTabs: DashboardPresentation.tabOrder
     property string activeTab: ""
-    property string pendingWifiNetworkId: ""
-    // The role of the network link whose page should open.
-    property string pendingNetworkLink: ""
+    // What the open page should show first: null, or an object with fields that
+    // the page knows. A launcher action passes its payload. The page resets it.
+    property var pageTarget: null
     property string dashboardPhase: "closed"
 
-    onActiveTabChanged: {
-        if (activeTab !== "wifi") {
-            pendingWifiNetworkId = "";
-            pendingNetworkLink = "";
-        }
-    }
-
-    function openWifiNetwork(id) {
-        pendingNetworkLink = "";
-        openDashboard("wifi");
-        pendingWifiNetworkId = id || "";
-    }
-    function openNetworkLink(role) {
-        pendingWifiNetworkId = "";
-        openDashboard("wifi");
-        pendingNetworkLink = role;
-    }
     readonly property bool dashboardOpen: dashboardPhase !== "closed"
     readonly property bool barExpandedForDashboard: dashboardOpen
     readonly property int dashboardTransitionMs: Config.motion.medium
@@ -63,6 +46,7 @@ Scope {
             break;
         case "closing":
             activeTab = "";
+            pageTarget = null;
             dashboardPhase = "closed";
             break;
         default:
@@ -79,14 +63,18 @@ Scope {
         transitionTimer.restart();
     }
 
-    function openDashboard(tabName) {
+    function openDashboard(tabName, target) {
         const normalizedTab = normalizeTab(tabName);
         const sameTarget = dashboardOpen && activeTab === normalizedTab;
 
-        if (sameTarget)
+        if (sameTarget) {
+            pageTarget = target ?? null;
             return;
+        }
 
+        pageTarget = null;
         activeTab = normalizedTab;
+        pageTarget = target ?? null;
         dashboardPhase = dashboardOpen ? "switching" : "opening";
         queueTransition();
     }

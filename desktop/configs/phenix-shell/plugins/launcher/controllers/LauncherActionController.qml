@@ -2,14 +2,12 @@ import QtQuick
 import QtQml
 import qs.services
 import "../logic/"
-import "../../../services/domains" as Model
 
 Item {
     readonly property var tracer: Logger.scope("launcher.actions", { category: "launcher" })
     readonly property var prof: Profiler.scope("launcher.actions", { category: "launcher" })
     id: root
 
-    required property Model.FeatureSet features
     property var actionExtensions: []
     required property QtObject sessionCommands
     property var dashboardCommands: null
@@ -84,7 +82,6 @@ Item {
 
     LauncherServiceCommands {
         id: serviceCommands
-        network: root.features.network
         extensions: root.actionExtensions
         session: root.sessionCommands
         dashboard: root.dashboardCommands

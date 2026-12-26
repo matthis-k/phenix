@@ -24,8 +24,11 @@ TreeBackendBase {
     //   changed()     a signal that its results are out of date
     // and may have:
     //   scopeRoot(query, context, host)   its answer to a query, or null
-    //   route         the queries it answers alone
-    //   roots(host)   its groups in the tree, networkNode(host) its entry under Networking
+    //   route         the queries it answers alone, or a list of them
+    //   help          its entry in the list of sources: `backendId`, `enabled`, `helpTitle`,
+    //                 `helpDescription`, `helpIcon`, `helpPrefixes`
+    //   roots(host)   its groups in the tree, networkNode(host) its entry under
+    //                 Networking, which the network plugin adds
     //   controls      the `control.target` names of its sliders and switches, with
     //                 readControl(control) for the state and writeControl(control, value).
     //                 The state has `value`, `enabled`, `sliderTint`, and may have
@@ -44,7 +47,7 @@ TreeBackendBase {
     maxResults: 8
     dynamicCompositeRoot: false
     scopedRootProvider: scopeRoot
-    routes: extensions.map(extension => extension.route).filter(Boolean).concat([
+    routes: [].concat(...extensions.map(extension => extension.route ?? []), [
         { prefix: ":", priority: 120, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
     ])
@@ -54,7 +57,6 @@ TreeBackendBase {
     property Providers.SystemActionsProvider systemActions: Providers.SystemActionsProvider {}
     property QtObject screenshotActions: Actions.ScreenshotActions { choices: root.systemActions.screenshotChoices }
     property QtObject dashboardActions: Actions.DashboardActions { navigation: root.dashboardNavigation }
-    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; extensions: root.extensions; host: root }
 
     property Timer refreshTimer: Timer {
         interval: 40
@@ -77,15 +79,12 @@ TreeBackendBase {
 
     Instantiator {
         model: root.features.added
-        Connections { required property var modelData; target: modelData.domain; function onGlyphChanged() { root.refreshActive(); } }
+        Connections { required property var modelData; target: modelData.domain; function onPageGlyphChanged() { root.refreshActive(); } }
     }
     Instantiator {
         model: root.extensions
         Connections { required property var modelData; target: modelData; function onChanged() { root.refreshActive(); } }
     }
-    Connections { target: root.features.network.wifi; function onCheckedChanged() { root.refreshActive(); } function onWifiHardwareEnabledChanged() { root.refreshActive(); } function onConnectedSsidChanged() { root.refreshActive(); } function onConnectedNetworkChanged() { root.refreshActive(); } }
-
-    Connections { target: root.features.network.wired; function onConnectedChanged() { root.refreshActive(); } }
 
     function scopeRoot(query, context) {
         for (const extension of root.extensions) {
@@ -101,13 +100,16 @@ TreeBackendBase {
 
     function queryText(query) { return systemActions.normalize(query?.raw); }
 
+    // Whether there is a dashboard with this page.
+    function hasPage(tab) { return !!root.shellScreenState && root.dashboardNavigation.tabOrder.includes(tab); }
+
     // The key that opens a result's page of the dashboard, if there is one.
     function pageInteractions(label, payload) {
-        return root.shellScreenState ? { settings: { label, recipe: [["run-service", payload]], dismiss: "dismiss" } } : {};
+        return root.hasPage(payload.tab) ? { settings: { label, recipe: [["run-service", payload]], dismiss: "dismiss" } } : {};
     }
 
     function pageIntent(tab, title, icon, accent) {
-        return root.shellScreenState ? { id: "dashboard." + tab, title, subtitle: qsTr("Quick Settings"), icon, accent,
+        return root.hasPage(tab) ? { id: "dashboard." + tab, title, subtitle: qsTr("Quick Settings"), icon, accent,
             navigation: true, actionLabel: qsTr("Open settings"), payload: { service: "dashboard", tab } } : null;
     }
 
@@ -301,7 +303,6 @@ TreeBackendBase {
             sessionActions.roots({}),
             screenshotActions.roots({}),
             root.shellScreenState ? dashboardActions.roots() : [],
-            networkActions.roots({}),
             ...extensions.map(extension => extension.roots?.(root) ?? [])
         ).filter(Boolean);
     }

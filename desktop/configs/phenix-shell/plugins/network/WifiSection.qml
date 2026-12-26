@@ -1,14 +1,14 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import "../../../services/domains" as Model
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
 
 SemanticColumn {
     id: root
-    required property Model.NetworkDomain networkState
+    required property NetworkDomain networkState
     required property Model.TrafficState traffic
     required property bool forcedDetailed
     property QtObject interactionState: null
