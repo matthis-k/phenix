@@ -3,6 +3,7 @@
 local changes = require("phenix.review.changes")
 local code = require("phenix.review.code")
 local comment = require("phenix.review.comment")
+local explain_diff = require("phenix.review.explain")
 local git = require("phenix.review.git")
 local guide = require("phenix.review.guide")
 local page = require("phenix.review.page")
@@ -51,7 +52,7 @@ local HELP = {
   "S        send the comments to the agent, or copy them",
   "A        approve: merge this commit into your checkout",
   "X        discard: delete the branch",
-  "E        ask the agent to explain the change",
+  "E        ask the agent, or the current chat, to explain the change",
   "R        load what changed since",
   "q        close; comments stay",
 }
@@ -75,7 +76,7 @@ local function decided()
   vim.api.nvim_exec_autocmds("User", { pattern = "PhenixReviewDecided", modeline = false })
 end
 
-local close
+local close, load
 
 -- Page ----------------------------------------------------------------------
 
@@ -394,16 +395,30 @@ local function send_to(review, session, text)
   local change, notes = review.change, review.record.notes
   close(review)
   require("phenix_nvim.actions").load_session(session, function()
-    record.write(change, { notes = {}, viewed = review.record.viewed, sent = change.commit })
+    record.write(change, { notes = {}, viewed = review.record.viewed, sent = change.commit, guide = review.record.guide })
     decided()
     require("phenix_nvim.runtime").prompt(session, { { kind = "text", text = text } }, function(_, problem)
       if problem == nil then return end
       -- They may not have reached the agent. New ones may exist by now.
       local kept = record.read(change)
-      record.write(change, { notes = vim.list_extend(vim.deepcopy(notes), kept.notes), viewed = kept.viewed })
+      record.write(change, { notes = vim.list_extend(vim.deepcopy(notes), kept.notes), viewed = kept.viewed,
+        guide = kept.guide })
       decided()
       warn("The turn failed, so your comments are still in the review")
     end)
+  end)
+end
+
+---Find out whether the current chat may get something of this review.
+---@param yes string what the chat would do
+---@param no string what happens else
+---@param done fun(session?: string) not called if the user leaves the question
+local function with_chat(review, yes, no, done)
+  local ai, session = review.change.ai, current_chat()
+  if not ai or session == nil then return done(nil) end
+  if ai ~= "ask" then return done(session) end
+  vim.ui.select({ yes, no }, { prompt = "Use the current chat for this diff?" }, function(_, choice)
+    if choice ~= nil and reviews[review.tab] == review then done(choice == 1 and session or nil) end
   end)
 end
 
@@ -415,16 +430,8 @@ local function send(review)
   end
   local text = comment.message(("About %s:"):format(change.title or "branch " .. change.branch), notes,
     change.kind == "uncommitted" or change.kind == "patch")
-  local session = change.ai and current_chat()
-  if not session then return copy(text) end
-  if change.ai ~= "ask" then return send_to(review, session, text) end
-  local actions = { "Send them to the current chat", "Copy them" }
-  vim.ui.select(actions, { prompt = "Your comments" }, function(_, choice)
-    if choice == 1 and reviews[review.tab] == review then
-      send_to(review, session, text)
-    elseif choice == 2 then
-      copy(text)
-    end
+  with_chat(review, "Send your comments to the current chat", "Copy them", function(session)
+    if session then send_to(review, session, text) else copy(text) end
   end)
 end
 
@@ -467,10 +474,63 @@ local function discard(review)
   say(("Deleted. For now `git branch NAME %s` still brings it back"):format(change.commit:sub(1, 12)))
 end
 
+-- Diffs that a chat was asked to explain, by name. The page may be closed before
+-- the answer is there.
+---@type table<string, { change: phenix.review.Change, hunks: phenix.review.Hunk[], session: string,
+--- before?: table what it published until then }>
+local pending = {}
+
+---@return boolean whether an answer arrived
+local function take_answer(id)
+  local wanted = pending[id]
+  local agent = wanted and require("phenix_nvim.runtime").agent(wanted.session)
+  local guide = agent and explain_diff.guide(wanted.change, wanted.hunks, (agent.published or {}).explained)
+  if guide == nil or vim.deep_equal(agent.published.explained, wanted.before) then return false end
+  pending[id] = nil
+  for _, review in pairs(reviews) do
+    local change = review.change
+    if change.branch == wanted.change.branch and change.project == wanted.change.project then
+      review.asked = nil
+      review.record.guide = guide
+      save(review)
+      if load(review, change) == nil then render(review) end
+      return true
+    end
+  end
+  local kept = record.read(wanted.change)
+  kept.guide = guide
+  record.write(wanted.change, kept)
+  return true
+end
+
+local function ask_chat(review)
+  local change, id = review.change, explain_diff.id(review.change)
+  if not change.ai then
+    return warn(change.context == false and "The code of this diff is not here, so no agent is asked. :help phenix.review.review()"
+      or "This review was opened without agents")
+  end
+  if current_chat() == nil then return warn("Open a chat with :Phenix first") end
+  with_chat(review, "Let the current chat explain it", "Only show it", function(session)
+    if session == nil then return end
+    review.asked = true
+    render(review)
+    local runtime = require("phenix_nvim.runtime")
+    local published = (runtime.agent(session) or {}).published or {}
+    pending[id] = { change = change, hunks = review.hunks, session = session, before = vim.deepcopy(published.explained) }
+    runtime.prompt(session, { { kind = "text", text = explain_diff.prompt(change, review.hunks) } },
+      function(_, problem)
+        if pending[id] == nil or take_answer(id) then return end
+        pending[id], review.asked = nil, nil
+        if reviews[review.tab] == review then render(review) end
+        warn(problem and problem.message or "The agent did not explain the diff. Its answer is in the chat")
+      end)
+  end)
+end
+
 local function explain(review)
   local session = review.change.session
-  if session == nil then return warn("No agent made this change") end
   if review.asked then return end
+  if session == nil then return ask_chat(review) end
   local runtime = require("phenix_nvim.runtime")
   review.asked = true
   render(review)
@@ -525,18 +585,20 @@ end
 
 ---Read everything about the change from Git and arrange it.
 ---@return string? problem
-local function load(review, change)
+function load(review, change)
   local hunks, problem = change.hunks, nil
   if hunks == nil then hunks, problem = git.hunks(change.project, change.base, change.commit) end
   if hunks == nil then return problem end
   local explained
-  if change.guide ~= nil and change.guide.commit ~= change.commit then
+  local kept = record.read(change)
+  local found = change.guide or kept.guide
+  if found ~= nil and (found.commit ~= change.commit or (found.base or change.base) ~= change.base) then
     -- Without that commit nothing counts as explained.
-    explained = git.hunks(change.project, change.base, change.guide.commit) or {}
+    explained = git.hunks(change.project, found.base or change.base, found.commit) or {}
   end
-  review.change, review.hunks, review.guide, review.newer = change, hunks, change.guide, nil
-  review.record = record.read(change)
-  review.segments, review.rest = guide.arrange(hunks, change.guide and change.guide.segments or {}, explained)
+  review.change, review.hunks, review.guide, review.newer = change, hunks, found, nil
+  review.record = kept
+  review.segments, review.rest = guide.arrange(hunks, found and found.segments or {}, explained)
   review.keys = vim.tbl_map(function(hunk) return vim.fn.sha256(guide.content(hunk)) end, hunks)
   review.order = {}
   local listed = {}
@@ -604,6 +666,7 @@ end
 
 ---Take over what agents tell. Shown code changes only when the user asks.
 function M.refresh()
+  for id in pairs(pending) do take_answer(id) end
   if next(reviews) == nil then return end
   for _, change in ipairs(changes.all()) do
     for _, review in pairs(reviews) do

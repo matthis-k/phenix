@@ -44,14 +44,16 @@ yank or search code, because side by side every line of the page has both.
                                                              *phenix.review.review()*
 In Lua, `require("phenix.review").review({diffs}, {options})` takes such a name, the
 text of a patch, or a list of patches that become one review. `options.ai` says
-whether `S` sends your comments to the current chat if no agent made the change:
+whether the current chat may help if no agent made the change. `E` then asks it for an
+explanation, and `S` sends it your comments. Nothing goes to it before you press one
+of them, because a diff can have more in it than you want to share.
 
   nil      yes if the code is in the current directory. A patch that does not apply
-           there is only shown. One that only adds files applies anywhere, so `S`
-           asks with |vim.ui.select()|
+           there is only shown. One that only adds files applies anywhere, so
+           the keys ask with |vim.ui.select()|
   true     yes; without the code, the agent sees only the patch
-  false    no, `S` copies them
-  "ask"    ask when you press `S`
+  false    no, `S` copies your comments
+  "ask"    ask when you press a key
 
 A patch can come from anywhere. If it applies to your files, or already is in
 them, the page shows it like any other change, and `<CR>` opens whole files. This
@@ -80,7 +82,8 @@ KEYS                                                       *phenix-review-keys*
            there is none or the code is not here, see |phenix.review.review()|
   A        approve: merge the commit into your checkout, after a question
   X        discard: delete the branch, after a question
-  E        ask the agent to explain the change
+  E        ask the agent, or the current chat, to explain the change. The chat gets
+           the whole diff
   R        load what changed since; the code never changes by itself
   q        close; comments and what you have seen stay
   g?       show the keys

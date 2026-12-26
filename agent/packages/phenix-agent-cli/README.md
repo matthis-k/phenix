@@ -727,7 +727,7 @@ You talk to the chat you opened, and it reports what the agents found.
 
 | Plugin | Adds |
 | --- | --- |
-| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them |
+| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` |
 | `session.review` | Tools to let two models work on one change until both approve it |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 
@@ -811,6 +811,11 @@ words to put above them. `guide` explains the change in `segments` that name hun
 `path`, `old` and `new` (first line and number of lines). It holds for `guide.commit`
 only. A client must take the hunks from Git and show those that no segment names; the
 options to get the same ones are in `Worktree::hunks` of `phenix-orchestrator`.
+
+A session that the user opened publishes `explained` after it called `diff-explain`: the
+name of a `diff` from the user's message, an `overview` and `segments` with the numbers of
+`hunks`. The client that sent the diff gave it the name and the numbers, and must show
+hunks that no segment names, too. The tool reads no files.
 
 A `user_message_chunk` that another session wrote has an `origin` in its `_meta`.
 Updates that `session/load` replays have `replay`.

@@ -1,4 +1,5 @@
 -- The review shows every change, whatever the explanation or a setting says.
+local explain = require("phenix.review.explain")
 local git = require("phenix.review.git")
 local guide = require("phenix.review.guide")
 local comment = require("phenix.review.comment")
@@ -242,6 +243,16 @@ equal(found.texts.new, { code = { "x", "now?" } })
 found = assert(sources.patch("--- /dev/null\n+++ b/a new\n@@ -0,0 +1 @@\n+x\n"))
 assert(found.context == "ask" and found.state:find("^applies"), "a new file fits anywhere")
 equal(state(), held)
+-- A chat explains hunks by number. Wrong numbers and other diffs change nothing.
+local prompt = explain.prompt(found, found.hunks or hunks(found.base, found.commit))
+assert(prompt:find(explain.id(found), 1, true) and prompt:find("[1] a new, new file\n```diff\n", 1, true), prompt)
+local answer = { diff = explain.id(found), segments = { { title = "One", text = "Text", hunks = { 7, 1 } } } }
+local told = explain.guide(found, hunks(found.base, found.commit), answer)
+equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 } } })
+assert(explain.guide(found, {}, { diff = "other", segments = {} }) == nil)
+local huge = { path = "x", text = ("ä"):rep(100000) }
+assert(#explain.prompt(found, { huge, huge }) < 100 * 1024 and explain.prompt(found, { huge, huge }):find("bytes left out", 1, true))
+
 -- Several patches are one review, and what they do to a line one after the other
 -- is one change.
 found = assert(sources.any({ patch_of("now", "then"), patch_of("then", "later") }))

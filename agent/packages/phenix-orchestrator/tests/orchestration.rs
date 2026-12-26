@@ -1216,3 +1216,24 @@ fn a_blocked_reviewer_ends_the_review_until_the_user_acts() {
             .any(|m| m.prompt.text.contains("no agreement after"))
     });
 }
+
+#[test]
+fn a_chat_explains_a_diff_from_the_message() {
+    let test = Test::new("diff", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call(
+            "diff-explain",
+            json!({"diff": "d1", "segments": [{"title": "One", "text": " "}]}),
+        ),
+        (MAIN, text) if text.contains("needs a title and a text") => {
+            let segments = json!([{"title": "One", "text": "Needed", "hunks": [2, 1]}]);
+            Act::Call("diff-explain", json!({"diff": "d1", "segments": segments}))
+        }
+        (_, input) => Act::Say(input.into()),
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert_eq!(answer, "recorded");
+    let explained = &test.service.published(MAIN)["explained"];
+    assert_eq!(explained["diff"], "d1");
+    assert_eq!(explained["segments"][0]["hunks"], json!([2, 1]));
+}

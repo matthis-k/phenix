@@ -16,6 +16,8 @@ use std::{fmt::Write as _, fs, path::PathBuf};
 const KEY: &str = "change";
 const DIRECTORY: &str = "changes";
 const EXPLAIN: &str = "change-explain";
+const EXPLAIN_DIFF: &str = "diff-explain";
+const EXPLAINED: &str = "explained";
 /// Of all hunks together, as the tool shows them.
 const SHOWN: usize = 96 * 1024;
 
@@ -267,10 +269,9 @@ fn explain(service: &Service, session: &str, arguments: Explain) -> Result<Value
     Ok(json!({"recorded": true, "shown_as_not_explained": left}))
 }
 
-/// Offer the tool in a session that works on a change.
-pub fn offer_explain(context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
-    let (service, id) = (context.service.clone(), context.session.id.clone());
-    let segments = json!({
+/// How a model groups the hunks of a diff.
+fn segments() -> Value {
+    json!({
         "type": "array",
         "description": "In the order in which you would explain the change. Group hunks by \
             what they are for, also across files",
@@ -290,7 +291,16 @@ pub fn offer_explain(context: &Context, parts: Parts) -> Result<Parts, CallbackE
             "required": ["title", "text", "hunks"],
             "additionalProperties": false,
         },
-    });
+    })
+}
+
+fn overview() -> Value {
+    text("What the whole change does and how its segments fit together, in a few sentences")
+}
+
+/// Offer the tool in a session that works on a change.
+pub fn offer_explain(context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
+    let (service, id) = (context.service.clone(), context.session.id.clone());
     offer(
         parts,
         EXPLAIN,
@@ -299,15 +309,48 @@ pub fn offer_explain(context: &Context, parts: Parts) -> Result<Parts, CallbackE
          those that no segment names are shown as not explained. A new call replaces the \
          earlier explanation.",
         &[
-            (
-                "overview",
-                text(
-                    "What the whole change does and how its segments fit together, in a few sentences",
-                ),
-                false,
-            ),
-            ("segments", segments, false),
+            ("overview", overview(), false),
+            ("segments", segments(), false),
         ],
         move |arguments, _| explain(&service, &id, arguments),
+    )
+}
+
+#[derive(ContractValue, Serialize, Deserialize)]
+#[contract(schema = "agent.session.diff-explain")]
+struct ExplainDiff {
+    #[serde(default)]
+    diff: String,
+    #[serde(default)]
+    overview: String,
+    #[serde(default)]
+    segments: Vec<Part>,
+}
+
+/// Offer a tool that explains a diff from the user's message. It reads nothing:
+/// the client that sent the diff knows its hunks and checks their numbers.
+pub fn offer_explain_diff(context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
+    let (service, id) = (context.service.clone(), context.session.id.clone());
+    offer(
+        parts,
+        EXPLAIN_DIFF,
+        "Explain a diff to the user, who reviews it with your text beside the code. Only for \
+         a message that asks for it and gives the diff a name and its hunks numbers.",
+        &[
+            ("diff", text("The name of the diff"), true),
+            ("overview", overview(), false),
+            ("segments", segments(), true),
+        ],
+        move |arguments: ExplainDiff, _| {
+            let blank = |part: &Part| part.title.trim().is_empty() || part.text.trim().is_empty();
+            if arguments.diff.is_empty() || arguments.segments.is_empty() {
+                return Err("name the diff and give at least one segment".into());
+            }
+            if arguments.segments.iter().any(blank) {
+                return Err("every segment needs a title and a text".into());
+            }
+            service.publish(&id, EXPLAINED, json!(arguments));
+            Ok("recorded".into())
+        },
     )
 }

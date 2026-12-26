@@ -157,7 +157,13 @@ local function turn(session, prompt, answer, origin)
       end
     end
   end
-  if words:find("greeting", 1, true) then
+  local diff = words:match("Call diff%-explain with the name (%x+)")
+  if diff ~= nil then
+    call(session, "diff-explain")
+    session.published = { explained = { diff = diff, overview = "One line changes.",
+      segments = { { title = "What it returns", text = "Callers get a second value.", hunks = { 1 } } } } }
+    answer = "I explained it."
+  elseif words:find("greeting", 1, true) then
     answer = work(session)
   elseif words:find("Fix", 1, true) then
     for _, step in ipairs({ { "I read the test first.\n\n", "workspace-read" },

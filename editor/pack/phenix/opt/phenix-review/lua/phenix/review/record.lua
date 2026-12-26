@@ -4,6 +4,7 @@ local M = {}
 ---@class phenix.review.Record
 ---@field notes phenix.review.Note[]
 ---@field viewed table<string, boolean> by hash of the hunk
+---@field guide? table an explanation that the user asked for
 ---@field sent? string the commit that the user sent back
 
 local function file(change)
@@ -20,14 +21,14 @@ function M.read(change)
     handle:close()
   end
   if not found or type(value) ~= "table" then value = {} end
-  return { notes = value.notes or {}, viewed = value.viewed or {}, sent = value.sent }
+  return { notes = value.notes or {}, viewed = value.viewed or {}, sent = value.sent, guide = value.guide }
 end
 
 ---@param record phenix.review.Record
 function M.write(change, record)
   local path = file(change)
   vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local value = { notes = record.notes, sent = record.sent,
+  local value = { notes = record.notes, sent = record.sent, guide = record.guide,
     viewed = next(record.viewed) and record.viewed or vim.empty_dict() }
   local handle = assert(io.open(path .. ".new", "w"))
   handle:write(vim.json.encode(value))

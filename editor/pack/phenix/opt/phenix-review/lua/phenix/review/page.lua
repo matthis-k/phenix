@@ -252,8 +252,9 @@ function M.compose(review, width)
       add("stale", { { "Explained at " .. review.guide.commit:sub(1, 8) .. ". What changed since is not explained.",
         "PhenixReviewRest" } })
     end
-  elseif change.session ~= nil then
-    add("ask", { { review.asked and "The agent was asked for an explanation." or "E asks the agent for an explanation.",
+  elseif change.session ~= nil or change.ai then
+    add("ask", { { review.asked and "The agent was asked for an explanation."
+      or change.session and "E asks the agent for an explanation." or "E asks the current chat for an explanation.",
       "PhenixReviewDim" } })
   end
   notes_of(comment.WHOLE, {})
