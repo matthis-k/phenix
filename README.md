@@ -6,7 +6,7 @@ install them are in [phenix-hosts](https://github.com/matthis-k/phenix-hosts).
 
 | Folder | Contents | Start it |
 | --- | --- | --- |
-| [`agent/`](agent/packages/phenix-agent-cli/README.md) | AI agent and its launcher | `nix run .#phenix` |
+| [`agent/`](agent/packages/phenix-agent-cli/README.md) | AI agent and its launcher | `nix run .#phenix-agent` |
 | [`canvas/`](canvas/README.md) | Drawing and notes, for Linux and Android | `nix run .#phenix-canvas` |
 | `desktop/` | Shell, Hyprland session, greeter, lock screen | `nix run .#phenix-shell` |
 | [`editor/`](editor/README.md) | Neovim distribution | `nix run .#phenix-nvim` |
@@ -19,11 +19,27 @@ The agent needs a frontend. This runs it with the offline provider, without an
 account:
 
 ```sh
-echo hello | nix run .#phenix -- run --frontend terminal --provider fake --database :memory:
+echo hello | nix run .#phenix-agent -- run --frontend terminal --provider fake --database :memory:
 ```
 
 The default editor still runs the agent from before the graph rewrite, the
 `phenix-ai-legacy` input, until phenix-ai#1497 is accepted.
+
+## Program names
+
+A program that Phenix configures is `phenix#<program>`, and it is also the plain
+command `<program>` on the [Phenix machines](https://github.com/matthis-k/phenix-hosts).
+Programs without Phenix settings are not offered here: use `nixpkgs#<program>`.
+
+| Program | What Phenix adds |
+| --- | --- |
+| `phenix` | Its own command: `phenix switch` updates the machine, `phenix reload-shell` restarts the shell |
+| `hyprland`, `kitty` | Settings and keys |
+| `fish`, `starship` | Settings, aliases and theme |
+| `git` | Defaults and delta. Your own settings and identity win |
+| `zen` | Policies. Bookmarks, search engines and extensions need the Home Manager module |
+| `satty`, `screenshot-tools` | Annotation settings, and the `screen-*` commands |
+| `localsend` | The machine's name and a fixed port |
 
 ## Use it from another flake
 
