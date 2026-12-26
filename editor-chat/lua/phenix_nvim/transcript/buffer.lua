@@ -140,9 +140,9 @@ local function user_lines(node)
   return lines
 end
 
--- Tool calls and what agents say are lines that open.
+-- Tool calls and the work with agents are lines that open.
 local function opens(node)
-  return node ~= nil and (node.kind == "tool" or node.kind == "report")
+  return node ~= nil and (node.kind == "tool" or node.kind == "agents")
 end
 
 -- The line that opens right before (-1) or after (1) this one.
@@ -176,7 +176,8 @@ local function lines_for(view, node)
         break
       end
     end
-    local shown = (node.agent and agents_view or tool_view).rows(node, view.tool_modes[node.id], width)
+    local shown = node.kind == "tool" and tool_view.rows(node, view.tool_modes[node.id], width)
+      or agents_view.rows(node, view.last_projection, view.agents, view.tool_modes, width)
     view.rows[node.id] = shown
     local lines = vim.tbl_map(rows.line, shown)
     -- Lines that follow each other are one block.
@@ -461,11 +462,25 @@ local function node_under_cursor(view, win)
   return node_at(view, vim.api.nvim_win_get_cursor(win)[1] - 1)
 end
 
--- Draw the node again and keep the cursor on the line that was opened or closed.
-local function show_mode(view, win, node, mode)
-  view.tool_modes[node.id] = mode
+-- The row of a tool call or of the work with agents that the cursor is on.
+---@return phenix.Row?
+local function row_under_cursor(view, win)
+  local node, first = node_under_cursor(view, win)
+  return opens(node) and view.rows[node.id][vim.api.nvim_win_get_cursor(win)[1] - first] or nil
+end
+
+-- Open or close what the cursor is on, and keep the cursor on its line.
+---@param change fun(mode: phenix.ViewMode): phenix.ViewMode
+local function change_mode(view, win, node, change)
+  local id = (row_under_cursor(view, win) or {}).node or node.id
+  view.tool_modes[id] = change(view.tool_modes[id] or "compact")
   M.render_node(node, view.key)
-  vim.api.nvim_win_set_cursor(win, { node_rows(view, node.id) + 1, 0 })
+  for index, row in ipairs(view.rows[node.id]) do
+    if id == node.id or row.node == id then
+      vim.api.nvim_win_set_cursor(win, { node_rows(view, node.id) + index, 0 })
+      break
+    end
+  end
 end
 
 function M.set_tool_mode(win, key, mode)
@@ -486,7 +501,7 @@ function M.set_tool_mode(win, key, mode)
     if mode ~= "compact" and mode ~= "human" and mode ~= "protocol" then
       return false
     end
-    show_mode(view, win, node, mode)
+    change_mode(view, win, node, function() return mode end)
   else
     return false
   end
@@ -508,15 +523,14 @@ function M.toggle_tool(win, key)
     disclosure.toggle(view.disclosure, node.id)
     M.render_node(node, key)
   elseif opens(node) then
-    show_mode(view, win, node, (view.tool_modes[node.id] or "compact") == "compact" and "human" or "compact")
+    change_mode(view, win, node, function(mode) return mode == "compact" and "human" or "compact" end)
   else
     return false
   end
   return true
 end
 
----The agents that the session of this chat started. While one works, a status
----stands below the transcript.
+---The agents that the session of this chat started, to count them.
 ---@param agents table<string, phenix.Agent> by session
 function M.set_agents(key, agents)
   local view = store(key)
@@ -524,20 +538,25 @@ function M.set_agents(key, agents)
     return
   end
   view.agents = vim.deepcopy(agents)
-  M.draw_footer(view)
-  scroll_to_tail(key)
+  for _, id in ipairs(view.last_projection and view.last_projection.order or {}) do
+    if view.last_projection.nodes[id].kind == "agents" and view.marks[id] ~= nil then
+      M.render_node(view.last_projection.nodes[id], key)
+    end
+  end
 end
 
 ---The chat of the agent that the line under the cursor is about.
 ---@return string? session_id
 function M.agent_under_cursor(win)
   local view = window_keys[win] ~= nil and store(window_keys[win]) or nil
-  local node = view and node_under_cursor(view, win)
-  if node == nil or node.agent == nil then
+  local row = view and row_under_cursor(view, win)
+  if row == nil then
     return nil
   end
+  local node = view.last_projection.nodes[row.node] or {}
+  local name = row.agent or node.agent
   for id, agent in pairs(view.agents) do
-    if agent.name == node.agent then
+    if name ~= nil and agent.name == name then
       return id
     end
   end
@@ -733,19 +752,14 @@ function M.set_queued(key, texts)
     return
   end
   view.queued = vim.deepcopy(texts)
-  M.draw_footer(view)
+  M.draw_queued(view)
   scroll_to_tail(key)
 end
 
--- What is not part of the conversation yet: working agents, waiting prompts.
-function M.draw_footer(view)
+function M.draw_queued(view)
   local target = M.ensure(view.key)
   vim.api.nvim_buf_clear_namespace(target, queue_namespace, 0, -1)
   local lines = {}
-  local status = agents_view.status(view.agents, (view.last_projection or {}).started or {}, picture_width(view))
-  if status ~= nil then
-    table.insert(lines, vim.list_slice(status, 1, #status))
-  end
   for _, text in ipairs(view.queued) do
     local body = vim.trim((reference.parse(text)):gsub("%s+", " "))
     local room = math.max(10, picture_width(view) - 12)
@@ -875,6 +889,9 @@ function M.link(win)
   local node, first = nil, nil
   if view ~= nil then
     node, first = node_under_cursor(view, win)
+  end
+  if node ~= nil and node.kind == "agents" and (row_under_cursor(view, win) or {}).agent then
+    return nil, M.agent_under_cursor(win)
   end
   if node == nil or node.kind ~= "message" or node.role ~= "user" then
     return nil
@@ -1050,10 +1067,30 @@ function M.render_node(node, key)
   style_node(view, node, start_row, lines)
   schedule_references(view)
   schedule_markdown(view)
-  if #view.queued > 0 or next(view.agents) ~= nil then
-    M.draw_footer(view)
+  if #view.queued > 0 then
+    M.draw_queued(view)
   end
   scroll_to_tail(key)
+end
+
+---Take out the messages that are part of another node now.
+function M.remove_folded(projection, key)
+  local view = store(key)
+  local shown = {}
+  for _, id in ipairs(projection.order) do
+    shown[id] = true
+  end
+  for id, mark in pairs(view.marks) do
+    if not shown[id] then
+      local first, last = node_rows(view, id)
+      local target = M.ensure(key)
+      vim.bo[target].modifiable = true
+      vim.api.nvim_buf_set_lines(target, first, last + 1, false, {})
+      vim.bo[target].modifiable = false
+      vim.api.nvim_buf_del_extmark(target, namespace, mark)
+      view.marks[id] = nil
+    end
+  end
 end
 
 function M.remember_projection(projection, key)

@@ -1,5 +1,5 @@
--- Agents take part in the conversation, one line for each message. The line opens
--- and leads to the chat of the agent.
+-- The work of agents is one line that counts them. It opens to their messages and
+-- leads to the chat of each agent.
 local chat = loadfile(vim.fs.joinpath(vim.fs.dirname(arg[1]), "support/chat.lua"), "t", getfenv(1))()
 
 ---Put the cursor on the line with this text and press the keys.
@@ -11,15 +11,19 @@ return scenario("follow agents in the conversation", {
   chat.start,
   chat.ask("Please split this"),
   wait_for("I thanked write-tests."),
-  -- Each message is a line where it was said.
-  expect("▸ + review-parser  Please do this: review-parser."),
-  expect("▸ review-parser  Done: review-parser."),
-  expect("▸ → review-parser  Thank you, that helps."),
+  expect("I started two sessions."),
+  expect("▸ Subagents  2 done · 2 total"),
+  expect_no("review-parser."),
   expect_no("Report from agent"),
-  expect_no("I will tell the user:"),
-  expect_no("2 subagents"),
   look(),
   keys("<C-w>k"),
+  on("▸ Subagents", "<CR>"),
+  wait_for("▸ + review-parser  Please do this: review-parser."),
+  expect("● write-tests  done"),
+  expect("▸ review-parser  Done: review-parser."),
+  expect("▸ → review-parser  Thank you, that helps."),
+  expect("▸ Assistant  I thanked review-parser."),
+  look(),
   on("→ review-parser", "<CR>"),
   wait_for("I will tell the user:"),
   expect("2. what is still open"),

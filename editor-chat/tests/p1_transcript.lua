@@ -133,8 +133,8 @@ local lines = vim.api.nvim_buf_get_lines(buffer.ensure(), 0, -1, false)
 assert(vim.tbl_contains(lines, "Prompt: greet") and vim.tbl_contains(lines, "answer"))
 print("Interrupted attempts stay separate from completed and partial answers")
 
--- What a session tells its agents and hears from them stands where it was said,
--- as a line that opens. The chat of an agent shows the same messages in full.
+-- What a session tells its agents and hears from them is behind one line that
+-- counts the agents. The chat of an agent shows the same messages in full.
 local ORIGIN = "io.github.matthis-k.phenix-ai/origin"
 local function agent_call(id, call, name, input)
   update(id, "tool_call", { toolCallId = call, title = name .. " (local)", status = "pending", rawInput = input })
@@ -153,6 +153,7 @@ message("lead", "Report from agent haiku:\n\nHello *there*", "haiku")
 agent_call("lead", "3", "agent-message", { name = "deepseek", text = "hey deepseek\n\nHaiku says hello" })
 said("lead", "I passed it on.")
 agent_call("lead", "4", "agent-stop", { name = "haiku" })
+said("lead", "The result:\n\nBoth said hello.")
 message("lead", "Thanks")
 agent_call("lead", "5", "agent-message", { name = "haiku", text = "bye" })
 -- Not one of its agents, so it belongs to the conversation.
@@ -172,10 +173,9 @@ end
 local function shows(expected)
   assert(vim.deep_equal(filled(), expected), vim.inspect(filled()))
 end
-shows({ "You", "Let them talk", "Assistant", "I start two.",
-  " ▸ + haiku  Say hello", " ▸ + deepseek  Say hello", " ▸ haiku  Hello *there*",
-  " ▸ → deepseek  hey deepseek", "I passed it on.", " ▸ ■ haiku  stopped",
-  "You", "Thanks", " ▸ → haiku  bye", "From someone", "Look at this" })
+shows({ "You", "Let them talk", "Assistant", "I start two.", " ▸ Subagents  2 done · 2 total",
+  "Assistant", "The result:", "Both said hello.",
+  "You", "Thanks", " ▸ Subagents  1 done · 1 total", "From someone", "Look at this" })
 
 local function on(value)
   for row, line in ipairs(text()) do
@@ -190,6 +190,26 @@ buffer.set_agents("lead", {
   ["id-haiku"] = { name = "haiku", state = "running", parent = "lead", model = "claude/haiku" },
   ["id-deepseek"] = { name = "deepseek", state = "idle", parent = "lead" },
 })
+-- What an agent does now counts for the last prompt that it works for.
+assert(on("▸ Subagents"):find("2 done · 2 total", 1, true))
+on("1 running · 1 total")
+buffer.set_agents("lead", {
+  ["id-haiku"] = { name = "haiku", state = "idle", parent = "lead", model = "claude/haiku" },
+  ["id-deepseek"] = { name = "deepseek", state = "running", parent = "lead" },
+})
+on("▸ Subagents  1 running · 1 done · 2 total")
+assert(buffer.agent_under_cursor(win) == nil)
+assert(buffer.toggle_tool(win))
+assert(vim.api.nvim_get_current_line():find("▾ Subagents", 1, true))
+shows({ "You", "Let them talk", "Assistant", "I start two.", " ▾ Subagents  1 running · 1 done · 2 total",
+  "  ● haiku  done  claude/haiku  Enter opens the chat", "  ◌ deepseek  working  Enter opens the chat",
+  "  ▸ + haiku  Say hello", "  ▸ + deepseek  Say hello", "  ▸ haiku  Hello *there*",
+  "  ▸ → deepseek  hey deepseek", "  ▸ Assistant  I passed it on.", "  ▸ ■ haiku  stopped",
+  "Assistant", "The result:", "Both said hello.",
+  "You", "Thanks", " ▸ Subagents  1 done · 1 total", "From someone", "Look at this" })
+on("◌ deepseek  working")
+assert(select(2, buffer.link(win)) == "id-deepseek")
+
 -- Each agent has a color of its own, the same in every line.
 local style = vim.api.nvim_get_namespaces()["phenix-transcript-style"]
 local function color(line, name)
@@ -215,18 +235,38 @@ assert(not table.concat(text(), "\n"):find("Haiku says hello", 1, true))
 on("■ haiku  stopped")
 assert(buffer.set_tool_mode(win, nil, "protocol"))
 on("tool: agent-stop  in local")
-on("I passed it on.")
+on("Assistant  I passed it on.")
 assert(buffer.agent_under_cursor(win) == nil)
 
--- While an agent works, a status stands below. It is not text of the chat.
-local function status()
-  local namespace = vim.api.nvim_get_namespaces()["phenix-transcript-queue"]
-  local mark = vim.api.nvim_buf_get_extmarks(0, namespace, 0, -1, { details = true })[1]
-  local parts = {}
-  for _, chunk in ipairs(mark and mark[4].virt_lines[1] or {}) do parts[#parts + 1] = chunk[1] end
-  return table.concat(parts)
+on("▾ Subagents")
+assert(buffer.toggle_tool(win))
+assert(not table.concat(text(), "\n"):find("I passed it on.", 1, true))
+
+-- The same during the work: what was a line of the chat goes behind the counter.
+local controller, runtime = require("phenix_nvim.transcript.controller"), require("phenix_nvim.runtime")
+local state, workers = runtime.session_state, runtime.workers
+runtime.session_state = function() return { sessions = { live = adapter:session("live") } } end
+runtime.workers = function() return {} end
+local function live(expected)
+  controller.refresh("live")
+  local lines = vim.tbl_filter(function(line) return line ~= "" end,
+    vim.api.nvim_buf_get_lines(buffer.ensure("live"), 0, -1, false))
+  lines = vim.tbl_map(function(line) return vim.trim((line:gsub("%s%s+", "  "))) end, lines)
+  assert(vim.deep_equal(lines, expected), vim.inspect(lines))
 end
-assert(status() == " 2 subagents   ◌ haiku working   ● deepseek", status())
-buffer.set_agents("lead", { ["id-haiku"] = { name = "haiku", state = "idle", parent = "lead" } })
-assert(status() == "", "nothing works, so nothing is said")
-print("Agents take part in the conversation, one line for each message")
+message("live", "Go")
+controller.bind("live", "live")
+agent_call("live", "1", "agent-start", { name = "haiku", task = "Say hello" })
+said("live", "Haiku runs.")
+message("live", "Report from agent haiku:\n\nHello", "haiku")
+live({ "You", "Go", "▸ Subagents  1 done · 1 total", "Assistant", "Haiku runs." })
+agent_call("live", "1b", "agent-message", { name = "haiku", text = "Thanks" })
+said("live", "One more question for it.")
+live({ "You", "Go", "▸ Subagents  1 done · 1 total", "Assistant", "Haiku runs.", "One more question for it." })
+agent_call("live", "2", "agent-message", { name = "haiku", text = "And?" })
+live({ "You", "Go", "▸ Subagents  1 done · 1 total", "Assistant", "Haiku runs." })
+said("live", "Which one do you want?")
+message("live", "Report from agent haiku:\n\nBye", "haiku")
+live({ "You", "Go", "▸ Subagents  1 done · 1 total", "Assistant", "Haiku runs.", "Which one do you want?" })
+runtime.session_state, runtime.workers = state, workers
+print("The work with agents is one line that opens")

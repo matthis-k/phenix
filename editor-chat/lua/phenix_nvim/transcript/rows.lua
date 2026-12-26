@@ -11,6 +11,8 @@ local M = {}
 ---@field fill? string highlight group behind the whole row
 ---@field markdown? boolean colored as Markdown, instead of taken literally
 ---@field bar? boolean a bar at the left edge, for what belongs to the row above
+---@field node? string among the lines about agents: the message that opens and closes here
+---@field agent? string the agent whose chat Enter opens
 
 local function width_of(text)
   return vim.fn.strdisplaywidth(text)

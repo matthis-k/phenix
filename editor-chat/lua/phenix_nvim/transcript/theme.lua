@@ -51,8 +51,9 @@ function M.define()
     PhenixToolRunning = { link = "DiagnosticWarn" },
     PhenixToolFailed = { link = "DiagnosticError" },
 
-    PhenixAgents = { bg = mix(base, agent, 0.10) },
-    PhenixAgentsBody = { bg = mix(base, agent, 0.05) },
+    PhenixAgents = { bg = mix(base, agent, 0.16) },
+    PhenixAgentsBody = { bg = mix(base, agent, 0.08) },
+    PhenixAgentsText = { bg = mix(base, agent, 0.04) },
     PhenixAgentTitle = { fg = agent, bold = true },
     PhenixAgentName = { fg = text, bold = true },
     PhenixAgentMark = { fg = agent, bold = true },
