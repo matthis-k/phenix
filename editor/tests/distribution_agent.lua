@@ -49,7 +49,7 @@ local function enter(label)
   assert(vim.wait(5000, function()
     if vim.bo.filetype ~= "phenix-tree" then return false end
     for index, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
-      if vim.startswith(vim.trim(line), label) then row = index return true end
+      if vim.startswith(line:gsub("^[ \128-\255]+", ""), label) then row = index return true end
     end
   end, 15), "picker does not offer " .. label)
   vim.api.nvim_win_set_cursor(0, { row, 0 })
@@ -57,7 +57,7 @@ local function enter(label)
 end
 local id = assert(await(function(cb)
   runtime.new_session(cb)
-  enter("OVHcloud/")
+  enter("OVHcloud")
   enter("Olala-v1.0-mini-7A1B")
 end).session_id)
 runtime.disconnect()

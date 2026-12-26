@@ -66,8 +66,8 @@ assert(not empty.partial and #empty.sessions == 0)
 vim.cmd("Phenix auth")
 assert(vim.wait(5000, tree.open, 10))
 local offered = table.concat(tree.lines(), "\n")
-for _, folder in ipairs({ "Anthropic API/", "ChatGPT plan/", "Claude ", "OpenAI API/", "OpenCode Go/",
-  "OpenRouter/", "OVHcloud/" }) do
+for _, folder in ipairs({ "Anthropic API", "ChatGPT plan", "Claude ", "OpenAI API", "OpenCode Go",
+  "OpenRouter", "OVHcloud" }) do
   assert(offered:find(folder, 1, true), folder .. " is not in " .. offered)
 end
 -- The account accepts only a typed key, so the next step asks for it.
