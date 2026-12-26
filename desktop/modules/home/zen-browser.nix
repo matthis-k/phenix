@@ -7,7 +7,6 @@
 }:
 let
   system = pkgs.stdenv.hostPlatform.system;
-  zenPackage = inputs.zen-flake.packages.${system}.beta;
   firefoxAddons = inputs.firefox-addons.packages.${system};
   nixSnowflake = "${pkgs.nixos-icons}/share/icons/hicolor/scalable/apps/nix-snowflake.svg";
   newTab = "https://duckduckgo.com/";
@@ -24,7 +23,6 @@ in
 
   programs.zen-browser = {
     enable = true;
-    package = zenPackage;
     setAsDefaultBrowser = true;
 
     activationFragments.default = [
@@ -292,5 +290,11 @@ in
   };
 
   stylix.targets.zen-browser.profileNames = [ "default" ];
-  home.sessionVariables.BROWSER = "zen-beta";
+  # Its own command is `zen-beta`.
+  home.packages = [
+    (pkgs.runCommand "zen" { } ''
+      mkdir -p "$out/bin"
+      ln -s ${lib.getExe config.programs.zen-browser.package} "$out/bin/zen"
+    '')
+  ];
 }
