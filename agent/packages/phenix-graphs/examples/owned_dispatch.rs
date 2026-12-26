@@ -1,7 +1,7 @@
 //! Owned worker handoff and bounded publication primitives. This example does
 //! not claim to be the canonical network builder/session migration.
 use phenix_graph::Value;
-use phenix_graph::connection::{ConnectionQueue, ConnectionSet, FanoutTarget, Packet};
+use phenix_graph::connection::{ConnectionQueue, ConnectionSet, Packet};
 use phenix_graph::process::{
     ActivationJob, DispatchResult, Process, ProcessContext, ProcessDispatcher, ProcessEmission,
     ProcessHandoff, Step,
@@ -81,7 +81,7 @@ fn main() {
         };
         assert_eq!(emission.output, "total");
         let mut publication = transport
-            .prepare(&Packet::new(emission.value), &[FanoutTarget::identity(0)])
+            .prepare(&Packet::new(emission.value), &[0])
             .unwrap();
         transport.commit(&mut publication).unwrap();
         process.publication_committed().unwrap();

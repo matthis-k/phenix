@@ -25,7 +25,6 @@ pub enum Footprint {
     Connection(ConnectionKey),
     InputExport(String),
     OutputExport(String),
-    Source(String),
 }
 
 #[derive(Clone, Debug)]
@@ -45,7 +44,6 @@ pub enum Edit {
         name: String,
         from: PortPath,
     },
-    AddSource(String),
     /// Insert an existing component between the original edge's endpoints.
     /// A dependent splice of the same edge goes after this one.
     Splice {
@@ -152,7 +150,6 @@ impl Edit {
             Self::Disconnect(key) => [Connection(key.clone())].into(),
             Self::ExposeInput { name, .. } => [InputExport(name.clone())].into(),
             Self::ExposeOutput { name, .. } => [OutputExport(name.clone())].into(),
-            Self::AddSource(path) => [Source(path.clone())].into(),
             Self::Splice { anchor, output, .. } => [
                 Connection(anchor.clone()),
                 Connection(ConnectionKey::new(output.clone(), anchor.to.clone())),

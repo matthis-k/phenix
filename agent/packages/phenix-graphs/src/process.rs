@@ -4,14 +4,12 @@
 //! Returning an emission does not complete the logical activation. A caller must
 //! commit that emission before resuming its continuation, and must explicitly
 //! settle `Complete` before admitting another reservation.
+use crate::runtime::{Readiness, ReadinessPolicy, ReadinessSnapshot};
 use crate::{CallbackPhase, Failure, FailureKind, ResourceError, ValidatedResourceSet, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-#[cfg(test)]
-mod handoff_model;
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
@@ -73,12 +71,9 @@ pub fn callback_panicked(phase: CallbackPhase, payload: Box<dyn std::any::Any + 
         CallbackPhase::Construct => "process factory panicked",
         CallbackPhase::RecoveryConstruct => "process factory panicked during request recovery",
         CallbackPhase::FactoryReadiness => "process factory readiness panicked",
-        CallbackPhase::CorrelationBound => "process factory correlation bound panicked",
-        CallbackPhase::ReadinessRegistration => "readiness notification contract panicked",
         CallbackPhase::Readiness => "readiness policy panicked",
         CallbackPhase::Dispatch => "process dispatcher panicked",
         CallbackPhase::Prepare => "plugin preparation panicked",
-        CallbackPhase::Adapter => "packet preparation panicked",
         _ => "callback panicked",
     };
     let failure = Failure::external(
@@ -142,7 +137,6 @@ fn enrich_identity(failure: Failure, identity: &crate::FailureContext) -> Failur
     let mut context = failure.context().clone();
     context.ticket = identity.ticket;
     context.session = identity.session;
-    context.generation = identity.generation;
     context.request = identity.request;
     context.process = identity.process;
     context.path = identity.path.clone();
@@ -187,12 +181,9 @@ fn add_failure(result: Result<Step, Failure>, failure: Failure) -> Result<Step, 
 /// captures to prove that a factory constructs isolated application state.
 pub trait ProcessFactory: Send + Sync + 'static {
     fn spawn(&self) -> Box<dyn Process>;
-    fn readiness(&self) -> crate::runtime::Readiness {
-        crate::runtime::Readiness::default()
-    }
-    /// Fixed correlation lane bound, checked before any source starts.
-    fn correlation_lanes(&self) -> Option<std::num::NonZeroUsize> {
-        None
+    /// Which inputs one activation needs. Asked once, when the session starts.
+    fn readiness(&self) -> Readiness {
+        Readiness::default()
     }
 }
 impl<F, P> ProcessFactory for F
@@ -211,14 +202,14 @@ pub(crate) struct LeasedFactory {
     pub(crate) lease: Arc<dyn Send + Sync>,
 }
 impl ProcessFactory for LeasedFactory {
-    fn readiness(&self) -> crate::runtime::Readiness {
-        crate::runtime::Readiness::from_policy(LeasedReadiness {
-            inner: self.inner.readiness(),
-            _lease: self.lease.clone(),
-        })
-    }
-    fn correlation_lanes(&self) -> Option<std::num::NonZeroUsize> {
-        self.inner.correlation_lanes()
+    fn readiness(&self) -> Readiness {
+        match self.inner.readiness() {
+            Readiness::Custom(policy) => Readiness::from_policy(LeasedReadiness {
+                inner: policy,
+                _lease: self.lease.clone(),
+            }),
+            readiness => readiness,
+        }
     }
     fn spawn(&self) -> Box<dyn Process> {
         Box::new(LeasedProcess {
@@ -228,21 +219,15 @@ impl ProcessFactory for LeasedFactory {
     }
 }
 struct LeasedReadiness {
-    inner: crate::runtime::Readiness,
+    inner: Arc<dyn ReadinessPolicy>,
     _lease: Arc<dyn Send + Sync>,
 }
-impl crate::runtime::ReadinessPolicy for LeasedReadiness {
-    fn declaration(&self) -> crate::runtime::PolicyDeclaration {
-        self.inner.declaration().clone()
+impl ReadinessPolicy for LeasedReadiness {
+    fn correlated(&self) -> bool {
+        self.inner.correlated()
     }
-    fn select(&self, snapshot: &crate::runtime::ReadinessSnapshot) -> Vec<String> {
-        crate::runtime::ReadinessPolicy::select(&self.inner, snapshot)
-    }
-    fn closure_ports(&self, lane: usize) -> Vec<String> {
-        crate::runtime::ReadinessPolicy::closure_ports(&self.inner, lane)
-    }
-    fn notification_driven(&self) -> bool {
-        crate::runtime::ReadinessPolicy::notification_driven(&self.inner)
+    fn select(&self, snapshot: &ReadinessSnapshot) -> Vec<String> {
+        self.inner.select(snapshot)
     }
 }
 struct LeasedProcess {
@@ -308,7 +293,7 @@ impl ProcessEmission {
             destinations: None,
         }
     }
-    /// Select stable input paths (including module aliases), never process calls
+    /// Select stable input paths, never process calls
     /// or new edges. Empty selection is intentional discard only without captures.
     /// The session validates the complete selection before any delivery.
     pub fn select(
@@ -328,13 +313,6 @@ impl ProcessEmission {
 #[derive(Debug)]
 pub enum Step {
     Emit(ProcessEmission),
-    /// Preserve the activation and fairly reschedule its next step.
-    Yield,
-    /// Preserve the activation until the requested input can be reserved.
-    WaitInput(String),
-    /// Stage another head-only reservation within this activation. Exhausted
-    /// required groups fail; unrelated EOS cannot satisfy their readiness.
-    WaitInputs(crate::runtime::Readiness),
     /// Preserve the activation until its registered wake fires.
     WaitWake,
     /// Successful logical activation completion, distinct from publication.
@@ -361,9 +339,7 @@ impl Cancellation {
 pub struct ProcessContext {
     inputs: BTreeMap<String, Value>,
     closed: Vec<String>,
-    request_closed: Vec<String>,
     grants: ValidatedResourceSet,
-    correlation_lane: Option<usize>,
     cancellation: Option<Cancellation>,
 }
 impl ProcessContext {
@@ -371,9 +347,7 @@ impl ProcessContext {
         Self {
             inputs,
             closed,
-            request_closed: vec![],
             grants: ValidatedResourceSet::default(),
-            correlation_lane: None,
             cancellation: None,
         }
     }
@@ -389,27 +363,13 @@ impl ProcessContext {
             .is_some_and(Cancellation::is_cancelled)
     }
 
-    pub fn correlation_lane(&self) -> Option<usize> {
-        self.correlation_lane
-    }
-    pub(crate) fn with_correlation_lane(mut self, lane: Option<usize>) -> Self {
-        self.correlation_lane = lane;
-        self
-    }
     pub fn with_resources(mut self, grants: ValidatedResourceSet) -> Self {
         self.grants = grants;
         self
     }
-    pub(crate) fn with_request_closed(mut self, ports: Vec<String>) -> Self {
-        self.request_closed = ports;
-        self
-    }
-    /// Actual network EOS, distinct from absence proven for this request.
+    /// True once every writer of this input has closed and its packets are consumed.
     pub fn is_eos(&self, name: &str) -> bool {
         self.closed.iter().any(|port| port == name)
-    }
-    pub fn is_request_closed(&self, name: &str) -> bool {
-        self.request_closed.iter().any(|port| port == name)
     }
     /// Resolve exactly the host-granted capability type without invoking it.
     pub fn resource<C: Send + Sync + 'static>(
@@ -423,11 +383,6 @@ impl ProcessContext {
     }
     pub fn take(&mut self, name: &str) -> Option<Value> {
         self.inputs.remove(name)
-    }
-    pub fn is_closed(&self, name: &str) -> bool {
-        // Request absence does not end the persistent process; use is_eos when
-        // deciding whether to return Finished rather than Complete.
-        self.is_eos(name) || self.is_request_closed(name)
     }
     pub fn inputs(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.inputs
@@ -525,9 +480,6 @@ impl ActivationJob {
     pub fn ticket(&self) -> StepTicket {
         self.ticket
     }
-    pub(crate) fn dispose_catching(mut self) -> bool {
-        self.dispose_contents()
-    }
     fn dispose_contents(&mut self) -> bool {
         let Some(execution) = self.execution.0.take() else {
             return false;
@@ -556,7 +508,6 @@ impl ActivationJob {
         };
         if let Some(metadata) = self.metadata() {
             context.session = Some(metadata.session);
-            context.generation = Some(metadata.generation);
             context.request = metadata.request;
             context.process = Some(metadata.process);
             context.path = Some(metadata.path.clone());
@@ -679,9 +630,6 @@ impl CompletedStep {
     pub fn ticket(&self) -> StepTicket {
         self.job.ticket
     }
-    pub(crate) fn dispose_catching(mut self) -> bool {
-        self.dispose_contents()
-    }
     fn dispose_contents(&mut self) -> bool {
         let result = std::mem::replace(&mut self.result, Ok(Step::Finished));
         let mut panicked = dispose_step(result);
@@ -728,7 +676,6 @@ pub enum HandoffState {
     Ready,
     Dispatched,
     PublicationPending,
-    WaitingInput,
     WaitingWake,
     Finished,
     Failed,
@@ -774,9 +721,6 @@ pub struct ProcessHandoff {
     outstanding: Option<StepTicket>,
     cancellation: Option<Cancellation>,
     lease: Option<Arc<dyn Send + Sync>>,
-    // Weak deduplication only, never authority or a code owner. Repeated bound
-    // source starts must not grow a lease chain once per request.
-    attached_leases: Vec<std::sync::Weak<dyn Send + Sync>>,
 }
 
 pub(crate) struct CancelledProcess {
@@ -832,35 +776,11 @@ impl ProcessHandoff {
             outstanding: None,
             cancellation: None,
             lease: None,
-            attached_leases: Vec::new(),
         }
     }
     pub fn with_lease(mut self, lease: Arc<dyn Send + Sync>) -> Self {
-        self.attached_leases.clear();
         self.lease = Some(lease);
         self
-    }
-    pub(crate) fn retain_leases(&mut self, leases: &[Arc<dyn Send + Sync>]) {
-        let mut added = Vec::new();
-        for lease in leases {
-            let weak = Arc::downgrade(lease);
-            if !self.attached_leases.iter().any(|held| held.ptr_eq(&weak)) {
-                self.attached_leases.push(weak);
-                if !self
-                    .lease
-                    .as_ref()
-                    .is_some_and(|held| Arc::ptr_eq(held, lease))
-                {
-                    added.push(lease.clone());
-                }
-            }
-        }
-        if !added.is_empty() {
-            self.lease = Some(crate::network::HandleLeases::append(
-                self.lease.take(),
-                added,
-            ));
-        }
     }
     pub fn state(&self) -> HandoffState {
         self.state
@@ -997,9 +917,6 @@ impl ProcessHandoff {
         let mut cleanup_panicked = false;
         self.state = match &result {
             Ok(Step::Emit(_)) => HandoffState::PublicationPending,
-            Ok(Step::Yield) => HandoffState::Ready,
-            Ok(Step::WaitInput(_)) => HandoffState::WaitingInput,
-            Ok(Step::WaitInputs(_)) => HandoffState::WaitingInput,
             Ok(Step::WaitWake) => HandoffState::WaitingWake,
             Ok(Step::Complete) => HandoffState::Idle,
             Ok(Step::Finished) => HandoffState::Finished,
@@ -1065,21 +982,6 @@ impl ProcessHandoff {
         self.state = HandoffState::Ready;
         Ok(())
     }
-    pub fn publication_failed(&mut self) -> Result<(), HandoffError> {
-        self.require(HandoffState::PublicationPending)?;
-        self.state = HandoffState::Failed;
-        let context_panicked = self
-            .context
-            .take()
-            .is_some_and(|context| context.dispose_catching());
-        let process_panicked = self.process.take().is_some_and(dispose_process_catching);
-        let lease_panicked = self.lease.take().is_some_and(drop_catching);
-        if context_panicked || process_panicked || lease_panicked {
-            Err(HandoffError::DestructorPanicked)
-        } else {
-            Ok(())
-        }
-    }
     /// Release an idle process after the session has delivered all input EOS.
     pub fn finish_idle(&mut self) -> Result<(), HandoffError> {
         self.require(HandoffState::Idle)?;
@@ -1095,36 +997,6 @@ impl ProcessHandoff {
         } else {
             Ok(())
         }
-    }
-    /// Scheduler-owned admission after an exact additional reservation commits.
-    pub fn resume_input(
-        &mut self,
-        inputs: ProcessContext,
-    ) -> Result<(), (HandoffError, Box<ProcessContext>)> {
-        if let Err(error) = self.require(HandoffState::WaitingInput) {
-            return Err((error, Box::new(inputs)));
-        }
-        let context = self.context.as_mut().expect("waiting context");
-        if inputs
-            .inputs
-            .keys()
-            .any(|name| context.inputs.contains_key(name))
-        {
-            return Err((HandoffError::InvalidState(self.state), Box::new(inputs)));
-        }
-        context.inputs.extend(inputs.inputs);
-        for name in inputs.request_closed {
-            if !context.request_closed.contains(&name) {
-                context.request_closed.push(name);
-            }
-        }
-        for name in inputs.closed {
-            if !context.closed.contains(&name) {
-                context.closed.push(name);
-            }
-        }
-        self.state = HandoffState::Ready;
-        Ok(())
     }
     /// Invalidates authority before releasing owned state. The returned ticket
     /// remains runner inventory: it does not imply that external work stopped.

@@ -177,17 +177,6 @@ impl CompiledNetwork {
             owner: Owner::new(self),
         })
     }
-    pub fn source(&self, declaration: &BoundDeclaration) -> Result<SourceHandle, NetworkError> {
-        declaration.validate(self)?;
-        if !self.sources.contains(&declaration.index) {
-            return Err(NetworkError::InvalidSource(declaration.path().into()));
-        }
-        Ok(SourceHandle {
-            path: declaration.path().into(),
-            index: declaration.index,
-            owner: declaration.owner.clone(),
-        })
-    }
     /// The process input a selected destination names.
     pub(crate) fn resolve_input(&self, path: &PortPath) -> Option<usize> {
         let index = self.process_index(&path.process)?;
@@ -216,10 +205,6 @@ impl BoundDeclaration {
     }
     pub fn interface(&self) -> &Arc<crate::Interface> {
         self.process.interface()
-    }
-    pub(crate) fn execution_lease(&self) -> Option<Arc<dyn Send + Sync>> {
-        (!self.owner.leases.0.is_empty())
-            .then(|| Arc::new(self.owner.leases.clone()) as Arc<dyn Send + Sync>)
     }
     pub fn check_implementation(&self, contract: &Contract) -> Result<(), NetworkError> {
         contract
@@ -297,10 +282,6 @@ impl BoundDeclaration {
             owner: self.owner.clone(),
         })
     }
-    pub(crate) fn process_path(&self, network: &CompiledNetwork) -> Result<&str, NetworkError> {
-        self.validate(network)?;
-        Ok(self.path())
-    }
 }
 
 pub struct BoundInput<T> {
@@ -371,15 +352,6 @@ impl<T> BoundOutput<T> {
     pub fn symbolic_path(&self, network: &CompiledNetwork) -> Result<&PortPath, NetworkError> {
         self.validate(network)?;
         Ok(&self.path)
-    }
-    pub(crate) fn physical_declaration(
-        &self,
-        network: &CompiledNetwork,
-    ) -> Result<BoundDeclaration, NetworkError> {
-        self.validate(network)?;
-        let mut declaration = network.declaration(network.processes[self.source.0].path())?;
-        declaration.owner = self.owner.clone();
-        Ok(declaration)
     }
 }
 
@@ -471,25 +443,6 @@ impl CaptureHandle {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SourceHandle {
-    path: String,
-    index: usize,
-    owner: Owner,
-}
-impl SourceHandle {
-    pub(crate) fn known_leases(&self) -> &[Arc<dyn Send + Sync>] {
-        &self.owner.leases.0
-    }
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-    pub fn resolve(&self, network: &CompiledNetwork) -> Result<usize, NetworkError> {
-        self.validate(network)?;
-        Ok(self.index)
-    }
-}
-
 macro_rules! owned_methods {
     ($name:ident $(<$t:ident>)?) => {
         impl$(<$t>)? $name$(<$t>)? {
@@ -504,7 +457,6 @@ owned_methods!(BoundDeclaration);
 owned_methods!(BoundInput<T>);
 owned_methods!(BoundOutput<T>);
 owned_methods!(CaptureHandle);
-owned_methods!(SourceHandle);
 
 impl BoundComponent<'_> {
     pub fn path(&self) -> &str {

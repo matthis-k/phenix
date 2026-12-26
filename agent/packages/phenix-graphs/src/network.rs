@@ -35,7 +35,6 @@ pub use authoring::{ComponentRef, InputRef, NetworkBuilder, OutputRef};
 pub(crate) use resolution::HandleLeases;
 pub use resolution::{
     BoundComponent, BoundDeclaration, BoundInput, BoundOutput, CaptureHandle, IngressHandle,
-    SourceHandle,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,7 +80,6 @@ pub enum NetworkError {
     },
     InvalidProjection(String),
     IncompletePublicBoundary,
-    InvalidSource(String),
 }
 impl From<InterfaceError> for NetworkError {
     fn from(error: InterfaceError) -> Self {
@@ -128,7 +126,6 @@ pub struct NetworkDef {
     pub(crate) connections: Vec<ConnectionDef>,
     pub(crate) inputs: BTreeMap<String, InputProjection>,
     pub(crate) outputs: BTreeMap<String, PortPath>,
-    pub(crate) sources: Vec<String>,
 }
 impl NetworkDef {
     pub fn interface(&self) -> &Arc<Interface> {
@@ -145,9 +142,6 @@ impl NetworkDef {
     }
     pub fn output_projections(&self) -> &BTreeMap<String, PortPath> {
         &self.outputs
-    }
-    pub fn source_starts(&self) -> &[String] {
-        &self.sources
     }
 }
 
@@ -211,7 +205,6 @@ pub struct CompiledNetwork {
     pub(crate) inputs: BTreeMap<String, Vec<(usize, String)>>,
     pub(crate) ingress_capacities: BTreeMap<String, NonZeroUsize>,
     pub(crate) outputs: BTreeMap<String, (usize, String)>,
-    pub(crate) sources: Vec<usize>,
     generation: Arc<()>,
     leases: DeclarationLeases,
 }
@@ -260,8 +253,5 @@ impl CompiledNetwork {
     }
     pub fn outputs(&self) -> &BTreeMap<String, (usize, String)> {
         &self.outputs
-    }
-    pub fn source_starts(&self) -> &[usize] {
-        &self.sources
     }
 }

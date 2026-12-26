@@ -4,7 +4,7 @@ use phenix_graph::{
     connection::ConnectionError,
     network::CompiledNetwork,
     process::{Process, ProcessContext, ProcessEmission, Step},
-    runtime::{RequestError, RequestQueuePolicy, RequestStatus, SessionOptions},
+    runtime::{RequestError, RequestStatus, SessionOptions},
 };
 use std::{
     num::NonZeroUsize,
@@ -203,15 +203,11 @@ fn full_closed_and_terminal_return_the_constructed_value() {
 }
 
 #[test]
-fn scoped_admission_preserves_metadata_authority_credit_and_lane_reuse() {
-    for policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
+fn scoped_admission_preserves_metadata_authority_and_credit() {
+    {
         let key = InputKey::<Wire<0>>::encoded("public");
         let compiled = network(key);
         let mut session = compiled.start_with_options(SessionOptions {
-            request_queue_policy: policy,
             max_requests: NonZeroUsize::new(1).unwrap(),
             ..Default::default()
         });
@@ -297,12 +293,8 @@ fn scoped_admission_preserves_metadata_authority_credit_and_lane_reuse() {
 
 #[test]
 fn scoped_local_move_only_values_retain_their_payload_on_rejection() {
-    for policy in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
+    {
         let mut session = network(LOCAL).start_with_options(SessionOptions {
-            request_queue_policy: policy,
             ..Default::default()
         });
         let id = session.begin_request(Some("result")).unwrap();

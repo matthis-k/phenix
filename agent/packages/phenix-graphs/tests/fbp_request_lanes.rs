@@ -866,7 +866,6 @@ fn shared_fifo_correlated_all_round_robins_continuously_ready_requests() {
         let mut options = SessionOptions {
             max_requests: NonZeroUsize::new(2).unwrap(),
             capture_capacity: NonZeroUsize::new(16).unwrap(),
-            request_queue_policy: RequestQueuePolicy::SharedFifo,
             ..Default::default()
         };
         options.readiness.insert("echo".into(), policy);

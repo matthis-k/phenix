@@ -30,12 +30,6 @@ impl NetworkDef {
             })
             .collect();
         connections.sort_by(|a, b| (&a.from, &a.to).cmp(&(&b.from, &b.to)));
-        let mut sources: Vec<_> = self
-            .sources
-            .iter()
-            .map(|name| indexes[name.as_str()])
-            .collect();
-        sources.sort_unstable();
         Ok(CompiledNetwork {
             interface: self.interface.clone(),
             // Ordered by path, which `CompiledNetwork::process_index` relies on.
@@ -70,7 +64,6 @@ impl NetworkDef {
                 .iter()
                 .map(|(name, source)| (name.clone(), lower(source)))
                 .collect(),
-            sources,
             generation: Arc::new(()),
             leases: DeclarationLeases::default(),
         })

@@ -1,4 +1,4 @@
-//! Three local closure components, including a genuinely zero-output sink.
+//! Two local closure components, including a genuinely zero-output sink.
 use phenix_graph::{component::ComponentDef, network::NetworkBuilder, runtime::SessionState};
 use std::{
     num::NonZeroUsize,
@@ -9,10 +9,6 @@ fn main() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let collected = seen.clone();
     let mut b = NetworkBuilder::new();
-    let source = b
-        .add("source", Arc::new(ComponentDef::source(|| 1..=3_i64)))
-        .unwrap();
-    b.start(&source).unwrap();
     let map = b
         .add(
             "double",
@@ -29,12 +25,8 @@ fn main() {
         )
         .unwrap();
     let capacity = NonZeroUsize::new(1).unwrap();
-    b.connect(
-        source.output::<i64>("output").unwrap(),
-        map.input::<i64>("input").unwrap(),
-        capacity,
-    )
-    .unwrap();
+    b.expose_input("numbers", map.input::<i64>("input").unwrap(), capacity)
+        .unwrap();
     b.connect(
         map.output::<String>("output").unwrap(),
         sink.input::<String>("input").unwrap(),
@@ -42,6 +34,11 @@ fn main() {
     )
     .unwrap();
     let mut session = b.build().unwrap().compile().unwrap().start();
+    for n in 1..=3_i64 {
+        session.inject_local("numbers", n).unwrap();
+        session.run_until_idle(64);
+    }
+    session.close_input("numbers").unwrap();
     assert_eq!(session.run_until_idle(64).state, SessionState::Completed);
     assert_eq!(*seen.lock().unwrap(), ["value: 2", "value: 4", "value: 6"]);
 }

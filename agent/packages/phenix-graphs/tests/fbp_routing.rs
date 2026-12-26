@@ -191,7 +191,6 @@ fn default_broadcast_and_explicit_one_many_or_empty_preserve_captures() {
         ]
     );
     assert_eq!(effects.load(Ordering::SeqCst), 5);
-    assert_eq!(session.discarded_emissions(), 0);
 }
 
 #[test]
@@ -205,7 +204,6 @@ fn explicit_empty_selection_is_intentional_discard_without_capture_or_outgoing_e
     let report = explicit.run_until_idle(20);
     assert_eq!(report.state, SessionState::Quiescent);
     assert_eq!(report.publications, 1);
-    assert_eq!(report.discarded_emissions, 1);
     let mut implicit = compiled.start();
     inject(&mut implicit, 2, None);
     let report = implicit.run_until_idle(20);
@@ -222,7 +220,7 @@ fn explicit_empty_selection_is_intentional_discard_without_capture_or_outgoing_e
     let (connected, _, deliveries) = fixture(false);
     let mut connected = connected.start();
     inject(&mut connected, 3, Some(vec![]));
-    assert_eq!(connected.run_until_idle(20).discarded_emissions, 1);
+    assert_eq!(connected.run_until_idle(20).publications, 1);
     assert!(deliveries.lock().unwrap().is_empty());
     inject(&mut connected, 4, None);
     assert_eq!(connected.run_until_idle(20).publications, 1);
@@ -271,7 +269,6 @@ fn unknown_duplicate_foreign_and_unconnected_selections_deliver_nothing_atomical
         );
         assert!(deliveries.lock().unwrap().is_empty());
         assert_eq!(take(&mut session, "tap"), None);
-        assert_eq!(session.disposed_packets(), 0);
         assert_eq!(effects.load(Ordering::SeqCst), 1);
         assert_eq!(session.run_until_idle(100).steps, 0);
     }
@@ -420,7 +417,6 @@ fn capacity_one_retry_retains_selected_fanout_and_never_repeats_action_effects()
     }
     assert_eq!(effects.load(Ordering::SeqCst), 2);
     assert!(deliveries.lock().unwrap().is_empty());
-    assert_eq!(session.blocked_queues().len(), 1);
     assert_eq!(take(&mut session, "tap"), Some(1));
     assert_eq!(session.run_until_idle(100).publications, 1);
     assert_eq!(*deliveries.lock().unwrap(), vec![("a", 2)]);
@@ -503,14 +499,21 @@ fn committed_progress_within_one_activation_survives_a_later_invalid_selection()
     let router = b
         .node(
             "router",
-            Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap()),
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<()>("run")],
+                    [PortDef::local::<i64>("out")],
+                )
+                .unwrap(),
+            ),
             Arc::new(move || SequenceRouter {
                 phase: 0,
                 effects: shared.clone(),
             }),
         )
         .unwrap();
-    b.start(&router).unwrap();
+    b.expose_input("run", router.input::<()>("run").unwrap(), one())
+        .unwrap();
     for name in ["a", "b"] {
         let shared = deliveries.clone();
         let sink = b
@@ -533,6 +536,7 @@ fn committed_progress_within_one_activation_survives_a_later_invalid_selection()
     b.expose_output("tap", router.output::<i64>("out").unwrap())
         .unwrap();
     let mut session = b.build().unwrap().compile().unwrap().start();
+    session.inject_local("run", ()).unwrap();
     let report = session.run_until_idle(100);
     assert_eq!(report.state, SessionState::Failed);
     assert_eq!(report.publications, 1);

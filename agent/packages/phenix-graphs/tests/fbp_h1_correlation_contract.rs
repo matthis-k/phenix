@@ -297,7 +297,6 @@ fn cancelled_staged_owner_releases_peer_without_losing_its_packets() {
         RequestQueuePolicy::BoundedLanes,
     ] {
         let mut options = options(policy);
-        options.request_failure_policy = RequestFailurePolicy::RestartAffectedProcess;
         let mut session = network(true).start_with_options(options);
         let a = session.begin_request(None).unwrap();
         let b = session.begin_request(None).unwrap();
@@ -385,7 +384,6 @@ fn staged_continuation_wakes_on_late_owner_packet_behind_foreign_fifo_head() {
 fn ordinary_all_staged_wait_remains_head_only_under_shared_fifo() {
     let mut options = options(RequestQueuePolicy::SharedFifo);
     options.readiness.insert("join".into(), Readiness::ALL);
-    options.request_failure_policy = RequestFailurePolicy::RestartAffectedProcess;
     let mut session = network(true).start_with_options(options);
     let a = session.begin_request(None).unwrap();
     let b = session.begin_request(None).unwrap();

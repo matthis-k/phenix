@@ -1,149 +1,31 @@
 //! Native session construction phases: validate before callbacks, spawn, wire, activate.
 use super::*;
 
-fn request_lane_packet_bound(
-    compiled: &CompiledNetwork,
-    options: &SessionOptions,
-) -> Result<usize, Failure> {
-    let connections = compiled
-        .connections()
-        .iter()
-        .try_fold(0usize, |total, edge| {
-            total.checked_add(edge.capacity().get())
-        });
-    let ingress = compiled
-        .inputs()
-        .iter()
-        .try_fold(0usize, |total, (name, targets)| {
-            compiled.ingress_capacities()[name]
-                .get()
-                .checked_mul(targets.len())
-                .and_then(|capacity| total.checked_add(capacity))
-        });
-    let captures = options
-        .capture_capacity
-        .get()
-        .checked_mul(compiled.outputs().len());
-    connections
-        .and_then(|connections| ingress.and_then(|ingress| connections.checked_add(ingress)))
-        .and_then(|capacity| captures.and_then(|captures| capacity.checked_add(captures)))
-        .and_then(|capacity| capacity.checked_mul(options.max_requests.get()))
-        .ok_or_else(|| RuntimeError::LaneCapacityOverflow.failure())
-}
-
-fn preflight_options(compiled: &CompiledNetwork, options: &mut SessionOptions) -> Option<Failure> {
-    if let Some(lease) = compiled.execution_lease() {
-        options.lease = Some(crate::network::HandleLeases::append(
-            options.lease.take(),
-            vec![lease],
-        ));
-    }
-    if let Some(lease) = options.bound.execution_lease() {
-        options.lease = Some(crate::network::HandleLeases::append(
-            options.lease.take(),
-            vec![lease],
-        ));
-    }
-    let bound_failure = options
-        .bound
-        .apply(
-            compiled,
-            &mut options.readiness,
-            &mut options.resources,
-            &mut options.discard_outputs,
-        )
-        .err();
-    let invalid_path = options
-        .readiness
+/// Reject static configuration before invoking any plugin-owned factory.
+fn check_options(compiled: &CompiledNetwork, options: &SessionOptions) -> Option<Failure> {
+    let unknown = options
+        .resources
         .keys()
-        .chain(options.resources.keys())
-        .find(|path| {
-            !compiled
-                .processes()
-                .iter()
-                .any(|p| p.path() == path.as_str())
-        })
-        .cloned();
-    // Reject static configuration before invoking any plugin-owned factory.
-    // Readiness policy callbacks are never evaluated during this preflight.
-    let mut initial_failure = bound_failure
-        .or_else(|| {
-            invalid_path
-                .map(|path| RuntimeError::UnknownConfiguration { path }.failure())
-                .or_else(|| {
-                    options
-                        .discard_outputs
-                        .iter()
-                        .find(|(path, output)| {
-                            !compiled.processes().iter().any(|p| {
-                                p.path() == path && p.interface().outputs().contains_key(output)
-                            })
-                        })
-                        .map(|(path, output)| {
-                            RuntimeError::InvalidDiscard {
-                                path: path.clone(),
-                                output: output.clone(),
-                            }
-                            .failure()
-                        })
-                })
-        })
-        .or_else(|| {
-            compiled.processes().iter().find_map(|process| {
-                options.readiness.get(process.path()).and_then(|policy| {
-                    readiness::validate_policy_ports(
-                        process.interface().inputs().keys().map(String::as_str),
-                        policy,
-                    )
-                    .err()
-                    .map(|error| {
-                        Failure::external(format!("process {}: {error}", process.path()), error)
-                            .with_kind(FailureKind::Framework)
-                            .with_context(crate::FailureContext {
-                                path: Some(process.path().into()),
-                                ..Default::default()
-                            })
-                    })
+        .find(|path| compiled.process_index(path).is_none())
+        .map(|path| RuntimeError::UnknownConfiguration { path: path.clone() });
+    let invalid_discard = || {
+        options
+            .discard_outputs
+            .iter()
+            .find(|(path, output)| {
+                compiled.process_index(path).is_none_or(|index| {
+                    compiled.processes()[index]
+                        .interface()
+                        .output(output)
+                        .is_none()
                 })
             })
-        })
-        .or_else(|| {
-            (options.request_queue_policy == RequestQueuePolicy::BoundedLanes)
-                .then(|| request_lane_packet_bound(compiled, options).err())
-                .flatten()
-        });
-    for process in compiled.processes() {
-        if initial_failure.is_some() {
-            break;
-        }
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            process.factory().correlation_lanes()
-        })) {
-            Ok(Some(lanes)) if options.max_requests > lanes => {
-                initial_failure = Some(
-                    RuntimeError::CorrelationBound {
-                        path: process.path().into(),
-                        lanes: lanes.get(),
-                        requests: options.max_requests.get(),
-                    }
-                    .failure(),
-                );
-            }
-            Err(payload) => {
-                initial_failure = Some(
-                    crate::process::callback_panicked(CallbackPhase::CorrelationBound, payload)
-                        .with_context(crate::FailureContext {
-                            path: Some(process.path().into()),
-                            phase: Some(CallbackPhase::CorrelationBound),
-                            ..Default::default()
-                        }),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    initial_failure
+            .map(|(path, output)| RuntimeError::InvalidDiscard {
+                path: path.clone(),
+                output: output.clone(),
+            })
+    };
+    unknown.or_else(invalid_discard).map(RuntimeError::failure)
 }
 
 fn spawn_processes(
@@ -189,15 +71,15 @@ fn spawn_processes(
                     None => handoff,
                 }
             };
-            let policy = match options.readiness.get(p.path()) {
-                Some(policy) => policy.clone(),
-                None if initial_failure.is_some() => Readiness::default(),
-                None => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let readiness = if initial_failure.is_some() {
+                Readiness::default()
+            } else {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     p.factory().readiness()
                 })) {
-                    Ok(policy) => policy,
+                    Ok(readiness) => readiness,
                     Err(payload) => {
-                        initial_failure.get_or_insert_with(|| {
+                        initial_failure = Some(
                             crate::process::callback_panicked(
                                 CallbackPhase::FactoryReadiness,
                                 payload,
@@ -207,28 +89,12 @@ fn spawn_processes(
                                 path: Some(p.path().into()),
                                 phase: Some(CallbackPhase::FactoryReadiness),
                                 ..Default::default()
-                            })
-                        });
+                            }),
+                        );
                         Readiness::default()
                     }
-                },
+                }
             };
-            if initial_failure.is_none()
-                && let Err(error) = readiness::validate_policy_ports(
-                    p.interface().inputs().keys().map(String::as_str),
-                    &policy,
-                )
-            {
-                initial_failure = Some(
-                    Failure::external(format!("process {}: {error}", p.path()), error)
-                        .with_kind(FailureKind::Framework)
-                        .with_context(crate::FailureContext {
-                            process: Some(index),
-                            path: Some(p.path().into()),
-                            ..Default::default()
-                        }),
-                );
-            }
             RuntimeProcess {
                 handoff,
                 inputs: p
@@ -250,18 +116,14 @@ fn spawn_processes(
                     .collect(),
                 pending: None,
                 pending_targets: vec![],
-                waiting: None,
-                waiting_policy: None,
-                policy,
-                notification_driven: false,
+                readiness,
                 cursor: 0,
+                last_request: None,
                 queued: false,
                 done: false,
-                source: compiled.source_starts().contains(&index),
                 wake: Arc::new(WakeSlot::default()),
                 request: None,
                 resources: options.resources.get(p.path()).cloned().unwrap_or_default(),
-                closed_in_activation: BTreeSet::new(),
             }
         })
         .collect();
@@ -330,7 +192,7 @@ fn wire_queues(
                 .queues
                 .push(index);
             endpoints.push((
-                QueueEndpoint::Input(name.clone()),
+                QueueEndpoint::Input,
                 QueueEndpoint::Process {
                     index: *to,
                     port: input.clone(),
@@ -371,114 +233,46 @@ fn wire_queues(
 
 impl NetworkSession {
     pub(super) fn new(compiled: CompiledNetwork, mut options: SessionOptions) -> Self {
-        let initial_failure = preflight_options(&compiled, &mut options);
-        let (mut processes, mut initial_failure) =
-            spawn_processes(&compiled, &options, initial_failure);
+        if let Some(lease) = compiled.execution_lease() {
+            options.lease = Some(crate::network::HandleLeases::append(
+                options.lease.take(),
+                vec![lease],
+            ));
+        }
+        let failure = check_options(&compiled, &options);
+        let (mut processes, failure) = spawn_processes(&compiled, &options, failure);
         let WiredQueues {
             queues,
             endpoints,
             ingress,
             captures,
         } = wire_queues(&compiled, &options, &mut processes);
-        let queue_lanes = if options.request_queue_policy == RequestQueuePolicy::BoundedLanes {
-            vec![None; queues.len()]
-        } else {
-            Vec::new()
-        };
-        let mut downstream = vec![Vec::new(); compiled.processes().len()];
-        for edge in compiled.connections() {
-            downstream[edge.from().0].push(edge.to().0);
-        }
-        // A user policy must explicitly promise to send process-targeted
-        // notifications for external selection changes. The default stays
-        // polled. Query once and contain plugin panics as session failure.
-        let mut always_poll = BTreeSet::new();
-        let mut opaque_readiness = Vec::new();
-        for (index, process) in processes.iter_mut().enumerate() {
-            if initial_failure.is_none() && process.policy.opaque() {
-                let policy = &process.policy;
-                opaque_readiness.push(index);
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    policy.notification_driven()
-                })) {
-                    Ok(value) => process.notification_driven = value,
-                    Err(payload) => {
-                        let failure = crate::process::callback_panicked(
-                            CallbackPhase::ReadinessRegistration,
-                            payload,
-                        )
-                        .with_context(crate::FailureContext {
-                            process: Some(index),
-                            path: Some(compiled.processes()[index].path().into()),
-                            phase: Some(CallbackPhase::ReadinessRegistration),
-                            ..Default::default()
-                        });
-                        if initial_failure.is_none() {
-                            initial_failure = Some(failure);
-                        }
-                    }
-                }
-            }
-            if process.requires_poll() {
-                always_poll.insert(index);
-            }
-        }
         let mut session = Self {
             compiled,
-            downstream,
             transport: ConnectionSet::new(queues),
             processes,
-            opaque_readiness,
             ingress,
             captures,
-            request_lanes: BTreeMap::new(),
-            lane_allocator: request::LaneAllocator::default(),
-            request_cursors: BTreeMap::new(),
-            queue_lanes,
             endpoints,
             ready: VecDeque::new(),
-            always_poll,
-            scoped_readiness_poll: BTreeMap::new(),
-            dirty_processes: BTreeSet::new(),
-            force_full_refresh: true,
-            observed_global_wake_epoch: 0,
             terminal: None,
             failure: None,
             publications: 0,
-            disposed_packets: 0,
-            discarded_emissions: 0,
-            input_failure: vec![],
             discard_outputs: options.discard_outputs,
-            last_step: None,
             session_id: request::session_id(),
-            generation: 0,
             next_request: 0,
             max_requests: options.max_requests.get(),
-            request_failure_policy: options.request_failure_policy,
-            request_queue_policy: options.request_queue_policy,
-            deferred_timeout: options.deferred_timeout,
-            dispatched_at: BTreeMap::new(),
             requests: BTreeMap::new(),
             signal: WakeSignal::new(),
             dispatcher: options.dispatcher,
-            dispatch_return: None,
             execution_guards: options.execution_guards,
             lease: options.lease,
         };
-        if let Some(error) = initial_failure {
-            session.fail(error);
-            return session;
+        match failure {
+            Some(failure) => session.fail(failure),
+            // A process without inputs has nothing to wait for and finishes here.
+            None => session.refresh(),
         }
-        for index in 0..session.processes.len() {
-            if options.auto_start_sources && session.processes[index].source {
-                let resources = session.processes[index].resources.clone();
-                session.processes[index]
-                    .handoff
-                    .admit(ProcessContext::default().with_resources(resources))
-                    .unwrap();
-            }
-        }
-        session.refresh();
         session
     }
 }

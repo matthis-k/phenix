@@ -317,7 +317,6 @@ fn rejection_continuations_reservations_and_recovery_keep_external_state() {
             "worker".into(),
             resources(vec![ResourceGrant::new("counter", counter.clone())]),
         )]),
-        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
         ..Default::default()
     });
     let first = session.begin_request(None).unwrap();

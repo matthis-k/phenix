@@ -19,15 +19,12 @@ pub enum CallbackPhase {
     Construct,
     RecoveryConstruct,
     FactoryReadiness,
-    CorrelationBound,
-    ReadinessRegistration,
     Prepare,
     Step,
     GuardEnter,
     GuardExit,
     Readiness,
     Dispatch,
-    Adapter,
     Encode,
     Decode,
     Read,
@@ -39,7 +36,6 @@ pub enum CallbackPhase {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FailureContext {
     pub session: Option<u64>,
-    pub generation: Option<u64>,
     pub request: Option<RequestId>,
     pub process: Option<usize>,
     pub path: Option<String>,

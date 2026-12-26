@@ -102,7 +102,6 @@ fn in_flight_worker_effect_survives_cancel_but_its_completion_cannot_cross_recov
         .compile()
         .unwrap()
         .start_with_options(SessionOptions {
-            request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
             capture_capacity: NonZeroUsize::new(1).unwrap(),
             ..SessionOptions::default()
         });
@@ -328,7 +327,6 @@ fn emission_publication_recovery_order(publication_before_late_return: bool) {
         .unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
     let mut session = compiled.start_with_options(SessionOptions {
-        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
         capture_capacity: NonZeroUsize::new(1).unwrap(),
         lease: Some(code_lease),
         ..SessionOptions::default()
@@ -798,7 +796,6 @@ fn cancelled_publication_pending_disposes_prepared_old_output_for_each_queue_pol
             .compile()
             .unwrap()
             .start_with_options(SessionOptions {
-                request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
                 request_queue_policy: queue_policy,
                 capture_capacity: NonZeroUsize::new(1).unwrap(),
                 ..SessionOptions::default()
@@ -990,7 +987,6 @@ fn late_complete_checkpoint_history(queue_policy: RequestQueuePolicy) {
         .unwrap();
     let compiled = builder.build().unwrap().compile().unwrap();
     let mut session = compiled.start_with_options(SessionOptions {
-        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
         request_queue_policy: queue_policy,
         capture_capacity: NonZeroUsize::new(1).unwrap(),
         lease: Some(code_lease),

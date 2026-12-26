@@ -337,45 +337,6 @@ fn global_cancel_then_late_failure_keeps_cancelled_without_late_diagnostic() {
 }
 
 #[test]
-fn live_request_cancel_records_cancelled_before_fail_session_policy_runs() {
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        let mut session =
-            network().start_with_options(options(queue, RequestFailurePolicy::FailSession));
-        let id = session.begin_request(None).unwrap();
-        session.inject_request_local(id, "input", 1_i64).unwrap();
-        session.cancel_request(id).unwrap();
-        assert_eq!(session.state(), SessionState::Failed);
-        assert_eq!(
-            session.request_status(id).unwrap(),
-            RequestStatus::Cancelled
-        );
-        let failure = session
-            .failure()
-            .map(phenix_graph::Failure::summary)
-            .unwrap()
-            .to_owned();
-        session
-            .fail_request(
-                id,
-                phenix_graph::Failure::application_message("late failure"),
-            )
-            .unwrap();
-        assert_eq!(
-            session.request_status(id).unwrap(),
-            RequestStatus::Cancelled
-        );
-        assert_eq!(
-            session.failure().map(phenix_graph::Failure::summary),
-            Some(failure.as_str())
-        );
-        session.release_request(id).unwrap();
-    }
-}
-
-#[test]
 fn recovery_panic_appends_context_without_replacing_initiating_failure_or_cancellation() {
     for queue in [
         RequestQueuePolicy::SharedFifo,

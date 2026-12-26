@@ -1,7 +1,7 @@
 use phenix_graph::{
     CallbackPhase, Failure, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
     SessionOptions, Step, Value,
-    connection::{ConnectionQueue, ConnectionSet, EdgeAdapter, FanoutTarget, Packet},
+    connection::{ConnectionQueue, ConnectionSet, Packet},
     process::{ProcessExecutionGuard, ProcessHandoff},
     runtime::{RequestFailurePolicy, RequestQueuePolicy, RequestStatus},
 };
@@ -285,77 +285,6 @@ impl Drop for PanicDrop {
         self.drops.fetch_add(1, Ordering::SeqCst);
         panic!("prepared payload cleanup");
     }
-}
-
-#[test]
-fn partial_adapter_error_keeps_original_cause_and_reports_prepared_payload_cleanup_atomically() {
-    let lease = Arc::new(());
-    let weak = Arc::downgrade(&lease);
-    let drops = Arc::new(AtomicUsize::new(0));
-    let first: Arc<dyn EdgeAdapter> = Arc::new({
-        let drops = drops.clone();
-        let weak = weak.clone();
-        move |_: &Value| {
-            Ok(Value::local(PanicDrop {
-                lease: weak.clone(),
-                drops: drops.clone(),
-            })
-            .with_lease(lease.clone()))
-        }
-    });
-    let calls = Arc::new(AtomicUsize::new(0));
-    let cause_drops = Arc::new(AtomicUsize::new(0));
-    let second: Arc<dyn EdgeAdapter> = Arc::new({
-        let calls = calls.clone();
-        let cause_drops = cause_drops.clone();
-        move |_: &Value| {
-            Err(Failure::external(
-                "adapter primary",
-                Cause {
-                    leases: vec![],
-                    calls: calls.clone(),
-                    drops: cause_drops.clone(),
-                },
-            ))
-        }
-    });
-    let prepared_identity = phenix_graph::TypeIdentity::Local(std::any::TypeId::of::<PanicDrop>());
-    let set = ConnectionSet::new(vec![
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), prepared_identity.clone()),
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), prepared_identity),
-    ]);
-    let error = set
-        .prepare(
-            &Packet::new(Value::local(0_u8)),
-            &[
-                FanoutTarget {
-                    connection: 0,
-                    preparation: phenix_graph::connection::AdapterRef::Owned(first),
-                },
-                FanoutTarget {
-                    connection: 1,
-                    preparation: phenix_graph::connection::AdapterRef::Owned(second),
-                },
-            ],
-        )
-        .unwrap_err()
-        .into_failure();
-    assert!(error.source().unwrap().is::<Cause>());
-    assert_eq!(error.summary(), "adapter primary");
-    assert_eq!(error.cleanup().len(), 1);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(
-        error.cleanup()[0]
-            .source()
-            .unwrap()
-            .is::<phenix_graph::connection::PacketDestructorPanicked>()
-    );
-    assert!(set.queues().iter().all(ConnectionQueue::is_empty));
-    assert!(weak.upgrade().is_some());
-    drop(error);
-    assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -1063,7 +992,6 @@ fn rejected_emission_and_payload_panic_terminate_only_the_original_request() {
             lease: Some(code),
             readiness: [("sink".into(), Readiness::ANY)].into(),
             request_queue_policy: queue,
-            request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
             ..Default::default()
         });
         session.inject_local("stop", ()).unwrap();
@@ -1373,7 +1301,6 @@ fn recovery_constructor_keeps_retired_request_identity_and_only_known_tickets() 
                     .unwrap()
                     .start_with_options(SessionOptions {
                         request_queue_policy: queue,
-                        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
                         ..Default::default()
                     });
                 let request = session.begin_request(None).unwrap();
@@ -1468,81 +1395,6 @@ fn recovery_constructor_keeps_retired_request_identity_and_only_known_tickets() 
 }
 
 #[test]
-fn active_local_cancellation_escalates_without_fabricating_a_request_primary() {
-    use phenix_graph::runtime::{CleanupStage, RequestError, RuntimeError, SessionState};
-
-    struct Worker;
-    impl Process for Worker {
-        fn step(&mut self, _: &mut ProcessContext) -> Result<Step, Failure> {
-            Ok(Step::Yield)
-        }
-    }
-    impl Drop for Worker {
-        fn drop(&mut self) {
-            panic!("cancelled process cleanup");
-        }
-    }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        let mut graph = NetworkBuilder::new();
-        let interface = Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap());
-        for name in ["own", "peer"] {
-            let node = graph
-                .node(name, interface.clone(), Arc::new(|| Worker))
-                .unwrap();
-            graph
-                .expose_input(
-                    name,
-                    node.input::<()>("in").unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                )
-                .unwrap();
-        }
-        let mut session = graph
-            .build()
-            .unwrap()
-            .compile()
-            .unwrap()
-            .start_with_options(SessionOptions {
-                request_queue_policy: queue,
-                request_failure_policy: RequestFailurePolicy::FailSession,
-                ..Default::default()
-            });
-        let request = session.begin_request(None).unwrap();
-        session.inject_request_local(request, "own", ()).unwrap();
-        assert_eq!(
-            session.cancel_request(request),
-            Err(RequestError::ProcessDestructorPanicked)
-        );
-        assert_eq!(
-            session.request_status(request).unwrap(),
-            RequestStatus::Cancelled
-        );
-        assert!(session.request_failure(request).unwrap().is_none());
-        assert_eq!(session.state(), SessionState::Failed);
-        let failure = session.failure().unwrap();
-        assert_eq!(
-            failure.source().unwrap().downcast_ref(),
-            Some(&RuntimeError::ActiveRequestCancelled)
-        );
-        assert_eq!(failure.cleanup().len(), 2);
-        assert_eq!(
-            failure.cleanup()[0].source().unwrap().downcast_ref(),
-            Some(&RequestError::ProcessDestructorPanicked)
-        );
-        assert_eq!(
-            failure.cleanup()[1].source().unwrap().downcast_ref(),
-            Some(&RuntimeError::DestructorPanicked {
-                stage: CleanupStage::Failure
-            })
-        );
-        session.release_request(request).unwrap();
-    }
-}
-
-#[test]
 fn discarded_emission_contains_each_final_lease_panic_before_publication_or_completion() {
     use phenix_graph::{
         ProcessEmission,
@@ -1631,7 +1483,6 @@ fn discarded_emission_contains_each_final_lease_panic_before_publication_or_comp
                         lease: Some(code),
                         discard_outputs: [("emit".into(), "out".into())].into(),
                         request_queue_policy: queue,
-                        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
                         ..Default::default()
                     });
                     let request = scoped.then(|| session.begin_request(None).unwrap());
@@ -1746,7 +1597,6 @@ fn invalid_emission_cleanup_keeps_exact_accepted_owner_and_independent_leases() 
             let mut session = compiled.start_with_options(SessionOptions {
                 lease: Some(code),
                 request_queue_policy: queue,
-                request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
                 ..Default::default()
             });
             let request = session.begin_request(None).unwrap();

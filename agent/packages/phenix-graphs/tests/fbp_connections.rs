@@ -16,64 +16,8 @@ fn packet(value: i64) -> Packet {
     Packet::new(Value::of(value))
 }
 fn publish(set: &mut ConnectionSet, value: i64, destinations: &[usize]) {
-    let targets: Vec<_> = destinations
-        .iter()
-        .copied()
-        .map(FanoutTarget::identity)
-        .collect();
-    let mut transaction = set.prepare(&packet(value), &targets).unwrap();
+    let mut transaction = set.prepare(&packet(value), destinations).unwrap();
     set.commit(&mut transaction).unwrap();
-}
-
-#[test]
-fn default_and_explicit_static_identity_have_the_same_value_semantics() {
-    let local = || {
-        ConnectionQueue::new(
-            NonZeroUsize::new(1).unwrap(),
-            TypeIdentity::Local(TypeId::of::<i64>()),
-        )
-    };
-    struct ExternalIdentity;
-    impl EdgeAdapter for ExternalIdentity {
-        fn prepare(&self, value: &Value) -> Result<Value, phenix_graph::Failure> {
-            Ok(value.clone())
-        }
-    }
-    static EXTERNAL_IDENTITY: ExternalIdentity = ExternalIdentity;
-    let mut set = ConnectionSet::new(vec![local(), local(), queue(1), queue(1)]);
-    let targets = [
-        FanoutTarget::identity(0),
-        FanoutTarget {
-            connection: 1,
-            preparation: AdapterRef::Static(&EXTERNAL_IDENTITY),
-        },
-    ];
-    let mut transaction = set
-        .prepare(&Packet::new(Value::local(42_i64)), &targets)
-        .unwrap();
-    set.commit(&mut transaction).unwrap();
-    for index in 0..2 {
-        assert_eq!(
-            set.pop(index)
-                .unwrap()
-                .into_value()
-                .into_owned::<i64>()
-                .unwrap(),
-            42
-        );
-    }
-    let targets = [
-        FanoutTarget::identity(2),
-        FanoutTarget {
-            connection: 3,
-            preparation: AdapterRef::Static(&EXTERNAL_IDENTITY),
-        },
-    ];
-    let mut transaction = set.prepare(&packet(42), &targets).unwrap();
-    set.commit(&mut transaction).unwrap();
-    for index in 2..4 {
-        assert_eq!(set.pop(index).unwrap().value().get::<i64>().unwrap(), 42);
-    }
 }
 
 #[test]
@@ -179,12 +123,7 @@ fn identity_rejects_local_wire_coercion_and_forged_diagnostic_labels() {
 fn fanout_waits_atomically_when_one_recipient_is_full() {
     let mut set = ConnectionSet::new(vec![queue(1), queue(1)]);
     publish(&mut set, 1, &[0]);
-    let mut transaction = set
-        .prepare(
-            &packet(2),
-            &[FanoutTarget::identity(0), FanoutTarget::identity(1)],
-        )
-        .unwrap();
+    let mut transaction = set.prepare(&packet(2), &[0, 1]).unwrap();
     assert_eq!(set.commit(&mut transaction), Err(ConnectionError::Full));
     assert_eq!(transaction.retained_packets(), 2);
     assert_eq!(set.queues()[0].len(), 1);
@@ -198,45 +137,10 @@ fn fanout_waits_atomically_when_one_recipient_is_full() {
 }
 
 #[test]
-fn blocked_retries_never_repeat_preparation_callbacks() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let adapter_calls = calls.clone();
-    let adapter: Arc<dyn EdgeAdapter> = Arc::new(move |packet: &Value| {
-        adapter_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(packet.clone())
-    });
-    let mut set = ConnectionSet::new(vec![queue(1), queue(1)]);
-    publish(&mut set, 1, &[0]);
-    let targets = [
-        FanoutTarget {
-            connection: 0,
-            preparation: AdapterRef::Owned(adapter.clone()),
-        },
-        FanoutTarget {
-            connection: 1,
-            preparation: AdapterRef::Owned(adapter),
-        },
-    ];
-    let mut transaction = set.prepare(&packet(2), &targets).unwrap();
-    for _ in 0..20 {
-        assert_eq!(set.commit(&mut transaction), Err(ConnectionError::Full));
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    set.pop(0).unwrap();
-    set.commit(&mut transaction).unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-}
-
-#[test]
 fn partial_progress_across_emissions_does_not_roll_back_prior_emission() {
     let mut set = ConnectionSet::new(vec![queue(1), queue(1)]);
     publish(&mut set, 10, &[0, 1]);
-    let mut second = set
-        .prepare(
-            &packet(20),
-            &[FanoutTarget::identity(0), FanoutTarget::identity(1)],
-        )
-        .unwrap();
+    let mut second = set.prepare(&packet(20), &[0, 1]).unwrap();
     set.pop(0).unwrap();
     assert_eq!(set.commit(&mut second), Err(ConnectionError::Full));
     assert_eq!(set.queues()[0].len(), 0);
@@ -261,12 +165,7 @@ fn closed_recipient_fails_whole_fanout_even_when_another_is_full() {
         let full = 1 - closed;
         let mut set = ConnectionSet::new(vec![queue(1), queue(1)]);
         publish(&mut set, 1, &[full]);
-        let mut transaction = set
-            .prepare(
-                &packet(2),
-                &[FanoutTarget::identity(0), FanoutTarget::identity(1)],
-            )
-            .unwrap();
+        let mut transaction = set.prepare(&packet(2), &[0, 1]).unwrap();
         set.close_reader(closed).unwrap();
         assert_eq!(
             set.commit(&mut transaction),
@@ -281,12 +180,7 @@ fn closed_recipient_fails_whole_fanout_even_when_another_is_full() {
 #[test]
 fn writer_closed_between_prepare_and_commit_fails_without_partial_delivery() {
     let mut set = ConnectionSet::new(vec![queue(1), queue(1)]);
-    let mut transaction = set
-        .prepare(
-            &packet(2),
-            &[FanoutTarget::identity(0), FanoutTarget::identity(1)],
-        )
-        .unwrap();
+    let mut transaction = set.prepare(&packet(2), &[0, 1]).unwrap();
     set.close_writer(1).unwrap();
     assert_eq!(
         set.commit(&mut transaction),
@@ -296,90 +190,10 @@ fn writer_closed_between_prepare_and_commit_fails_without_partial_delivery() {
 }
 
 #[test]
-fn preparation_error_and_panic_cannot_partially_deliver() {
-    for panics in [false, true] {
-        let failing: Arc<dyn EdgeAdapter> = Arc::new(move |_: &Value| {
-            assert!(!panics, "adapter panic");
-            Err(phenix_graph::Failure::application_message(
-                "adapter rejected value",
-            ))
-        });
-        let set = ConnectionSet::new(vec![queue(1), queue(1)]);
-        let result = set.prepare(
-            &packet(2),
-            &[
-                FanoutTarget::identity(0),
-                FanoutTarget {
-                    connection: 1,
-                    preparation: AdapterRef::Owned(failing),
-                },
-            ],
-        );
-        assert!(matches!(result, Err(PrepareError::Adapter(_))));
-        assert!(set.queues().iter().all(ConnectionQueue::is_empty));
-    }
-}
-
-#[test]
-fn duplicate_and_invalid_selection_reject_before_any_preparation() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let adapter_calls = calls.clone();
-    let adapter: Arc<dyn EdgeAdapter> = Arc::new(move |packet: &Value| {
-        adapter_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(packet.clone())
-    });
-    let set = ConnectionSet::new(vec![queue(1)]);
-    for (second, expected) in [
-        (0, ConnectionError::DuplicateDestination),
-        (1, ConnectionError::InvalidDestination),
-    ] {
-        let error = set
-            .prepare(
-                &packet(1),
-                &[
-                    FanoutTarget {
-                        connection: 0,
-                        preparation: AdapterRef::Owned(adapter.clone()),
-                    },
-                    FanoutTarget::identity(second),
-                ],
-            )
-            .unwrap_err();
-        assert!(matches!(error, PrepareError::Connection(actual) if actual == expected));
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn adapter_output_identity_is_validated_before_any_mutation() {
-    let set = ConnectionSet::new(vec![queue(1), queue(1)]);
-    let invalid: Arc<dyn EdgeAdapter> = Arc::new(|_: &Value| Ok(Value::local(2_i64)));
-    let error = set
-        .prepare(
-            &packet(1),
-            &[
-                FanoutTarget::identity(0),
-                FanoutTarget {
-                    connection: 1,
-                    preparation: AdapterRef::Owned(invalid),
-                },
-            ],
-        )
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        PrepareError::Connection(ConnectionError::WrongType)
-    ));
-    assert!(set.queues().iter().all(ConnectionQueue::is_empty));
-}
-
-#[test]
 fn transaction_is_session_topology_bound_and_cannot_commit_twice() {
     let mut first = ConnectionSet::new(vec![queue(1)]);
     let mut second = ConnectionSet::new(vec![queue(1)]);
-    let mut transaction = first
-        .prepare(&packet(1), &[FanoutTarget::identity(0)])
-        .unwrap();
+    let mut transaction = first.prepare(&packet(1), &[0]).unwrap();
     assert_eq!(
         second.commit(&mut transaction),
         Err(ConnectionError::ForeignTopology)
@@ -417,12 +231,7 @@ fn local_move_only_fanout_shares_arcs_and_preserves_exact_origin() {
     ]);
     let origin = GraphOrigin::default();
     let packet = Packet::new(Value::local(MoveOnly(19))).with_origin(origin.clone());
-    let mut transaction = set
-        .prepare(
-            &packet,
-            &[FanoutTarget::identity(0), FanoutTarget::identity(1)],
-        )
-        .unwrap();
+    let mut transaction = set.prepare(&packet, &[0, 1]).unwrap();
     set.commit(&mut transaction).unwrap();
     let a = set.pop(0).unwrap();
     let b = set.pop(1).unwrap();
@@ -581,53 +390,6 @@ fn local_value_and_typed_clones_drop_payload_before_all_leases() {
 }
 
 #[test]
-fn fanout_inherits_source_leases_and_preserves_adapter_output_leases() {
-    let source_drops = Arc::new(AtomicUsize::new(0));
-    let adapter_drops = Arc::new(AtomicUsize::new(0));
-    let adapted_lease = adapter_drops.clone();
-    let adapter: Arc<dyn EdgeAdapter> = Arc::new(move |value: &Value| {
-        Ok(Value::local(*value.borrow::<i64>().unwrap() + 1)
-            .with_lease(Arc::new(DropProbe(adapted_lease.clone()))))
-    });
-    let identity = TypeIdentity::Local(TypeId::of::<i64>());
-    let mut set = ConnectionSet::new(vec![
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), identity.clone()),
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), identity),
-    ]);
-    let source =
-        Packet::new(Value::local(42_i64)).with_lease(Arc::new(DropProbe(source_drops.clone())));
-    let mut fanout = set
-        .prepare(
-            &source,
-            &[
-                FanoutTarget::identity(0),
-                FanoutTarget {
-                    connection: 1,
-                    preparation: AdapterRef::Owned(adapter),
-                },
-            ],
-        )
-        .unwrap();
-    drop(source);
-    set.commit(&mut fanout).unwrap();
-    let identity = set.pop(0).unwrap().into_value();
-    let adapted = set.pop(1).unwrap().into_value();
-    drop(set);
-    drop(fanout);
-    assert_eq!(source_drops.load(Ordering::SeqCst), 0);
-    assert_eq!(adapter_drops.load(Ordering::SeqCst), 0);
-    assert_eq!(identity.borrow::<i64>(), Some(&42));
-    assert_eq!(adapted.borrow::<i64>(), Some(&43));
-    assert!(identity.shared::<i64>().is_err());
-    assert!(adapted.shared::<i64>().is_err());
-    drop(identity);
-    assert_eq!(source_drops.load(Ordering::SeqCst), 0);
-    drop(adapted);
-    assert_eq!(source_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(adapter_drops.load(Ordering::SeqCst), 1);
-}
-
-#[test]
 fn cancellation_and_blocked_transaction_disposal_drop_payload_once() {
     let drops = Arc::new(AtomicUsize::new(0));
     let identity = TypeIdentity::Local(TypeId::of::<DropProbe>());
@@ -636,7 +398,7 @@ fn cancellation_and_blocked_transaction_disposal_drop_payload_once() {
         identity,
     )]);
     let original = Packet::new(Value::local(DropProbe(drops.clone())));
-    let targets = [FanoutTarget::identity(0)];
+    let targets = [0];
     let mut first = set.prepare(&original, &targets).unwrap();
     set.commit(&mut first).unwrap();
     let mut second = set.prepare(&original, &targets).unwrap();
@@ -650,110 +412,6 @@ fn cancellation_and_blocked_transaction_disposal_drop_payload_once() {
     drop(second);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert!(set.cancel().is_empty());
-}
-
-#[test]
-fn pure_preparation_can_convert_wire_to_local_without_an_extra_codec() {
-    let local = ConnectionQueue::new(
-        NonZeroUsize::new(1).unwrap(),
-        TypeIdentity::Local(TypeId::of::<i64>()),
-    );
-    let mut set = ConnectionSet::new(vec![local]);
-    let adapter: Arc<dyn EdgeAdapter> =
-        Arc::new(|packet: &Value| Ok(Value::local(packet.get::<i64>()?)));
-    let mut transaction = set
-        .prepare(
-            &packet(42),
-            &[FanoutTarget {
-                connection: 0,
-                preparation: AdapterRef::Owned(adapter),
-            }],
-        )
-        .unwrap();
-    set.commit(&mut transaction).unwrap();
-    assert_eq!(set.pop(0).unwrap().value().borrow::<i64>(), Some(&42));
-}
-
-#[test]
-fn cancellation_invalidates_empty_publication_and_future_preparation() {
-    let mut set = ConnectionSet::new(vec![]);
-    let mut pending = set.prepare(&packet(1), &[]).unwrap();
-    assert!(set.cancel().is_empty());
-    assert_eq!(set.commit(&mut pending), Err(ConnectionError::Cancelled));
-    assert!(!pending.is_committed());
-    assert!(matches!(
-        set.prepare(&packet(2), &[]).unwrap_err(),
-        PrepareError::Connection(ConnectionError::Cancelled)
-    ));
-}
-
-#[test]
-fn known_closed_destinations_reject_before_running_adapters() {
-    for reader in [true, false] {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let adapter_calls = calls.clone();
-        let adapter: Arc<dyn EdgeAdapter> = Arc::new(move |value: &Value| {
-            adapter_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(value.clone())
-        });
-        let mut set = ConnectionSet::new(vec![queue(1), queue(1)]);
-        let expected = if reader {
-            set.close_reader(1).unwrap();
-            ConnectionError::ReaderClosed
-        } else {
-            set.close_writer(1).unwrap();
-            ConnectionError::WriterClosed
-        };
-        let error = set
-            .prepare(
-                &packet(1),
-                &[
-                    FanoutTarget {
-                        connection: 0,
-                        preparation: AdapterRef::Owned(adapter),
-                    },
-                    FanoutTarget::identity(1),
-                ],
-            )
-            .unwrap_err();
-        assert!(matches!(error, PrepareError::Connection(actual) if actual == expected));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert!(set.queues().iter().all(ConnectionQueue::is_empty));
-    }
-}
-
-#[test]
-fn failed_preparation_drops_prior_prepared_values_exactly_once() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    let adapter_drops = drops.clone();
-    let first: Arc<dyn EdgeAdapter> =
-        Arc::new(move |_: &Value| Ok(Value::local(DropProbe(adapter_drops.clone()))));
-    let fail: Arc<dyn EdgeAdapter> = Arc::new(|_: &Value| {
-        Err(phenix_graph::Failure::application_message(
-            "later destination failed",
-        ))
-    });
-    let identity = TypeIdentity::Local(TypeId::of::<DropProbe>());
-    let set = ConnectionSet::new(vec![
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), identity.clone()),
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), identity),
-    ]);
-    let result = set.prepare(
-        &packet(1),
-        &[
-            FanoutTarget {
-                connection: 0,
-                preparation: AdapterRef::Owned(first),
-            },
-            FanoutTarget {
-                connection: 1,
-                preparation: AdapterRef::Owned(fail),
-            },
-        ],
-    );
-    assert!(matches!(result, Err(PrepareError::Adapter(_))));
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(set.queues().iter().all(ConnectionQueue::is_empty));
 }
 
 #[test]
@@ -790,21 +448,13 @@ fn randomized_fanout_and_fifo_operations_match_independent_bounded_reference() {
             } else {
                 let mask = next(&mut random) % 8;
                 let selected: Vec<_> = (0..3).filter(|index| mask & (1 << index) != 0).collect();
-                let targets: Vec<_> = selected
-                    .iter()
-                    .copied()
-                    .map(FanoutTarget::identity)
-                    .collect();
                 let closed_destination = selected.iter().any(|index| closed[*index]);
                 let full_destination = selected
                     .iter()
                     .any(|index| reference[*index].len() == capacities[*index]);
-                let result = set.prepare(&packet(operation), &targets);
+                let result = set.prepare(&packet(operation), &selected);
                 if closed_destination {
-                    assert!(matches!(
-                        result,
-                        Err(PrepareError::Connection(ConnectionError::WriterClosed))
-                    ));
+                    assert!(matches!(result, Err(ConnectionError::WriterClosed)));
                 } else {
                     let mut transaction = result.unwrap();
                     let result = set.commit(&mut transaction);
@@ -838,4 +488,32 @@ fn randomized_fanout_and_fifo_operations_match_independent_bounded_reference() {
             }
         }
     }
+}
+
+#[test]
+fn preparing_checks_every_destination_and_a_full_one_can_wait() {
+    let mut set = ConnectionSet::new(vec![queue(1), queue(1), queue(1)]);
+    publish(&mut set, 1, &[0]);
+    set.prepare(&packet(2), &[0, 1]).unwrap();
+    let rejected = |set: &ConnectionSet, targets: &[usize]| {
+        let error = set.prepare(&packet(2), targets).unwrap_err();
+        assert!(set.queues()[1].is_empty());
+        error
+    };
+    use ConnectionError::*;
+    assert_eq!(rejected(&set, &[1, 1]), DuplicateDestination);
+    assert_eq!(rejected(&set, &[1, 9]), InvalidDestination);
+    assert_eq!(
+        set.prepare(&Packet::new(Value::local(2_i64)), &[1])
+            .unwrap_err(),
+        WrongType
+    );
+    set.close_writer(2).unwrap();
+    assert_eq!(rejected(&set, &[1, 2]), WriterClosed);
+    set.close_reader(2).unwrap();
+    assert_eq!(rejected(&set, &[1, 2]), ReaderClosed);
+    let mut empty = set.prepare(&packet(2), &[]).unwrap();
+    set.cancel();
+    assert_eq!(set.commit(&mut empty), Err(Cancelled));
+    assert_eq!(rejected(&set, &[]), Cancelled);
 }

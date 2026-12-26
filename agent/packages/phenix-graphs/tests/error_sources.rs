@@ -1,9 +1,7 @@
 use phenix_graph::{
     ComponentDef, Value,
     compose::{ComposeError, Composer},
-    connection::{
-        ConnectionError, ConnectionQueue, ConnectionSet, FanoutTarget, Packet, PrepareError,
-    },
+    connection::{ConnectionError, ConnectionQueue, ConnectionSet, Packet},
     contract::Contract,
     interface::{InterfaceError, InterfacePhase, InterfaceReason},
     network::{NetworkBuilder, NetworkError},
@@ -164,58 +162,13 @@ fn composition_forwards_network_then_interface_without_inventing_leaf_causes() {
     assert!(
         ComposeError::InvalidEdit {
             registration: "diagnostic".into(),
-            reason: Box::new(phenix_graph::InvalidEditReason::DuplicateSource {
+            reason: Box::new(phenix_graph::InvalidEditReason::DuplicateComponent {
                 path: "missing".into()
             }),
         }
         .source()
         .is_none()
     );
-}
-
-#[test]
-fn preparation_forwards_connection_but_not_adapter_strings() {
-    let packet = Packet::new(Value::local(7_i64));
-    let connections = ConnectionSet::new(vec![ConnectionQueue::new(
-        NonZeroUsize::new(1).unwrap(),
-        packet.value().identity(),
-    )]);
-    let error = connections
-        .prepare(&packet, &[FanoutTarget::identity(1)])
-        .unwrap_err();
-    let source = error
-        .source()
-        .unwrap()
-        .downcast_ref::<ConnectionError>()
-        .unwrap();
-    let PrepareError::Connection(stored) = &error else {
-        panic!("{error}")
-    };
-    assert!(std::ptr::eq(source, stored));
-    assert_eq!(*source, ConnectionError::InvalidDestination);
-    assert!(source.source().is_none());
-
-    let error = connections
-        .prepare(
-            &packet,
-            &[FanoutTarget {
-                connection: 0,
-                preparation: phenix_graph::connection::AdapterRef::Owned(Arc::new(|_: &Value| {
-                    Err(phenix_graph::Failure::application_message("adapter failed"))
-                })),
-            }],
-        )
-        .unwrap_err();
-    assert!(
-        matches!(&error, PrepareError::Adapter(failure) if failure.summary() == "adapter failed")
-    );
-    let failure = error
-        .source()
-        .unwrap()
-        .downcast_ref::<phenix_graph::Failure>()
-        .unwrap();
-    assert!(failure.source().is_none());
-    assert!(connections.queues()[0].is_empty());
 }
 
 #[test]

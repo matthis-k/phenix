@@ -255,7 +255,6 @@ fn recovery_factory_does_not_hold_wake_mutex_while_entering_plugin_lock() {
             RequestWaitWake { waiting: false }
         });
         let mut session = compiled.start_with_options(SessionOptions {
-            request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
             ..SessionOptions::default()
         });
         assert_eq!(spawned.load(Ordering::SeqCst), 1);
@@ -300,33 +299,6 @@ fn recovery_factory_does_not_hold_wake_mutex_while_entering_plugin_lock() {
                         .map(phenix_graph::Failure::summary)
                         .is_none()
                 );
-            },
-        );
-    }
-}
-
-#[test]
-fn targeted_process_notification_cannot_deadlock_with_external_readiness_mutex() {
-    for _ in 0..ROUNDS {
-        let (probe, observed) = probe();
-        let mut options = SessionOptions::default();
-        options.readiness.insert(
-            "worker".into(),
-            Readiness::new(Arc::new(LockingReadiness {
-                probe: probe.clone(),
-            })),
-        );
-        let mut session = simple_network(|| CompleteInput).start_with_options(options);
-        let notifier = session.process_notifier("worker").unwrap();
-        verify_external_lock_order(
-            &probe,
-            observed,
-            move || notifier.notify(),
-            move || {
-                session.inject("input", Value::of(23_u64)).unwrap();
-                assert_eq!(session.run_until_idle(16).steps, 1);
-                assert_eq!(session.state(), SessionState::Quiescent);
-                assert!(session.failure().is_none());
             },
         );
     }

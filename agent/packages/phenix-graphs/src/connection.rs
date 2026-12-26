@@ -1,13 +1,12 @@
 //! Bounded FIFO transport and retained per-emission atomic fanout.
 //!
-//! These types own payloads, not readiness history. Strict readiness policies
-//! inspect only queue heads. The explicit CorrelatedAll policy may extract an
-//! authenticated request behind another request while preserving per-request
-//! order and the same fixed physical queue capacity; no extra buffer is owned.
+//! These types own payloads, not readiness history. Most processes take the head
+//! of a queue. A correlated readiness policy may take a request's packet from
+//! behind another request; the order within each request stays the same.
 
 use crate::runtime::RequestId;
 pub use crate::value::Leased;
-use crate::{CallbackPhase, Failure, FailureKind, GraphOrigin, TypeIdentity, Value};
+use crate::{GraphOrigin, TypeIdentity, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -51,6 +50,9 @@ impl Packet {
     }
     pub fn metadata(&self) -> Option<&crate::runtime::CaptureMetadata> {
         self.metadata.as_deref()
+    }
+    pub(crate) fn request(&self) -> Option<RequestId> {
+        self.metadata()?.request()
     }
     pub fn dispose_catching(self) -> bool {
         self.value.dispose_catching()
@@ -132,13 +134,13 @@ impl ConnectionQueue {
     // Only use after check() has accepted the packet. In particular, atomic
     // fanout runs all destination checks before the first queue mutation.
     fn enqueue(&mut self, packet: Packet) {
-        if let Some(request) = packet.metadata().and_then(|metadata| metadata.request()) {
+        if let Some(request) = packet.request() {
             *self.request_counts.entry(request).or_default() += 1;
         }
         self.packets.push_back(packet);
     }
     fn note_removal(&mut self, packet: &Packet) {
-        if let Some(request) = packet.metadata().and_then(|metadata| metadata.request()) {
+        if let Some(request) = packet.request() {
             let count = self
                 .request_counts
                 .get_mut(&request)
@@ -170,7 +172,7 @@ impl ConnectionQueue {
         let mut retained = VecDeque::with_capacity(self.packets.len().saturating_sub(count));
         let mut discarded = Vec::with_capacity(count);
         for packet in std::mem::take(&mut self.packets) {
-            if packet.metadata().and_then(|metadata| metadata.request()) == Some(request) {
+            if packet.request() == Some(request) {
                 discarded.push(packet);
             } else {
                 retained.push_back(packet);
@@ -188,16 +190,6 @@ impl ConnectionQueue {
         self.reader_closed = true;
         self.request_counts.clear();
         std::mem::take(&mut self.packets)
-    }
-    pub(crate) fn empty_like(&self) -> Self {
-        Self {
-            capacity: self.capacity,
-            identity: self.identity.clone(),
-            packets: VecDeque::new(),
-            request_counts: BTreeMap::new(),
-            writer_closed: self.writer_closed,
-            reader_closed: self.reader_closed,
-        }
     }
     fn check(&self, packet: &Packet) -> Result<(), ConnectionError> {
         if self.reader_closed {
@@ -250,65 +242,6 @@ impl fmt::Display for ConnectionError {
 }
 impl std::error::Error for ConnectionError {}
 
-/// Pure synchronous value preparation, never external delivery. The transport
-/// retains packet provenance; an adapter cannot relabel the accepted producer.
-pub trait EdgeAdapter: Send + Sync {
-    fn prepare(&self, value: &Value) -> Result<Value, Failure>;
-}
-impl<F> EdgeAdapter for F
-where
-    F: Fn(&Value) -> Result<Value, Failure> + Send + Sync,
-{
-    fn prepare(&self, value: &Value) -> Result<Value, Failure> {
-        self(value)
-    }
-}
-pub struct IdentityEdgeAdapter;
-impl EdgeAdapter for IdentityEdgeAdapter {
-    fn prepare(&self, value: &Value) -> Result<Value, Failure> {
-        Ok(value.clone())
-    }
-}
-
-/// Named standard preparation; a process may use this or another adapter.
-pub static IDENTITY: IdentityEdgeAdapter = IdentityEdgeAdapter;
-
-/// An adapter with its actual ownership. Static Rust implementations have no
-/// instance owner to retain; owned callbacks pin their exact definition.
-pub enum AdapterRef {
-    Static(&'static dyn EdgeAdapter),
-    Owned(Arc<dyn EdgeAdapter>),
-}
-
-impl AdapterRef {
-    fn adapter(&self) -> &dyn EdgeAdapter {
-        match self {
-            Self::Static(adapter) => *adapter,
-            Self::Owned(adapter) => adapter.as_ref(),
-        }
-    }
-
-    fn owner(&self) -> Option<Arc<dyn Send + Sync>> {
-        match self {
-            Self::Static(_) => None,
-            Self::Owned(adapter) => Some(Arc::new(adapter.clone())),
-        }
-    }
-}
-
-pub struct FanoutTarget {
-    pub connection: usize,
-    pub preparation: AdapterRef,
-}
-impl FanoutTarget {
-    pub fn identity(connection: usize) -> Self {
-        Self {
-            connection,
-            preparation: AdapterRef::Static(&IDENTITY),
-        }
-    }
-}
-
 /// A bounded topology allocation. A retained transaction is bound to the exact
 /// allocation, not just numeric queue indexes from a different session.
 pub struct ConnectionSet {
@@ -326,11 +259,6 @@ impl ConnectionSet {
     }
     pub fn queues(&self) -> &[ConnectionQueue] {
         &self.queues
-    }
-    pub(crate) fn add_queue(&mut self, queue: ConnectionQueue) -> usize {
-        let index = self.queues.len();
-        self.queues.push(queue);
-        index
     }
     pub fn pop(&mut self, index: usize) -> Option<Packet> {
         self.queues.get_mut(index)?.pop()
@@ -366,114 +294,36 @@ impl ConnectionSet {
             .ok_or(ConnectionError::InvalidDestination)?
             .close_reader())
     }
-    /// Preparation happens once, before any destination mutates. The resulting
-    /// transaction is retained on Full and retried without calling adapters.
-    /// The selected topology bounds this allocation by its connection count.
+    /// Address one packet to several queues, without changing any of them. On `Full`
+    /// the caller keeps the transaction and commits it again later.
     pub fn prepare(
         &self,
         packet: &Packet,
-        targets: &[FanoutTarget],
-    ) -> Result<PreparedFanout, PrepareError> {
+        targets: &[usize],
+    ) -> Result<PreparedFanout, ConnectionError> {
         if self.cancelled {
-            return Err(PrepareError::Connection(ConnectionError::Cancelled));
+            return Err(ConnectionError::Cancelled);
         }
         let mut seen = BTreeSet::new();
-        // Validate the complete selection before executing any preparation code.
         for target in targets {
-            if target.connection >= self.queues.len() {
-                return Err(PrepareError::Connection(
-                    ConnectionError::InvalidDestination,
-                ));
+            let queue = self
+                .queues
+                .get(*target)
+                .ok_or(ConnectionError::InvalidDestination)?;
+            if !seen.insert(*target) {
+                return Err(ConnectionError::DuplicateDestination);
             }
-            if !seen.insert(target.connection) {
-                return Err(PrepareError::Connection(
-                    ConnectionError::DuplicateDestination,
-                ));
+            match queue.check(packet) {
+                Ok(()) | Err(ConnectionError::Full) => {}
+                Err(error) => return Err(error),
             }
-        }
-        for target in targets {
-            let queue = &self.queues[target.connection];
-            if queue.reader_closed {
-                return Err(PrepareError::Connection(ConnectionError::ReaderClosed));
-            }
-            if queue.writer_closed {
-                return Err(PrepareError::Connection(ConnectionError::WriterClosed));
-            }
-        }
-        let mut prepared: Vec<(usize, Packet)> = Vec::with_capacity(targets.len());
-        let preparation = (|| {
-            for target in targets {
-                let owner = target.preparation.owner();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    target.preparation.adapter().prepare(&packet.value)
-                }));
-                let result = match result {
-                    Ok(result) => result,
-                    Err(payload) => Err(crate::process::callback_panicked(
-                        CallbackPhase::Adapter,
-                        payload,
-                    )),
-                };
-                let mut value = result.map_err(|failure| {
-                    PrepareError::Adapter(
-                        failure
-                            .retain_leases(packet.value.known_leases())
-                            .retain_leases(owner.as_slice()),
-                    )
-                })?;
-                // Local payloads can have adapter-defined destructors. Wire
-                // envelopes contain only host-owned schema/bytes, not code.
-                if value.is_local()
-                    && let Some(owner) = owner
-                {
-                    value = value.with_lease(owner);
-                }
-                // New adapter payloads may still depend on the source's code/resources.
-                value.retain_leases_from(&packet.value);
-                if value.identity() != self.queues[target.connection].identity {
-                    let error = PrepareError::Connection(ConnectionError::WrongType);
-                    let failures =
-                        value.dispose_with_cleanup(|| packet_cleanup(target, &packet.value));
-                    return Err(if !failures.is_empty() {
-                        PrepareError::Cleanup {
-                            primary: Box::new(error),
-                            failures,
-                        }
-                    } else {
-                        error
-                    });
-                }
-                prepared.push((
-                    target.connection,
-                    Packet {
-                        value,
-                        origin: packet.origin.clone(),
-                        metadata: packet.metadata.clone(),
-                    },
-                ));
-            }
-            Ok(())
-        })();
-        if let Err(mut error) = preparation {
-            let mut failures = Vec::new();
-            for ((_, prepared_packet), target) in prepared.into_iter().zip(targets) {
-                failures.extend(
-                    prepared_packet
-                        .value
-                        .dispose_with_cleanup(|| packet_cleanup(target, &packet.value)),
-                );
-            }
-            if !failures.is_empty() {
-                error = PrepareError::Cleanup {
-                    primary: Box::new(error),
-                    failures,
-                };
-            }
-            return Err(error);
         }
         Ok(PreparedFanout {
             owner: self.identity.clone(),
-            prepared,
+            prepared: targets
+                .iter()
+                .map(|target| (*target, packet.clone()))
+                .collect(),
             committed: false,
         })
     }
@@ -519,68 +369,6 @@ impl ConnectionSet {
         }
         packets
     }
-}
-
-#[derive(Debug)]
-pub enum PrepareError {
-    Connection(ConnectionError),
-    Adapter(Failure),
-    Cleanup {
-        primary: Box<PrepareError>,
-        failures: Vec<Failure>,
-    },
-}
-impl PrepareError {
-    pub fn into_failure(self) -> Failure {
-        match self {
-            Self::Connection(error) => Failure::external("fanout connection rejected", error)
-                .with_kind(FailureKind::Framework),
-            Self::Adapter(failure) => failure,
-            Self::Cleanup { primary, failures } => failures
-                .into_iter()
-                .fold(primary.into_failure(), Failure::with_cleanup),
-        }
-    }
-}
-impl fmt::Display for PrepareError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "fanout preparation: {self:?}")
-    }
-}
-impl std::error::Error for PrepareError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Connection(error) => Some(error),
-            Self::Adapter(error) => Some(error),
-            Self::Cleanup { primary, .. } => Some(primary.as_ref()),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PacketDestructorPanicked {
-    pub connection: usize,
-}
-impl fmt::Display for PacketDestructorPanicked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "packet destructor panicked at connection {}",
-            self.connection
-        )
-    }
-}
-impl std::error::Error for PacketDestructorPanicked {}
-fn packet_cleanup(target: &FanoutTarget, input: &Value) -> Failure {
-    let failure = Failure::external(
-        "packet destructor panicked",
-        PacketDestructorPanicked {
-            connection: target.connection,
-        },
-    )
-    .with_kind(FailureKind::Cleanup)
-    .retain_leases(input.known_leases());
-    failure.retain_leases(target.preparation.owner().as_slice())
 }
 
 pub struct PreparedFanout {
