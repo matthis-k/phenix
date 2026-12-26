@@ -39,6 +39,9 @@
 //! identity until that consumer is dropped.
 use std::sync::Arc;
 
+mod view;
+pub use view::View;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
     pub name: String,

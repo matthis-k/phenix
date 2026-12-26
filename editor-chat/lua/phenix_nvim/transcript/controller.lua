@@ -47,6 +47,9 @@ local function refresh_view(view)
   if runtime.queued ~= nil then
     buffer.set_queued(view.key, runtime.queued(session_id))
   end
+  if runtime.workers ~= nil then
+    buffer.set_agents(view.key, runtime.workers(session_id))
+  end
   if session_id == nil then
     if view.projection.session_id ~= nil then
       empty_projection(view, nil)

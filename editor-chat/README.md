@@ -36,13 +36,38 @@ One window holds any number of chats. Showing another one stops nothing: the hid
 | `:Phenix session workers` | | Choose among the sessions that this one started |
 | `:Phenix session close` | middle click on a tab | Take the chat out of the window; its session goes on, or closes if it is idle and many are open. It stays stored |
 
-A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that another session wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
+A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that the orchestrator wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
+
+In the chat of the orchestrator, all it does with its agents after a prompt is one line, such as `2 subagents  ◌ haiku working   ● deepseek`. Enter opens it: first the agents, where Enter goes to their chats, then every message in both directions, where Enter shows the whole text.
 
 If the agent queues prompts, you can send the next one during an answer. It shows as `Waiting` until its turn. If a turn fails, its prompt comes back to the compose window, unless you began another one.
 
-The bar above the transcript shows the open chats, what this one does (ready, working, waiting for you, or blocked and why) and how many agents it has. Click `+` for another chat.
+The bar above the transcript shows the open chats, what this one does (ready, working, waiting for you, or blocked and why) and how many of its agents work or need you. Click `+` for another chat.
 
 `<C-w>k` and `<C-w>j` go between the transcript, what is attached and the prompt. The prompt grows with its text, up to a third of the window. Pictures and quotes above it take their lines from the transcript.
+
+## Tool calls
+
+A call takes one line: what it did and whether it worked. A line that names a command, a file or a change comes from the view of that tool; other tools show their name.
+
+| Key | Shows |
+|---|---|
+| `Enter` | The call opened or closed: output, changes as a diff, the whole message to an agent |
+| `1`, `2` | Closed, opened |
+| `3` | Input and output in full, as they were sent |
+
+Any plugin can bring a view for a tool, or replace one that comes with the chat ([`views.lua`](lua/phenix_nvim/transcript/views.lua) uses the same call):
+
+```lua
+require("phenix_nvim").tool_view("weather", {
+  -- The line. Each piece has a text and, if you like, a highlight group.
+  summary = function(call) return { { "Weather in " }, { call.input.city, "Title" } } end,
+  -- What Enter opens: one list of pieces per row, with a `fill` behind the row.
+  details = function(call) return { { { call.output }, fill = "DiffAdd" } } end,
+})
+```
+
+Both functions are optional, and so is `status`, for a call that worked but has bad news. `call` has `name`, `environment`, `state`, `input` and `output`. `setup({ tool_views = { weather = … } })` does the same. If a view fails, the call shows as it would without one. The colors are the `Phenix…` groups in [`theme.lua`](lua/phenix_nvim/transcript/theme.lua), mixed from your colorscheme.
 
 ## References
 

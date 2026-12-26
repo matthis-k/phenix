@@ -1,8 +1,12 @@
+local agents_view = require("phenix_nvim.transcript.agents")
 local disclosure = require("phenix_nvim.disclosure")
 local image = require("phenix_nvim.image")
 local pictures = require("phenix_nvim.pictures")
 local reference = require("phenix_nvim.reference")
+local rows = require("phenix_nvim.transcript.rows")
 local tool_view = require("phenix_nvim.transcript.tool_view")
+require("phenix_nvim.transcript.theme")
+require("phenix_nvim.transcript.views")
 
 local M = {}
 local namespace = vim.api.nvim_create_namespace("phenix-transcript")
@@ -33,10 +37,15 @@ local function store(key)
       attached_windows = {},
       disclosure = disclosure.new(),
       tool_modes = {},
+      -- The rows of the tool calls and agents that are in the buffer.
+      rows = {},
+      ---@type table<string, phenix.Agent> what the session started, by session
+      agents = {},
       last_projection = nil,
       -- References in the draft of this chat, shown like sent ones.
       draft_references = {},
       references_scheduled = false,
+      markdown_scheduled = false,
       queued = {},
     }
     stores[key] = value
@@ -131,6 +140,19 @@ local function user_lines(node)
   return lines
 end
 
+-- The tool call right before (-1) or after (1) this one.
+local function beside(view, node, step)
+  local projection = view.last_projection
+  local order = projection and projection.order or {}
+  for index = #order, 1, -1 do
+    if order[index] == node.id then
+      local other = projection.nodes[order[index + step]]
+      return other ~= nil and other.kind == "tool" and other or nil
+    end
+  end
+  return nil
+end
+
 local function lines_for(view, node)
   if node.kind == "message" and node.role == "user" then
     return user_lines(node)
@@ -141,7 +163,7 @@ local function lines_for(view, node)
     table.insert(lines, "")
     return lines
   end
-  if node.kind == "tool" then
+  if node.kind == "tool" or node.kind == "agents" then
     local width = 80
     for win in pairs(view.attached_windows) do
       if vim.api.nvim_win_is_valid(win) then
@@ -149,9 +171,14 @@ local function lines_for(view, node)
         break
       end
     end
-    local mode = view.tool_modes[node.id] or "compact"
-    local lines = tool_view.lines(node, mode, width)
-    table.insert(lines, "")
+    local shown = node.kind == "tool" and tool_view.rows(node, view.tool_modes[node.id], width)
+      or agents_view.rows(node, view.last_projection.nodes, view.agents, view.tool_modes, width)
+    view.rows[node.id] = shown
+    local lines = vim.tbl_map(rows.line, shown)
+    -- Calls that follow each other are one block.
+    if not (node.kind == "tool" and beside(view, node, 1)) then
+      table.insert(lines, "")
+    end
     return lines
   end
   if node.kind == "thinking" then
@@ -326,7 +353,7 @@ function M.attach_window(key, win)
     pictures.fit(M.ensure(resolved), width)
     for node_id in pairs(view.marks) do
       local node = view.last_projection.nodes[node_id]
-      if node ~= nil and node.kind == "tool" then
+      if node ~= nil and (node.kind == "tool" or node.kind == "agents") then
         M.render_node(node, resolved)
       end
     end
@@ -408,6 +435,11 @@ local function node_rows(view, node_id)
   return position[1], position[3] and position[3].end_row or position[1]
 end
 
+local function node_height(view, node_id)
+  local first, last = node_rows(view, node_id)
+  return first and last - first + 1 or 0
+end
+
 local function node_at(view, row)
   for node_id in pairs(view.marks) do
     local first, last = node_rows(view, node_id)
@@ -425,6 +457,31 @@ local function node_under_cursor(view, win)
   return node_at(view, vim.api.nvim_win_get_cursor(win)[1] - 1)
 end
 
+-- What the cursor is on: a node or, among the agents, a call or a report.
+---@return table? node that stands in the buffer
+---@return string? id whose mode counts
+local function target_under_cursor(view, win)
+  local node, first = node_under_cursor(view, win)
+  if node == nil or node.kind ~= "agents" then
+    return node, node and node.id
+  end
+  local row = view.rows[node.id][vim.api.nvim_win_get_cursor(win)[1] - first]
+  return node, row and row.node or node.id
+end
+
+-- Draw the node again and keep the cursor on the line that was opened or closed.
+local function show_mode(view, win, node, id, mode)
+  view.tool_modes[id] = mode
+  M.render_node(node, view.key)
+  local first = node_rows(view, node.id)
+  for index, row in ipairs(view.rows[node.id]) do
+    if id == node.id or row.node == id then
+      vim.api.nvim_win_set_cursor(win, { first + index, 0 })
+      break
+    end
+  end
+end
+
 function M.set_tool_mode(win, key, mode)
   win = win or vim.api.nvim_get_current_win()
   key = key or window_keys[win]
@@ -432,21 +489,21 @@ function M.set_tool_mode(win, key, mode)
     return false
   end
   local view = store(key)
-  local node = node_under_cursor(view, win)
+  local node, id = target_under_cursor(view, win)
   if node == nil then
     return false
   end
   if node.kind == "thinking" then
     disclosure.set(view.disclosure, node.id, mode ~= "compact")
-  elseif node.kind == "tool" then
+    M.render_node(node, key)
+  elseif node.kind == "tool" or node.kind == "agents" then
     if mode ~= "compact" and mode ~= "human" and mode ~= "protocol" then
       return false
     end
-    view.tool_modes[node.id] = mode
+    show_mode(view, win, node, id, mode)
   else
     return false
   end
-  M.render_node(node, key)
   return true
 end
 
@@ -457,19 +514,35 @@ function M.toggle_tool(win, key)
     return false
   end
   local view = store(key)
-  local node = node_under_cursor(view, win)
+  local node, id = target_under_cursor(view, win)
   if node == nil then
     return false
   end
   if node.kind == "thinking" then
     disclosure.toggle(view.disclosure, node.id)
-  elseif node.kind == "tool" then
-    view.tool_modes[node.id] = tool_view.next_mode(view.tool_modes[node.id] or "compact")
+    M.render_node(node, key)
+  elseif node.kind == "tool" or node.kind == "agents" then
+    show_mode(view, win, node, id, (view.tool_modes[id] or "compact") == "compact" and "human" or "compact")
   else
     return false
   end
-  M.render_node(node, key)
   return true
+end
+
+---The agents that the session of this chat started, for the lines about them.
+---@param agents table<string, phenix.Agent> by session
+function M.set_agents(key, agents)
+  local view = store(key)
+  if vim.deep_equal(view.agents, agents) then
+    return
+  end
+  view.agents = vim.deepcopy(agents)
+  for _, id in ipairs(view.last_projection and view.last_projection.order or {}) do
+    local node = view.last_projection.nodes[id]
+    if node.kind == "agents" and view.marks[id] ~= nil then
+      M.render_node(node, key)
+    end
+  end
 end
 
 local function replace(view, start_row, finish_row, lines)
@@ -485,35 +558,6 @@ local function replace(view, start_row, finish_row, lines)
   end
   vim.bo[target].modifiable = false
 end
-
-local function define_highlights()
-  local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
-  local cursorline = vim.api.nvim_get_hl(0, { name = "CursorLine", link = false })
-  local bg = cursorline.bg
-  if bg == nil or bg == normal.bg then
-    local base = normal.bg or 0x1e1e2e
-    local function lift(channel)
-      return math.min(255, math.floor(channel * 0.88 + 255 * 0.12))
-    end
-    bg = lift(math.floor(base / 65536)) * 65536
-      + lift(math.floor(base / 256) % 256) * 256
-      + lift(base % 256)
-  end
-  vim.api.nvim_set_hl(0, "PhenixUserMessage", { bg = bg })
-  local diagnostic = vim.api.nvim_get_hl(0, { name = "DiagnosticInfo", link = false })
-  vim.api.nvim_set_hl(0, "PhenixToolLabel", {
-    fg = diagnostic.fg or 0x89b4fa,
-    bold = true,
-  })
-  vim.api.nvim_set_hl(0, "PhenixReference", { link = "Visual" })
-  vim.api.nvim_set_hl(0, "PhenixReferenceMark", { fg = diagnostic.fg or 0x89b4fa, bold = true })
-  vim.api.nvim_set_hl(0, "PhenixToolCompleted", { link = "DiagnosticOk" })
-  vim.api.nvim_set_hl(0, "PhenixToolRunning", { link = "DiagnosticWarn" })
-  vim.api.nvim_set_hl(0, "PhenixToolFailed", { link = "DiagnosticError" })
-end
-
-define_highlights()
-vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = define_highlights })
 
 local function picture_width(view)
   local width
@@ -828,6 +872,10 @@ function M.link(win)
   if view ~= nil then
     node, first = node_under_cursor(view, win)
   end
+  if node ~= nil and node.kind == "agents" then
+    local row = view.rows[node.id][vim.api.nvim_win_get_cursor(win)[1] - first]
+    return nil, row and row.session
+  end
   if node == nil or node.kind ~= "message" or node.role ~= "user" then
     return nil
   end
@@ -882,56 +930,96 @@ end
 local function style_node(view, node, start_row, lines)
   local target = M.ensure(view.key)
   vim.api.nvim_buf_clear_namespace(target, style_namespace, start_row, start_row + math.max(#lines, 1))
+  -- The empty line at the end of a node separates it from the next one.
+  local function fill(group_name)
+    for index = 1, #lines - 1 do
+      vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, 0,
+        { line_hl_group = group_name, priority = 100 })
+    end
+  end
+  local function title(group_name)
+    vim.api.nvim_buf_set_extmark(target, style_namespace, start_row, 0,
+      { end_col = #(lines[1] or ""), hl_group = group_name, priority = 111 })
+  end
   if node.kind == "message" and node.role == "user" then
     style_user_extras(view, node, start_row, lines)
-    for index, line in ipairs(lines) do
-      vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, 0, {
-        end_col = #line,
-        hl_group = "PhenixUserMessage",
-        hl_eol = true,
-        priority = 110,
-      })
+    fill(node.origin and "PhenixAgentsBody" or "PhenixUserMessage")
+    title(node.origin and "PhenixAgentTitle" or "PhenixUserName")
+  elseif node.kind == "tool" or node.kind == "agents" then
+    rows.highlight(target, style_namespace, start_row, view.rows[node.id])
+  elseif node.kind == "message" then
+    if not node.continued then
+      title("PhenixAssistantName")
     end
-    return
-  end
-  if node.kind == "tool" then
-    local status, hl_group = tool_view.status(node.state)
-    local header = lines[1] or ""
-    local label_start = assert(header:find(" Tool  ", 1, true))
-    vim.api.nvim_buf_set_extmark(target, style_namespace, start_row, label_start, {
-      end_col = label_start + #"Tool",
-      hl_group = "PhenixToolLabel",
-    })
-    vim.api.nvim_buf_set_extmark(target, style_namespace, start_row, #header - #status, {
-      end_col = #header,
-      hl_group = hl_group,
-    })
-    return
-  end
-  if node.continued then
-    return
-  end
-  local group_name = "Comment"
-  if node.kind == "message" then
-    group_name = "Special"
-  elseif node.kind == "thinking" then
-    group_name = "Comment"
   elseif node.kind == "diagnostic" then
-    group_name = node.severity == "error" and "DiagnosticError" or "DiagnosticWarn"
-  elseif node.kind == "review" then
-    group_name = "DiagnosticInfo"
+    local bad = node.severity == "error"
+    fill(bad and "PhenixFailure" or "PhenixWarning")
+    title(bad and "DiagnosticError" or "DiagnosticWarn")
+  else
+    title(node.kind == "review" and "DiagnosticInfo" or "Comment")
   end
-  vim.api.nvim_buf_set_extmark(target, style_namespace, start_row, 0, {
-    end_col = #(lines[1] or ""),
-    hl_group = group_name,
-    hl_eol = true,
-  })
+end
+
+-- Only what people and models wrote is Markdown, each message for itself. A
+-- star in the output of a command is a star, and a code block that a message
+-- does not close ends with it.
+local function mark_markdown(view)
+  local target = M.ensure(view.key)
+  local projection = view.last_projection
+  if projection == nil or vim.treesitter.highlighter.active[target] == nil then
+    return
+  end
+  local regions = {}
+  local function add(first, last)
+    if last > first then
+      regions[#regions + 1] = { { first, 0, last, 0 } }
+    end
+  end
+  for _, id in ipairs(projection.order) do
+    local node = projection.nodes[id]
+    local first, last = node_rows(view, id)
+    if first ~= nil and node.kind == "message" then
+      add(first + heading_lines(node), last)
+    elseif first ~= nil and view.rows[id] ~= nil then
+      local from
+      for index, row in ipairs(view.rows[id]) do
+        if row.markdown then
+          from = from or first + index - 1
+        elseif from ~= nil then
+          add(from, first + index - 1)
+          from = nil
+        end
+      end
+      if from ~= nil then
+        add(from, first + #view.rows[id])
+      end
+    end
+  end
+  vim.treesitter.get_parser(target):set_included_regions(regions)
+end
+
+local function schedule_markdown(view)
+  if view.markdown_scheduled then
+    return
+  end
+  view.markdown_scheduled = true
+  vim.schedule(function()
+    view.markdown_scheduled = false
+    if view.buffer ~= nil and vim.api.nvim_buf_is_valid(view.buffer) then
+      mark_markdown(view)
+    end
+  end)
 end
 
 function M.render_node(node, key)
   local view = store(key)
   local target = M.ensure(key)
   local existing = view.marks[node.id]
+  local previous = existing == nil and node.kind == "tool" and beside(view, node, -1)
+  if previous and view.marks[previous.id] ~= nil and #view.rows[previous.id] < node_height(view, previous.id) then
+    -- Take the empty line away that the call before ended with.
+    M.render_node(previous, key)
+  end
   local lines = lines_for(view, node)
   local start_row
   if existing ~= nil then
@@ -961,6 +1049,7 @@ function M.render_node(node, key)
   })
   style_node(view, node, start_row, lines)
   schedule_references(view)
+  schedule_markdown(view)
   if #view.queued > 0 then
     M.draw_queued(view)
   end
@@ -982,6 +1071,7 @@ function M.render_projection(projection, key)
   pictures.clear(target)
   vim.bo[target].modifiable = false
   view.marks = {}
+  view.rows = {}
   for _, id in ipairs(projection.order) do
     M.render_node(projection.nodes[id], key)
   end
