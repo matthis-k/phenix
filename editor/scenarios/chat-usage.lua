@@ -6,7 +6,7 @@ local function choose_model()
   return {
     keys("<Esc>:Phenix model<CR>"),
     wait_for({ type = "window", filetype = "phenix-tree", current = true }),
-    wait_for({ type = "text", text = "OpenCode Go/", window = 0 }),
+    wait_for({ type = "text", text = "OpenCode Go ", window = 0 }),
     keys("/glm<CR>", { interval_ms = 100 }),
     wait_for_no({ type = "window", filetype = "phenix-tree" }),
   }
@@ -22,12 +22,12 @@ return scenario("see how much usage is left", {
   expect("1 new chat"),
   look(),
 
-  -- The list of accounts says it too, with every limit inside.
+  -- The list of accounts says it too, with every limit in one line inside.
   keys("<Esc>:Phenix auth<CR>"),
-  wait_for({ type = "text", text = "1 model · month 12% left", window = 0 }),
+  wait_for({ type = "text", text = "month 12% left", window = 0 }),
   look({ window = 0 }),
   keys("gg<CR>", { interval_ms = 100 }),
-  wait_for({ type = "text", text = "5h: 95% left, resets", window = 0 }),
+  wait_for({ type = "text", text = "month 12% · 5h 95% left", window = 0 }),
   expect({ type = "text", text = "glm-5.3-flash", window = 0 }),
   look({ window = 0 }),
   keys("q"),
