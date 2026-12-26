@@ -8,15 +8,17 @@ return scenario("choose a model before a session exists", {
 
   keys("<Esc><Space>pm", { interval_ms = 100 }),
   wait_for({ type = "window", filetype = "phenix-tree", current = true }),
-  wait_for({ type = "text", text = "Ready to use", window = 0 }),
-  expect({ type = "text", text = "Sign in to use", window = 0 }),
+  wait_for({ type = "text", text = "Authenticated", window = 0 }),
+  expect({ type = "text", text = "Supported", window = 0 }),
   -- Each way to pay has its own folder. Claude Code itself reports that
   -- nobody is signed in.
   wait_for({ type = "text", text = "not ready", window = 0 }),
-  expect({ type = "text", text = "Claude plan/", window = 0 }),
-  expect({ type = "text", text = "Anthropic API/", window = 0 }),
-  expect({ type = "text", text = "ChatGPT plan/", window = 0 }),
-  expect({ type = "text", text = "OpenAI API/", window = 0 }),
+  expect({ type = "text", text = "OAuth", window = 0 }),
+  expect({ type = "text", text = "API key", window = 0 }),
+  expect({ type = "text", text = "Claude plan ", window = 0 }),
+  expect({ type = "text", text = "Anthropic API ", window = 0 }),
+  expect({ type = "text", text = "ChatGPT plan ", window = 0 }),
+  expect({ type = "text", text = "OpenAI API ", window = 0 }),
   look({ window = 0 }),
 
   -- Into a folder and back.
@@ -26,7 +28,7 @@ return scenario("choose a model before a session exists", {
   look({ window = 0 }),
   keys("h"),
   wait_for_no({ type = "window", title = "/ OVHcloud" }),
-  expect({ type = "text", text = "Sign in to use", window = 0 }),
+  expect({ type = "text", text = "Supported", window = 0 }),
 
   -- The choice shows above the prompt. No session exists yet.
   keys("gg<CR>"),
@@ -40,10 +42,10 @@ return scenario("choose a model before a session exists", {
   -- Accounts are the same folders.
   keys("<Space>pa", { interval_ms = 100 }),
   wait_for({ type = "window", title = "Accounts and models", current = true }),
-  wait_for({ type = "text", text = "Sign in to use", window = 0 }),
-  expect({ type = "text", text = "OVHcloud/", window = 0 }),
-  expect({ type = "text", text = "ChatGPT plan/", window = 0 }),
-  expect({ type = "text", text = "OpenRouter/", window = 0 }),
+  wait_for({ type = "text", text = "Supported", window = 0 }),
+  expect({ type = "text", text = "OVHcloud ", window = 0 }),
+  expect({ type = "text", text = "ChatGPT plan ", window = 0 }),
+  expect({ type = "text", text = "OpenRouter ", window = 0 }),
   look({ window = 0 }),
   keys("q"),
   wait_for_no({ type = "window", filetype = "phenix-tree" }),

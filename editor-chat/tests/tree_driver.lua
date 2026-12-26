@@ -16,23 +16,24 @@ function M.press(key)
 end
 
 -- Choose the row that starts with `label`, waiting until it is offered.
-function M.enter(label)
+---@param key? string "l" opens a folder of which Enter starts the sign-in
+function M.enter(label, key)
   wait("picker did not open", M.open)
   local row
   wait("not offered: " .. label, function()
     for index, line in ipairs(M.lines()) do
-      if vim.startswith(line:gsub("^ ✓", "  "):sub(4), label) then row = index return true end
+      if vim.startswith(line:gsub("^[ \128-\255]+", ""), label) then row = index return true end
     end
   end)
   vim.api.nvim_win_set_cursor(0, { row, 0 })
-  M.press("<CR>")
+  M.press(key or "<CR>")
 end
 
 -- Starts at the top, whichever folder the picker opened in.
 function M.pick(folder, entry)
   wait("picker did not open", M.open)
   M.press("h")
-  M.enter(folder .. "/")
+  M.enter(folder)
   M.enter(entry)
 end
 

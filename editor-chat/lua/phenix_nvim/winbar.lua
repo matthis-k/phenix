@@ -10,7 +10,7 @@ local M = {}
 local attached = {}
 local stop_listener
 
-local LEVELS = { ok = "DiagnosticOk", low = "DiagnosticWarn", reached = "DiagnosticError" }
+local LEVELS = usage.LEVELS
 
 -- A piece of a bar is { text, highlight group }, as in the title of a window.
 ---@alias phenix.BarPart { [1]: string, [2]: string }
@@ -245,16 +245,11 @@ local function transcript_value(surface, width)
   end
 end
 
----@return phenix.BarPart[] meter with `cells` cells, or nothing if the share is unknown
+---@return phenix.BarPart[] meter with a space behind it, if there is one
 local function meter(limit, cells)
-  if limit.share == nil or cells == 0 then return {} end
-  -- Empty and full are exact: any rest shows, and so does any use.
-  local full = math.floor(limit.share * cells + 0.5)
-  if limit.share > 0 then full = math.max(1, full) end
-  if limit.share < 1 then full = math.min(cells - 1, full) end
-  return { { ("▰"):rep(full), LEVELS[limit.level] },
-    { ("▱"):rep(cells - full), limit.level == "reached" and LEVELS.reached or "Comment" },
-    { " ", "WinBar" } }
+  local parts = usage.meter(limit, cells)
+  if #parts > 0 then parts[#parts + 1] = { " ", "WinBar" } end
+  return parts
 end
 
 local function model_row(status, limit, width)

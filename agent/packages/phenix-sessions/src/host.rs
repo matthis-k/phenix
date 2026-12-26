@@ -122,6 +122,10 @@ pub trait Management {
     fn providers(&mut self) -> Result<Value, Refusal>;
     fn capabilities(&mut self) -> Result<Value, Refusal>;
     fn status(&mut self, provider: &str, connection: &str) -> Result<Value, Refusal>;
+    /// Ask the user to open where the credential of this account is kept.
+    fn unlock(&mut self, _account: &AccountSelector) -> Result<(), Refusal> {
+        Err(Refusal::unsupported())
+    }
     fn auth_begin(
         &mut self,
         _provider: &str,
@@ -168,6 +172,11 @@ pub trait Management {
     /// Named anonymous routes are distinct from verified accounts.
     fn anonymous_models(&self) -> Vec<Value> {
         Vec::new()
+    }
+
+    /// What such a connection offers now, if the launcher granted all of it.
+    fn anonymous_catalog(&mut self, _provider: &str, _connection: &str) -> Result<Value, Refusal> {
+        Err(Refusal::unsupported())
     }
 
     /// Whether chats can ask the user to read files of the project.

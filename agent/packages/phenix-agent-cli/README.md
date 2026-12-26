@@ -375,7 +375,10 @@ printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal \
 
 For managed or Advanced ACP, grant each model you want to offer, for example
 `--grant-anonymous-model claude-code/local/claude-code/sonnet`. Model IDs are the
-aliases or full names that `claude --model` accepts.
+aliases or full names that `claude --model` accepts. Grant
+`claude-code/local/claude-code/*` for every model. `_phenix/providers/models`
+with a null `profile_id` then returns what Claude Code itself offers, with the
+version that each alias means now.
 
 - A signed-in Claude plan pays through its limits. If `ANTHROPIC_API_KEY` is set
   where Phenix starts, Claude Code bills that key instead.
@@ -819,6 +822,10 @@ earlier conversation, including approved project reads, with the next prompt. A
 running turn is never interrupted: the request fails with "this session is busy".
 
 ### Models that read images
+
+A locked desktop keyring is an error with the reason `Locked`. Send
+`"unlock": true` when the user asked for it; the desktop then asks for the
+password before the answer. Beginning a sign-in does the same.
 
 `_phenix/providers/models` returns `images` for each model: whether prompts can
 contain images, or null if the provider does not say.

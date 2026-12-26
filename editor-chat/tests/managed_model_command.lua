@@ -171,7 +171,7 @@ assert(not tree.open() and calls.created.model_id == "free" and calls.created.re
 local asked, reply
 vim.ui.select = function(items, options, callback) asked, reply = options.prompt, callback end
 vim.cmd("Phenix auth")
-vim.api.nvim_win_set_cursor(0, { vim.fn.search("OpenRouter/", "w"), 0 })
+vim.api.nvim_win_set_cursor(0, { vim.fn.search("OpenRouter", "w"), 0 })
 tree.press("x")
 assert(asked:find("Sign out of OpenRouter?", 1, true), asked)
 reply("Cancel")
@@ -180,7 +180,7 @@ tree.press("x")
 profiles = {}
 reply("Sign out")
 assert(count("credentials.revoke") == 1)
-assert(text():find("not signed in", 1, true), text())
+assert(text():match("OpenRouter +│ 󰌆 API key"), text())
 tree.press("q")
 
 -- Its model cannot be used now. The next chat asks and says why.

@@ -17,7 +17,7 @@ use phenix_agent::{
 };
 use phenix_graph::{Failure, process::Cancellation};
 use phenix_provider::{
-    Anonymous, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelProtocol,
+    Anonymous, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelDiscovery, ModelProtocol,
     ProtocolDefinition, ProviderDefinition,
 };
 use phenix_provider_json::Codecs;
@@ -26,6 +26,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+mod control;
+mod models;
 mod prompt;
 mod session;
 mod sign_in;
@@ -77,6 +79,10 @@ impl ModelProtocol for ClaudeCode {
         "claude-code"
     }
 
+    fn default_discovery(&self) -> Option<Arc<dyn ModelDiscovery>> {
+        Some(Arc::new(models::Offered(self.executable.clone())))
+    }
+
     fn model(&self, build: ModelBuild) -> Result<Model, Failure> {
         let ModelBuild {
             provider,
@@ -85,12 +91,7 @@ impl ModelProtocol for ClaudeCode {
             limits,
             ..
         } = build;
-        // The ID becomes a process argument and must not read as an option.
-        if !model.starts_with(|c: char| c.is_ascii_alphanumeric())
-            || !model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-._:/@[]".contains(&b))
-        {
+        if !valid_model(&model) {
             return Err(fail("invalid Claude Code model ID"));
         }
         if limits.completion_tokens.is_some() {
@@ -108,6 +109,14 @@ impl ModelProtocol for ClaudeCode {
             },
         ))
     }
+}
+
+/// The ID becomes a process argument and must not read as an option.
+fn valid_model(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/@[]".contains(&b))
 }
 
 /// Where a response leaves its process when the model requests a tool.
