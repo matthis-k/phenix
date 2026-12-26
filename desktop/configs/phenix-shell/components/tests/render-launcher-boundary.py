@@ -12,9 +12,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 BASE = runpy.run_path(str(HERE / "render-spacing.py"))
 REMOVED = """
-    ShellState ShellDomains DashboardDomains DashboardPresentation ShellSession
-    AudioService MediaPlayback Brightness NetworkService NetworkInterfaces VpnService
-    NordVPN BluetoothService PowerService Stats NotificationCenter SessionController VpnCityDirectory DesktopApplications DesktopActivation
+    ShellDomains DashboardDomains DashboardPresentation ShellSession
+    AudioService MediaPlayback Brightness NetworkService NetworkInterfaces
+    BluetoothService PowerService Stats NotificationCenter SessionController DesktopApplications DesktopActivation
 """.split()
 
 
@@ -35,7 +35,7 @@ def main():
             (config / "services" / f"{backend}.qml").unlink()
         if args.icon_root:
             BASE["add_preview_icons"](config, args.icon_root)
-        BASE["adapt_window"](config / "launcher/Launcher.qml", launcher=True)
+        BASE["adapt_window"](config / "plugins/launcher/Launcher.qml", launcher=True)
         shutil.copyfile(HERE / "MockFeatureSet.qml", config / "MockFeatureSet.qml")
         shutil.copyfile(HERE / "LauncherBoundary.qml.in", config / "shell.qml")
         runtime = tmp / "run"

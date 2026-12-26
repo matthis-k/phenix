@@ -30,9 +30,12 @@ handlers["_phenix/providers/list"] = function()
   return { revision = 1, providers = { { id = "claude-code", connections = {
     { id = "local", label = "Claude plan" } } } } }
 end
-handlers["session/new"] = function() return { sessionId = "s-1" } end
-handlers["_phenix/session/usage"] = function(params)
-  assert(params.session_id == "s-1")
+handlers["_phenix/providers/auth/status"] = function() return vim.empty_dict() end
+local created = 0
+handlers["session/new"] = function() created = created + 1; return { sessionId = "s-1" } end
+handlers["_phenix/providers/usage"] = function(params)
+  assert(vim.deep_equal(params, { scope = "user", provider_id = "claude-code",
+    connection_id = "local", profile_id = vim.NIL }), vim.inspect(params))
   asked = asked + 1
   return report
 end
@@ -98,6 +101,34 @@ local wide = resize(100)
 for _, text in ipairs({ "sonnet · Claude plan", "▰▰▰▰▱▱▱▱▱▱ week 40% left", reset }) do
   assert(wide:find(text, 1, true), text .. " in " .. wide)
 end
+-- The account has limits, not the chat: no session was needed.
+assert(created == 0)
+-- The list of accounts shows them as well: the first limit beside the account,
+-- all of them inside. The report is recent, so nobody asks again.
+vim.cmd("Phenix auth")
+assert(vim.wait(1000, function()
+  return tree.open() and table.concat(tree.lines(), "\n"):find("1 model · week 40% left", 1, true)
+end, 5), table.concat(tree.lines(), "\n"))
+tree.enter("Claude plan/")
+local inside = table.concat(tree.lines(), "\n")
+assert(inside:find("5h: 66% left, resets", 1, true)
+  and inside:find("Opus week: limit reached", 1, true), inside)
+assert(asked == 1)
+-- "r" asks the provider again.
+report.windows[2].remaining = 39
+tree.press("r")
+assert(vim.wait(1000, function()
+  return table.concat(tree.lines(), "\n"):find("week: 39% left", 1, true)
+end, 5), table.concat(tree.lines(), "\n"))
+shows("39% left")
+report.windows[2].remaining, asked = 40, 1
+tree.press("r")
+shows("40% left")
+tree.press("q")
+asked = 1
+-- The first prompt creates the session.
+require("phenix_nvim").new_session()
+assert(vim.wait(1000, function() return created == 1 end, 5))
 -- Nothing is in both bars.
 for _, text in ipairs({ "sonnet", "left", "resets" }) do
   assert(not session_bar():find(text, 1, true), session_bar())
@@ -128,6 +159,8 @@ assert(asked == before)
 
 -- A refused prompt without numbers is not given a reset time. An answer clears it.
 start({ reported = false, observed_at = vim.NIL, windows = {} })
+require("phenix_nvim").new_session()
+assert(vim.wait(1000, function() return runtime.status().session_id == "s-1" end, 5))
 vim.wait(50)
 assert(not bar():find("left", 1, true) and not bar():find("limit", 1, true), bar())
 handlers["session/prompt"] = function()
@@ -147,6 +180,8 @@ assert(not bar():find("limit", 1, true), bar())
 -- An older host is never asked.
 reported = nil
 start({})
+require("phenix_nvim").new_session()
+assert(vim.wait(1000, function() return runtime.status().session_id == "s-1" end, 5))
 prompt()
 assert(asked == 0)
 
@@ -186,9 +221,15 @@ shows("▰▰▰▰▰▰▰▰▰▱ week 99% left")
 
 -- At the limit a line above the prompt says so, also in a narrow window.
 start({ reported = true, observed_at = now, windows = { percent("week", 0, 86400 * 2) } })
+shows("limit reached")
 assert(resize(100):find("\n week limit reached · resets " .. os.date("%a %H:%M", now + 86400 * 2)
   .. " · :Phenix model to switch", 1, true), bar())
 assert(resize(25):find("\n limit until", 1, true), bar())
+-- The next chat draws from the same account, so it says so before it is used.
+resize(100)
+vim.cmd("Phenix session new")
+assert(require("phenix_nvim.sidebar").current_surface().session_id == nil)
+shows("week limit reached")
 runtime.disconnect()
 print("Usage limits show above the prompt")
 vim.cmd("qa!")

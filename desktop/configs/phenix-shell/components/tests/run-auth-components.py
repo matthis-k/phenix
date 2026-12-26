@@ -33,10 +33,10 @@ def main():
             for line in glyph.splitlines()
         )
         (components / "SessionActionIcon.qml").write_text(glyph + "\n")
-        launcher_logic = root / "launcher" / "logic"
+        launcher_logic = root / "plugins" / "launcher" / "logic"
         launcher_logic.mkdir(parents=True)
         for name in ("LauncherKeyRouter.qml", "DebugLogger.js"):
-            shutil.copyfile(here.parents[1] / "launcher/logic" / name, launcher_logic / name)
+            shutil.copyfile(here.parents[1] / "plugins/launcher/logic" / name, launcher_logic / name)
         for name in ("AuthSidebar", "ClockFormat", "FilterComboBox", "PasswordField", "IntentBinding", "LauncherKeyRouter"):
             shutil.copyfile(here / f"tst_{name}.qml", tests / f"tst_{name}.qml")
         subprocess.run(

@@ -35,7 +35,7 @@ use std::{
 const MODEL_SELECTION: &str = key!("modelSelection");
 /// `session/load` accepts a model selection for an existing session.
 const MODEL_SWITCH: &str = key!("modelSwitch");
-/// `_phenix/session/usage` reports the limits of a session's account.
+/// `_phenix/providers/usage` reports the limits of an account.
 const USAGE_REPORTS: &str = key!("usageReports");
 const ANONYMOUS_MODELS: &str = key!("anonymousModels");
 /// Both sides: sessions can start others, and the client follows them.
@@ -49,7 +49,7 @@ enum Command {
     Load(LoadSessionRequest, Responder<LoadSessionResponse>),
     Close(CloseSessionRequest, Responder<CloseSessionResponse>),
     Manage(management::Request, Responder<serde_json::Value>),
-    Usage(management::SessionUsage, Responder<serde_json::Value>),
+    Usage(management::ProviderUsage, Responder<serde_json::Value>),
 }
 
 impl Command {
@@ -280,7 +280,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
             acp::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: management::SessionUsage, reply, _peer| {
+            async move |request: management::ProviderUsage, reply, _peer| {
                 submit(&usage, Command::Usage(request, reply))
             },
             acp::on_receive_request!(),
@@ -561,7 +561,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
                     };
                     // The old composition has no authority any more, so replace it
                     // even if the replay fails.
-                    reservation.replace(session, info.model, switched);
+                    reservation.replace(session, info, switched);
                     replay()
                 })();
                 let _ = reply.respond_with_result(result.map(|()| LoadSessionResponse::new()));
@@ -580,7 +580,9 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
             }
             Command::Usage(request, reply) => {
                 let query = match host.as_ref() {
-                    Some(host) => host.session_usage(&request.session_id).map_err(refused),
+                    Some(host) => request
+                        .account()
+                        .and_then(|account| host.usage(&account).map_err(refused)),
                     None => Err(acp::Error::method_not_found()),
                 };
                 match query {

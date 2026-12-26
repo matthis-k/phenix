@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtTest
-import "../../modules/bar" as Bar
+import "../../plugins/bar" as Bar
 import ".." as Components
 import "../StyleSelection.js" as Styles
 

@@ -442,9 +442,8 @@ function M.new_session(callback)
   create_session(target_surface(), callback)
 end
 
----Show an empty chat next to the open ones. A host that fixes a model per
----conversation creates it on the first send or with `:Phenix model`, so opening
----one asks nothing.
+---Show an empty chat next to the open ones. This asks nothing: a host that
+---binds a model to each conversation creates it on the first send.
 function M.empty_session()
   local surface = target_surface()
   runtime.leave_session(function(left, problem)
@@ -1069,6 +1068,11 @@ local function provider_title(provider)
   return #names > 0 and table.concat(names, ", ") or provider.id
 end
 
+-- Sign in, sign out or choose a model: one list, the same as for `:Phenix model`.
+local function open_accounts()
+  M.choose_selection({ accounts = true })
+end
+
 function M.providers()
   runtime.list_providers(function(result, problem)
     if problem then
@@ -1077,6 +1081,7 @@ function M.providers()
       end
       return
     end
+    if runtime.selects_models() then open_accounts(); return end
     local providers = result and result.providers or {}
     if #providers == 0 then
       util.notify("No installed Phenix provider registrations", vim.log.levels.INFO)
@@ -1105,7 +1110,8 @@ end
 
 -- Never infer the account from an authentication method or model name.
 -- Revocation requires the exact connection/profile and an explicit confirmation.
-function M.revoke_credential(provider_id, connection_id, profile_id, callback)
+---@param label? string the account as the user knows it
+function M.revoke_credential(provider_id, connection_id, profile_id, callback, label)
   local ids = { provider_id, connection_id, profile_id }
   for _, value in ipairs(ids) do
     if type(value) ~= "string" or value == ""
@@ -1117,10 +1123,12 @@ function M.revoke_credential(provider_id, connection_id, profile_id, callback)
       return
     end
   end
-  local prompt = "Revoke " .. provider_id .. " / " .. connection_id
-    .. " / " .. profile_id .. " credential?"
-  auth_ui.select({ "Cancel", "Revoke" }, { prompt = prompt }, function(choice)
-    if choice ~= "Revoke" then
+  -- Signing out cannot be undone, and chats belong to one sign-in.
+  local prompt = label and "Sign out of " .. label .. "? Its chats then need another model."
+    or "Revoke " .. provider_id .. " / " .. connection_id .. " / " .. profile_id .. " credential?"
+  local confirm = label and "Sign out" or "Revoke"
+  auth_ui.select({ "Cancel", confirm }, { prompt = prompt }, function(choice)
+    if choice ~= confirm then
       if callback then util.safe_call(callback, nil, {
         kind = "cancelled", message = "Credential revocation cancelled",
       }) end
@@ -1148,8 +1156,8 @@ function M.revoke_credential(provider_id, connection_id, profile_id, callback)
             message = "Phenix did not confirm credential revocation" })
           return
         end
-        util.notify("Credential revoked: " .. provider_id .. " / "
-          .. connection_id .. " / " .. profile_id, vim.log.levels.INFO)
+        util.notify(label and "Signed out of " .. label or "Credential revoked: " .. provider_id
+          .. " / " .. connection_id .. " / " .. profile_id, vim.log.levels.INFO)
         finish_authentication(callback, value, nil)
       end)
   end)
@@ -1176,6 +1184,7 @@ function M.authenticate()
         problem.kind == "unsupported" and vim.log.levels.WARN or vim.log.levels.ERROR)
       return
     end
+    if runtime.selects_models() then open_accounts(); return end
     local providers = {}
     for _, provider in ipairs(result and result.providers or {}) do
       if type(provider) == "table" and type(provider.id) == "string"
@@ -1460,7 +1469,8 @@ local function continue_provider_selection(provider, provider_name, generation)
   end)
 end
 
-function M.choose_selection()
+---@param options? { accounts?: boolean, created?: boolean } `created` if this made the session
+function M.choose_selection(options)
   selection_generation = selection_generation + 1
   local generation = selection_generation
 
@@ -1473,8 +1483,14 @@ function M.choose_selection()
     local surface = sidebar.current_surface()
     runtime.choose_model(function(selection, problem)
       if generation ~= selection_generation then return end
-      if problem and problem.kind == "session_required" then
-        create_session(surface or target_surface())
+      if problem and problem.kind == "session_required" and not (options and options.created) then
+        create_session(surface or target_surface(), function(_, failure)
+          if failure == nil then
+            M.choose_selection({ created = true })
+          elseif failure.kind ~= "cancelled" then
+            util.notify(failure.message or vim.inspect(failure), vim.log.levels.ERROR)
+          end
+        end)
       elseif problem then
         if problem.kind ~= "cancelled" then
           util.notify(problem.message or vim.inspect(problem), vim.log.levels.WARN)
@@ -1482,7 +1498,11 @@ function M.choose_selection()
       elseif selection then
         util.notify("Phenix model: " .. tostring(selection.selected), vim.log.levels.INFO)
       end
-    end)
+    end, {
+      -- Never the model of another chat than the one that is shown.
+      draft = surface ~= nil and surface.session_id == nil,
+      accounts = options ~= nil and options.accounts,
+    })
     return
   end
   runtime.list_authentication_methods(function(auth_result, auth_error)

@@ -1,7 +1,7 @@
 import QtQuick
 import QtTest
 import Phenix.Style as UI
-import "../../launcher/logic" as State
+import "../../plugins/launcher/logic" as State
 
 Item {
     id: scene

@@ -15,7 +15,7 @@ replace = base["replace_once"]
 
 def stage(config, icon_root):
     # The compositor and session bus are not required to test the real menu UI.
-    indicator = config / "modules/bar/TrayIndicator.qml"
+    indicator = config / "plugins/bar/TrayIndicator.qml"
     qml = replace(indicator.read_text(), "Sni.SystemTray.items.values", "root.Window.window.fixtureTrayItems")
     qml = replace(qml, "    PopupWindow {", """    Item {
         parent: root.Window.window.contentItem
@@ -41,18 +41,17 @@ def stage(config, icon_root):
     }""")
     page.write_text(qml)
 
-    background = config / "modules/background/Window.qml"
+    background = config / "plugins/wallpaper/Window.qml"
     qml = replace(background.read_text(), "PanelWindow {", "Rectangle {")
     qml = replace(qml, "    focusable: false\n", "")
     qml = re.sub(r"\n    (?:anchors|Component\.onCompleted) \{.*?\n    \}\n", "\n", qml, flags=re.DOTALL)
     background.write_text(qml)
 
-    bar = config / "modules/bar/HyprlandWidget.qml"
+    bar = config / "plugins/bar/HyprlandWidget.qml"
     qml = replace(bar.read_text(), "property bool onlyForScreen: true", "property bool onlyForScreen: false")
     qml = replace(qml, "HyprlandService.workspacesForScreen(screen, HyprlandService.revision)",
                   '[{id: 1, name: "1", toplevels: []}, {id: 2, name: "2", toplevels: []}]')
     bar.write_text(qml)
-    (config / "services/ShellState.qml").unlink()
     fixture = Path(__file__).with_name("TrayDesign.qml.in").read_text()
     if icon_root:
         glyphs = {path.stem: path.as_uri() for path in sorted(icon_root.resolve().rglob("*.svg"))}

@@ -21,7 +21,8 @@ local M = {}
 ---@field kind? "range"|"uncommitted"|"patch" what cannot be merged or deleted here
 ---@field title? string for the comments, if no agent made it
 ---@field context? boolean|"ask" whether the code is at hand, so an agent can work on it
----@field ai? boolean|"ask" whether an agent gets the comments, if none made it
+---@field ai? boolean|"ask" whether the current chat may get comments, if no agent made it
+---@field untracked? string[] files that Git does not know
 ---@field state? string how a patch relates to the files
 ---@field again? fun(): phenix.review.Change?, string? find it once more
 ---@field hunks? phenix.review.Hunk[] of a patch

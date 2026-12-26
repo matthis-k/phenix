@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
-import "modules/quickmenu/overview" as View
+import "plugins/dashboard/overview" as View
 import "services/domains" as Model
 
 ShellRoot {

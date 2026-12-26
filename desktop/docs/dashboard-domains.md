@@ -13,7 +13,7 @@ ShellDomains
 │  ├─ wifi           radio, networks, scan, connection status and intents
 │  ├─ wired          Ethernet connection and disconnect
 │  ├─ interfaces     active interface and addresses
-│  └─ vpn            tunnel, provider, destinations and connection intents
+│  └─ links          connections from plugins, such as VPN
 ├─ bluetooth         adapter, discovery, device presentation and intents
 ├─ audio            devices, mixer streams, routes and audio intents
 │  └─ playback      stable player projections: primary, list and transport
@@ -70,7 +70,7 @@ VPN, playback, notification actions and status tooltips.
 
 ## Composing typed views
 
-`modules/quickmenu/Window.qml` and `modules/bar/Bar.qml` are Shell composition
+`plugins/dashboard/Window.qml` and `plugins/bar/Bar.qml` are Shell composition
 roots. This is where a page or status widget receives a feature domain. A page
 can pass a narrower contract to its children: the Overview slider takes
 `LevelDomain`, not Audio; its media card takes a single player projection;

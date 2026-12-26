@@ -231,7 +231,7 @@ function M.compose(review, width)
     { "-" .. removed, "Removed" } }
   local outcome = change.running and "somebody still works on it" or changes.OUTCOMES[change.outcome]
   if change.state ~= nil then status[#status + 1] = { " · " .. change.state, "PhenixReviewDim" } end
-  if change.texts ~= nil and change.ai then
+  if change.texts ~= nil and (change.ai or review.asked or review.guide) then
     status[#status + 1] = { " · an agent sees no more than that", "DiagnosticWarn" }
   end
   if outcome ~= nil then
@@ -256,10 +256,15 @@ function M.compose(review, width)
       add("stale", { { "Explained at " .. review.guide.commit:sub(1, 8) .. ". What changed since is not explained.",
         "PhenixReviewRest" } })
     end
-  elseif change.session ~= nil or change.ai then
-    add("ask", { { review.asked and "The agent was asked for an explanation."
-      or change.session and "E asks the agent for an explanation." or "E asks the current chat for an explanation.",
-      "PhenixReviewDim" } })
+  end
+  if review.guide ~= nil and review.guide.left_out ~= nil then
+    paragraph("left-out:", "", "The agent did not get " .. table.concat(review.guide.left_out, ", ") .. ".",
+      "PhenixReviewRest")
+  end
+  if review.asked then
+    add("ask", { { review.asked, "PhenixReviewNote" } })
+  elseif review.guide == nil and review.chat then
+    add("ask", { { "<leader>pe lets an agent explain this.", "PhenixReviewDim" } })
   end
   notes_of(comment.WHOLE, {}, true)
 

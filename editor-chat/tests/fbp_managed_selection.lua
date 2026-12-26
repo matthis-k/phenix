@@ -56,6 +56,8 @@ end
 
 local result, failure, label, images, settled
 local signed_in = {}
+-- What is left of each account, by provider, and which ones were asked again.
+local left, again = {}, {}
 local function open(extra)
   result, failure, label, images, settled = nil, nil, nil, nil, 0
   picker.choose(client, vim.tbl_extend("force", {
@@ -64,6 +66,10 @@ local function open(extra)
       signed_in[#signed_in + 1] = method
       problems[method.provider_id] = nil
       cb({ kind = "authenticated" }, nil)
+    end,
+    usage = function(account, asks, cb)
+      if asks then again[#again + 1] = account.profile_id or account.provider_id end
+      if left[account.provider_id] then cb(left[account.provider_id]) end
     end,
   }, extra or {}), function(value, problem, name, sees)
     result, failure, label, images, settled = value, problem, name, sees, settled + 1
@@ -122,6 +128,30 @@ tree.press("h")
 assert(text():match("Ready to use.*Claude Code with API key/.*Sign in to use"), text())
 tree.press("q")
 readiness = {}
+
+-- What is left stands beside each account that reports it, and only if the
+-- account can be used. Inside the folder is every limit.
+local function report(remaining)
+  return { reported = true, windows = {
+    { label = "week", unit = "percent", limit = 100, remaining = remaining },
+    { label = "5h", unit = "percent", limit = 100, remaining = 95 } } }
+end
+left = { ["claude-code"] = report(40), openrouter = report(0), openai = report(50) }
+again = {}
+open()
+assert(text():match("Claude plan/ +2 models · week 40%% left"), text())
+assert(text():match("OpenRouter/ +2 models · week limit reached"), text())
+assert(text():match("ChatGPT plan/ +not signed in\n?"), text())
+hides("50% left")
+assert(#again == 0)
+tree.enter("OpenRouter/")
+shows("5h: 95% left")
+left.openrouter = report(100)
+tree.press("r")
+shows("week: 100% left")
+assert(vim.deep_equal(again, { "p2" }), vim.inspect(again))
+tree.press("q")
+left = {}
 
 -- All pages of a catalog, without models that cannot be used. The second
 -- picker reuses the first catalog; "r" reads it again.

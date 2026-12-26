@@ -1,6 +1,6 @@
 -- Choosing a model is like choosing a file in folders. What works now comes
 -- first, what needs a sign-in second.
-return scenario("choose a model before sending", {
+return scenario("choose a model before a session exists", {
   keys(":Phenix<CR>"),
   wait_for({ type = "text", text = "● ready" }),
   -- Opening a chat asks for nothing.
@@ -28,6 +28,23 @@ return scenario("choose a model before sending", {
   wait_for_no({ type = "window", title = "/ OVHcloud" }),
   expect({ type = "text", text = "Sign in to use", window = 0 }),
 
+  -- The choice shows above the prompt. No session exists yet.
+  keys("gg<CR>"),
+  wait_for({ type = "window", title = "Choose a model / OVHcloud" }),
+  keys("<CR>"),
+  wait_for_no({ type = "window", filetype = "phenix-tree" }),
+  wait_for({ type = "text", text = "Olala-v1.0-mini-7A1B · OVHcloud" }),
+  expect({ type = "text", text = "1 new chat" }),
+  look(),
+
+  -- Accounts are the same folders.
+  keys("<Space>pa", { interval_ms = 100 }),
+  wait_for({ type = "window", title = "Accounts and models", current = true }),
+  wait_for({ type = "text", text = "Sign in to use", window = 0 }),
+  expect({ type = "text", text = "OVHcloud/", window = 0 }),
+  expect({ type = "text", text = "ChatGPT plan/", window = 0 }),
+  expect({ type = "text", text = "OpenRouter/", window = 0 }),
+  look({ window = 0 }),
   keys("q"),
   wait_for_no({ type = "window", filetype = "phenix-tree" }),
 })

@@ -59,17 +59,12 @@ local function call(session, tool)
   end
 end
 
--- How much of the month is left in the first session, the second one, and so on.
-local LEFT = { 89, 12 }
+-- The limits belong to the account, so all sessions share them.
 local refused = false
 
-local function usage(session)
-  local position
-  for index, item in ipairs(order) do
-    if item.id == session then position = index end
-  end
+local function usage()
   return { reported = true, observed_at = os.time(), windows = {
-    { label = "month", unit = "percent", limit = 100, remaining = refused and 0 or LEFT[position],
+    { label = "month", unit = "percent", limit = 100, remaining = refused and 0 or 12,
       resets_at = os.time() + 18 * 86400 },
     { label = "5h", unit = "percent", limit = 100, remaining = 95, resets_at = os.time() + 3600 },
   } }
@@ -235,7 +230,7 @@ local methods = {
     return { revision = 1, providers = { { id = "opencode-go",
       connections = { { id = "go", label = "OpenCode Go" } } } } }
   end,
-  ["_phenix/session/usage"] = function(params) return usage(params.session_id) end,
+  ["_phenix/providers/usage"] = usage,
   ["session/new"] = function(params)
     local session = create(params.cwd)
     session.open = true

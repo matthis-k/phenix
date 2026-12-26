@@ -2,6 +2,8 @@
 local source = debug.getinfo(1, "S").source:sub(2)
 local tree = dofile(vim.fs.joinpath(vim.fs.dirname(source), "tree_driver.lua"))
 local calls, switchable, answer = {}, false, nil
+-- What the runtime offers now, and what it says to a new or a loaded session.
+local profiles, revision, refuse_new, refuse_load = {}, 7, nil, nil
 local function offer(model)
   return { anonymous = true, provider_id = "claude-code", connection_id = "local",
     protocol_id = "claude-code", model_id = model }
@@ -18,14 +20,28 @@ package.loaded["phenix_client.acp"] = {
       call = function(_, method, params, cb)
         calls[#calls + 1] = method
         if method == "credentials.capabilities" then
-          cb({ profiles = {} })
+          cb({ profiles = profiles })
         elseif method == "providers.list" then
           cb({ providers = { { id = "claude-code", connections = {
-            { id = "local", label = "Claude plan" } } } } })
+            { id = "local", label = "Claude plan" } } },
+            { id = "openrouter", connections = { { id = "api", label = "OpenRouter", auth_methods = {
+              { id = "api-key", label = "API key", kind = "ApiKey" } } } } } } })
+        elseif method == "providers.models" then
+          if #profiles == 0 then
+            cb(nil, { kind = "remote", provider_code = "AuthenticationRequired", message = "x" })
+          else
+            cb({ profile_id = "p1", revision = revision, models = { { id = "free", label = "Free",
+              connection_id = "api", protocol_id = "chat", selectable = true } } })
+          end
         elseif method == "sessions.new" then
-          assert(vim.deep_equal(params.selection, haiku))
-          cb({ session_id = "managed-" .. #calls })
+          calls.created = params.selection
+          if refuse_new then
+            cb(nil, refuse_new)
+          else
+            cb({ session_id = "managed-" .. #calls })
+          end
         elseif method == "sessions.load" then
+          if refuse_load and params.selection == nil then cb(nil, refuse_load) return end
           calls.switched = params
           cb({ session_id = params.session_id })
         elseif method == "sessions.send" then
@@ -47,35 +63,59 @@ frontend.setup({ auto_connect = true, command = "fake-managed-acp" })
 local runtime = require("phenix_nvim.runtime")
 local sidebar = require("phenix_nvim.sidebar")
 
-vim.cmd("Phenix new")
-local surface = assert(sidebar.current_surface())
-assert(not tree.open() and surface.session_id == nil)
+local function count(method)
+  return #vim.tbl_filter(function(call) return call == method end, calls)
+end
+local function above_prompt()
+  local win = sidebar.current_surface().compose_win
+  return vim.api.nvim_eval_statusline(vim.wo[win].winbar, { winid = win, use_winbar = true }).str
+end
+local function write(text)
+  vim.api.nvim_buf_set_lines(vim.api.nvim_win_get_buf(sidebar.current_surface().compose_win), 0, -1,
+    false, { text })
+end
 
--- Cancelling is not an error and creates nothing.
+-- A model can be chosen before there is a chat or even a window.
 vim.cmd("Phenix model")
 tree.press("q")
-assert(surface.session_id == nil and #notices == 0, vim.inspect(notices))
-assert(not vim.tbl_contains(calls, "sessions.new"))
-
--- Choosing creates a conversation in the window that asked for it.
+assert(#notices == 0 and count("sessions.new") == 0, vim.inspect(notices))
 vim.cmd("Phenix model")
 tree.pick("Claude plan", "haiku")
+assert(sidebar.current_surface() == nil and count("sessions.new") == 0)
+assert(notices[1] == "Phenix model: Claude plan / haiku", vim.inspect(notices))
+
+-- A new chat shows it, and the first prompt goes there without a question.
+vim.cmd("Phenix new")
+local surface = assert(sidebar.current_surface())
+assert(surface.session_id == nil and above_prompt():find("haiku · Claude plan", 1, true), above_prompt())
+write("hello")
+vim.cmd("Phenix send")
+assert(not tree.open() and vim.deep_equal(calls.created, haiku))
 local first = surface.session_id
-assert(first and runtime.active_session() == first and #notices == 0, vim.inspect(notices))
+assert(first and runtime.active_session() == first)
 assert(runtime.status().model_name == "Claude plan / haiku")
+answer({ stop_reason = "end_turn" })
 
 -- An older host fixes the model: say so, never replace the conversation.
+notices = {}
 vim.cmd("Phenix model")
 assert(not tree.open() and surface.session_id == first)
 assert(#notices == 1 and notices[1]:find(":Phenix session new", 1, true), vim.inspect(notices))
 
--- A new chat opens at once. It needs a model only before the first send.
+-- In an empty chat the choice is for that chat, not for the one before.
 vim.cmd("Phenix session new")
 assert(not tree.open() and surface.session_id == nil and runtime.active_session() == nil)
-assert(runtime.status().model_name == nil and vim.api.nvim_buf_get_name(0):find("compose", 1, true))
+assert(vim.api.nvim_buf_get_name(0):find("compose", 1, true))
 vim.cmd("Phenix model")
-tree.pick("Claude plan", "haiku")
-assert(surface.session_id and surface.session_id ~= first)
+tree.enter("opus")
+assert(surface.session_id == nil and calls.switched == nil and count("sessions.new") == 1)
+assert(above_prompt():find("opus", 1, true), above_prompt())
+
+-- The next start of the editor knows it, too.
+local last_model = require("phenix_nvim.last_model")
+package.loaded["phenix_nvim.last_model"] = nil
+assert(vim.deep_equal(require("phenix_nvim.last_model").get().selection, opus))
+package.loaded["phenix_nvim.last_model"] = last_model
 
 -- A current host continues the same conversation with the chosen model.
 runtime.disconnect()
@@ -83,7 +123,9 @@ switchable, notices = true, {}
 vim.cmd("Phenix session new")
 vim.cmd("Phenix model")
 tree.pick("Claude plan", "haiku")
+frontend.new_session()
 local id = surface.session_id
+notices = {}
 vim.cmd("Phenix model")
 tree.press("q")
 assert(calls.switched == nil and #notices == 0)
@@ -100,5 +142,75 @@ vim.cmd("Phenix model")
 assert(not tree.open() and notices[2]:find(":Phenix cancel", 1, true), vim.inspect(notices))
 answer({ stop_reason = "end_turn" })
 assert(runtime.status().execution_state == nil)
+
+-- Accounts and models are one list. Signing in works during an answer, and
+-- "x" signs out after a question.
+profiles = { { provider_id = "openrouter", connection_id = "api", profile_id = "p1", import = true,
+  revoke = true } }
+local function text() return table.concat(tree.lines(), "\n") end
+vim.cmd("Phenix model")
+tree.press("h")
+local models = text()
+tree.press("q")
+for _, command in ipairs({ "Phenix auth", "Phenix providers" }) do
+  vim.cmd(command)
+  assert(tree.open() and text() == models, text())
+  tree.press("q")
+end
+
+-- An account's model: a new chat takes the present revision of its catalog.
+vim.cmd("Phenix session new")
+vim.cmd("Phenix model")
+tree.pick("OpenRouter", "Free")
+revision = 8
+runtime.disconnect()
+vim.cmd("Phenix session new")
+frontend.new_session()
+assert(not tree.open() and calls.created.model_id == "free" and calls.created.revision == 8)
+
+local asked, reply
+vim.ui.select = function(items, options, callback) asked, reply = options.prompt, callback end
+vim.cmd("Phenix auth")
+vim.api.nvim_win_set_cursor(0, { vim.fn.search("OpenRouter/", "w"), 0 })
+tree.press("x")
+assert(asked:find("Sign out of OpenRouter?", 1, true), asked)
+reply("Cancel")
+assert(count("credentials.revoke") == 0 and tree.open())
+tree.press("x")
+profiles = {}
+reply("Sign out")
+assert(count("credentials.revoke") == 1)
+assert(text():find("not signed in", 1, true), text())
+tree.press("q")
+
+-- Its model cannot be used now. The next chat asks and says why.
+vim.cmd("Phenix session new")
+write("draft")
+vim.cmd("Phenix send")
+assert(tree.open() and vim.wo.winbar:find("OpenRouter / Free is not available", 1, true), vim.wo.winbar)
+tree.press("q")
+assert(surface.session_id == nil)
+assert(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(surface.compose_win), 0, 1, false)[1] == "draft")
+
+-- The host can refuse what the list still offers.
+last_model.set({ label = "Claude plan / opus", selection = opus })
+refuse_new = { kind = "remote", code = -32602, message = "no" }
+vim.cmd("Phenix send")
+assert(tree.open() and vim.wo.winbar:find("not available", 1, true))
+refuse_new = nil
+tree.enter("haiku")
+assert(surface.session_id and vim.deep_equal(calls.created, haiku))
+answer({ stop_reason = "end_turn" })
+
+-- A saved chat whose model is gone goes on with another one.
+refuse_load, notices = { kind = "remote", code = -32602, message = "refused" }, {}
+require("phenix_nvim.actions").load_session("saved")
+assert(tree.open() and vim.wo.winbar:find("cannot use its model", 1, true), vim.wo.winbar)
+tree.press("q")
+assert(#notices == 1 and notices[1] == "refused", vim.inspect(notices))
+require("phenix_nvim.actions").load_session("saved")
+tree.pick("Claude plan", "opus")
+assert(calls.switched.session_id == "saved" and vim.deep_equal(calls.switched.selection, opus))
+assert(surface.session_id == "saved" and runtime.active_session() == "saved")
 frontend.disconnect()
-print("Managed :Phenix model starts a conversation or continues it with another model")
+print("Managed :Phenix model chooses for the next chat or continues this one")

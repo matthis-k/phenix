@@ -4,8 +4,8 @@ import QtTest
 import Quickshell
 import Quickshell.Services.Notifications
 import qs.services
-import "modules/quickmenu" as Dashboard
-import "launcher" as Launcher
+import "plugins/dashboard" as Dashboard
+import "plugins/launcher" as Launcher
 
 ShellRoot {
     id: root

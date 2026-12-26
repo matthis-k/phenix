@@ -78,13 +78,16 @@ Above the prompt stands what your next message uses:
 The meter shows the limit that this model reaches first. It turns to a warning at
 20% left. At the limit the second row says so, with the reset time. A narrow
 window drops the less important parts first. `:Phenix usage` lists every limit.
+The limits belong to the account, so every chat that uses it shows the same
+numbers, also before its first prompt. `:Phenix auth` shows them beside each
+account, with every limit inside its folder.
 
 Only providers that report their usage appear here: Claude Code (plan limits),
 OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT
 offers no such report, so the row says only "Usage limit reached" after ChatGPT
 refuses a prompt, without a reset time.
-Phenix reads the numbers when a chat opens and after an answer, at most once a
-minute.
+Phenix reads the numbers when a chat or the list of accounts opens and after an
+answer, at most once a minute. `r` in the list reads them again.
 
 ## Opt-in verified OpenAI API authentication
 
@@ -206,9 +209,16 @@ the FBP ACP capability contracts; this launch configuration is not that UI.
 
 The `phenix-ai-nvim-fbp-managed` package needs no provider environment
 variables. Use `:Phenix new`, enter a prompt, then run `:Phenix send`.
-The picker opens on the first send. Run `:Phenix model` to choose before you
-write, or to continue the current chat with another model. The new model gets
-the chat history, so its provider receives that text too.
+A new chat uses the model that you chose last, also after a restart; you see it
+above the prompt. The picker opens by itself only if you never chose one, or if
+its account cannot use it now. Nothing else is needed to open a chat.
+
+Run `:Phenix model` at any time, with or without a chat. In an empty chat it sets
+the model for the first prompt. In a running one it continues the chat with
+another model, whose provider then receives the chat history.
+
+`:Phenix auth` opens the same list at the accounts. You can sign in, sign out
+with `x`, and choose a model in either.
 
 The picker works like a file browser. Each folder is one way to pay, with its
 own sign-in and models. Phenix never replaces one with another.
@@ -221,6 +231,7 @@ Providers that you can use come first, then those that need a sign-in:
 | `h` `Backspace` | Go back |
 | `/` | Filter; at the top this searches all folders |
 | `r` | Load again |
+| `x` | Sign out of this account, after a question |
 | `q` `Esc` | Close and keep your draft |
 
 - **ChatGPT plan**: open the folder, choose **Sign in with ChatGPT**, and finish in
@@ -246,13 +257,12 @@ Phenix stores sign-ins and keys in your desktop keyring. Unlock it first. Withou
 a keyring, it stores them in private files that are not encrypted, under
 `~/.local/state/phenix/fbp-managed/.credentials/`. A keyring is recommended.
 
-Run `:Phenix session new` to start an empty chat. It asks for a model on the
-first send.
+Run `:Phenix session new` to start an empty chat.
 The launcher grants no local tools. Run `:Phenix session select` in the
 same project to open a saved conversation from the session-title picker.
-Phenix checks the project and model before replay.
-Replacing or clearing a key prevents loading chats from the previous
-enrollment. Re-enter keys from earlier previews. Old unbound journals
+Phenix checks the project and model before replay. If the chat cannot use its
+model any more, for example after you signed out or replaced a key, the picker
+opens and the chat goes on with the model that you choose. Re-enter keys from earlier previews. Old unbound journals
 cannot be resumed.
 
 The launcher keeps plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`

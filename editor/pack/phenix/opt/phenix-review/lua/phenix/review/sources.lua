@@ -73,7 +73,10 @@ local function uncommitted(root)
     base, problem = trimmed(root, { "hash-object", "-w", "-t", "tree", "/dev/null" })
     if base == nil then return nil, problem end
   end
-  return change({ kind = "uncommitted", name = "Uncommitted", project = root, branch = "uncommitted:",
+  local untracked
+  untracked, problem = git.run(root, { "ls-files", "--others", "--exclude-standard", "-z" })
+  if untracked == nil then return nil, problem end
+  return change({ kind = "uncommitted", untracked = vim.split(untracked, "\0", { plain = true, trimempty = true }), name = "Uncommitted", project = root, branch = "uncommitted:",
     directory = root, base = base, commit = tree, title = "the uncommitted changes", context = true })
 end
 

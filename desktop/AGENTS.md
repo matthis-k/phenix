@@ -2,6 +2,8 @@
 
 `desktop/` owns desktop integration and the graphical shell in `configs/phenix-shell`. Trace shared controls across canvas and shell. Machine policy lives in the phenix-hosts repository. The [root guidance](../AGENTS.md) applies here too.
 
+The bar, dashboard, launcher and other surfaces are plugins: read [Shell plugins](docs/plugins.md) before you add one or make one use another.
+
 The `phenix-shell` MCP server (`.mcp.json`) clicks, types and looks like a person would, in an isolated shell. Use it to reproduce a report, to check your change and to see the result. See [its guide](docs/mcp.md).
 
 ## Code review

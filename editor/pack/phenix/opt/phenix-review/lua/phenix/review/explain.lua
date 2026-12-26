@@ -1,5 +1,5 @@
--- Ask the current chat to explain a diff that no agent made. The message has the
--- diff, because the agent may not read files without the user. Its answer names
+-- Ask an agent to explain a diff. The message has the diff, because the agent may
+-- not read files without the user. Its answer names
 -- hunks by number and cannot change what the page shows.
 local M = {}
 
@@ -11,17 +11,24 @@ function M.id(change) return vim.fn.sha256(change.base .. "\0" .. change.commit)
 
 ---@param change phenix.review.Change
 ---@param hunks phenix.review.Hunk[]
-function M.prompt(change, hunks)
-  local total = 0
-  for _, hunk in ipairs(hunks) do total = total + #hunk.text end
+---@param left_out string[] files that the user does not share
+function M.prompt(change, hunks, left_out)
+  local texts, total = {}, 0
+  for index, hunk in ipairs(hunks) do
+    texts[index] = vim.list_contains(left_out, hunk.path) and "[a new file that the user does not share]" or hunk.text
+    total = total + #texts[index]
+  end
   local most = total > LIMIT and math.max(200, math.floor(LIMIT / #hunks)) or total
   local parts = { ("Explain %s to me, so that I can review it. Call diff-explain with the name %s. Its %d hunks:")
     :format(change.title or change.name, M.id(change), #hunks) }
+  if change.context == false then
+    parts[#parts + 1] = "The code of this diff is not here. Do not look for it, and say what you cannot know."
+  end
   for index, hunk in ipairs(hunks) do
-    local text = hunk.text
+    local text = texts[index]
     if #text > most then
       text = text:sub(1, most + vim.str_utf_end(text, most))
-      text = ("%s\n[%d bytes left out]"):format(text, #hunk.text - #text)
+      text = ("%s\n[%d bytes left out]"):format(text, #texts[index] - #text)
     end
     local fence = "```"
     while text:find(fence, 1, true) do fence = fence .. "`" end
@@ -33,7 +40,7 @@ end
 
 ---@param change phenix.review.Change
 ---@param hunks phenix.review.Hunk[]
----@param published any what the session of the chat published
+---@param published any what the session of the agent published
 ---@return table? guide if it is about this diff
 function M.guide(change, hunks, published)
   if type(published) ~= "table" or published.diff ~= M.id(change) or type(published.segments) ~= "table" then return nil end

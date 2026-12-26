@@ -2,8 +2,8 @@
 import QtQuick
 import QtTest
 import Quickshell
-import "launcher" as Launcher
-import "launcher/controllers" as Controllers
+import "plugins/launcher" as Launcher
+import "plugins/launcher/controllers" as Controllers
 import "services/domains" as Model
 
 ShellRoot {

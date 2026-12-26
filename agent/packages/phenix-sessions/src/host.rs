@@ -88,6 +88,26 @@ impl AccountSelector {
     }
 }
 
+/// What a session draws from, to compare and to ask about. It is no authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub provider_id: String,
+    pub connection_id: String,
+    /// `None` if the connection needs no sign-in in Phenix.
+    pub profile_id: Option<String>,
+}
+
+impl Account {
+    pub fn valid(&self) -> bool {
+        AccountSelector {
+            provider_id: self.provider_id.clone(),
+            connection_id: self.connection_id.clone(),
+            profile_id: self.profile_id.clone().unwrap_or_else(|| "none".into()),
+        }
+        .valid()
+    }
+}
+
 /// A composed session and its description.
 pub type Composed = (Agent, Info);
 /// Stored sessions with their titles, and the cursor of the next page.
@@ -182,8 +202,8 @@ pub trait Management {
         false
     }
 
-    /// Prepare a usage report for the account bound to a live session.
-    fn session_usage(&self, _id: &str) -> Result<UsageQuery, Refusal> {
+    /// Prepare a usage report for an account. It needs no session.
+    fn usage(&self, _account: &Account) -> Result<UsageQuery, Refusal> {
         Err(Refusal::unsupported())
     }
 

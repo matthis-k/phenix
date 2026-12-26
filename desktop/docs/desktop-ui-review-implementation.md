@@ -46,7 +46,7 @@ Run the following through the existing Nix or host Qt/Quickshell environment:
 ```sh
 python3 configs/phenix-shell/components/tests/run-semantic-containers.py
 python3 configs/phenix-shell/components/tests/run-auth-components.py
-python3 configs/phenix-shell/launcher/tests/typing/run-typing-offscreen.py configs/phenix-shell
+python3 configs/phenix-shell/plugins/launcher/tests/typing/run-typing-offscreen.py configs/phenix-shell
 python3 configs/phenix-shell/components/tests/render-spacing.py /tmp/phenix-geometry --geometry --audio-fixture
 python3 configs/phenix-shell/components/tests/render-desktop-wallpaper.py /tmp/phenix-states --atlas
 python3 configs/phenix-shell/components/tests/render-notification-actions.py /tmp/phenix-notifications

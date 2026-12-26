@@ -4,14 +4,18 @@ import QtQuick.Controls.Basic
 import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
+import qs.kernel
 import qs.services
 import qs.components as ShellUi
-import "modules/bar" as Bar
-import "launcher" as Launcher
+import "plugins/bar" as Bar
+import "plugins/vpn"
+import "plugins/vpn" as Vpn
+import "plugins/launcher" as Launcher
 import Phenix.Style as Style
 
 ShellRoot {
     id: root
+    Vpn.Plugin { id: vpnPlugin; pluginId: "vpn"; Component.onCompleted: Shell.plugins = [vpnPlugin] }
     readonly property string out: Quickshell.env("PHENIX_TOOLTIP_OUT")
     property int step: 0
     property int coveredClicks: 0
@@ -222,7 +226,7 @@ ShellRoot {
                 });
                 break;
             case 6:
-                if (!root.walk(root.tip(), "vpnTooltipFlag"))
+                if (!root.walk(root.tip(), "networkTooltipEmblem"))
                     return root.fail("Known VPN country flag did not load");
                 root.check("Network and VPN", "Wi-Fi: Studio · 87% signal\nVPN: Berlin, Germany", "07-vpn-flag", () => {
                     NordVPN.country = "Unmapped testing location";
@@ -231,7 +235,7 @@ ShellRoot {
                 }, "networkTooltipContent");
                 break;
             case 7:
-                if (root.walk(root.tip(), "vpnTooltipFlag"))
+                if (root.walk(root.tip(), "networkTooltipEmblem"))
                     return root.fail("Unknown VPN country rendered a flag");
                 root.check("Network and VPN", "Wi-Fi: Studio · 87% signal\nVPN: Unmapped testing location", "08-vpn-fallback", () => {
                     root.move("stats");

@@ -11,8 +11,10 @@ let
       }
       // extra;
     };
+  # The rules for a program's plugin list are the same everywhere.
+  pluginList = import ./plugin-list.nix inputs.nixpkgs.lib;
   programs = {
-    agent = load ../agent { };
+    agent = load ../agent { inherit pluginList; };
 
     qt = load ../qt { inherit (inputs) flake-parts; };
 
@@ -37,6 +39,7 @@ let
         stylix
         zen-flake
         ;
+      inherit pluginList;
       phenix-qt-lib = programs.qt;
     };
 

@@ -12,9 +12,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 BASE = runpy.run_path(str(HERE / "render-spacing.py"))
 REMOVED = """
-    ShellState ShellDomains DashboardDomains DashboardPresentation ShellSession
-    AudioService MediaPlayback Brightness NetworkService NetworkInterfaces VpnService
-    NordVPN BluetoothService PowerService Stats NotificationCenter SessionController VpnCityDirectory
+    ShellDomains DashboardDomains DashboardPresentation ShellSession
+    AudioService MediaPlayback Brightness NetworkService NetworkInterfaces
+    BluetoothService PowerService Stats NotificationCenter SessionController
 """.split()
 
 
@@ -36,7 +36,7 @@ def main():
             (config / "services" / f"{backend}.qml").unlink()
         if args.icon_root:
             BASE["add_preview_icons"](config, args.icon_root)
-        BASE["adapt_window"](config / "modules/quickmenu/Window.qml")
+        BASE["adapt_window"](config / "plugins/dashboard/Window.qml")
         shutil.copyfile(HERE / "MockFeatureSet.qml", config / "MockFeatureSet.qml")
         fixture = "DashboardRowWidths.qml.in" if args.row_widths else "NativeDomainStates.qml.in"
         shutil.copyfile(HERE / fixture, config / "shell.qml")

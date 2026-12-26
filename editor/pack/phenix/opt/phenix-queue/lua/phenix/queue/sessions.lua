@@ -48,14 +48,17 @@ end
 ---Note the end of turns. Call it for every event, because a short turn may be
 ---over before `update` runs.
 function M.track()
-  for session_id, agent in pairs(require("phenix_nvim.runtime").agents()) do
+  local runtime = require("phenix_nvim.runtime")
+  for session_id, agent in pairs(runtime.agents()) do
     local entry = known[session_id] or { since = 0, count = 0, busy = false }
     known[session_id] = entry
     if busy(agent) then
       entry.busy, entry.ended = true, nil
     elseif entry.busy then
       entry.busy = false
-      entry.ended = agent.parent == nil and ENDED[agent.last] or nil
+      -- What works for a plugin reports to that plugin.
+      local reports = agent.parent ~= nil or runtime.is_background and runtime.is_background(session_id)
+      entry.ended = not reports and ENDED[agent.last] or nil
     end
   end
 end

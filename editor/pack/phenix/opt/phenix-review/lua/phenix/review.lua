@@ -24,7 +24,8 @@ local M = {}
 ---@field order integer[] hunks as the page lists them
 ---@field record phenix.review.Record
 ---@field newer? phenix.review.Change what the agent did since
----@field asked? boolean
+---@field asked? string who explains it now
+---@field chat boolean whether the plugin is there that an agent needs
 ---@field stacked? boolean both sides of a hunk below each other, although there is room
 ---@field fits? boolean whether there is room for two sides
 ---@field tab integer
@@ -36,7 +37,6 @@ local M = {}
 ---@field view? phenix.review.View the file that is open beside the page
 ---@field comment fun(refs: phenix.review.Ref[])
 
-local EXPLAIN = "Explain your change for my review with the change-explain tool."
 local HELP = {
   "<Tab>    the hunk is seen: fold it, go to the next one",
   "<S-Tab>  go to the previous hunk",
@@ -52,7 +52,8 @@ local HELP = {
   "S        send the comments to the agent, or copy them",
   "A        approve: merge this commit into your checkout",
   "X        discard: delete the branch",
-  "E        ask the agent, or the current chat, to explain the change",
+  "<leader>pe",
+  "         let an agent explain the change; choose its model first",
   "R        load what changed since",
   "q        close; comments stay",
 }
@@ -76,7 +77,7 @@ local function decided()
   vim.api.nvim_exec_autocmds("User", { pattern = "PhenixReviewDecided", modeline = false })
 end
 
-local close, load
+local close, load, ask_for_explanation
 
 -- Page ----------------------------------------------------------------------
 
@@ -495,18 +496,19 @@ local function discard(review)
   say(("Deleted. For now `git branch NAME %s` still brings it back"):format(change.commit:sub(1, 12)))
 end
 
--- Diffs that a chat was asked to explain, by name. The page may be closed before
+-- Diffs that an agent was asked to explain, by name. The page may be closed before
 -- the answer is there.
----@type table<string, { change: phenix.review.Change, hunks: phenix.review.Hunk[], session: string,
---- before?: table what it published until then }>
+---@type table<string, { change: phenix.review.Change, hunks: phenix.review.Hunk[], session?: string,
+---left_out: string[], state?: string }>
 local pending = {}
 
 ---@return boolean whether an answer arrived
 local function take_answer(id)
   local wanted = pending[id]
-  local agent = wanted and require("phenix_nvim.runtime").agent(wanted.session)
+  local agent = wanted and wanted.session and require("phenix_nvim.runtime").agent(wanted.session)
   local guide = agent and explain_diff.guide(wanted.change, wanted.hunks, (agent.published or {}).explained)
-  if guide == nil or vim.deep_equal(agent.published.explained, wanted.before) then return false end
+  if guide == nil then return false end
+  guide.left_out = #wanted.left_out > 0 and wanted.left_out or nil
   pending[id] = nil
   for _, review in pairs(reviews) do
     local change = review.change
@@ -524,48 +526,79 @@ local function take_answer(id)
   return true
 end
 
-local function ask_chat(review)
-  local change, id = review.change, explain_diff.id(review.change)
-  if not has_chat() then return warn("Only the Phenix chat plugin can explain a diff") end
-  if not change.ai then
-    return warn(change.context == false and "The code of this diff is not here, so no agent is asked. :help phenix.review.review()"
-      or "This review was opened without agents")
+-- Only some, because a question has little room.
+local function some(paths)
+  local text = table.concat(vim.list_slice(paths, 1, 3), ", ")
+  return #paths > 3 and ("%s and %d more"):format(text, #paths - 3) or text
+end
+
+---Let a session of its own explain the diff. The open chats stay as they are, and
+---an explanation that is there stays until the new one is complete.
+---@param options { model?: string, ask?: boolean } see `start_background` of the chat
+---@param left_out string[] files that the agent does not get
+local function explain(review, options, left_out)
+  local runtime = require("phenix_nvim.runtime")
+  local change, hunks, id = review.change, review.hunks, explain_diff.id(review.change)
+  if pending[id] ~= nil then return say(pending[id].state) end
+  local wanted = { change = change, hunks = hunks, left_out = left_out }
+  pending[id] = wanted
+  local function show_state(text)
+    wanted.state = text
+    for _, open in pairs(reviews) do
+      if explain_diff.id(open.change) == id then
+        open.asked = text
+        render(open)
+      end
+    end
   end
-  if current_chat() == nil then return warn("Open a chat with :Phenix first") end
-  with_chat(review, "Let the current chat explain it", "Only show it", function(session)
-    if session == nil then return end
-    review.asked = true
-    render(review)
-    local runtime = require("phenix_nvim.runtime")
-    local published = (runtime.agent(session) or {}).published or {}
-    pending[id] = { change = change, hunks = review.hunks, session = session, before = vim.deepcopy(published.explained) }
-    runtime.prompt(session, { { kind = "text", text = explain_diff.prompt(change, review.hunks) } },
-      function(_, problem)
-        if pending[id] == nil or take_answer(id) then return end
-        pending[id], review.asked = nil, nil
-        if reviews[review.tab] == review then render(review) end
-        warn(problem and problem.message or "The agent did not explain the diff. Its answer is in the chat")
-      end)
+  show_state("Starting an agent that explains this …")
+  runtime.start_background(options, function(session, problem, label)
+    if session == nil then
+      pending[id] = nil
+      show_state(nil)
+      if problem and problem.kind ~= "cancelled" then warn(problem.message or "No agent could start") end
+      return
+    end
+    wanted.session = session
+    show_state((label or "An agent") .. " explains this …")
+    runtime.prompt(session, { { kind = "text", text = explain_diff.prompt(change, hunks, left_out) } }, function(_, failure)
+      if pending[id] == wanted and not take_answer(id) then
+        pending[id] = nil
+        show_state(nil)
+        warn(failure and failure.message or "The agent did not explain the diff. Its session has the answer")
+      end
+      runtime.end_background(session)
+    end)
   end)
 end
 
-local function explain(review)
-  local session = review.change.session
-  if review.asked then return end
-  if session == nil then return ask_chat(review) end
-  local runtime = require("phenix_nvim.runtime")
-  review.asked = true
-  render(review)
-  local function failed(problem)
-    if problem == nil then return end
-    review.asked = nil
-    if reviews[review.tab] == review then render(review) end
-    warn(problem.message or "The agent did not take the request")
+---The user pressed the key, so only files that Git does not know need a question.
+function ask_for_explanation(review, options)
+  if not review.chat then return warn("Only the Phenix chat plugin can explain a diff") end
+  if review.asked then return say(review.asked) end
+  local untracked = review.change.untracked or {}
+  if #untracked == 0 then return explain(review, options, {}) end
+  vim.ui.select({ "Leave them out", "Share them, too" }, { prompt = "Not in Git: " .. some(untracked) },
+    function(_, choice)
+      if choice ~= nil and reviews[review.tab] == review then explain(review, options, choice == 1 and untracked or {}) end
+    end)
+end
+
+-- What a review starts with if nobody said whether an agent may help.
+local function offer_explanation(review)
+  local untracked = review.change.untracked or {}
+  local answers = { { "Yes", {} }, { "No" } }
+  if #untracked > 0 then
+    answers = { { "Yes, without what is not in Git", untracked }, { "Yes, with everything", {} }, { "No" } }
   end
-  local load = runtime.is_open(session) and runtime.activate_session or runtime.resume_session
-  load(session, function(_, problem)
-    if problem ~= nil then return failed(problem) end
-    runtime.prompt(session, { { kind = "text", text = EXPLAIN } }, function(_, refused) failed(refused) end)
+  vim.ui.select(answers, {
+    prompt = "Explain it with an agent?" .. (#untracked > 0 and " Not in Git: " .. some(untracked) or ""),
+    format_item = function(answer) return answer[1] end,
+  }, function(answer)
+    if answer == nil or reviews[review.tab] ~= review then return end
+    if answer[2] ~= nil then return explain(review, {}, answer[2]) end
+    review.record.declined = review.change.commit
+    save(review)
   end)
 end
 
@@ -597,7 +630,7 @@ local function map_keys(review)
   map("S", send, "send the comments to the agent")
   map("A", approve, "approve and merge")
   map("X", discard, "discard the branch")
-  map("E", explain, "ask for an explanation")
+  map("<leader>pe", function() ask_for_explanation(review, { ask = true }) end, "explain with a model")
   map("R", M.reload, "load what the agent did since")
   map("q", close, "close")
   map("g?", help, "help")
@@ -613,12 +646,15 @@ function load(review, change)
   if hunks == nil then return problem end
   local explained
   local kept = record.read(change)
-  local found = change.guide or kept.guide
+  local found = change.guide
+  -- The user asked for this one, unless it is about something older.
+  if kept.guide ~= nil and (found == nil or kept.guide.commit == change.commit) then found = kept.guide end
   if found ~= nil and (found.commit ~= change.commit or (found.base or change.base) ~= change.base) then
     -- Without that commit nothing counts as explained.
     explained = git.hunks(change.project, found.base or change.base, found.commit) or {}
   end
   review.change, review.hunks, review.guide, review.newer = change, hunks, found, nil
+  review.asked = (pending[explain_diff.id(change)] or {}).state
   review.record = kept
   review.segments, review.rest = guide.arrange(hunks, found and found.segments or {}, explained)
   review.keys = vim.tbl_map(function(hunk) return vim.fn.sha256(guide.content(hunk)) end, hunks)
@@ -680,7 +716,6 @@ function M.reload(review)
   end
   problem = load(review, change or review.change)
   if problem ~= nil then return warn(problem) end
-  review.asked = nil
   render(review)
   show_first(review)
   start_paint(review)
@@ -698,7 +733,6 @@ function M.refresh()
           review.newer = change
           own.running = change.running
         elseif not vim.deep_equal(own.guide, change.guide) then
-          review.asked = nil
           if load(review, change) ~= nil then return end
         else
           review.change = change
@@ -729,6 +763,7 @@ local function create_window(review)
 end
 
 ---@param change phenix.review.Change
+---@return phenix.review.Review? review unless there is nothing to show
 function M.open(change)
   for _, review in pairs(reviews) do
     if review.change.branch == change.branch and review.change.project == change.project then
@@ -737,10 +772,10 @@ function M.open(change)
         review.newer = change
         render(review)
       end
-      return
+      return review
     end
   end
-  local review = { colors = {} }
+  local review = { colors = {}, chat = has_chat() }
   local problem = load(review, change)
   if problem ~= nil then return warn(problem) end
   if #review.hunks == 0 then return say(change.name .. " has no changes") end
@@ -760,19 +795,30 @@ function M.open(change)
   render(review)
   show_first(review)
   start_paint(review)
+  return review
 end
 
 ---@class phenix.review.Options
----@field ai? boolean|"ask" whether an agent gets the comments. By default the check
----decides whether the diff is about code in the current directory. If it proves
----nothing, the user decides when they send.
+---@field ai? boolean|string whether an agent explains the diff. `true` takes the model that
+---a new chat would, a string such as "ChatGPT/gpt6.3-sol" exactly that one. By default the
+---user decides, unless the diff is about code that is not in the current directory.
 
 local function open_with(change, problem, options)
   if change == nil then return warn(problem) end
-  change.ai = (options or {}).ai
+  local ai = (options or {}).ai
+  -- Whether the current chat may get comments.
+  change.ai = change.context
+  if ai ~= nil then change.ai = ai ~= false end
   if not has_chat() then change.ai = false end
-  if change.ai == nil then change.ai = change.context end
-  M.open(change)
+  local review = M.open(change)
+  if review == nil or not review.chat or ai == false or ai == nil and not change.context then return end
+  if review.asked or review.guide ~= nil and review.guide.commit == review.change.commit then return end
+  if ai ~= nil then
+    explain(review, { model = type(ai) == "string" and ai or nil }, review.change.untracked or {})
+  elseif review.record.declined ~= review.change.commit then
+    -- The page comes first, so that the user knows what the question is about.
+    vim.schedule(function() if reviews[review.tab] == review then offer_explanation(review) end end)
+  end
 end
 
 ---Review any diff.

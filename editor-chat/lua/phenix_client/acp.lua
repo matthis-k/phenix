@@ -162,6 +162,13 @@ local function agent_info(value)
     blocked = text("blocked"), last = text("last"), asking = value.asking == true,
     published = type(value.published) == "table" and value.published or nil }
   info.queued = count(value.queued) and value.queued or 0
+  local account = value.account
+  if type(account) == "table" and type(account.provider_id) == "string"
+    and type(account.connection_id) == "string"
+  then
+    info.account = { provider_id = account.provider_id, connection_id = account.connection_id,
+      profile_id = type(account.profile_id) == "string" and account.profile_id or nil }
+  end
   return info
 end
 
@@ -795,8 +802,10 @@ function Backend:call(op, args, callback)
       -- revision-checked, authorized runtime operation.
       finish(callback, vim.deepcopy(value), nil)
     end)
-  elseif op == "sessions.usage" then
-    self:_request("_phenix/session/usage", { session_id = args.session_id }, function(value, err)
+  elseif op == "providers.usage" then
+    self:_request("_phenix/providers/usage", { scope = "user", provider_id = args.provider_id,
+      connection_id = args.connection_id, profile_id = args.profile_id or vim.NIL,
+    }, function(value, err)
       if err then finish(callback, nil, err); return end
       local report = usage_report(value)
       finish(callback, report, not report and error_value("Invalid usage report", "protocol") or nil)

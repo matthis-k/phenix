@@ -40,6 +40,11 @@ pub(crate) fn describe(info: &Info) -> Value {
         "last": info.last.map(Last::as_str),
         "asking": info.asking,
         "model": info.model,
+        "account": info.account.as_ref().map(|account| json!({
+            "provider_id": account.provider_id,
+            "connection_id": account.connection_id,
+            "profile_id": account.profile_id,
+        })),
         "queued": info.queued,
         "tokens": info.tokens,
         "published": info.published,

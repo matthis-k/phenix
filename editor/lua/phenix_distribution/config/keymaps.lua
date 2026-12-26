@@ -56,8 +56,8 @@ local phenix_maps = {
   { "n", "<leader>pq", "<cmd>PhenixQueue<cr>", "Phenix: what needs me" },
   { "n", "<leader>pj", "<cmd>PhenixQueue next<cr>", "Phenix: next that needs me" },
   { "n", "<leader>pd", "<cmd>PhenixReview<cr>", "Phenix: review a change" },
-  { "n", "<leader>pa", "<cmd>Phenix auth<cr>", "Phenix: authenticate provider" },
-  { "n", "<leader>pm", "<cmd>Phenix model<cr>", "Phenix: choose model / routing" },
+  { "n", "<leader>pa", "<cmd>Phenix auth<cr>", "Phenix: accounts" },
+  { "n", "<leader>pm", "<cmd>Phenix model<cr>", "Phenix: choose model" },
   { "n", "<leader>pi", "<cmd>Phenix image<cr>", "Phenix: attach image" },
 }
 

@@ -19,7 +19,6 @@ def run(args):
         tmp = Path(directory)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
-        (config / "services/ShellState.qml").unlink()
         app_bin = base["add_preview_data"](config, tmp)
         base["add_preview_audio"](config)
         if args.icon_root:
@@ -30,7 +29,7 @@ def run(args):
             "readonly property var focusedWorkspace: Hyprland.focusedWorkspace",
             "readonly property var focusedWorkspace: ({ id: 1 })")
         hyprland.write_text(text)
-        widget = config / "modules/bar/HyprlandWidget.qml"
+        widget = config / "plugins/bar/HyprlandWidget.qml"
         text = replace(widget.read_text(), "HyprlandService.workspacesForScreen(screen, HyprlandService.revision)",
             "HyprlandService.workspacesForScreen(null, HyprlandService.revision)")
         widget.write_text(replace(text, "property bool onlyForScreen: true", "property bool onlyForScreen: false"))
@@ -70,7 +69,7 @@ def run(args):
         data = replace(data, "memoryPercent = (usedKiB / totalKiB) * 100;",
                        "memoryPercent = 71;")
         stats.write_text(data)
-        nordqml = config / "services/NordVPN.qml"
+        nordqml = config / "plugins/vpn/NordVPN.qml"
         nordqml.write_text(replace(nordqml.read_text(), "onStreamFinished: root.parseStatus(text)",
                                   "onStreamFinished: { /* Replay injects VPN state. */ }"))
         nord = app_bin / "nordvpn"

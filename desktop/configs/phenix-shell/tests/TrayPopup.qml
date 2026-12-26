@@ -1,6 +1,6 @@
 import QtQuick
 import Quickshell
-import "modules/bar" as Bar
+import "plugins/bar" as Bar
 
 ShellRoot {
     id: root
