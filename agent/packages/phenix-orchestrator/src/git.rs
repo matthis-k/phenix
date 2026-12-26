@@ -280,6 +280,17 @@ impl Worktree {
         Ok(change)
     }
 
+    /// Whether the user's checkout contains this commit.
+    pub fn is_merged(&self, commit: &str) -> bool {
+        let mut command = git(&self.project);
+        command.args(["merge-base", "--is-ancestor", commit, "HEAD"]);
+        run(&mut command, None).is_ok()
+    }
+
+    pub fn project(&self) -> &Path {
+        &self.project
+    }
+
     /// Remove a worktree that was never used. It has no branch yet.
     pub fn discard(self) {
         let _ = run(
@@ -300,6 +311,16 @@ fn hunk(line: &str) -> Option<((usize, usize), (usize, usize))> {
         Some((start.parse().ok()?, length.parse().ok()?))
     };
     Some((side(old)?, side(new)?))
+}
+
+/// Whether this branch exists and the checkout does not contain it.
+pub fn is_open(project: &Path, branch: &str) -> bool {
+    let branch = format!("refs/heads/{branch}");
+    let mut exists = git(project);
+    exists.args(["rev-parse", "--verify", "--quiet", &branch]);
+    let mut merged = git(project);
+    merged.args(["merge-base", "--is-ancestor", &branch, "HEAD"]);
+    run(&mut exists, None).is_ok() && run(&mut merged, None).is_err()
 }
 
 /// Whether the checkout has changes that a new worktree will not contain.

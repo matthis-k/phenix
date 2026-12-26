@@ -47,6 +47,7 @@ pub(crate) fn describe(info: &Info) -> Value {
         })),
         "queued": info.queued,
         "tokens": info.tokens,
+        "published": info.published,
     })
 }
 

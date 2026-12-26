@@ -1,5 +1,6 @@
 //! Tools that let a session the user opened start others and direct them.
 use crate::{
+    changes::{self, Change, Reply},
     checks,
     git::{self, Worktree},
     tools::{matching, offer, pick_model, shorten, text, valid_name},
@@ -220,19 +221,42 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
         tree.branch(),
         tree.summary(&before, &commit)?
     );
+    let mut change = changes::of(context.service, &session.id).unwrap_or_else(|| {
+        let reply = Reply {
+            session: session.id.clone(),
+            intro: "I reviewed your change. Please work on these points:".into(),
+        };
+        Change::new(session.display_name(), &tree, &before, reply)
+    });
+    if tree.is_merged(&change.commit) {
+        // The user has the earlier work already.
+        change.base = change.commit;
+    }
+    change.commit = commit;
+    change.checks.clear();
     if turn.result.outcome == Outcome::Complete {
         let names: Vec<_> = project.checks.keys().cloned().collect();
-        for check in checks::run(project, &tree, &names, turn.cancelled) {
+        let checks = checks::run(project, &tree, &names, turn.cancelled);
+        for check in &checks {
             text.push('\n');
             text.push_str(&check.describe());
         }
+        change.set_checks(&checks);
     }
+    let outcome = match turn.result.outcome {
+        Outcome::Complete => "finished",
+        Outcome::Cancelled => "stopped",
+        Outcome::Failed(_) => "failed",
+    };
+    change.outcome = Some(outcome.into());
+    change.publish(context.service, &session.id);
     Ok(text)
 }
 
 impl SessionPlugin for Agents {
     fn start(&self, service: &Service) -> Result<(), CallbackError> {
         service.set_limits(self.limits);
+        changes::restore(service);
         if let (Some(project), Some(directory)) = (service.project(), service.directory()) {
             let (project, trees) = (project.path.clone(), directory.join(WORKTREES));
             thread::spawn(move || git::prune(&project, &trees));
@@ -266,6 +290,7 @@ impl SessionPlugin for Agents {
             description: "How to use agents".into(),
             instructions: ORCHESTRATOR.into(),
         });
+        parts = changes::offer_explain_diff(context, parts)?;
         let bind = || (context.service.clone(), id.clone());
         let name = || ("name", text("Name of the agent"), true);
         let (service, parent) = bind();

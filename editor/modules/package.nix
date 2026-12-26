@@ -132,6 +132,16 @@
         src = ../pack/phenix/opt/phenix-notify;
         description = "Notification frontend";
       };
+      phenixQueuePlugin = mkFeature {
+        pname = "phenix-queue.nvim";
+        src = ../pack/phenix/opt/phenix-queue;
+        description = "What needs the user, most urgent first";
+      };
+      phenixReviewPlugin = mkFeature {
+        pname = "phenix-review.nvim";
+        src = ../pack/phenix/opt/phenix-review;
+        description = "Explained review of an agent's change";
+      };
       pickResessionPlugin = pkgs.vimUtils.buildVimPlugin {
         pname = "pick-resession.nvim";
         version = "0";
@@ -187,6 +197,7 @@
             curl
             fd
             fzf
+            difftastic
             gh
             git
             imagemagick
@@ -314,6 +325,8 @@
         phenix-explorer-plugin = phenixExplorerPlugin;
         phenix-terminal-plugin = phenixTerminalPlugin;
         phenix-notify-plugin = phenixNotifyPlugin;
+        phenix-queue-plugin = phenixQueuePlugin;
+        phenix-review-plugin = phenixReviewPlugin;
       }
       // lib.optionalAttrs hasOpenAiApiClient {
         nvim-nix-openai-api = nvimNixOpenAiApi;

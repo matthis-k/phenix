@@ -15,6 +15,8 @@
       phenix-explorer = inputs.self.packages.${final.system}.phenix-explorer-plugin;
       phenix-terminal = inputs.self.packages.${final.system}.phenix-terminal-plugin;
       phenix-notify = inputs.self.packages.${final.system}.phenix-notify-plugin;
+      phenix-queue = inputs.self.packages.${final.system}.phenix-queue-plugin;
+      phenix-review = inputs.self.packages.${final.system}.phenix-review-plugin;
     };
     phenix = (prev.phenix or { }) // {
       nvim-nix = inputs.self.packages.${final.system}.nvim-nix;

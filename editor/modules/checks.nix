@@ -69,7 +69,10 @@
           for name in nvim vi vim; do
             test "$(realpath ${self'.packages.nvim-nix}/bin/$name)" = "$(realpath ${bin "nvim-nix"})"
           done
-          run ${bin "nvim-nix"} tests/bars_fold_column.lua tests/folds.lua tests/distribution.lua tests/bars_render.lua
+          run ${bin "nvim-nix"} tests/queue.lua tests/review.lua tests/bars_fold_column.lua tests/folds.lua tests/distribution.lua tests/bars_render.lua
+          PATH=${pkgs.git}/bin:$PATH ${
+            lib.getExe inputs.neovim-nightly.packages.${system}.default
+          } --clean --headless -l tests/review_alone.lua
         '';
 
         # The default editor exposes :Phenix auth with no credential configuration.
