@@ -25,9 +25,9 @@ return scenario("swap chats and write to a sub-session", {
   wait_for("I started two sessions."),
 
   keys("<Space>pw"),
-  wait_for("└ review-parser"),
+  wait_for("✓ review-parser  done"),
   look(),
-  keys("review<CR>", { interval_ms = 50 }),
+  keys("<CR>", { interval_ms = 50 }),
   wait_for("Done: review-parser."),
   expect("From orchestrator"),
   expect("3 review-parser"),

@@ -91,6 +91,33 @@ impl Codec for PartsCodec {
     }
 }
 
+/// When the parts of a turn began, in milliseconds since 1970: the prompt, and
+/// then each run of text, tool request and tool outcome in their order.
+#[derive(Clone, Debug, PartialEq, Eq, ContractValue)]
+#[contract(schema = "agent.conversation.turn-times")]
+pub struct TurnTimes {
+    pub times: Vec<u64>,
+}
+
+/// Stores the times of one turn beside its journal record, which keeps its
+/// schema.
+pub struct TimesCodec;
+impl Codec for TimesCodec {
+    type Value = TurnTimes;
+    fn schema(&self) -> Schema {
+        TurnTimes::schema()
+    }
+    fn encode(&self, value: &TurnTimes) -> Result<Vec<u8>> {
+        Ok(value.encode())
+    }
+    fn decode(&self, bytes: &[u8]) -> Result<TurnTimes> {
+        TurnTimes::decode(bytes).map_err(|cause| Error::CodecCause {
+            summary: "decode turn times",
+            cause: Box::new(cause),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Recovery {
     pub index: usize,
@@ -106,6 +133,9 @@ pub struct ConversationHistory {
     /// The recorded parts of the prompt of each turn in `turns`. Empty when
     /// nothing was recorded, so the user wrote all of it.
     pub parts: Vec<Vec<PromptPart>>,
+    /// The recorded times of each turn in `turns`; see [`TurnTimes`]. Empty for
+    /// a turn from before they were kept.
+    pub times: Vec<Vec<u64>>,
     pub recoveries: Vec<Recovery>,
 }
 
@@ -212,6 +242,14 @@ impl Conversation {
         Ok(stored.map(|stored| stored.parts).unwrap_or_default())
     }
 
+    fn times(&self, index: usize) -> Result<Vec<u64>> {
+        let Some(address) = &self.times else {
+            return Ok(Vec::new());
+        };
+        let stored = self.session.get(address, &index.to_string(), &TimesCodec)?;
+        Ok(stored.map(|stored| stored.times).unwrap_or_default())
+    }
+
     /// Called before the record at `index` exists, so a record never lacks its
     /// images. An attempt that failed in between may have left other ones.
     fn store_images(&self, index: usize, images: &Vec<PromptImage>) -> Result<()> {
@@ -276,6 +314,7 @@ impl Conversation {
         self.visit_history(
             |index, record| {
                 history.parts.push(self.parts(index)?);
+                history.times.push(self.times(index)?);
                 history.turns.push(record);
                 Ok(())
             },
@@ -482,6 +521,19 @@ impl Active {
             &self.index.to_string(),
             &PromptParts { parts },
             &PartsCodec,
+        )
+    }
+
+    pub fn record_times(&self, times: Vec<u64>) -> Result<()> {
+        let history = &self.conversation;
+        let Some(address) = &history.times else {
+            return Ok(());
+        };
+        history.session.put(
+            address,
+            &self.index.to_string(),
+            &TurnTimes { times },
+            &TimesCodec,
         )
     }
 

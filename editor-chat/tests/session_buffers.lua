@@ -71,12 +71,9 @@ host.eventually(function() return offered ~= nil end)
 assert(vim.deep_equal(offered, { "draft for later  ·  failed  ·  demo", "first task  ·  demo",
   "└ review the parser  ·  running" }), vim.inspect(offered))
 offered = nil
-vim.cmd("Phenix session workers")
-host.eventually(function() return offered ~= nil end)
-assert(#offered == 2, vim.inspect(offered))
-choose(offered[2])
+choose(nil)
 
--- Opening a running worker: what it did before, then what it does.
+-- A running worker is followed without a chat: what it did before, then what it does.
 host.eventually(function() return #host.loads == 1 end)
 assert(host.loads[1].session == "w-1")
 host.update("w-1", "agent_message_chunk", "live, and part of the replay")
@@ -85,6 +82,11 @@ host.update("w-1", "user_message_chunk", "Read the parser.",
 host.update("w-1", "agent_message_chunk", "I found", { replay = true })
 host.answer(host.loads[1].id)
 host.update("w-1", "agent_message_chunk", " a bug")
+host.eventually(function() return #host.surface().deck.chats == 2 end)
+vim.cmd("Phenix session workers")
+assert(vim.bo.filetype == "phenix-agents")
+host.eventually(function() return vim.api.nvim_get_current_line():find("◌ review the parser  writing", 1, true) end)
+host.press("<CR>")
 host.shows("I found a bug")
 assert(host.transcript():find("^From first task"), host.transcript())
 assert(not host.transcript():find("part of the replay", 1, true))
@@ -111,15 +113,13 @@ sidebar.cycle_chat(0, nil, 3)
 vim.cmd("Phenix session close")
 assert(#host.surface().deck.chats == 2)
 assert(#host.cancelled == 0, "closing a chat must not stop its session")
-offered = nil
 vim.cmd("Phenix session workers")
-if offered == nil then
+if vim.bo.filetype ~= "phenix-agents" then
   -- The other chat has no workers; its orchestrator has.
   host.press("H")
   vim.cmd("Phenix session workers")
 end
-host.eventually(function() return offered ~= nil end)
-choose(offered[2])
+host.press("<CR>")
 host.shows("I found a bug")
 assert(#host.loads == 1)
 

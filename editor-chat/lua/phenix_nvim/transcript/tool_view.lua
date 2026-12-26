@@ -145,6 +145,12 @@ function M.status(state)
   return { "◌ running", "PhenixToolRunning" }
 end
 
+---The call in a few words, without colors.
+---@param call phenix.ToolCall
+function M.summary(call)
+  return vim.trim(rows.line(ask("summary", call)))
+end
+
 ---The one line that every call has.
 ---@param mode phenix.ViewMode
 ---@return phenix.Row

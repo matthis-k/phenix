@@ -1,3 +1,4 @@
+local agents = require("phenix_nvim.agents")
 local clipboard = require("phenix_nvim.clipboard")
 local compose = require("phenix_nvim.compose.buffer")
 local compose_model = require("phenix_nvim.compose.model")
@@ -137,11 +138,6 @@ function M.follow_marker(document)
 end
 
 function M.follow_transcript()
-  local agent = transcript.agent_under_cursor(vim.api.nvim_get_current_win())
-  if agent ~= nil then
-    M.load_session(agent)
-    return
-  end
   local target = transcript.link(vim.api.nvim_get_current_win())
   if target == nil then
     vim.cmd.normal({ bang = true, args = { "gd" } })
@@ -163,6 +159,10 @@ function M.transcript_enter()
     end
     if session_id ~= nil then
       M.load_session(session_id)
+      return
+    end
+    if transcript.on_agents(win) then
+      M.show_agents()
       return
     end
     if transcript.toggle_tool(win) then
@@ -524,25 +524,30 @@ function M.load_session(session_id, opened)
   end)
 end
 
----Choose among the sessions that belong together: an orchestrator and those
----that it started.
-function M.choose_worker()
+-- The orchestrator of the chat that is shown, or of the one shown last.
+local function family()
   local surface = target_surface()
-  local current = surface and surface.session_id
-  local root = current and (runtime.agent(current) or {}).parent or current
+  return agents.root(surface and surface.session_id or runtime.active_session())
+end
+
+---The sessions that this one or its orchestrator started, with what they do.
+function M.show_agents()
+  local root = family()
   if root == nil or next(runtime.workers(root)) == nil then
     util.notify("This session has started no others", vim.log.levels.INFO)
     return
   end
-  sessions.choose(function(session_id, error)
-    if error ~= nil then
-      util.notify(error.message or vim.inspect(error), vim.log.levels.ERROR)
-    elseif session_id ~= nil then
-      M.open_session(session_id, surface)
-    end
-  end, function(item)
-    return item.session_id == root or (item.agent or {}).parent == root
-  end)
+  require("phenix_nvim.agent_list").open(root)
+end
+
+---Everything that a session and those it started said and did, by time.
+function M.show_timeline()
+  local root = family()
+  if root == nil then
+    util.notify("There is no session yet", vim.log.levels.INFO)
+    return
+  end
+  require("phenix_nvim.timeline").open(root)
 end
 
 function M.choose_session()

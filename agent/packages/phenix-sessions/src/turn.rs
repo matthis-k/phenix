@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// What a listener sees of a session, in order.
@@ -34,6 +34,40 @@ pub enum Event {
     Report(ProviderReport),
     /// The turn is over and, if it completed, stored.
     Ended(TurnResult),
+}
+
+/// An event and when it began, in milliseconds since 1970.
+#[derive(Clone, Debug)]
+pub struct Timed {
+    pub at: u64,
+    pub event: Event,
+}
+
+/// Milliseconds since 1970.
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// The times that belong to the journal's record of a turn: a run of text counts
+/// once, and what the journal does not keep is left out.
+fn times(events: &[Timed]) -> Vec<u64> {
+    let mut times = Vec::new();
+    let mut in_text = false;
+    for Timed { at, event } in events {
+        let is_text = match event {
+            Event::Report(_) | Event::Ended(_) => continue,
+            Event::Text(text) if text.is_empty() => continue,
+            Event::Text(_) => true,
+            Event::Started(_) | Event::Tool { .. } | Event::ToolFinished { .. } => false,
+        };
+        if !(is_text && in_text) {
+            times.push(*at);
+        }
+        in_text = is_text;
+    }
+    times
 }
 
 /// Values the provider did not report stay absent.
@@ -121,11 +155,11 @@ type Notify = Box<dyn Fn(&Event) + Send + Sync>;
 pub struct Feed {
     /// `None` between turns. Whoever holds this lock sees a journal and a
     /// turn that belong together.
-    live: Mutex<Option<Vec<Event>>>,
+    live: Mutex<Option<Vec<Timed>>>,
     notify: Notify,
 }
 
-type Live<'a> = MutexGuard<'a, Option<Vec<Event>>>;
+type Live<'a> = MutexGuard<'a, Option<Vec<Timed>>>;
 
 impl Feed {
     pub fn new(notify: impl Fn(&Event) + Send + Sync + 'static) -> Self {
@@ -146,14 +180,15 @@ impl Feed {
 
     fn publish(&self, live: &mut Live, event: Event) {
         (self.notify)(&event);
+        let at = now();
         match (&event, live.as_mut()) {
-            (Event::Started(_), _) => **live = Some(vec![event]),
+            (Event::Started(_), _) => **live = Some(vec![Timed { at, event }]),
             (Event::Ended(_), _) => **live = None,
-            (Event::Text(more), Some(events)) => match events.last_mut() {
+            (Event::Text(more), Some(events)) => match events.last_mut().map(|e| &mut e.event) {
                 Some(Event::Text(text)) => text.push_str(more),
-                _ => events.push(event),
+                _ => events.push(Timed { at, event }),
             },
-            (_, Some(events)) => events.push(event),
+            (_, Some(events)) => events.push(Timed { at, event }),
             (_, None) => {}
         }
     }
@@ -400,8 +435,10 @@ impl Agent {
                     if pending.is_some() {
                         return Err(internal("unpaired tool notification"));
                     }
-                    // The journal has the turn from here on.
-                    *live = None;
+                    // The journal has the turn from here on. It is complete
+                    // without its times.
+                    let events = live.take().unwrap_or_default();
+                    let _ = turn.record_times(times(&events));
                     return Ok(Outcome::Complete);
                 }
                 ConversationPoll::Waiting => {

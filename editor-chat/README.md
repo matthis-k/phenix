@@ -33,12 +33,21 @@ One window holds any number of chats. Showing another one stops nothing: the hid
 | `:Phenix session new` | | An empty chat beside the open ones |
 | `:Phenix session next`, `previous` | `]b` `L`, `[b` `H`, or click a tab | Swap |
 | `:Phenix session select` | | Open a saved session, or go to it if it is open |
-| `:Phenix session workers` | | Choose among the sessions that this one started |
+| `:Phenix session workers` | | List the agents of this session |
+| `:Phenix session timeline` | | Everything that the session and its agents said and did |
 | `:Phenix session close` | middle click on a tab | Take the chat out of the window; its session goes on, or closes if it is idle and many are open. It stays stored |
 
 A session that an orchestrator started opens like any other: you see what it did, follow it live and can write to it. Messages that the orchestrator wrote say `From NAME`, and Enter on that line opens the sender. A permission question names its session if that is not the one you look at.
 
-The chat of the orchestrator shows the work of its agents as one line, `Subagents  1 running · 1 done · 2 total`. Enter opens it: every agent with its state (Enter goes to its chat), then the group chat of all messages to an agent (`→ haiku`) and from one (`haiku`), each in the color of the agent. There, Enter shows a whole message and `gd` goes to the chat of the agent. Short remarks of the orchestrator between two reports are in there, too. Questions and longer answers stay in the conversation.
+### Subagents
+
+The chat of an orchestrator shows the work of its agents as one line, such as `Subagents  ◆ tester needs permission · 1 running · 1 done   parser: Read lexer.lua`. The rest is one key away:
+
+- **List**: Enter on that line, or `:Phenix session workers`. For each agent: what it does, how long its turn takes, the tokens it used and the files its commits changed, with a warning if several changed the same file. Enter opens its chat, where you can write to it; the orchestrator gets a note about that. `x` stops it.
+- **Timeline**: `:Phenix session timeline`. Every message and tool call of the orchestrator and all agents by time, one line each, following the work while the cursor is on the last line. Enter shows the whole text, `f` only one agent, `gd` goes to its chat. Turns from before Phenix recorded times stand first.
+- **Status line**: `require("phenix_nvim.status").agents()` says `◌ 2 agents` while they work, also without an open chat.
+
+Short remarks of the orchestrator between two reports are only in the timeline. Questions and longer answers stay in its chat.
 
 If the agent queues prompts, you can send the next one during an answer. It shows as `Waiting` until its turn. If a turn fails, its prompt comes back to the compose window, unless you began another one.
 

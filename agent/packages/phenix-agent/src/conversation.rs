@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, Weak};
 mod journal;
 pub use journal::{
     ConversationCodec, ConversationHistory, PartsCodec, PromptPart, PromptParts, PromptSender,
-    Recovery, ToolAttempt, TurnAttempt,
+    Recovery, TimesCodec, ToolAttempt, TurnAttempt, TurnTimes,
 };
 
 /// An ordered exchange at a UTF-8 byte boundary in the assistant text.
@@ -248,6 +248,7 @@ pub struct Conversation {
     address: Address,
     images: Option<Address>,
     parts: Option<Address>,
+    times: Option<Address>,
     max_turns: Option<usize>,
     max_turn_bytes: Option<usize>,
     active: Arc<Mutex<Weak<journal::Active>>>,
@@ -264,6 +265,7 @@ impl Conversation {
             address,
             images: None,
             parts: None,
+            times: None,
             max_turns,
             max_turn_bytes,
             active: Default::default(),
@@ -282,6 +284,13 @@ impl Conversation {
     /// with [`PartsCodec`]. See [`ConversationTurn::record_parts`].
     pub fn with_parts(mut self, address: Address) -> Self {
         self.parts = Some(address);
+        self
+    }
+
+    /// Remember when things happened in this dataset, which the host registers
+    /// with [`TimesCodec`]. See [`ConversationTurn::record_times`].
+    pub fn with_times(mut self, address: Address) -> Self {
+        self.times = Some(address);
         self
     }
 
@@ -461,6 +470,11 @@ impl ConversationTurn<'_> {
     /// Keep who wrote which part of the prompt. Models never see this.
     pub fn record_parts(&self, parts: Vec<PromptPart>) -> Result<(), CallbackError> {
         Ok(self.active.record_parts(parts)?)
+    }
+    /// Keep when the parts of this turn began; see [`TurnTimes`]. Without a
+    /// dataset for them this does nothing.
+    pub fn record_times(&self, times: Vec<u64>) -> Result<(), CallbackError> {
+        Ok(self.active.record_times(times)?)
     }
     pub fn observe(&mut self, capture: CaptureHandle) {
         self.turn.observe(capture);

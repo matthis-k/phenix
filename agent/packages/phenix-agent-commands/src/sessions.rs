@@ -7,7 +7,7 @@ use phenix_agent::local::grant::object_key;
 use phenix_agent::local::grant::path_key;
 use phenix_agent::{
     ImagesCodec,
-    conversation::{Conversation, ConversationCodec, PartsCodec},
+    conversation::{Conversation, ConversationCodec, PartsCodec, TimesCodec},
 };
 use phenix_sessions::Grants;
 use phenix_storage::{
@@ -118,7 +118,9 @@ pub(super) fn open(path: &str) -> Result<(Registry, Conversation), LaunchError> 
     let parts = Address::parse("store://conversation/parts")?;
     registry.register(&images, ImagesCodec.schema())?;
     registry.register(&parts, PartsCodec.schema())?;
-    let session = registry.session([&turns, &images, &parts].map(|address| {
+    let times = Address::parse("store://conversation/times")?;
+    registry.register(&times, TimesCodec.schema())?;
+    let session = registry.session([&turns, &images, &parts, &times].map(|address| {
         Grant::new(
             Scope::Dataset(address.clone()),
             [Operation::Read, Operation::Write],
@@ -126,7 +128,8 @@ pub(super) fn open(path: &str) -> Result<(Registry, Conversation), LaunchError> 
     }));
     let conversation = Conversation::new(session, turns, None, None)
         .with_images(images)
-        .with_parts(parts);
+        .with_parts(parts)
+        .with_times(times);
     Ok((registry, conversation))
 }
 

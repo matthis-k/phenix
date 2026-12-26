@@ -75,10 +75,12 @@ local function review_id(projection, review_id_value)
   return id(projection.prefix, "review:" .. review_id_value)
 end
 
-function M.new(session_id)
+---@param flat? boolean leave the work with agents where it happened
+function M.new(session_id, flat)
   local prefix = session_id and ("session:" .. session_id .. ":") or ""
   return {
     session_id = session_id,
+    flat = flat,
     prefix = prefix,
     sequence = 0,
     order = {},
@@ -99,7 +101,7 @@ function M.new(session_id)
 end
 
 -- `workspace-read (local)` is the tool `workspace-read` of the environment `local`.
-local function split_title(title)
+function M.split_title(title)
   title = tostring(title or "unknown")
   local name, environment = title:match("^(%S+) %(([^()]+)%)$")
   return name or title, environment
@@ -117,6 +119,9 @@ end
 -- Calls and reports of agents would bury the conversation with the user, so
 -- they share a node. It stays where the first one was.
 local function add_to_agents(projection, node)
+  if projection.flat then
+    return upsert(projection, node)
+  end
   local group = projection.nodes[projection.agents]
   if group == nil then
     group = { id = node.id .. ":agents", kind = "agents", children = {} }
@@ -164,7 +169,7 @@ local function apply_execution(projection, execution_id, change)
   end
   if kind == "tool_call" then
     projection.open_piece = {}
-    local name, environment = split_title(change.callable_id)
+    local name, environment = M.split_title(change.callable_id)
     local node = {
       id = tool_id(projection, execution_id, change.call_id),
       kind = "tool",
@@ -350,10 +355,15 @@ function M.apply(projection, update)
     return nil, err
   end
   projection.sequence = update.sequence
-  return changed and projection.nodes[changed].group or changed
+  local node = projection.nodes[changed]
+  if node == nil then
+    return changed
+  end
+  node.time = node.time or update.time
+  return node.group or changed
 end
 
-function M.rebuild(session_projection)
+function M.rebuild(session_projection, flat)
   if type(session_projection) ~= "table" or type(session_projection.session) ~= "table" then
     return nil, "invalid session projection"
   end
@@ -361,7 +371,7 @@ function M.rebuild(session_projection)
   if type(session_id) ~= "string" or session_id == "" then
     return nil, "session projection is missing session id"
   end
-  local projection = M.new(session_id)
+  local projection = M.new(session_id, flat)
   for _, update in ipairs(session_projection.updates or {}) do
     local _, err = M.apply(projection, update)
     if err ~= nil then

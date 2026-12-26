@@ -232,11 +232,11 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
         };
         Change::new(session.display_name(), &tree, &before, reply)
     });
-    if tree.is_merged(&change.commit) {
+    if tree.is_merged(change.commit()) {
         // The user has the earlier work already.
-        change.base = change.commit;
+        change.base = change.commit().into();
     }
-    change.commit = commit;
+    change.set_commit(&tree, commit);
     change.checks.clear();
     if turn.result.outcome == Outcome::Complete {
         let names: Vec<_> = project.checks.keys().cloned().collect();

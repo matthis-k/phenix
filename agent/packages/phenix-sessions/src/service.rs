@@ -1,7 +1,7 @@
 //! The open sessions of one process, their queues and their limits.
 use crate::{
     Account, Agent, Composed, Context, Event, Feed, Finished, Outcome, Parts, Problem, ProblemKind,
-    SessionPlugin, TurnResult, turn::tokens,
+    SessionPlugin, Timed, TurnResult, turn::tokens,
 };
 use phenix_agent::{
     UserPrompt,
@@ -1119,7 +1119,7 @@ impl Service {
     pub fn replay<T>(
         &self,
         id: &str,
-        show: impl FnOnce(&Conversation, Option<&[Event]>) -> T,
+        show: impl FnOnce(&Conversation, Option<&[Timed]>) -> T,
     ) -> Option<T> {
         let (history, feed) = {
             let table = lock(&self.0.table);

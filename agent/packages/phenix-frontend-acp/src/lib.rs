@@ -41,6 +41,8 @@ pub(crate) use key;
 const RECOVERY: &str = key!("recovery");
 /// Who sent a message that the user did not write.
 const ORIGIN: &str = key!("origin");
+/// When the shown thing began, in milliseconds since 1970.
+const TIME: &str = key!("time");
 const MAX_IMAGES: usize = 8;
 const TURN: &str = key!("turn");
 
@@ -158,6 +160,15 @@ fn shown(value: View) -> Value {
     }
 }
 
+/// Say when the content of this update began, if it is known.
+fn timed(mut update: SessionNotification, at: Option<u64>) -> SessionNotification {
+    if let Some(at) = at {
+        let meta = update.meta.get_or_insert_default();
+        meta.insert(TIME.into(), at.into());
+    }
+    update
+}
+
 /// Turns the events of one session into ACP updates.
 struct Projection<'a>(&'a str);
 
@@ -221,7 +232,8 @@ impl Projection<'_> {
     }
 
     /// `user` shows messages the user wrote. A client that sent one knows it.
-    fn event(&self, event: &Event, user: bool, notify: Notify) -> acp::Result<()> {
+    fn event(&self, event: &Event, at: u64, user: bool, notify: Notify) -> acp::Result<()> {
+        let notify: Notify = &mut |update| notify(timed(update, Some(at)));
         match event {
             Event::Started(messages) => messages
                 .iter()
@@ -240,31 +252,35 @@ impl Projection<'_> {
     /// Chunk boundaries may differ from live streaming; tool order is retained.
     fn history(&self, history: ConversationHistory, notify: Notify) -> acp::Result<()> {
         let turns = history.turns.into_iter().zip(history.parts);
-        for (index, (record, parts)) in turns.enumerate() {
+        let turns = turns.zip(history.times);
+        for (index, ((record, parts), times)) in turns.enumerate() {
+            let mut times = times.into_iter();
             let prompt = UserPrompt {
                 text: record.prompt,
                 images: record.images,
             };
+            let began = times.next();
             for message in Message::split(prompt, &parts) {
-                self.message(&message, notify)?;
+                self.message(&message, &mut |update| notify(timed(update, began)))?;
             }
-            let answer = |from: usize, to: usize, notify: Notify| {
-                if from == to {
-                    return Ok(());
-                }
-                let chunk = text(record.assistant[from..to].to_owned());
-                notify(self.update(SessionUpdate::AgentMessageChunk(chunk)))
+            // In the order of `TurnTimes`.
+            let mut show = |update| notify(timed(update, times.next()));
+            let answer = |from: usize, to: usize| {
+                (from != to).then(|| {
+                    let chunk = text(record.assistant[from..to].to_owned());
+                    self.update(SessionUpdate::AgentMessageChunk(chunk))
+                })
             };
             let mut cursor = 0;
             for (sequence, exchange) in record.tools.iter().enumerate() {
                 let position = exchange.position as usize;
-                answer(cursor, position, notify)?;
+                answer(cursor, position).map_or(Ok(()), &mut show)?;
                 let id = format!("history:{}:{}", index + 1, sequence + 1);
-                notify(self.tool(&id, &exchange.call))?;
-                notify(self.finished(&id, &exchange.outcome))?;
+                show(self.tool(&id, &exchange.call))?;
+                show(self.finished(&id, &exchange.outcome))?;
                 cursor = position;
             }
-            answer(cursor, record.assistant.len(), notify)?;
+            answer(cursor, record.assistant.len()).map_or(Ok(()), &mut show)?;
         }
         for recovery in history.recoveries {
             // A recovery is a journal notice, never a continuation of the

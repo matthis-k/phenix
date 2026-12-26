@@ -1,4 +1,5 @@
 local buffer = require("phenix_nvim.transcript.buffer")
+local agents = require("phenix_nvim.agents")
 local model = require("phenix_nvim.transcript.model")
 local runtime = require("phenix_nvim.runtime")
 
@@ -32,14 +33,7 @@ local function empty_projection(view, session_id)
 end
 
 local function session_projection(session_id)
-  if session_id == nil then
-    return nil
-  end
-  local state = runtime.session_state()
-  if type(state) ~= "table" or type(state.sessions) ~= "table" then
-    return nil
-  end
-  return state.sessions[session_id]
+  return session_id ~= nil and runtime.session_projection(session_id) or nil
 end
 
 local function refresh_view(view)
@@ -48,7 +42,7 @@ local function refresh_view(view)
     buffer.set_queued(view.key, runtime.queued(session_id))
   end
   if runtime.workers ~= nil then
-    buffer.set_agents(view.key, runtime.workers(session_id))
+    buffer.set_agents(view.key, agents.workers(session_id))
   end
   if session_id == nil then
     if view.projection.session_id ~= nil then

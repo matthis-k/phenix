@@ -1,9 +1,9 @@
 //! What one connected client sees of the session service.
-use crate::{Projection, approval, internal, invalid, key, single};
+use crate::{Projection, approval, internal, invalid, key};
 use acp::schema::v1::SessionNotification;
 use agent_client_protocol::{self as acp, Client as ClientRole, ConnectionTo};
 use phenix_agent::conversation::Conversation;
-use phenix_sessions::{Block, Event, Info, Last, Listener};
+use phenix_sessions::{Block, Event, Info, Last, Listener, Timed, now};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -84,7 +84,7 @@ impl Client {
         &self,
         session: &str,
         history: &Conversation,
-        live: Option<&[Event]>,
+        live: Option<&[Timed]>,
     ) -> acp::Result<()> {
         let peer = self
             .peer
@@ -99,11 +99,13 @@ impl Client {
         let projection = Projection(session);
         // An update from before the replay may still be on its way.
         let mut notify = |update: SessionNotification| {
-            peer.send_notification(update.meta(single(REPLAY, true.into())))
+            let mut meta = update.meta.clone().unwrap_or_default();
+            meta.insert(REPLAY.into(), true.into());
+            peer.send_notification(update.meta(meta))
         };
         projection.history(history, &mut notify)?;
-        for event in live.into_iter().flatten() {
-            projection.event(event, true, &mut notify)?;
+        for Timed { at, event } in live.into_iter().flatten() {
+            projection.event(event, *at, true, &mut notify)?;
         }
         self.show(session);
         Ok(())
@@ -118,8 +120,9 @@ impl Listener for Client {
             && self.open().contains(session)
         {
             let user = self.echo_user.load(Ordering::Acquire);
-            let _ = Projection(session)
-                .event(event, user, &mut |update| peer.send_notification(update));
+            let _ = Projection(session).event(event, now(), user, &mut |update| {
+                peer.send_notification(update)
+            });
         }
     }
 

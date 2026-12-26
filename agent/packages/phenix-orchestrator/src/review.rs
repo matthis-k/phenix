@@ -536,7 +536,7 @@ impl Run {
             ),
         };
         let mut change = Change::new(&self.name, &self.tree, &self.base, reply);
-        change.commit = progress.commit.clone();
+        change.set_commit(&self.tree, progress.commit.clone());
         change.running = outcome.is_none();
         change.outcome = outcome.map(Into::into);
         change.set_checks(&progress.checks);

@@ -272,7 +272,7 @@ fn replay_validates_late_records_before_exposing_any_history() {
 fn replay_keeps_text_and_tools_in_the_order_they_happened() {
     use phenix_agent::{
         ToolCall, ToolOutcome, ToolValue,
-        conversation::{ToolAttempt, TurnAttempt},
+        conversation::{TimesCodec, ToolAttempt, TurnAttempt, TurnTimes},
     };
     let registry = Registry::new();
     registry.mount_memory("journal").unwrap();
@@ -280,10 +280,14 @@ fn replay_keeps_text_and_tools_in_the_order_they_happened() {
     registry
         .register(&address, ConversationCodec.schema())
         .unwrap();
-    let store = registry.session([Grant::new(
-        Scope::Dataset(address.clone()),
-        [Operation::Read, Operation::Write],
-    )]);
+    let times = Address::parse("store://journal/times").unwrap();
+    registry.register(&times, TimesCodec.schema()).unwrap();
+    let store = registry.session([&address, &times].map(|address| {
+        Grant::new(
+            Scope::Dataset(address.clone()),
+            [Operation::Read, Operation::Write],
+        )
+    }));
     let tool = |position: usize| ToolAttempt {
         position: position as u64,
         call: ToolCall {
@@ -305,9 +309,16 @@ fn replay_keeps_text_and_tools_in_the_order_they_happened() {
     store
         .put(&address, "0", &record, &ConversationCodec)
         .unwrap();
-    let mut seen = Vec::new();
-    replay(&Conversation::new(store, address, None, None), |notice| {
-        let update = serde_json::to_value(notice).unwrap()["update"].clone();
+    let written = TurnTimes {
+        times: (1..=7).collect(),
+    };
+    store.put(&times, "0", &written, &TimesCodec).unwrap();
+    let (mut seen, mut at) = (Vec::new(), Vec::new());
+    let history = Conversation::new(store, address, None, None).with_times(times);
+    replay(&history, |notice| {
+        let notice = serde_json::to_value(notice).unwrap();
+        at.push(notice["_meta"][TIME].as_u64().unwrap());
+        let update = notice["update"].clone();
         let shown = [&update["title"], &update["content"]["text"]]
             .into_iter()
             .find_map(|value| value.as_str().map(str::to_owned));
@@ -325,6 +336,7 @@ fn replay_keeps_text_and_tools_in_the_order_they_happened() {
             "Solved."
         ]
     );
+    assert_eq!(at, written.times);
 }
 
 fn replay(
@@ -363,7 +375,7 @@ impl Prompt for Agent {
         let message = decode(request)?;
         let result = self.turn(vec![message], worker, &feed, &cancelled, &mut ask);
         for event in events.try_iter() {
-            Projection("test").event(&event, false, &mut notify)?;
+            Projection("test").event(&event, 0, false, &mut notify)?;
         }
         respond(result)
     }
