@@ -251,6 +251,23 @@ tree.press("<CR>")
 origin()
 assert(result.model_id == "sonnet" and settled == 1)
 
+-- Neovim reports no text change while more keys wait, as in a paste or macro.
+-- Enter and the arrows must still see what was typed.
+local function keys(text)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(text, true, false, true), "tx", false)
+end
+open()
+keys("/router two<CR>")
+assert(result and result.model_id == "m-2" and settled == 1, vim.inspect(result))
+open()
+keys("/openrouter/<Down><CR>")
+assert(result and result.provider_id == "openrouter" and settled == 1, vim.inspect(result))
+open()
+keys("/nothing like this<CR>")
+assert(not result and settled == 0, vim.inspect(result))
+keys("<Esc>")
+tree.press("q")
+
 -- Closing the window in any other way is a cancellation.
 open()
 vim.api.nvim_win_close(0, true)
