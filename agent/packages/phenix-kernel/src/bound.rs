@@ -1,7 +1,7 @@
 //! Bound front doors authenticate before exclusive access or notification.
 use crate::{ActiveSessionCall, Kernel, SessionAccessError};
 use phenix_graph::{
-    BoundDeclaration, CaptureHandle, IngressHandle, NetworkError, SourceHandle, Value,
+    CaptureHandle, IngressHandle, Value,
     connection::{ConnectionError, Packet},
     runtime::{InjectionError, RequestError, RequestId, RequestInjectionError},
 };
@@ -139,40 +139,5 @@ impl Kernel {
             return Ok(Err(ConnectionError::ForeignTopology));
         }
         self.with_session(|session| session.bound_output_closed(capture))
-    }
-
-    pub fn start_bound_request_source(
-        &self,
-        id: RequestId,
-        source: &SourceHandle,
-    ) -> Result<Result<(), RequestError>, SessionAccessError> {
-        if source.validate(&self.compiled).is_err() {
-            return Ok(Err(RequestError::Foreign));
-        }
-        self.with_session(|session| session.start_bound_request_source(id, source))
-    }
-
-    pub fn bound_wake_handle(
-        &self,
-        declaration: &BoundDeclaration,
-    ) -> Result<Result<Option<phenix_graph::runtime::WakeHandle>, NetworkError>, SessionAccessError>
-    {
-        if let Err(error) = declaration.validate(&self.compiled) {
-            return Ok(Err(error));
-        }
-        self.with_session(|session| session.bound_wake_handle(declaration))
-    }
-
-    pub fn bound_process_notifier(
-        &self,
-        declaration: &BoundDeclaration,
-    ) -> Result<
-        Result<Option<phenix_graph::runtime::ProcessNotifier>, NetworkError>,
-        SessionAccessError,
-    > {
-        if let Err(error) = declaration.validate(&self.compiled) {
-            return Ok(Err(error));
-        }
-        self.with_session(|session| session.bound_process_notifier(declaration))
     }
 }

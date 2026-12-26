@@ -15,7 +15,7 @@ A named placement of a component definition in a network.
 _Avoid_: Node (when the distinction from a definition or process matters)
 
 **Network**:
-A set of component instances, connections, public ports, and explicitly started sources.
+A set of component instances, connections and public ports.
 _Avoid_: Wave graph, engine
 
 **Compiled network**:
@@ -29,10 +29,6 @@ _Avoid_: Component definition, node factory
 **Activation**:
 One unit of work for a process, which can span multiple cooperative steps.
 _Avoid_: Wave, step (when referring to the entire activation)
-
-**Source**:
-A graph process that starts without an incoming packet.
-_Avoid_: Producer
 
 **Capture**:
 An observation of an exported graph output.

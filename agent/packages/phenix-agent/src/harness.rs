@@ -10,7 +10,6 @@ use crate::{
     },
     tools::{SelectedTool, select_tools, tool_port},
 };
-use phenix_graph::runtime::RequestFailurePolicy;
 use phenix_kernel::{
     BuildOptions, CallbackError, Kernel, Key, OfferedComponent, contribution_keys,
 };
@@ -181,7 +180,6 @@ pub fn compose_selected(
     let mut options = BuildOptions::default();
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
     options.execution.capture_capacity = NonZeroUsize::new(1).unwrap();
-    options.execution.request_failure_policy = RequestFailurePolicy::RestartAffectedProcess;
     options.imports.allow = Some(Default::default());
     let mut environments = BTreeMap::new();
     for (name, configured) in additional {

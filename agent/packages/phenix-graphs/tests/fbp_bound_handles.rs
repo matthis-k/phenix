@@ -2,13 +2,10 @@
 use phenix_graph::{
     CompiledNetwork, ComponentDef, ContractValue, Failure, GraphOrigin, InputKey, Interface,
     NetworkBuilder, NetworkDef, NetworkError, OutputKey, PortDef, Process, ProcessContext,
-    ProcessEmission, Schema, SessionOptions, SourceHandle, Step, Value,
+    ProcessEmission, Schema, Step, Value,
     compose::{Composer, Edit, NetworkPatch, Registration},
     connection::ConnectionError,
-    runtime::{
-        Readiness, RequestError, RequestFailurePolicy, RequestQueuePolicy, RequestStatus,
-        SessionState,
-    },
+    runtime::{Readiness, RequestError, RequestStatus, SessionState},
 };
 use std::{
     num::NonZeroUsize,
@@ -16,12 +13,15 @@ use std::{
         Arc, Weak,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 fn one() -> NonZeroUsize {
     NonZeroUsize::new(1).unwrap()
 }
+
+#[path = "support/ready.rs"]
+mod ready;
+use ready::Ready;
 
 struct Echo(bool);
 impl Process for Echo {
@@ -61,29 +61,6 @@ fn exported<T: 'static>(key: InputKey<T>, aliases: &[&str]) -> NetworkDef {
     composer.register(echo).unwrap();
     composer.network().clone()
 }
-fn options(queue: RequestQueuePolicy, failure: RequestFailurePolicy) -> SessionOptions {
-    SessionOptions {
-        request_queue_policy: queue,
-        request_failure_policy: failure,
-        ..Default::default()
-    }
-}
-fn policies() -> impl Iterator<Item = (RequestQueuePolicy, RequestFailurePolicy)> {
-    [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ]
-    .into_iter()
-    .flat_map(|q| {
-        [
-            RequestFailurePolicy::FailSession,
-            RequestFailurePolicy::RestartAffectedProcess,
-        ]
-        .into_iter()
-        .map(move |f| (q, f))
-    })
-}
-
 struct MoveOnly(String);
 
 #[test]
@@ -274,129 +251,119 @@ fn full_schema_mode_direction_and_raw_retry_without_reencoding() {
         .bind_ingress("input", InputKey::<Wire<0>>::encoded("in"))
         .unwrap();
     let capture = compiled.capture("result").unwrap();
-    for (q, f) in policies() {
-        let mut session = compiled.start_with_options(options(q, f));
-        let count = Arc::new(AtomicUsize::new(0));
-        for n in [1, 2] {
-            session
-                .inject_bound(&ingress, Wire(n, count.clone()))
-                .unwrap();
-        }
-        let error = session
-            .inject_bound(&ingress, Wire(3, count.clone()))
-            .unwrap_err();
-        assert_eq!(error.reason, ConnectionError::Full);
-        assert_eq!(error.value.bytes(), 3_i64.to_le_bytes());
-        session.run_until_idle(32);
-        session.inject_bound_value(&ingress, error.value).unwrap();
-        session.run_until_idle(32);
-        let mut values = vec![];
-        while let Some(packet) = session.take_bound_output(&capture).unwrap() {
-            values.push(Wire::<0>::decode(packet.value().bytes()).unwrap().0);
-        }
-        assert_eq!(values, [1, 2, 3]);
-        assert_eq!(count.load(Ordering::SeqCst), 3);
-        let error = session
-            .inject_bound_value(&ingress, Value::local(99_i64))
-            .unwrap_err();
-        assert_eq!(error.reason, ConnectionError::WrongType);
-        assert_eq!(error.value.borrow::<i64>(), Some(&99));
+    let mut session = compiled.start();
+    let count = Arc::new(AtomicUsize::new(0));
+    for n in [1, 2] {
+        session
+            .inject_bound(&ingress, Wire(n, count.clone()))
+            .unwrap();
     }
+    let error = session
+        .inject_bound(&ingress, Wire(3, count.clone()))
+        .unwrap_err();
+    assert_eq!(error.reason, ConnectionError::Full);
+    assert_eq!(error.value.bytes(), 3_i64.to_le_bytes());
+    session.run_until_idle(32);
+    session.inject_bound_value(&ingress, error.value).unwrap();
+    session.run_until_idle(32);
+    let mut values = vec![];
+    while let Some(packet) = session.take_bound_output(&capture).unwrap() {
+        values.push(Wire::<0>::decode(packet.value().bytes()).unwrap().0);
+    }
+    assert_eq!(values, [1, 2, 3]);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    let error = session
+        .inject_bound_value(&ingress, Value::local(99_i64))
+        .unwrap_err();
+    assert_eq!(error.reason, ConnectionError::WrongType);
+    assert_eq!(error.value.borrow::<i64>(), Some(&99));
 }
 
 #[test]
-fn bound_requests_keep_session_ids_aliases_exact_counts_and_lane_staleness() {
+fn bound_requests_keep_session_ids_aliases_and_exact_counts() {
     let compiled = definition(InputKey::<i64>::new("input")).compile().unwrap();
     let ingress = compiled
         .bind_ingress("input", InputKey::<i64>::new("in"))
         .unwrap();
     let result = compiled.capture("result").unwrap();
     let alias = compiled.capture("alias").unwrap();
-    for (q, f) in policies() {
-        let mut session = compiled.start_with_options(options(q, f));
-        let mut other = compiled.start_with_options(options(q, f));
-        let foreign = other.begin_bound_request(Some(&result)).unwrap();
-        assert_eq!(
-            session
-                .inject_bound_request(foreign, &ingress, 9)
-                .unwrap_err()
-                .reason,
-            RequestError::Foreign
-        );
-        let request = session.begin_bound_request(Some(&result)).unwrap();
-        session.inject_bound_request(request, &ingress, 7).unwrap();
-        session.close_request(request).unwrap();
-        assert_eq!(
-            session
-                .inject_bound_request(request, &ingress, 8)
-                .unwrap_err()
-                .reason,
-            RequestError::Sealed
-        );
-        session.run_until_idle(32);
-        let packet = session
-            .take_bound_request_output(request, &result)
-            .unwrap()
-            .unwrap();
+    let mut session = compiled.start();
+    let mut other = compiled.start();
+    let foreign = other.begin_bound_request(Some(&result)).unwrap();
+    assert_eq!(
         session
-            .validate_bound_capture(request, &result, &packet)
-            .unwrap();
-        assert_eq!(
-            session.validate_bound_capture(request, &alias, &packet),
-            Err(RequestError::InvalidCapture)
-        );
-        assert_eq!(
-            other.validate_bound_capture(foreign, &result, &packet),
-            Err(RequestError::InvalidCapture)
-        );
-        // Exact requests cannot consume the other alias through the scoped path.
-        assert_eq!(
-            session
-                .take_bound_request_output(request, &alias)
-                .unwrap_err(),
-            RequestError::InvalidCapture
-        );
-        // Global all-output draining retains canonical accounting (other alias invalidates exactness).
-        if q == RequestQueuePolicy::SharedFifo {
-            assert!(session.take_bound_output(&alias).unwrap().is_some());
-            assert_eq!(
-                session.request_status(request),
-                Err(RequestError::InvalidCapture)
-            );
-        } else {
-            // Lane queues are scoped, exactly as with canonical take_output.
-            assert!(session.take_bound_output(&alias).unwrap().is_none());
-            session.cancel_request(request).unwrap();
-        }
-        session.release_request(request).unwrap();
-        let next = session.begin_bound_request(None).unwrap();
-        assert_ne!(next, request);
-        assert_eq!(
-            session
-                .take_bound_request_output(request, &result)
-                .unwrap_err(),
-            RequestError::Stale
-        );
-        assert_eq!(
-            session
-                .inject_bound_request_value(request, &ingress, Value::local(1_i64))
-                .unwrap_err()
-                .reason,
-            RequestError::Stale
-        );
-        assert_eq!(
-            session.validate_bound_capture(request, &result, &packet),
-            Err(RequestError::Stale)
-        );
-        session.close_bound_input(&ingress).unwrap();
-        assert_eq!(
-            session
-                .inject_bound_request(next, &ingress, 10)
-                .unwrap_err()
-                .reason,
-            RequestError::Transport(ConnectionError::WriterClosed)
-        );
-    }
+            .inject_bound_request(foreign, &ingress, 9)
+            .unwrap_err()
+            .reason,
+        RequestError::Foreign
+    );
+    let request = session.begin_bound_request(Some(&result)).unwrap();
+    session.inject_bound_request(request, &ingress, 7).unwrap();
+    session.close_request(request).unwrap();
+    assert_eq!(
+        session
+            .inject_bound_request(request, &ingress, 8)
+            .unwrap_err()
+            .reason,
+        RequestError::Sealed
+    );
+    session.run_until_idle(32);
+    let packet = session
+        .take_bound_request_output(request, &result)
+        .unwrap()
+        .unwrap();
+    session
+        .validate_bound_capture(request, &result, &packet)
+        .unwrap();
+    assert_eq!(
+        session.validate_bound_capture(request, &alias, &packet),
+        Err(RequestError::InvalidCapture)
+    );
+    assert_eq!(
+        other.validate_bound_capture(foreign, &result, &packet),
+        Err(RequestError::InvalidCapture)
+    );
+    // Exact requests cannot consume the other alias through the scoped path.
+    assert_eq!(
+        session
+            .take_bound_request_output(request, &alias)
+            .unwrap_err(),
+        RequestError::InvalidCapture
+    );
+    // Global all-output draining retains canonical accounting (other alias invalidates exactness).
+    assert!(session.take_bound_output(&alias).unwrap().is_some());
+    assert_eq!(
+        session.request_status(request),
+        Err(RequestError::InvalidCapture)
+    );
+    session.release_request(request).unwrap();
+    let next = session.begin_bound_request(None).unwrap();
+    assert_ne!(next, request);
+    assert_eq!(
+        session
+            .take_bound_request_output(request, &result)
+            .unwrap_err(),
+        RequestError::Stale
+    );
+    assert_eq!(
+        session
+            .inject_bound_request_value(request, &ingress, Value::local(1_i64))
+            .unwrap_err()
+            .reason,
+        RequestError::Stale
+    );
+    assert_eq!(
+        session.validate_bound_capture(request, &result, &packet),
+        Err(RequestError::Stale)
+    );
+    session.close_bound_input(&ingress).unwrap();
+    assert_eq!(
+        session
+            .inject_bound_request(next, &ingress, 10)
+            .unwrap_err()
+            .reason,
+        RequestError::Transport(ConnectionError::WriterClosed)
+    );
 }
 
 #[test]
@@ -407,131 +374,36 @@ fn scoped_reads_skip_unrelated_heads_and_exact_single_capture_settles() {
         .bind_ingress("input", InputKey::<i64>::new("input"))
         .unwrap();
     let capture = compiled.capture("result").unwrap();
-    for (q, f) in policies() {
-        let mut session = compiled.start_with_options(options(q, f));
-        let a = session.begin_bound_request(Some(&capture)).unwrap();
-        let b = session.begin_bound_request(Some(&capture)).unwrap();
-        session.inject_bound_request(a, &input, 1).unwrap();
-        session.close_request(a).unwrap();
-        session.run_until_idle(32);
-        session.inject_bound_request(b, &input, 2).unwrap();
-        session.close_request(b).unwrap();
-        session.run_until_idle(32);
-        let second = session
-            .take_bound_request_output(b, &capture)
-            .unwrap()
-            .unwrap();
-        assert_eq!(second.value().borrow::<i64>(), Some(&2));
-        assert_eq!(
-            session.request_status(b).unwrap(),
-            RequestStatus::Settled { captures: 1 }
-        );
-        let first = if q == RequestQueuePolicy::SharedFifo {
-            session.take_bound_output(&capture).unwrap().unwrap()
-        } else {
-            session
-                .take_bound_request_output(a, &capture)
-                .unwrap()
-                .unwrap()
-        };
-        session.validate_bound_capture(a, &capture, &first).unwrap();
-        assert_eq!(
-            session.request_status(a).unwrap(),
-            RequestStatus::Settled { captures: 1 }
-        );
-        session.release_request(a).unwrap();
-        session.release_request(b).unwrap();
-    }
-}
-
-struct Source(bool);
-impl Process for Source {
-    fn step(&mut self, _: &mut ProcessContext) -> Result<Step, Failure> {
-        if self.0 {
-            self.0 = false;
-            Ok(Step::Complete)
-        } else {
-            self.0 = true;
-            Ok(Step::Emit(ProcessEmission::new(
-                "out",
-                Value::local(42_i64),
-            )))
-        }
-    }
-}
-fn designated(compiled: &CompiledNetwork) -> SourceHandle {
-    let declaration = compiled.declaration("designated").unwrap();
-    compiled.source(&declaration).unwrap()
-}
-fn sources() -> NetworkDef {
-    let mut b = NetworkBuilder::new();
-    let interface = Arc::new(Interface::new([], [PortDef::local::<i64>("out")]).unwrap());
-    let designated = b
-        .node("designated", interface.clone(), Arc::new(|| Source(false)))
+    let mut session = compiled.start();
+    let a = session.begin_bound_request(Some(&capture)).unwrap();
+    let b = session.begin_bound_request(Some(&capture)).unwrap();
+    session.inject_bound_request(a, &input, 1).unwrap();
+    session.close_request(a).unwrap();
+    session.run_until_idle(32);
+    session.inject_bound_request(b, &input, 2).unwrap();
+    session.close_request(b).unwrap();
+    session.run_until_idle(32);
+    let second = session
+        .take_bound_request_output(b, &capture)
+        .unwrap()
         .unwrap();
-    b.node("not_designated", interface, Arc::new(|| Source(false)))
-        .unwrap();
-    b.start(&designated).unwrap();
-    b.expose_output("out", designated.output::<i64>("out").unwrap())
-        .unwrap();
-    b.build().unwrap()
-}
-#[test]
-fn only_designated_sources_start() {
-    let def = sources();
-    let compiled = def.compile().unwrap();
-    let declaration = compiled.declaration("designated").unwrap();
-    let source = compiled.source(&declaration).unwrap();
-    assert!(
-        compiled
-            .source(&compiled.declaration("not_designated").unwrap())
-            .is_err()
-    );
+    assert_eq!(second.value().borrow::<i64>(), Some(&2));
     assert_eq!(
-        def.compile().unwrap().source(&declaration).unwrap_err(),
-        NetworkError::ForeignScope
+        session.request_status(b).unwrap(),
+        RequestStatus::Settled { captures: 1 }
     );
-    let capture = compiled.capture("out").unwrap();
-    for (q, f) in policies() {
-        let mut opts = options(q, f);
-        opts.auto_start_sources = false;
-        let mut session = compiled.start_with_options(opts);
-        let id = session.begin_bound_request(Some(&capture)).unwrap();
-        session
-            .start_bound_request_source(id, &source.clone())
-            .unwrap();
-        assert_eq!(
-            session.start_bound_request_source(id, &source),
-            Err(RequestError::Busy)
-        );
-        session.close_request(id).unwrap();
-        assert_eq!(
-            session.start_bound_request_source(id, &source),
-            Err(RequestError::Sealed)
-        );
-        session.run_until_idle(32);
-        let packet = session
-            .take_bound_request_output(id, &capture)
-            .unwrap()
-            .unwrap();
-        assert_eq!(packet.value().borrow::<i64>(), Some(&42));
-        session
-            .validate_bound_capture(id, &capture, &packet)
-            .unwrap();
-        assert_eq!(
-            session.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 1 }
-        );
-        session.release_request(id).unwrap();
-        assert_eq!(
-            session.start_bound_request_source(id, &source),
-            Err(RequestError::Stale)
-        );
-    }
+    let first = session.take_bound_output(&capture).unwrap().unwrap();
+    session.validate_bound_capture(a, &capture, &first).unwrap();
+    assert_eq!(
+        session.request_status(a).unwrap(),
+        RequestStatus::Settled { captures: 1 }
+    );
+    session.release_request(a).unwrap();
+    session.release_request(b).unwrap();
 }
 
 #[test]
-fn foreign_and_stale_front_doors_never_supervise_overdue_jobs() {
+fn foreign_and_stale_front_doors_change_nothing() {
     let def = definition(InputKey::<i64>::new("input"));
     let compiled = def.compile().unwrap();
     let foreign = def.compile().unwrap();
@@ -543,111 +415,97 @@ fn foreign_and_stale_front_doors_never_supervise_overdue_jobs() {
         .unwrap();
     let capture = compiled.capture("result").unwrap();
     let wrong_capture = foreign.capture("result").unwrap();
-    let foreign_source = designated(&sources().compile().unwrap());
-    for (q, f) in policies() {
-        let mut opts = options(q, f);
-        opts.deferred_timeout = Some(Duration::from_millis(20));
-        let mut session = compiled.start_with_options(opts);
-        let stale = session.begin_bound_request(None).unwrap();
-        session.close_request(stale).unwrap();
-        session.release_request(stale).unwrap();
-        let cancelled = session.begin_bound_request(None).unwrap();
-        session.cancel_request(cancelled).unwrap();
-        let sealed = session.begin_bound_request(None).unwrap();
-        session.close_request(sealed).unwrap();
-        let request = session.begin_bound_request(None).unwrap();
-        session.inject_bound_request(request, &ingress, 1).unwrap();
-        let (_, job) = session.next_job().unwrap();
-        std::thread::sleep(Duration::from_millis(30));
-        let now = Instant::now();
-        let before = session.overdue_jobs(now);
-        let before_work = session.request_work(request).unwrap();
-        assert_eq!(before.len(), 1);
-        assert_eq!(
-            session.inject_bound(&wrong_input, 7).unwrap_err().reason,
-            ConnectionError::ForeignTopology
-        );
-        assert_eq!(
-            session.close_bound_input(&wrong_input),
-            Err(ConnectionError::ForeignTopology)
-        );
-        assert_eq!(
-            session.begin_bound_request(Some(&wrong_capture)),
-            Err(RequestError::Foreign)
-        );
-        assert_eq!(
-            session.take_bound_output(&wrong_capture).unwrap_err(),
-            ConnectionError::ForeignTopology
-        );
-        assert_eq!(
-            session.bound_output_closed(&wrong_capture),
-            Err(ConnectionError::ForeignTopology)
-        );
-        assert_eq!(
-            session
-                .inject_bound_request(request, &wrong_input, 7)
-                .unwrap_err()
-                .reason,
-            RequestError::Foreign
-        );
-        assert_eq!(
-            session
-                .inject_bound_request(stale, &ingress, 7)
-                .unwrap_err()
-                .reason,
-            RequestError::Stale
-        );
-        assert_eq!(
-            session
-                .inject_bound_request(cancelled, &ingress, 7)
-                .unwrap_err()
-                .reason,
-            RequestError::Stale
-        );
-        assert_eq!(
-            session
-                .inject_bound_request(sealed, &ingress, 7)
-                .unwrap_err()
-                .reason,
-            RequestError::Sealed
-        );
-        assert_eq!(
-            session
-                .take_bound_request_output(cancelled, &capture)
-                .unwrap_err(),
-            RequestError::Stale
-        );
-        assert_eq!(
-            session
-                .take_bound_request_output(request, &wrong_capture)
-                .unwrap_err(),
-            RequestError::Foreign
-        );
-        assert_eq!(
-            session
-                .take_bound_request_output(stale, &capture)
-                .unwrap_err(),
-            RequestError::Stale
-        );
-        assert_eq!(
-            session.start_bound_request_source(request, &foreign_source),
-            Err(RequestError::Foreign)
-        );
-        assert_eq!(session.overdue_jobs(now), before);
-        assert_eq!(session.request_work(request).unwrap(), before_work);
-        assert_eq!(
-            session.request_status(request).unwrap(),
-            RequestStatus::Open
-        );
-        assert_eq!(session.state(), SessionState::Waiting);
-        assert!(session.failure().is_none());
-        // Owner refusal did not discard or clone the runner's job.
-        drop(job);
-    }
+    let mut session = compiled.start();
+    let stale = session.begin_bound_request(None).unwrap();
+    session.close_request(stale).unwrap();
+    session.release_request(stale).unwrap();
+    let cancelled = session.begin_bound_request(None).unwrap();
+    session.cancel_request(cancelled).unwrap();
+    let sealed = session.begin_bound_request(None).unwrap();
+    session.close_request(sealed).unwrap();
+    let request = session.begin_bound_request(None).unwrap();
+    session.inject_bound_request(request, &ingress, 1).unwrap();
+    let (_, job) = session.next_job().unwrap();
+    let before_work = session.request_work(request).unwrap();
+    assert_eq!(
+        session.inject_bound(&wrong_input, 7).unwrap_err().reason,
+        ConnectionError::ForeignTopology
+    );
+    assert_eq!(
+        session.close_bound_input(&wrong_input),
+        Err(ConnectionError::ForeignTopology)
+    );
+    assert_eq!(
+        session.begin_bound_request(Some(&wrong_capture)),
+        Err(RequestError::Foreign)
+    );
+    assert_eq!(
+        session.take_bound_output(&wrong_capture).unwrap_err(),
+        ConnectionError::ForeignTopology
+    );
+    assert_eq!(
+        session.bound_output_closed(&wrong_capture),
+        Err(ConnectionError::ForeignTopology)
+    );
+    assert_eq!(
+        session
+            .inject_bound_request(request, &wrong_input, 7)
+            .unwrap_err()
+            .reason,
+        RequestError::Foreign
+    );
+    assert_eq!(
+        session
+            .inject_bound_request(stale, &ingress, 7)
+            .unwrap_err()
+            .reason,
+        RequestError::Stale
+    );
+    assert_eq!(
+        session
+            .inject_bound_request(cancelled, &ingress, 7)
+            .unwrap_err()
+            .reason,
+        RequestError::Stale
+    );
+    assert_eq!(
+        session
+            .inject_bound_request(sealed, &ingress, 7)
+            .unwrap_err()
+            .reason,
+        RequestError::Sealed
+    );
+    assert_eq!(
+        session
+            .take_bound_request_output(cancelled, &capture)
+            .unwrap_err(),
+        RequestError::Stale
+    );
+    assert_eq!(
+        session
+            .take_bound_request_output(request, &wrong_capture)
+            .unwrap_err(),
+        RequestError::Foreign
+    );
+    assert_eq!(
+        session
+            .take_bound_request_output(stale, &capture)
+            .unwrap_err(),
+        RequestError::Stale
+    );
+    assert_eq!(session.request_work(request).unwrap(), before_work);
+    assert_eq!(
+        session.request_status(request).unwrap(),
+        RequestStatus::Open
+    );
+    assert_eq!(session.state(), SessionState::Waiting);
+    assert!(session.failure().is_none());
+    // Owner refusal did not discard or clone the runner's job.
+    drop(job);
 }
 
 #[test]
-fn checked_configuration_and_symbolic_composition_bridge_keep_owner_proofs() {
+fn symbolic_composition_bridge_keeps_owner_proofs() {
     let def = definition(InputKey::<i64>::new("input"));
     let compiled = def.compile().unwrap();
     let other = def.compile().unwrap();
@@ -666,36 +524,6 @@ fn checked_configuration_and_symbolic_composition_bridge_keep_owner_proofs() {
         Edit::expose_bound_input(&other, "extra", &[input], one()),
         Err(NetworkError::ForeignScope)
     ));
-    let mut opts = SessionOptions::default();
-    opts.bound.readiness(&declaration, Readiness::ALL);
-    opts.bound
-        .resources(&declaration, phenix_graph::ValidatedResourceSet::default());
-    opts.bound.discard_output(&compiled, &output).unwrap();
-    let session = compiled.start_with_options(opts.clone());
-    assert!(session.failure().is_none());
-    assert!(session.bound_wake_handle(&declaration).unwrap().is_some());
-    assert!(
-        session
-            .bound_process_notifier(&declaration)
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        session
-            .bound_process_notifier(&other.declaration("echo").unwrap())
-            .is_err()
-    );
-    let foreign = other.start_with_options(opts);
-    assert_eq!(foreign.state(), SessionState::Failed);
-    let mut opts = SessionOptions::default();
-    opts.bound.readiness(
-        &declaration,
-        Readiness::at_least(NonZeroUsize::new(2).unwrap()),
-    );
-    assert_eq!(
-        compiled.start_with_options(opts).state(),
-        SessionState::Failed
-    );
 }
 
 struct Hostile {
@@ -833,82 +661,57 @@ fn every_raw_rejection_keeps_handle_and_explicit_codec_owners() {
 }
 
 #[test]
-fn request_full_retry_and_closure_before_later_lane_construction() {
+fn request_full_retry_and_closure() {
     let compiled = definition(InputKey::<Wire<0>>::encoded("input"))
         .compile()
         .unwrap();
     let ingress = compiled
         .bind_ingress("input", InputKey::<Wire<0>>::encoded("in"))
         .unwrap();
-    for (q, f) in policies() {
-        let mut session = compiled.start_with_options(options(q, f));
-        let request = session.begin_bound_request(None).unwrap();
-        let count = Arc::new(AtomicUsize::new(0));
-        for n in [1, 2] {
-            session
-                .inject_bound_request(request, &ingress, Wire(n, count.clone()))
-                .unwrap();
-        }
-        let error = session
-            .inject_bound_request(request, &ingress, Wire(3, count.clone()))
-            .unwrap_err();
-        assert_eq!(error.reason, RequestError::Transport(ConnectionError::Full));
-        session.run_until_idle(32);
+    let mut session = compiled.start();
+    let request = session.begin_bound_request(None).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    for n in [1, 2] {
         session
-            .inject_bound_request_value(request, &ingress, error.value)
+            .inject_bound_request(request, &ingress, Wire(n, count.clone()))
             .unwrap();
-        session.close_request(request).unwrap();
-        session.run_until_idle(32);
-        let capture = compiled.capture("result").unwrap();
-        let mut values = vec![];
-        while let Some(packet) = session
-            .take_bound_request_output(request, &capture)
-            .unwrap()
-        {
-            values.push(Wire::<0>::decode(packet.value().bytes()).unwrap().0);
-        }
-        assert_eq!(values, [1, 2, 3]);
-        assert_eq!(count.load(Ordering::SeqCst), 3);
-        let later = session.begin_bound_request(None).unwrap();
-        session.close_bound_input(&ingress).unwrap();
-        let last = session.begin_bound_request(None).unwrap();
-        for id in [later, last] {
-            assert_eq!(
-                session
-                    .inject_bound_request(id, &ingress, Wire(4, count.clone()))
-                    .unwrap_err()
-                    .reason,
-                RequestError::Transport(ConnectionError::WriterClosed)
-            );
-        }
+    }
+    let error = session
+        .inject_bound_request(request, &ingress, Wire(3, count.clone()))
+        .unwrap_err();
+    assert_eq!(error.reason, RequestError::Transport(ConnectionError::Full));
+    session.run_until_idle(32);
+    session
+        .inject_bound_request_value(request, &ingress, error.value)
+        .unwrap();
+    session.close_request(request).unwrap();
+    session.run_until_idle(32);
+    let capture = compiled.capture("result").unwrap();
+    let mut values = vec![];
+    while let Some(packet) = session
+        .take_bound_request_output(request, &capture)
+        .unwrap()
+    {
+        values.push(Wire::<0>::decode(packet.value().bytes()).unwrap().0);
+    }
+    assert_eq!(values, [1, 2, 3]);
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    let later = session.begin_bound_request(None).unwrap();
+    session.close_bound_input(&ingress).unwrap();
+    let last = session.begin_bound_request(None).unwrap();
+    for id in [later, last] {
+        assert_eq!(
+            session
+                .inject_bound_request(id, &ingress, Wire(4, count.clone()))
+                .unwrap_err()
+                .reason,
+            RequestError::Transport(ConnectionError::WriterClosed)
+        );
     }
 }
 
 #[test]
-fn foreign_configuration_is_rejected_before_factories_and_pure_validation_has_no_codec_callbacks() {
-    let spawns = Arc::new(AtomicUsize::new(0));
-    let mut builder = NetworkBuilder::new();
-    let counter = spawns.clone();
-    builder
-        .node(
-            "worker",
-            Arc::new(Interface::default()),
-            Arc::new(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Echo(false)
-            }),
-        )
-        .unwrap();
-    let def = builder.build().unwrap();
-    let compiled = def.compile().unwrap();
-    let other = def.compile().unwrap();
-    let mut opts = SessionOptions::default();
-    opts.bound
-        .readiness(&compiled.declaration("worker").unwrap(), Readiness::ALL);
-    let refused = other.start_with_options(opts);
-    assert_eq!(refused.state(), SessionState::Failed);
-    assert_eq!(spawns.load(Ordering::SeqCst), 0);
-
+fn pure_validation_has_no_codec_callbacks() {
     let encodes = Arc::new(AtomicUsize::new(0));
     let compiled = definition(InputKey::<Wire<0>>::encoded("input"))
         .compile()
@@ -956,73 +759,42 @@ impl Process for Failing {
 }
 #[test]
 fn bound_admission_failure_and_independently_escaped_cleanup_keep_known_leases() {
-    for (q, f) in policies() {
-        let lease = Arc::new(());
-        let weak = Arc::downgrade(&lease);
-        let drops = Arc::new(AtomicUsize::new(0));
-        let mut builder = NetworkBuilder::new();
-        let node = builder
-            .node(
-                "fail",
-                Arc::new(Interface::new([PortDef::local::<Failure>("in")], []).unwrap()),
-                Arc::new(|| Failing),
-            )
-            .unwrap();
-        builder
-            .expose_input("input", node.input::<Failure>("in").unwrap(), one())
-            .unwrap();
-        let compiled = builder.build().unwrap().compile().unwrap();
-        let ingress = compiled
-            .bind_ingress("input", InputKey::<Failure>::new("in"))
-            .unwrap()
-            .with_lease(lease.clone());
-        let failure =
-            Failure::external("primary", HostileCause(weak.clone(), drops.clone())).with_cleanup(
-                Failure::external("secondary", HostileCause(weak.clone(), drops.clone())),
-            );
-        let mut session = compiled.start_with_options(options(q, f));
-        let id = session.begin_bound_request(None).unwrap();
-        session.inject_bound_request(id, &ingress, failure).unwrap();
-        session.close_request(id).unwrap();
-        session.run_until_idle(32);
-        let failure = session.request_failure(id).unwrap().unwrap().clone();
-        assert_eq!(failure.summary(), "primary");
-        let cleanup = failure.cleanup()[0].clone();
-        drop((lease, compiled, ingress, session, failure));
-        assert!(weak.upgrade().is_some());
-        assert!(cleanup.dispose_catching());
-        assert_eq!(drops.load(Ordering::SeqCst), 2);
-        assert!(weak.upgrade().is_none());
-    }
-}
-
-#[test]
-fn source_handoff_keeps_issuance_and_extra_leases_after_handle_and_session_drop() {
-    let base = sources().compile().unwrap();
     let lease = Arc::new(());
     let weak = Arc::downgrade(&lease);
-    let extra = Arc::new(());
-    let extra_weak = Arc::downgrade(&extra);
-    let compiled = base.with_lease(lease.clone());
-    let source = designated(&compiled).with_lease(extra.clone());
-    // Owner identity is preserved by with_lease; an older clone is not enriched.
-    let mut session = base.start_with_options(SessionOptions {
-        auto_start_sources: false,
-        ..Default::default()
-    });
-    drop((base, compiled, lease, extra));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut builder = NetworkBuilder::new();
+    let node = builder
+        .node(
+            "fail",
+            Arc::new(Interface::new([PortDef::local::<Failure>("in")], []).unwrap()),
+            Arc::new(|| Failing),
+        )
+        .unwrap();
+    builder
+        .expose_input("input", node.input::<Failure>("in").unwrap(), one())
+        .unwrap();
+    let compiled = builder.build().unwrap().compile().unwrap();
+    let ingress = compiled
+        .bind_ingress("input", InputKey::<Failure>::new("in"))
+        .unwrap()
+        .with_lease(lease.clone());
+    let failure =
+        Failure::external("primary", HostileCause(weak.clone(), drops.clone())).with_cleanup(
+            Failure::external("secondary", HostileCause(weak.clone(), drops.clone())),
+        );
+    let mut session = compiled.start();
     let id = session.begin_bound_request(None).unwrap();
-    session.start_bound_request_source(id, &source).unwrap();
-    let (_, job) = session.next_job().unwrap();
-    drop((source, session));
+    session.inject_bound_request(id, &ingress, failure).unwrap();
+    session.close_request(id).unwrap();
+    session.run_until_idle(32);
+    let failure = session.request_failure(id).unwrap().unwrap().clone();
+    assert_eq!(failure.summary(), "primary");
+    let cleanup = failure.cleanup()[0].clone();
+    drop((lease, compiled, ingress, session, failure));
     assert!(weak.upgrade().is_some());
-    assert!(extra_weak.upgrade().is_some());
-    let completion = job.run();
-    assert!(weak.upgrade().is_some());
-    assert!(extra_weak.upgrade().is_some());
-    drop(completion);
+    assert!(cleanup.dispose_catching());
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
     assert!(weak.upgrade().is_none());
-    assert!(extra_weak.upgrade().is_none());
 }
 
 #[test]
@@ -1116,7 +888,7 @@ fn bound_fanout_full_is_atomic_for_slow_branch_and_raw_retry() {
                 )
                 .unwrap(),
             ),
-            Arc::new(|| Echo(false)),
+            Arc::new(Ready(Readiness::All, || Echo(false))),
         )
         .unwrap();
     for node in [&fast, &slow] {
@@ -1142,75 +914,70 @@ fn bound_fanout_full_is_atomic_for_slow_branch_and_raw_retry() {
         .unwrap();
     let fast = compiled.capture("fast").unwrap();
     let slow = compiled.capture("slow").unwrap();
-    for (q, f) in policies() {
-        let mut opts = options(q, f);
-        opts.bound
-            .readiness(&compiled.declaration("slow").unwrap(), Readiness::ALL);
-        let mut session = compiled.start_with_options(opts);
-        let id = session.begin_bound_request(None).unwrap();
-        session.inject_bound_request(id, &fanout, 1).unwrap();
-        session.run_until_idle(32);
+    let mut session = compiled.start();
+    let id = session.begin_bound_request(None).unwrap();
+    session.inject_bound_request(id, &fanout, 1).unwrap();
+    session.run_until_idle(32);
+    assert_eq!(
+        session
+            .take_bound_request_output(id, &fast)
+            .unwrap()
+            .unwrap()
+            .value()
+            .borrow::<i64>(),
+        Some(&1)
+    );
+    let rejected = session.inject_bound_request(id, &fanout, 2).unwrap_err();
+    assert_eq!(
+        rejected.reason,
+        RequestError::Transport(ConnectionError::Full)
+    );
+    session.run_until_idle(32);
+    assert!(
+        session
+            .take_bound_request_output(id, &fast)
+            .unwrap()
+            .is_none()
+    );
+    session.inject_bound_request(id, &gate, 0).unwrap();
+    session.run_until_idle(32);
+    assert_eq!(
+        session
+            .take_bound_request_output(id, &slow)
+            .unwrap()
+            .unwrap()
+            .value()
+            .borrow::<i64>(),
+        Some(&1)
+    );
+    session
+        .inject_bound_request_value(id, &fanout, rejected.value)
+        .unwrap();
+    session.inject_bound_request(id, &gate, 0).unwrap();
+    session.close_request(id).unwrap();
+    session.run_until_idle(32);
+    for capture in [&fast, &slow] {
         assert_eq!(
             session
-                .take_bound_request_output(id, &fast)
+                .take_bound_request_output(id, capture)
                 .unwrap()
                 .unwrap()
                 .value()
                 .borrow::<i64>(),
-            Some(&1)
+            Some(&2)
         );
-        let rejected = session.inject_bound_request(id, &fanout, 2).unwrap_err();
-        assert_eq!(
-            rejected.reason,
-            RequestError::Transport(ConnectionError::Full)
-        );
-        session.run_until_idle(32);
         assert!(
             session
-                .take_bound_request_output(id, &fast)
+                .take_bound_request_output(id, capture)
                 .unwrap()
                 .is_none()
         );
-        session.inject_bound_request(id, &gate, 0).unwrap();
-        session.run_until_idle(32);
-        assert_eq!(
-            session
-                .take_bound_request_output(id, &slow)
-                .unwrap()
-                .unwrap()
-                .value()
-                .borrow::<i64>(),
-            Some(&1)
-        );
-        session
-            .inject_bound_request_value(id, &fanout, rejected.value)
-            .unwrap();
-        session.inject_bound_request(id, &gate, 0).unwrap();
-        session.close_request(id).unwrap();
-        session.run_until_idle(32);
-        for capture in [&fast, &slow] {
-            assert_eq!(
-                session
-                    .take_bound_request_output(id, capture)
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .borrow::<i64>(),
-                Some(&2)
-            );
-            assert!(
-                session
-                    .take_bound_request_output(id, capture)
-                    .unwrap()
-                    .is_none()
-            );
-        }
-        assert_eq!(
-            session.request_status(id).unwrap(),
-            RequestStatus::Settled { captures: 4 }
-        );
-        session.release_request(id).unwrap();
     }
+    assert_eq!(
+        session.request_status(id).unwrap(),
+        RequestStatus::Settled { captures: 4 }
+    );
+    session.release_request(id).unwrap();
 }
 
 #[test]

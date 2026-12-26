@@ -1,9 +1,9 @@
 use phenix_graph::{
     CallbackPhase, Failure, Interface, NetworkBuilder, PortDef, Process, ProcessContext,
     SessionOptions, Step, Value,
-    connection::{ConnectionQueue, ConnectionSet, EdgeAdapter, FanoutTarget, Packet},
+    connection::Packet,
     process::{ProcessExecutionGuard, ProcessHandoff},
-    runtime::{RequestFailurePolicy, RequestQueuePolicy, RequestStatus},
+    runtime::RequestStatus,
 };
 use std::{
     error::Error,
@@ -72,106 +72,94 @@ impl Process for Fails {
 
 #[test]
 fn worker_request_session_preserve_non_clone_cause_and_actual_input_leases_after_all_owners_drop() {
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        for policy in [
-            RequestFailurePolicy::FailSession,
-            RequestFailurePolicy::RestartAffectedProcess,
-        ] {
-            let code = Arc::new(());
-            let input = Arc::new(());
-            let resource = Arc::new(());
-            let weak = [
-                Arc::downgrade(&code),
-                Arc::downgrade(&input),
-                Arc::downgrade(&resource),
-            ];
-            let calls = Arc::new(AtomicUsize::new(0));
-            let drops = Arc::new(AtomicUsize::new(0));
-            let address = Arc::new(AtomicUsize::new(0));
-            let factory_weak = weak.to_vec();
-            let factory_calls = calls.clone();
-            let factory_drops = drops.clone();
-            let factory_address = address.clone();
-            let mut graph = NetworkBuilder::new();
-            let node = graph
-                .node(
-                    "worker",
-                    Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap()),
-                    Arc::new(move || Fails {
-                        leases: factory_weak.clone(),
-                        calls: factory_calls.clone(),
-                        drops: factory_drops.clone(),
-                        address: factory_address.clone(),
-                    }),
-                )
-                .unwrap();
-            graph
-                .expose_input(
-                    "in",
-                    node.input::<()>("in").unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                )
-                .unwrap();
-            let compiled = graph.build().unwrap().compile().unwrap();
-            let mut session = compiled.start_with_options(SessionOptions {
-                lease: Some(code),
-                resources: [(
-                    "worker".into(),
-                    phenix_graph::ValidatedResourceSet::try_new(vec![
-                        phenix_graph::ResourceGrant::new("dependency", ()).with_lease(resource),
-                    ])
-                    .unwrap(),
-                )]
-                .into(),
-                request_queue_policy: queue,
-                request_failure_policy: policy,
-                ..Default::default()
-            });
-            let request = session.begin_request(None).unwrap();
-            session
-                .inject_request(request, "in", Value::local(()).with_lease(input))
-                .unwrap();
-            session.close_request(request).unwrap();
-            let (_, job) = session.next_job().unwrap();
-            let ticket = job.ticket();
-            let completion = std::thread::spawn(move || job.run()).join().unwrap();
-            session.complete_job(completion).unwrap();
-            assert_eq!(
-                session.request_status(request).unwrap(),
-                RequestStatus::Failed
-            );
-            let failure = session.request_failure(request).unwrap().unwrap().clone();
-            assert_eq!(failure.context().ticket, Some(ticket));
-            assert_eq!(failure.context().request, Some(request));
-            assert_eq!(failure.context().process, Some(0));
-            assert_eq!(failure.context().path.as_deref(), Some("worker"));
-            for _ in 0..4 {
-                let _ = format!("{failure} {failure:?}");
-            }
-            session.release_request(request).unwrap();
-            drop(session);
-            drop(compiled);
-            let clone = failure.clone();
-            assert!(std::ptr::eq(
-                failure.source().unwrap(),
-                clone.source().unwrap()
-            ));
-            assert_eq!(
-                clone.source().unwrap().downcast_ref::<Cause>().unwrap() as *const Cause as usize,
-                address.load(Ordering::SeqCst)
-            );
-            drop(failure);
-            assert!(weak.iter().all(|lease| lease.upgrade().is_some()));
-            assert_eq!(drops.load(Ordering::SeqCst), 0);
-            drop(clone);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert!(weak.iter().all(|lease| lease.upgrade().is_none()));
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
-        }
+    let code = Arc::new(());
+    let input = Arc::new(());
+    let resource = Arc::new(());
+    let weak = [
+        Arc::downgrade(&code),
+        Arc::downgrade(&input),
+        Arc::downgrade(&resource),
+    ];
+    let calls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let address = Arc::new(AtomicUsize::new(0));
+    let factory_weak = weak.to_vec();
+    let factory_calls = calls.clone();
+    let factory_drops = drops.clone();
+    let factory_address = address.clone();
+    let mut graph = NetworkBuilder::new();
+    let node = graph
+        .node(
+            "worker",
+            Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap()),
+            Arc::new(move || Fails {
+                leases: factory_weak.clone(),
+                calls: factory_calls.clone(),
+                drops: factory_drops.clone(),
+                address: factory_address.clone(),
+            }),
+        )
+        .unwrap();
+    graph
+        .expose_input(
+            "in",
+            node.input::<()>("in").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
+    let compiled = graph.build().unwrap().compile().unwrap();
+    let mut session = compiled.start_with_options(SessionOptions {
+        lease: Some(code),
+        resources: [(
+            "worker".into(),
+            phenix_graph::ValidatedResourceSet::try_new(vec![
+                phenix_graph::ResourceGrant::new("dependency", ()).with_lease(resource),
+            ])
+            .unwrap(),
+        )]
+        .into(),
+        ..Default::default()
+    });
+    let request = session.begin_request(None).unwrap();
+    session
+        .inject_request(request, "in", Value::local(()).with_lease(input))
+        .unwrap();
+    session.close_request(request).unwrap();
+    let (_, job) = session.next_job().unwrap();
+    let ticket = job.ticket();
+    let completion = std::thread::spawn(move || job.run()).join().unwrap();
+    session.complete_job(completion).unwrap();
+    assert_eq!(
+        session.request_status(request).unwrap(),
+        RequestStatus::Failed
+    );
+    let failure = session.request_failure(request).unwrap().unwrap().clone();
+    assert_eq!(failure.context().ticket, Some(ticket));
+    assert_eq!(failure.context().request, Some(request));
+    assert_eq!(failure.context().process, Some(0));
+    assert_eq!(failure.context().path.as_deref(), Some("worker"));
+    for _ in 0..4 {
+        let _ = format!("{failure} {failure:?}");
     }
+    session.release_request(request).unwrap();
+    drop(session);
+    drop(compiled);
+    let clone = failure.clone();
+    assert!(std::ptr::eq(
+        failure.source().unwrap(),
+        clone.source().unwrap()
+    ));
+    assert_eq!(
+        clone.source().unwrap().downcast_ref::<Cause>().unwrap() as *const Cause as usize,
+        address.load(Ordering::SeqCst)
+    );
+    drop(failure);
+    assert!(weak.iter().all(|lease| lease.upgrade().is_some()));
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(clone);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert!(weak.iter().all(|lease| lease.upgrade().is_none()));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 struct Token {
@@ -285,77 +273,6 @@ impl Drop for PanicDrop {
         self.drops.fetch_add(1, Ordering::SeqCst);
         panic!("prepared payload cleanup");
     }
-}
-
-#[test]
-fn partial_adapter_error_keeps_original_cause_and_reports_prepared_payload_cleanup_atomically() {
-    let lease = Arc::new(());
-    let weak = Arc::downgrade(&lease);
-    let drops = Arc::new(AtomicUsize::new(0));
-    let first: Arc<dyn EdgeAdapter> = Arc::new({
-        let drops = drops.clone();
-        let weak = weak.clone();
-        move |_: &Value| {
-            Ok(Value::local(PanicDrop {
-                lease: weak.clone(),
-                drops: drops.clone(),
-            })
-            .with_lease(lease.clone()))
-        }
-    });
-    let calls = Arc::new(AtomicUsize::new(0));
-    let cause_drops = Arc::new(AtomicUsize::new(0));
-    let second: Arc<dyn EdgeAdapter> = Arc::new({
-        let calls = calls.clone();
-        let cause_drops = cause_drops.clone();
-        move |_: &Value| {
-            Err(Failure::external(
-                "adapter primary",
-                Cause {
-                    leases: vec![],
-                    calls: calls.clone(),
-                    drops: cause_drops.clone(),
-                },
-            ))
-        }
-    });
-    let prepared_identity = phenix_graph::TypeIdentity::Local(std::any::TypeId::of::<PanicDrop>());
-    let set = ConnectionSet::new(vec![
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), prepared_identity.clone()),
-        ConnectionQueue::new(NonZeroUsize::new(1).unwrap(), prepared_identity),
-    ]);
-    let error = set
-        .prepare(
-            &Packet::new(Value::local(0_u8)),
-            &[
-                FanoutTarget {
-                    connection: 0,
-                    preparation: phenix_graph::connection::AdapterRef::Owned(first),
-                },
-                FanoutTarget {
-                    connection: 1,
-                    preparation: phenix_graph::connection::AdapterRef::Owned(second),
-                },
-            ],
-        )
-        .unwrap_err()
-        .into_failure();
-    assert!(error.source().unwrap().is::<Cause>());
-    assert_eq!(error.summary(), "adapter primary");
-    assert_eq!(error.cleanup().len(), 1);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(
-        error.cleanup()[0]
-            .source()
-            .unwrap()
-            .is::<phenix_graph::connection::PacketDestructorPanicked>()
-    );
-    assert!(set.queues().iter().all(ConnectionQueue::is_empty));
-    assert!(weak.upgrade().is_some());
-    drop(error);
-    assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -599,7 +516,6 @@ fn invalidated_emission_reports_final_independent_lease_panics_and_attempts_ever
             let context = failure.context();
             assert_eq!(context.ticket, Some(ticket));
             assert_eq!(context.session, None);
-            assert_eq!(context.generation, None);
             assert_eq!(context.request, None);
             assert_eq!(context.process, None);
             assert_eq!(context.path, None);
@@ -770,7 +686,6 @@ fn accepted_session_cleanup_faults_preserve_actual_identity_on_primaries_and_sec
                 let context = failure.context();
                 assert_eq!(context.ticket, Some(ticket));
                 assert_eq!(context.session, Some(metadata.session));
-                assert_eq!(context.generation, Some(metadata.generation));
                 assert_eq!(context.request, request);
                 assert_eq!(context.process, Some(0));
                 assert_eq!(context.path.as_deref(), Some("worker"));
@@ -969,7 +884,7 @@ fn managed_packet_disposal_reports_panics_inside_a_contained_failure_value() {
 
 #[test]
 fn rejected_emission_and_payload_panic_terminate_only_the_original_request() {
-    use phenix_graph::runtime::{CleanupStage, Readiness, RuntimeError};
+    use phenix_graph::runtime::{CleanupStage, RuntimeError};
 
     struct Producer {
         code: Weak<()>,
@@ -995,334 +910,134 @@ fn rejected_emission_and_payload_panic_terminate_only_the_original_request() {
             Ok(Step::Finished)
         }
     }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        let code = Arc::new(());
-        let weak = Arc::downgrade(&code);
-        let drops = Arc::new(AtomicUsize::new(0));
-        let factory_code = weak.clone();
-        let factory_drops = drops.clone();
-        let mut graph = NetworkBuilder::new();
-        let producer = graph
-            .node(
-                "producer",
-                Arc::new(
-                    Interface::new(
-                        [PortDef::local::<bool>("in")],
-                        [PortDef::local::<PanicDrop>("out")],
-                    )
-                    .unwrap(),
-                ),
-                Arc::new(move || Producer {
-                    code: factory_code.clone(),
-                    drops: factory_drops.clone(),
-                }),
-            )
-            .unwrap();
-        let sink = graph
-            .node(
-                "sink",
-                Arc::new(
-                    Interface::new(
-                        [
-                            PortDef::local::<PanicDrop>("in"),
-                            PortDef::local::<()>("stop"),
-                        ],
-                        [],
-                    )
-                    .unwrap(),
-                ),
-                Arc::new(|| Finish),
-            )
-            .unwrap();
-        graph
-            .connect(
-                producer.output::<PanicDrop>("out").unwrap(),
-                sink.input::<PanicDrop>("in").unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            )
-            .unwrap();
-        graph
-            .expose_input(
-                "in",
-                producer.input::<bool>("in").unwrap(),
-                NonZeroUsize::new(2).unwrap(),
-            )
-            .unwrap();
-        graph
-            .expose_input(
-                "stop",
-                sink.input::<()>("stop").unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-            )
-            .unwrap();
-        let compiled = graph.build().unwrap().compile().unwrap();
-        let mut session = compiled.start_with_options(SessionOptions {
-            lease: Some(code),
-            readiness: [("sink".into(), Readiness::ANY)].into(),
-            request_queue_policy: queue,
-            request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
-            ..Default::default()
-        });
-        session.inject_local("stop", ()).unwrap();
-        assert_eq!(session.run_until_idle(1).steps, 1);
-        let first = session.begin_request(None).unwrap();
-        let next = session.begin_request(None).unwrap();
-        session.inject_request_local(first, "in", false).unwrap();
-        session.inject_request_local(next, "in", true).unwrap();
-        session.close_request(first).unwrap();
-        session.close_request(next).unwrap();
-        let (_, job) = session.next_job().unwrap();
-        let metadata = job.metadata().unwrap().clone();
-        let ticket = job.ticket();
-        assert_eq!(metadata.request, Some(first));
-        session.complete_job(job.run()).unwrap();
-        assert!(session.failure().is_none());
-        assert_eq!(
-            session.request_status(first).unwrap(),
-            RequestStatus::Failed
-        );
-        assert!(session.request_failure(next).unwrap().is_none());
-        let failure = session.request_failure(first).unwrap().unwrap().clone();
-        assert_eq!(
-            failure.source().unwrap().downcast_ref(),
-            Some(&phenix_graph::connection::ConnectionError::ReaderClosed)
-        );
-        assert_eq!(failure.cleanup().len(), 1);
-        assert_eq!(
-            failure.cleanup()[0].context().phase,
-            Some(CallbackPhase::Cleanup)
-        );
-        assert_eq!(
-            failure.cleanup()[0].source().unwrap().downcast_ref(),
-            Some(&RuntimeError::DestructorPanicked {
-                stage: CleanupStage::Failure,
-            })
-        );
-        for failure in std::iter::once(&failure).chain(failure.cleanup()) {
-            let context = failure.context();
-            assert_eq!(context.session, Some(metadata.session));
-            assert_eq!(context.generation, Some(metadata.generation));
-            assert_eq!(context.request, Some(first));
-            assert_eq!(context.process, Some(metadata.process));
-            assert_eq!(context.path.as_deref(), Some("producer"));
-            assert_eq!(context.ticket, Some(ticket));
-            assert_eq!(context.output.as_deref(), Some("out"));
-        }
-        let disposal = session.request_disposal(first).unwrap();
-        assert_eq!(disposal.activations, 1);
-        assert_eq!(disposal.handed_jobs, 0);
-        assert!(session.request_cancelled_jobs(first).unwrap().is_empty());
-        let (_, job) = session.next_job().unwrap();
-        assert_eq!(job.metadata().unwrap().request, Some(next));
-        assert_ne!(job.ticket(), ticket);
-        session.complete_job(job.run()).unwrap();
-        session.run_until_idle(8);
-        assert_eq!(
-            session.request_status(next).unwrap(),
-            RequestStatus::Settled { captures: 0 }
-        );
-        assert!(session.request_failure(next).unwrap().is_none());
-        assert!(session.failure().is_none());
-        session.cancel_request(first).unwrap();
-        assert_eq!(session.request_disposal(first).unwrap(), disposal);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        session.release_request(first).unwrap();
-        session.release_request(next).unwrap();
-        drop(session);
-        drop(compiled);
-        assert!(weak.upgrade().is_some());
-        drop(failure);
-        assert!(weak.upgrade().is_none());
-    }
-}
-
-#[test]
-fn request_escalation_shares_complete_ordered_cleanup_without_mutating_escaped_primary() {
-    use phenix_graph::runtime::{CleanupStage, RequestError, RuntimeError, SessionState};
-
-    struct PanickingProcess;
-    impl Process for PanickingProcess {
-        fn step(&mut self, context: &mut ProcessContext) -> Result<Step, Failure> {
-            drop(context.take("in"));
-            Ok(Step::WaitWake)
-        }
-    }
-    impl Drop for PanickingProcess {
-        fn drop(&mut self) {
-            panic!("request or peer process cleanup");
-        }
-    }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        for policy in [
-            RequestFailurePolicy::FailSession,
-            RequestFailurePolicy::RestartAffectedProcess,
-        ] {
-            let spawns = Arc::new(AtomicUsize::new(0));
-            let count = spawns.clone();
-            let mut graph = NetworkBuilder::new();
-            let own = graph
-                .node(
-                    "own",
-                    Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap()),
-                    Arc::new(move || {
-                        assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0, "recovery factory");
-                        PanickingProcess
-                    }),
+    let code = Arc::new(());
+    let weak = Arc::downgrade(&code);
+    let drops = Arc::new(AtomicUsize::new(0));
+    let factory_code = weak.clone();
+    let factory_drops = drops.clone();
+    let mut graph = NetworkBuilder::new();
+    let producer = graph
+        .node(
+            "producer",
+            Arc::new(
+                Interface::new(
+                    [PortDef::local::<bool>("in")],
+                    [PortDef::local::<PanicDrop>("out")],
                 )
-                .unwrap();
-            let peer = graph
-                .node(
-                    "peer",
-                    Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap()),
-                    Arc::new(|| PanickingProcess),
+                .unwrap(),
+            ),
+            Arc::new(move || Producer {
+                code: factory_code.clone(),
+                drops: factory_drops.clone(),
+            }),
+        )
+        .unwrap();
+    let sink = graph
+        .node(
+            "sink",
+            Arc::new(
+                Interface::new(
+                    [
+                        PortDef::local::<PanicDrop>("in"),
+                        PortDef::local::<()>("stop"),
+                    ],
+                    [],
                 )
-                .unwrap();
-            for (name, node) in [("own", own), ("peer", peer)] {
-                graph
-                    .expose_input(
-                        name,
-                        node.input::<()>("in").unwrap(),
-                        NonZeroUsize::new(1).unwrap(),
-                    )
-                    .unwrap();
-            }
-            let code = Arc::new(());
-            let weak = Arc::downgrade(&code);
-            let compiled = graph.build().unwrap().compile().unwrap();
-            let mut session = compiled.start_with_options(SessionOptions {
-                lease: Some(code.clone()),
-                request_queue_policy: queue,
-                request_failure_policy: policy,
-                ..Default::default()
-            });
-            session.inject_local("peer", ()).unwrap();
-            let (_, job) = session.next_job().unwrap();
-            assert_eq!(job.metadata().unwrap().path, "peer");
-            session.complete_job(job.run()).unwrap();
-            let request = session.begin_request(None).unwrap();
-            session.inject_request_local(request, "own", ()).unwrap();
-            let (_, job) = session.next_job().unwrap();
-            assert_eq!(job.metadata().unwrap().request, Some(request));
-            session.complete_job(job.run()).unwrap();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let drops = Arc::new(AtomicUsize::new(0));
-            let primary = Failure::external(
-                "host primary",
-                Cause {
-                    leases: vec![weak.clone()],
-                    calls: calls.clone(),
-                    drops: drops.clone(),
-                },
-            )
-            .with_lease(code);
-            let escaped = primary.clone();
-            assert_eq!(
-                session.fail_request(request, primary),
-                Err(if policy == RequestFailurePolicy::FailSession {
-                    RequestError::ProcessDestructorPanicked
-                } else {
-                    RequestError::RecoveryFailed
-                })
-            );
-            assert_eq!(session.state(), SessionState::Failed);
-            assert_eq!(
-                session.request_status(request).unwrap(),
-                RequestStatus::Failed
-            );
-            let request_failure = session.request_failure(request).unwrap().unwrap().clone();
-            let session_failure = session.failure().unwrap();
-            assert!(std::ptr::eq(
-                request_failure.source().unwrap(),
-                session_failure.source().unwrap()
-            ));
-            for failure in [&request_failure, session_failure] {
-                assert!(std::ptr::eq(
-                    failure.source().unwrap(),
-                    escaped.source().unwrap()
-                ));
-                assert!(failure.source().unwrap().is::<Cause>());
-                assert_eq!(failure.context().request, Some(request));
-                assert_eq!(
-                    failure.cleanup().len(),
-                    if policy == RequestFailurePolicy::FailSession {
-                        2
-                    } else {
-                        3
-                    }
-                );
-                assert!(std::ptr::eq(
-                    failure.source().unwrap(),
-                    escaped.source().unwrap()
-                ));
-                assert!(failure.source().unwrap().is::<Cause>());
-                assert_eq!(failure.context().request, Some(request));
-                assert_eq!(
-                    failure.cleanup().len(),
-                    if policy == RequestFailurePolicy::FailSession {
-                        2
-                    } else {
-                        3
-                    }
-                );
-                assert_eq!(
-                    failure.cleanup()[0].source().unwrap().downcast_ref(),
-                    Some(&RequestError::ProcessDestructorPanicked)
-                );
-                assert_eq!(failure.cleanup()[0].context().request, Some(request));
-                assert_eq!(
-                    failure.cleanup()[0].context().phase,
-                    Some(CallbackPhase::Cleanup)
-                );
-                if policy == RequestFailurePolicy::RestartAffectedProcess {
-                    let recovery = &failure.cleanup()[1];
-                    assert_eq!(recovery.context().request, Some(request));
-                    assert_eq!(recovery.context().path.as_deref(), Some("own"));
-                    assert_eq!(
-                        recovery.context().phase,
-                        Some(CallbackPhase::RecoveryConstruct)
-                    );
-                    assert!(
-                        recovery
-                            .source()
-                            .unwrap()
-                            .is::<phenix_graph::process::CallbackPanicked>()
-                    );
-                }
-                assert_eq!(
-                    failure
-                        .cleanup()
-                        .last()
-                        .unwrap()
-                        .source()
-                        .unwrap()
-                        .downcast_ref(),
-                    Some(&RuntimeError::DestructorPanicked {
-                        stage: CleanupStage::Failure
-                    })
-                );
-            }
-            assert!(escaped.cleanup().is_empty());
-            assert_eq!(escaped.context().request, None);
-            let disposal = session.request_disposal(request).unwrap();
-            session.cancel_request(request).unwrap();
-            assert_eq!(session.request_disposal(request).unwrap(), disposal);
-            session.release_request(request).unwrap();
-            drop(session);
-            drop(compiled);
-            drop(escaped);
-            assert!(weak.upgrade().is_some());
-            drop(request_failure);
-            assert!(weak.upgrade().is_none());
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-        }
+                .unwrap(),
+            ),
+            Arc::new(|| Finish),
+        )
+        .unwrap();
+    graph
+        .connect(
+            producer.output::<PanicDrop>("out").unwrap(),
+            sink.input::<PanicDrop>("in").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
+    graph
+        .expose_input(
+            "in",
+            producer.input::<bool>("in").unwrap(),
+            NonZeroUsize::new(2).unwrap(),
+        )
+        .unwrap();
+    graph
+        .expose_input(
+            "stop",
+            sink.input::<()>("stop").unwrap(),
+            NonZeroUsize::new(1).unwrap(),
+        )
+        .unwrap();
+    let compiled = graph.build().unwrap().compile().unwrap();
+    let mut session = compiled.start_with_options(SessionOptions {
+        lease: Some(code),
+        ..Default::default()
+    });
+    session.inject_local("stop", ()).unwrap();
+    assert_eq!(session.run_until_idle(1).steps, 1);
+    let first = session.begin_request(None).unwrap();
+    let next = session.begin_request(None).unwrap();
+    session.inject_request_local(first, "in", false).unwrap();
+    session.inject_request_local(next, "in", true).unwrap();
+    session.close_request(first).unwrap();
+    session.close_request(next).unwrap();
+    let (_, job) = session.next_job().unwrap();
+    let metadata = job.metadata().unwrap().clone();
+    let ticket = job.ticket();
+    assert_eq!(metadata.request, Some(first));
+    session.complete_job(job.run()).unwrap();
+    assert!(session.failure().is_none());
+    assert_eq!(
+        session.request_status(first).unwrap(),
+        RequestStatus::Failed
+    );
+    assert!(session.request_failure(next).unwrap().is_none());
+    let failure = session.request_failure(first).unwrap().unwrap().clone();
+    assert_eq!(
+        failure.source().unwrap().downcast_ref(),
+        Some(&phenix_graph::connection::ConnectionError::ReaderClosed)
+    );
+    assert_eq!(failure.cleanup().len(), 1);
+    assert_eq!(
+        failure.cleanup()[0].context().phase,
+        Some(CallbackPhase::Cleanup)
+    );
+    assert_eq!(
+        failure.cleanup()[0].source().unwrap().downcast_ref(),
+        Some(&RuntimeError::DestructorPanicked {
+            stage: CleanupStage::Failure,
+        })
+    );
+    for failure in std::iter::once(&failure).chain(failure.cleanup()) {
+        let context = failure.context();
+        assert_eq!(context.session, Some(metadata.session));
+        assert_eq!(context.request, Some(first));
+        assert_eq!(context.process, Some(metadata.process));
+        assert_eq!(context.path.as_deref(), Some("producer"));
+        assert_eq!(context.ticket, Some(ticket));
+        assert_eq!(context.output.as_deref(), Some("out"));
     }
+    let (_, job) = session.next_job().unwrap();
+    assert_eq!(job.metadata().unwrap().request, Some(next));
+    assert_ne!(job.ticket(), ticket);
+    session.complete_job(job.run()).unwrap();
+    session.run_until_idle(8);
+    assert_eq!(
+        session.request_status(next).unwrap(),
+        RequestStatus::Settled { captures: 0 }
+    );
+    assert!(session.request_failure(next).unwrap().is_none());
+    assert!(session.failure().is_none());
+    session.cancel_request(first).unwrap();
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    session.release_request(first).unwrap();
+    session.release_request(next).unwrap();
+    drop(session);
+    drop(compiled);
+    assert!(weak.upgrade().is_some());
+    drop(failure);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -1336,208 +1051,115 @@ fn recovery_constructor_keeps_retired_request_identity_and_only_known_tickets() 
             if self.0 {
                 Err(Failure::application_message("step primary"))
             } else {
-                Ok(Step::Yield)
+                Ok(Step::WaitWake)
             }
         }
     }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        for cancel in [false, true] {
-            for handed in [false, true] {
-                let spawns = Arc::new(AtomicUsize::new(0));
-                let count = spawns.clone();
-                let mut graph = NetworkBuilder::new();
-                let node = graph
-                    .node(
-                        "worker",
-                        Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap()),
-                        Arc::new(move || {
-                            assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0, "recovery factory");
-                            Worker(!cancel && !handed)
-                        }),
-                    )
-                    .unwrap();
-                graph
-                    .expose_input(
-                        "in",
-                        node.input::<()>("in").unwrap(),
-                        NonZeroUsize::new(1).unwrap(),
-                    )
-                    .unwrap();
-                let mut session = graph
-                    .build()
-                    .unwrap()
-                    .compile()
-                    .unwrap()
-                    .start_with_options(SessionOptions {
-                        request_queue_policy: queue,
-                        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
-                        ..Default::default()
-                    });
-                let request = session.begin_request(None).unwrap();
-                session.inject_request_local(request, "in", ()).unwrap();
-                let (_, job) = session.next_job().unwrap();
-                let ticket = job.ticket();
-                let metadata = job.metadata().unwrap().clone();
-                let retained = if handed {
-                    Some(job)
-                } else {
-                    session.complete_job(job.run()).unwrap();
-                    None
-                };
-                if cancel || handed {
-                    let result = if cancel {
-                        session.cancel_request(request)
-                    } else {
-                        session.fail_request(request, Failure::application_message("host primary"))
-                    };
-                    assert_eq!(result, Err(RequestError::RecoveryFailed));
-                }
-                assert_eq!(session.state(), SessionState::Failed);
-                assert_eq!(
-                    session.request_status(request).unwrap(),
-                    if cancel {
-                        RequestStatus::Cancelled
-                    } else {
-                        RequestStatus::Failed
-                    }
-                );
-                let failure = session.request_failure(request).unwrap().unwrap();
-                let recovery = if cancel {
-                    failure
-                } else {
-                    &failure.cleanup()[0]
-                };
-                let context = recovery.context();
-                assert_eq!(context.session, Some(metadata.session));
-                assert_eq!(context.generation, Some(metadata.generation));
-                assert_eq!(context.request, Some(request));
-                assert_eq!(context.process, Some(metadata.process));
-                assert_eq!(context.path.as_deref(), Some("worker"));
-                assert_eq!(context.ticket, (handed || !cancel).then_some(ticket));
-                assert_eq!(context.phase, Some(CallbackPhase::RecoveryConstruct));
-                assert!(matches!(
-                    recovery
-                        .source()
-                        .unwrap()
-                        .downcast_ref::<phenix_graph::process::CallbackPanicked>(),
-                    Some(phenix_graph::process::CallbackPanicked {
-                        phase: CallbackPhase::RecoveryConstruct,
-                        ..
-                    })
-                ));
-                let session_failure = session.failure().unwrap();
-                if cancel {
-                    assert!(std::ptr::eq(
-                        failure.source().unwrap(),
-                        session_failure.source().unwrap()
-                    ));
-                } else {
-                    assert!(failure.source().is_none());
-                    assert!(session_failure.source().is_none());
-                }
-                let session_recovery = if cancel {
-                    session_failure
-                } else {
-                    &session_failure.cleanup()[0]
-                };
-                assert_eq!(session_recovery.context(), recovery.context());
-                assert!(std::ptr::eq(
-                    recovery.source().unwrap(),
-                    session_recovery.source().unwrap()
-                ));
-                assert_eq!(
-                    session.request_cancelled_jobs(request).unwrap(),
-                    if handed { vec![ticket] } else { vec![] }
-                );
-                let disposal = session.request_disposal(request).unwrap();
-                session.cancel_request(request).unwrap();
-                assert_eq!(session.request_disposal(request).unwrap(), disposal);
-                if let Some(job) = retained {
-                    let completion = session.complete_job(job.run()).unwrap_err().1;
-                    assert_eq!(completion.ticket(), ticket);
-                    drop(completion);
-                }
-                assert_eq!(spawns.load(Ordering::SeqCst), 2);
-                session.release_request(request).unwrap();
-            }
-        }
-    }
-}
-
-#[test]
-fn active_local_cancellation_escalates_without_fabricating_a_request_primary() {
-    use phenix_graph::runtime::{CleanupStage, RequestError, RuntimeError, SessionState};
-
-    struct Worker;
-    impl Process for Worker {
-        fn step(&mut self, _: &mut ProcessContext) -> Result<Step, Failure> {
-            Ok(Step::Yield)
-        }
-    }
-    impl Drop for Worker {
-        fn drop(&mut self) {
-            panic!("cancelled process cleanup");
-        }
-    }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
+    for (cancel, handed) in [(false, false), (true, false), (true, true)] {
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let count = spawns.clone();
         let mut graph = NetworkBuilder::new();
-        let interface = Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap());
-        for name in ["own", "peer"] {
-            let node = graph
-                .node(name, interface.clone(), Arc::new(|| Worker))
-                .unwrap();
-            graph
-                .expose_input(
-                    name,
-                    node.input::<()>("in").unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                )
-                .unwrap();
-        }
+        let node = graph
+            .node(
+                "worker",
+                Arc::new(Interface::new([PortDef::local::<()>("in")], []).unwrap()),
+                Arc::new(move || {
+                    assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0, "recovery factory");
+                    Worker(!cancel)
+                }),
+            )
+            .unwrap();
+        graph
+            .expose_input(
+                "in",
+                node.input::<()>("in").unwrap(),
+                NonZeroUsize::new(1).unwrap(),
+            )
+            .unwrap();
         let mut session = graph
             .build()
             .unwrap()
             .compile()
             .unwrap()
             .start_with_options(SessionOptions {
-                request_queue_policy: queue,
-                request_failure_policy: RequestFailurePolicy::FailSession,
                 ..Default::default()
             });
         let request = session.begin_request(None).unwrap();
-        session.inject_request_local(request, "own", ()).unwrap();
-        assert_eq!(
-            session.cancel_request(request),
-            Err(RequestError::ProcessDestructorPanicked)
-        );
+        session.inject_request_local(request, "in", ()).unwrap();
+        let (_, job) = session.next_job().unwrap();
+        let ticket = job.ticket();
+        let metadata = job.metadata().unwrap().clone();
+        let retained = if handed {
+            Some(job)
+        } else {
+            session.complete_job(job.run()).unwrap();
+            None
+        };
+        if cancel {
+            assert_eq!(
+                session.cancel_request(request),
+                Err(RequestError::RecoveryFailed)
+            );
+        }
+        assert_eq!(session.state(), SessionState::Failed);
         assert_eq!(
             session.request_status(request).unwrap(),
-            RequestStatus::Cancelled
+            if cancel {
+                RequestStatus::Cancelled
+            } else {
+                RequestStatus::Failed
+            }
         );
-        assert!(session.request_failure(request).unwrap().is_none());
-        assert_eq!(session.state(), SessionState::Failed);
-        let failure = session.failure().unwrap();
-        assert_eq!(
-            failure.source().unwrap().downcast_ref(),
-            Some(&RuntimeError::ActiveRequestCancelled)
-        );
-        assert_eq!(failure.cleanup().len(), 2);
-        assert_eq!(
-            failure.cleanup()[0].source().unwrap().downcast_ref(),
-            Some(&RequestError::ProcessDestructorPanicked)
-        );
-        assert_eq!(
-            failure.cleanup()[1].source().unwrap().downcast_ref(),
-            Some(&RuntimeError::DestructorPanicked {
-                stage: CleanupStage::Failure
+        let failure = session.request_failure(request).unwrap().unwrap();
+        let recovery = if cancel {
+            failure
+        } else {
+            &failure.cleanup()[0]
+        };
+        let context = recovery.context();
+        assert_eq!(context.session, Some(metadata.session));
+        assert_eq!(context.request, Some(request));
+        assert_eq!(context.process, Some(metadata.process));
+        assert_eq!(context.path.as_deref(), Some("worker"));
+        assert_eq!(context.ticket, (handed || !cancel).then_some(ticket));
+        assert_eq!(context.phase, Some(CallbackPhase::RecoveryConstruct));
+        assert!(matches!(
+            recovery
+                .source()
+                .unwrap()
+                .downcast_ref::<phenix_graph::process::CallbackPanicked>(),
+            Some(phenix_graph::process::CallbackPanicked {
+                phase: CallbackPhase::RecoveryConstruct,
+                ..
             })
-        );
+        ));
+        let session_failure = session.failure().unwrap();
+        if cancel {
+            assert!(std::ptr::eq(
+                failure.source().unwrap(),
+                session_failure.source().unwrap()
+            ));
+        } else {
+            assert!(failure.source().is_none());
+            assert!(session_failure.source().is_none());
+        }
+        let session_recovery = if cancel {
+            session_failure
+        } else {
+            &session_failure.cleanup()[0]
+        };
+        assert_eq!(session_recovery.context(), recovery.context());
+        assert!(std::ptr::eq(
+            recovery.source().unwrap(),
+            session_recovery.source().unwrap()
+        ));
+        session.cancel_request(request).unwrap();
+        if let Some(job) = retained {
+            let completion = session.complete_job(job.run()).unwrap_err().1;
+            assert_eq!(completion.ticket(), ticket);
+            drop(completion);
+        }
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
         session.release_request(request).unwrap();
     }
 }
@@ -1588,108 +1210,98 @@ fn discarded_emission_contains_each_final_lease_panic_before_publication_or_comp
             }))
         }
     }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        for scoped in [false, true] {
-            for selected in [false, true] {
-                for count in [1, 3] {
-                    let code = Arc::new(());
-                    let weak = Arc::downgrade(&code);
-                    let events = Arc::new(Mutex::new(vec![]));
-                    let factory_code = weak.clone();
-                    let factory_events = events.clone();
-                    let mut graph = NetworkBuilder::new();
-                    let node = graph
-                        .node(
-                            "emit",
-                            Arc::new(
-                                Interface::new(
-                                    [PortDef::local::<()>("in")],
-                                    [PortDef::local::<i64>("out")],
-                                )
-                                .unwrap(),
-                            ),
-                            Arc::new(move || Emits {
-                                count,
-                                selected,
-                                code: factory_code.clone(),
-                                events: factory_events.clone(),
-                            }),
-                        )
-                        .unwrap();
-                    graph
-                        .expose_input(
-                            "in",
-                            node.input::<()>("in").unwrap(),
-                            NonZeroUsize::new(1).unwrap(),
-                        )
-                        .unwrap();
-                    let compiled = graph.build().unwrap().compile().unwrap();
-                    let mut session = compiled.start_with_options(SessionOptions {
-                        lease: Some(code),
-                        discard_outputs: [("emit".into(), "out".into())].into(),
-                        request_queue_policy: queue,
-                        request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
-                        ..Default::default()
-                    });
-                    let request = scoped.then(|| session.begin_request(None).unwrap());
-                    if let Some(request) = request {
-                        session.inject_request_local(request, "in", ()).unwrap();
-                        session.close_request(request).unwrap();
-                    } else {
-                        session.inject_local("in", ()).unwrap();
-                    }
-                    let (_, job) = session.next_job().unwrap();
-                    let metadata = job.metadata().unwrap().clone();
-                    let ticket = job.ticket();
-                    session.complete_job(job.run()).unwrap();
-                    let failure = if let Some(request) = request {
-                        assert_eq!(
-                            session.request_status(request).unwrap(),
-                            RequestStatus::Failed
-                        );
-                        assert!(session.failure().is_none());
-                        assert!(session.request_cancelled_jobs(request).unwrap().is_empty());
-                        session.request_failure(request).unwrap().unwrap().clone()
-                    } else {
-                        assert_eq!(session.state(), SessionState::Failed);
-                        session.failure().unwrap().clone()
-                    };
-                    assert_eq!(
-                        *events.lock().unwrap(),
-                        (0..count).rev().collect::<Vec<_>>()
-                    );
-                    assert_eq!(failure.cleanup().len(), count - 1);
-                    for failure in std::iter::once(&failure).chain(failure.cleanup()) {
-                        assert_eq!(
-                            failure.source().unwrap().downcast_ref(),
-                            Some(&RuntimeError::DestructorPanicked {
-                                stage: CleanupStage::Failure
-                            })
-                        );
-                        let context = failure.context();
-                        assert_eq!(context.session, Some(metadata.session));
-                        assert_eq!(context.generation, Some(metadata.generation));
-                        assert_eq!(context.request, request);
-                        assert_eq!(context.process, Some(metadata.process));
-                        assert_eq!(context.path.as_deref(), Some("emit"));
-                        assert_eq!(context.ticket, Some(ticket));
-                        assert_eq!(context.output.as_deref(), Some("out"));
-                        assert_eq!(context.phase, Some(CallbackPhase::Cleanup));
-                    }
-                    assert_eq!(session.run_until_idle(8).publications, 0);
-                    assert_eq!(session.discarded_emissions(), 0);
-                    if let Some(request) = request {
-                        session.release_request(request).unwrap();
-                    }
-                    drop(session);
-                    drop(compiled);
-                    assert!(weak.upgrade().is_some());
-                    drop(failure);
-                    assert!(weak.upgrade().is_none());
+    for scoped in [false, true] {
+        for selected in [false, true] {
+            for count in [1, 3] {
+                let code = Arc::new(());
+                let weak = Arc::downgrade(&code);
+                let events = Arc::new(Mutex::new(vec![]));
+                let factory_code = weak.clone();
+                let factory_events = events.clone();
+                let mut graph = NetworkBuilder::new();
+                let node = graph
+                    .node(
+                        "emit",
+                        Arc::new(
+                            Interface::new(
+                                [PortDef::local::<()>("in")],
+                                [PortDef::local::<i64>("out")],
+                            )
+                            .unwrap(),
+                        ),
+                        Arc::new(move || Emits {
+                            count,
+                            selected,
+                            code: factory_code.clone(),
+                            events: factory_events.clone(),
+                        }),
+                    )
+                    .unwrap();
+                graph
+                    .expose_input(
+                        "in",
+                        node.input::<()>("in").unwrap(),
+                        NonZeroUsize::new(1).unwrap(),
+                    )
+                    .unwrap();
+                let compiled = graph.build().unwrap().compile().unwrap();
+                let mut session = compiled.start_with_options(SessionOptions {
+                    lease: Some(code),
+                    discard_outputs: [("emit".into(), "out".into())].into(),
+                    ..Default::default()
+                });
+                let request = scoped.then(|| session.begin_request(None).unwrap());
+                if let Some(request) = request {
+                    session.inject_request_local(request, "in", ()).unwrap();
+                    session.close_request(request).unwrap();
+                } else {
+                    session.inject_local("in", ()).unwrap();
                 }
+                let (_, job) = session.next_job().unwrap();
+                let metadata = job.metadata().unwrap().clone();
+                let ticket = job.ticket();
+                session.complete_job(job.run()).unwrap();
+                let failure = if let Some(request) = request {
+                    assert_eq!(
+                        session.request_status(request).unwrap(),
+                        RequestStatus::Failed
+                    );
+                    assert!(session.failure().is_none());
+                    session.request_failure(request).unwrap().unwrap().clone()
+                } else {
+                    assert_eq!(session.state(), SessionState::Failed);
+                    session.failure().unwrap().clone()
+                };
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    (0..count).rev().collect::<Vec<_>>()
+                );
+                assert_eq!(failure.cleanup().len(), count - 1);
+                for failure in std::iter::once(&failure).chain(failure.cleanup()) {
+                    assert_eq!(
+                        failure.source().unwrap().downcast_ref(),
+                        Some(&RuntimeError::DestructorPanicked {
+                            stage: CleanupStage::Failure
+                        })
+                    );
+                    let context = failure.context();
+                    assert_eq!(context.session, Some(metadata.session));
+                    assert_eq!(context.request, request);
+                    assert_eq!(context.process, Some(metadata.process));
+                    assert_eq!(context.path.as_deref(), Some("emit"));
+                    assert_eq!(context.ticket, Some(ticket));
+                    assert_eq!(context.output.as_deref(), Some("out"));
+                    assert_eq!(context.phase, Some(CallbackPhase::Cleanup));
+                }
+                assert_eq!(session.run_until_idle(8).publications, 0);
+                if let Some(request) = request {
+                    session.release_request(request).unwrap();
+                }
+                drop(session);
+                drop(compiled);
+                assert!(weak.upgrade().is_some());
+                drop(failure);
+                assert!(weak.upgrade().is_none());
             }
         }
     }
@@ -1711,340 +1323,75 @@ fn invalid_emission_cleanup_keeps_exact_accepted_owner_and_independent_leases() 
             )))
         }
     }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        for unknown in [false, true] {
-            let code = Arc::new(());
-            let weak = Arc::downgrade(&code);
-            let drops = Arc::new(AtomicUsize::new(0));
-            let factory_code = weak.clone();
-            let factory_drops = drops.clone();
-            let mut graph = NetworkBuilder::new();
-            let node = graph
-                .node(
-                    "emit",
-                    Arc::new(
-                        Interface::new(
-                            [PortDef::local::<()>("in")],
-                            [PortDef::local::<i64>("out")],
-                        )
+    for unknown in [false, true] {
+        let code = Arc::new(());
+        let weak = Arc::downgrade(&code);
+        let drops = Arc::new(AtomicUsize::new(0));
+        let factory_code = weak.clone();
+        let factory_drops = drops.clone();
+        let mut graph = NetworkBuilder::new();
+        let node = graph
+            .node(
+                "emit",
+                Arc::new(
+                    Interface::new([PortDef::local::<()>("in")], [PortDef::local::<i64>("out")])
                         .unwrap(),
-                    ),
-                    Arc::new(move || Emits(factory_code.clone(), factory_drops.clone(), unknown)),
-                )
-                .unwrap();
-            graph
-                .expose_input(
-                    "in",
-                    node.input::<()>("in").unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                )
-                .unwrap();
-            let compiled = graph.build().unwrap().compile().unwrap();
-            let mut session = compiled.start_with_options(SessionOptions {
-                lease: Some(code),
-                request_queue_policy: queue,
-                request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
-                ..Default::default()
-            });
-            let request = session.begin_request(None).unwrap();
-            session.inject_request_local(request, "in", ()).unwrap();
-            let (_, job) = session.next_job().unwrap();
-            let metadata = job.metadata().unwrap().clone();
-            let ticket = job.ticket();
-            session.complete_job(job.run()).unwrap();
-            let failure = session.request_failure(request).unwrap().unwrap().clone();
-            assert_eq!(failure.cleanup().len(), 1);
-            let secondary = failure.cleanup()[0].clone();
+                ),
+                Arc::new(move || Emits(factory_code.clone(), factory_drops.clone(), unknown)),
+            )
+            .unwrap();
+        graph
+            .expose_input(
+                "in",
+                node.input::<()>("in").unwrap(),
+                NonZeroUsize::new(1).unwrap(),
+            )
+            .unwrap();
+        let compiled = graph.build().unwrap().compile().unwrap();
+        let mut session = compiled.start_with_options(SessionOptions {
+            lease: Some(code),
+            ..Default::default()
+        });
+        let request = session.begin_request(None).unwrap();
+        session.inject_request_local(request, "in", ()).unwrap();
+        let (_, job) = session.next_job().unwrap();
+        let metadata = job.metadata().unwrap().clone();
+        let ticket = job.ticket();
+        session.complete_job(job.run()).unwrap();
+        let failure = session.request_failure(request).unwrap().unwrap().clone();
+        assert_eq!(failure.cleanup().len(), 1);
+        let secondary = failure.cleanup()[0].clone();
+        assert_eq!(
+            secondary.source().unwrap().downcast_ref(),
+            Some(&RuntimeError::DestructorPanicked {
+                stage: CleanupStage::Failure
+            })
+        );
+        assert!(
+            matches!(failure.source().unwrap().downcast_ref::<RuntimeError>(), Some(RuntimeError::UnknownOutput { .. }) if unknown)
+                || matches!(failure.source().unwrap().downcast_ref::<RuntimeError>(), Some(RuntimeError::EmissionType { .. }) if !unknown)
+        );
+        for failure in [&failure, &secondary] {
+            let context = failure.context();
+            assert_eq!(context.session, Some(metadata.session));
+            assert_eq!(context.request, Some(request));
+            assert_eq!(context.process, Some(metadata.process));
+            assert_eq!(context.path.as_deref(), Some("emit"));
+            assert_eq!(context.ticket, Some(ticket));
             assert_eq!(
-                secondary.source().unwrap().downcast_ref(),
-                Some(&RuntimeError::DestructorPanicked {
-                    stage: CleanupStage::Failure
-                })
+                context.output.as_deref(),
+                Some(if unknown { "missing" } else { "out" })
             );
-            assert!(
-                matches!(failure.source().unwrap().downcast_ref::<RuntimeError>(), Some(RuntimeError::UnknownOutput { .. }) if unknown)
-                    || matches!(failure.source().unwrap().downcast_ref::<RuntimeError>(), Some(RuntimeError::EmissionType { .. }) if !unknown)
-            );
-            for failure in [&failure, &secondary] {
-                let context = failure.context();
-                assert_eq!(context.session, Some(metadata.session));
-                assert_eq!(context.generation, Some(metadata.generation));
-                assert_eq!(context.request, Some(request));
-                assert_eq!(context.process, Some(metadata.process));
-                assert_eq!(context.path.as_deref(), Some("emit"));
-                assert_eq!(context.ticket, Some(ticket));
-                assert_eq!(
-                    context.output.as_deref(),
-                    Some(if unknown { "missing" } else { "out" })
-                );
-            }
-            assert_eq!(secondary.context().phase, Some(CallbackPhase::Cleanup));
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            let disposal = session.request_disposal(request).unwrap();
-            session.cancel_request(request).unwrap();
-            assert_eq!(session.request_disposal(request).unwrap(), disposal);
-            session.release_request(request).unwrap();
-            drop(session);
-            drop(compiled);
-            drop(failure);
-            assert!(weak.upgrade().is_some());
-            drop(secondary);
-            assert!(weak.upgrade().is_none());
         }
-    }
-}
-
-#[test]
-fn late_return_and_inherited_cleanup_update_only_matching_current_failure_slots() {
-    use phenix_graph::{
-        ComponentDef,
-        process::{ActivationJob, DispatchResult, ProcessDispatcher},
-        runtime::{CleanupStage, RequestError, RuntimeError, SessionState},
-    };
-    use std::time::Duration;
-
-    struct Work;
-    impl Process for Work {
-        fn step(&mut self, _: &mut ProcessContext) -> Result<Step, Failure> {
-            Ok(Step::Yield)
-        }
-    }
-    struct DelayedReturn {
-        held: Mutex<Option<ActivationJob>>,
-        returned: Mutex<
-            Option<(
-                phenix_graph::process::StepTicket,
-                phenix_graph::runtime::ActivationMetadata,
-            )>,
-        >,
-        reject: bool,
-    }
-    impl ProcessDispatcher for DelayedReturn {
-        fn dispatch(&self, job: ActivationJob) -> DispatchResult {
-            match job.metadata().unwrap().path.as_str() {
-                "a" => {
-                    *self.held.lock().unwrap() = Some(job);
-                    DispatchResult::Deferred
-                }
-                "b" => {
-                    *self.returned.lock().unwrap() =
-                        Some((job.ticket(), job.metadata().unwrap().clone()));
-                    std::thread::sleep(Duration::from_millis(100));
-                    if self.reject {
-                        DispatchResult::Rejected(job)
-                    } else {
-                        DispatchResult::Completed(job.run())
-                    }
-                }
-                _ => DispatchResult::Completed(job.run()),
-            }
-        }
-    }
-    for queue in [
-        RequestQueuePolicy::SharedFifo,
-        RequestQueuePolicy::BoundedLanes,
-    ] {
-        for policy in [
-            RequestFailurePolicy::FailSession,
-            RequestFailurePolicy::RestartAffectedProcess,
-        ] {
-            for reject in [false, true] {
-                let code = Arc::new(());
-                let weak = Arc::downgrade(&code);
-                let drops = Arc::new(AtomicUsize::new(0));
-                let mut graph = NetworkBuilder::new();
-                let spawns = Arc::new(AtomicUsize::new(0));
-                for name in ["a", "b"] {
-                    let spawns = spawns.clone();
-                    let node = graph
-                        .node(
-                            name,
-                            Arc::new(
-                                Interface::new([PortDef::local::<PanicDrop>("in")], []).unwrap(),
-                            ),
-                            Arc::new(move || {
-                                if name == "a" {
-                                    assert_eq!(
-                                        spawns.fetch_add(1, Ordering::SeqCst),
-                                        0,
-                                        "recovery fault"
-                                    );
-                                }
-                                Work
-                            }),
-                        )
-                        .unwrap();
-                    graph
-                        .expose_input(
-                            name,
-                            node.input::<PanicDrop>("in").unwrap(),
-                            NonZeroUsize::new(1).unwrap(),
-                        )
-                        .unwrap();
-                }
-                let peer_code = weak.clone();
-                let peer_drops = drops.clone();
-                let peer = graph
-                    .add(
-                        "peer",
-                        Arc::new(ComponentDef::map(move |_: ()| PanicDrop {
-                            lease: peer_code.clone(),
-                            drops: peer_drops.clone(),
-                        })),
-                    )
-                    .unwrap();
-                graph
-                    .expose_input(
-                        "peer",
-                        peer.input::<()>("input").unwrap(),
-                        NonZeroUsize::new(1).unwrap(),
-                    )
-                    .unwrap();
-                graph
-                    .expose_output("capture", peer.output::<PanicDrop>("output").unwrap())
-                    .unwrap();
-                let compiled = graph.build().unwrap().compile().unwrap();
-                let dispatcher = Arc::new(DelayedReturn {
-                    held: Mutex::new(None),
-                    returned: Mutex::new(None),
-                    reject,
-                });
-                let mut session = compiled.start_with_options(SessionOptions {
-                    lease: Some(code),
-                    dispatcher: dispatcher.clone(),
-                    deferred_timeout: Some(Duration::from_millis(50)),
-                    request_queue_policy: queue,
-                    request_failure_policy: policy,
-                    ..Default::default()
-                });
-                let unrelated = session.begin_request(None).unwrap();
-                let unrelated_failure = Failure::application_message("unrelated earlier outcome");
-                session
-                    .fail_request(unrelated, unrelated_failure.clone())
-                    .unwrap();
-                let peer = session.begin_request(None).unwrap();
-                session.inject_request_local(peer, "peer", ()).unwrap();
-                session.close_request(peer).unwrap();
-                session.run_until_idle(8);
-                let request = session.begin_request(None).unwrap();
-                for input in ["a", "b"] {
-                    session
-                        .inject_request_local(
-                            request,
-                            input,
-                            PanicDrop {
-                                lease: weak.clone(),
-                                drops: drops.clone(),
-                            },
-                        )
-                        .unwrap();
-                }
-                session.close_request(request).unwrap();
-                assert_eq!(session.run_until_idle(2).state, SessionState::Failed);
-                let held = dispatcher.held.lock().unwrap().take().unwrap();
-                let (ticket, metadata) = dispatcher.returned.lock().unwrap().take().unwrap();
-                assert_eq!(
-                    session.request_cancelled_jobs(request).unwrap(),
-                    [held.ticket(), ticket]
-                );
-                assert_eq!(session.request_disposal(request).unwrap().handed_jobs, 2);
-                let before = session.failure().unwrap().clone();
-                let recovery = usize::from(policy == RequestFailurePolicy::RestartAffectedProcess);
-                assert_eq!(before.cleanup().len(), recovery + 1);
-                assert!(
-                    matches!(before.source().unwrap().downcast_ref::<RuntimeError>(), Some(RuntimeError::DeferredTimeout { ticket, .. }) if *ticket == held.ticket())
-                );
-                let late = &before.cleanup()[recovery];
-                assert_eq!(
-                    late.source().unwrap().downcast_ref(),
-                    Some(&RuntimeError::DestructorPanicked {
-                        stage: CleanupStage::LateReturn
-                    })
-                );
-                assert_eq!(late.context().session, Some(metadata.session));
-                assert_eq!(late.context().generation, Some(metadata.generation));
-                assert_eq!(late.context().request, Some(request));
-                assert_eq!(late.context().process, Some(metadata.process));
-                assert_eq!(late.context().path.as_deref(), Some("b"));
-                assert_eq!(late.context().ticket, Some(ticket));
-                assert_eq!(late.context().phase, Some(CallbackPhase::Cleanup));
-                assert_eq!(
-                    session
-                        .request_failure(request)
-                        .unwrap()
-                        .unwrap()
-                        .cleanup()
-                        .len(),
-                    before.cleanup().len()
-                );
-
-                assert_eq!(
-                    session.cancel_request(peer),
-                    Err(RequestError::PacketDestructorPanicked)
-                );
-                let current = session.failure().unwrap();
-                let request_failure = session.request_failure(request).unwrap().unwrap();
-                assert!(current.same_origin(&before));
-                assert!(std::ptr::eq(
-                    current.source().unwrap(),
-                    before.source().unwrap()
-                ));
-                assert_eq!(
-                    before.cleanup().len(),
-                    recovery + 1,
-                    "escaped clone changed"
-                );
-                assert_eq!(current.cleanup().len(), recovery + 2);
-                assert_eq!(request_failure.cleanup().len(), current.cleanup().len());
-                for (request, session) in request_failure.cleanup().iter().zip(current.cleanup()) {
-                    assert!(request.same_origin(session));
-                    assert!(std::ptr::eq(
-                        request.source().unwrap(),
-                        session.source().unwrap()
-                    ));
-                    assert_eq!(request.context(), session.context());
-                }
-                assert_eq!(
-                    current
-                        .cleanup()
-                        .last()
-                        .unwrap()
-                        .source()
-                        .unwrap()
-                        .downcast_ref(),
-                    Some(&RequestError::PacketDestructorPanicked)
-                );
-                let unrelated_current = session.request_failure(unrelated).unwrap().unwrap();
-                assert!(unrelated_current.same_origin(&unrelated_failure));
-                assert!(unrelated_current.cleanup().is_empty());
-                assert_eq!(
-                    session.request_status(request).unwrap(),
-                    RequestStatus::Failed
-                );
-                assert_eq!(session.request_status(peer).unwrap(), RequestStatus::Failed);
-                let escaped = request_failure.cleanup().last().unwrap().clone();
-                let disposal = session.request_disposal(request).unwrap();
-                session.cancel_request(request).unwrap();
-                assert_eq!(session.request_disposal(request).unwrap(), disposal);
-                assert_eq!(
-                    session.request_cancelled_jobs(request).unwrap(),
-                    [held.ticket(), ticket]
-                );
-                for id in [request, peer, unrelated] {
-                    session.release_request(id).unwrap();
-                }
-                drop(held);
-                assert_eq!(drops.load(Ordering::SeqCst), 3);
-                drop(session);
-                drop(compiled);
-                drop(before);
-                assert!(weak.upgrade().is_some());
-                drop(escaped);
-                assert!(weak.upgrade().is_none());
-            }
-        }
+        assert_eq!(secondary.context().phase, Some(CallbackPhase::Cleanup));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        session.cancel_request(request).unwrap();
+        session.release_request(request).unwrap();
+        drop(session);
+        drop(compiled);
+        drop(failure);
+        assert!(weak.upgrade().is_some());
+        drop(secondary);
+        assert!(weak.upgrade().is_none());
     }
 }

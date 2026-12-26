@@ -10,7 +10,6 @@ use crate::{
 use phenix_graph::{
     ComponentDef, Failure as GraphFailure,
     compose::{Edit, NetworkPatch},
-    runtime::RequestFailurePolicy,
 };
 use phenix_kernel::{BuildOptions, CallbackError, Contribution, Kernel, Key};
 use phenix_plugin::{Failure, PluginCatalog, PluginInstance, Registrar};
@@ -199,7 +198,6 @@ impl PluginInstance for MockTool {
 pub fn options() -> BuildOptions {
     let mut options = BuildOptions::default();
     options.execution.max_requests = NonZeroUsize::new(1).unwrap();
-    options.execution.request_failure_policy = RequestFailurePolicy::RestartAffectedProcess;
     options.execution.capture_capacity = NonZeroUsize::new(1).unwrap();
     options.imports.allow = Some(
         [

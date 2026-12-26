@@ -2,11 +2,8 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CleanupStage {
-    Configuration,
-    Request,
     Failure,
     Cancellation,
-    LateReturn,
     Finish,
 }
 
@@ -26,12 +23,6 @@ pub enum RuntimeError {
     InvalidDiscard {
         path: String,
         output: String,
-    },
-    LaneCapacityOverflow,
-    CorrelationBound {
-        path: String,
-        lanes: usize,
-        requests: usize,
     },
     UnknownOutput {
         process: usize,
@@ -64,17 +55,6 @@ pub enum RuntimeError {
         path: String,
         output: String,
     },
-    UnknownWaitInput {
-        port: String,
-    },
-    DeferredTimeout {
-        process: usize,
-        path: String,
-        request: Option<RequestId>,
-        ticket: StepTicket,
-        timeout: Duration,
-    },
-    ActiveRequestCancelled,
     Input {
         process: usize,
         path: String,
@@ -96,17 +76,6 @@ impl std::fmt::Display for RuntimeError {
             Self::InvalidDiscard { path, output } => {
                 write!(f, "invalid discard output: {path}.{output}")
             }
-            Self::LaneCapacityOverflow => {
-                f.write_str("bounded request lane packet capacity overflows usize")
-            }
-            Self::CorrelationBound {
-                path,
-                lanes,
-                requests,
-            } => write!(
-                f,
-                "insufficient correlation bound: {path} has {lanes} lanes for {requests} inflight requests; head blocking is not supported beyond this bound"
-            ),
             Self::UnknownOutput {
                 process,
                 path,
@@ -143,22 +112,6 @@ impl std::fmt::Display for RuntimeError {
                 f,
                 "unconnected output {path}.{output} requires explicit discard_outputs"
             ),
-            Self::UnknownWaitInput { port } => write!(f, "unknown WaitInput port: {port}"),
-            Self::DeferredTimeout {
-                process,
-                path,
-                request,
-                ticket,
-                ..
-            } => write!(
-                f,
-                "deferred job timeout for process {process} ({path}, request={request:?}) at activation {} step {}",
-                ticket.activation(),
-                ticket.sequence()
-            ),
-            Self::ActiveRequestCancelled => {
-                f.write_str("active request cancelled without RestartAffectedProcess policy")
-            }
             Self::Input {
                 path,
                 reason,

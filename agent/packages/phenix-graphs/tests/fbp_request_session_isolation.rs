@@ -1,5 +1,5 @@
 //! M8: isolate correlated requests with existing bounded FBP sessions.
-//! Default readiness stays FIFO, while explicit CorrelatedAll can select
+//! Default readiness stays FIFO, while a correlated policy can select
 //! crossed requests. Capture capacity remains an independent backpressure bound.
 use phenix_graph::{
     Value,
@@ -15,6 +15,13 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+#[path = "support/correlated.rs"]
+mod correlated;
+#[path = "support/ready.rs"]
+mod ready;
+use correlated::correlated_all;
+use ready::Ready;
 
 fn one() -> NonZeroUsize {
     NonZeroUsize::new(1).unwrap()
@@ -43,7 +50,11 @@ impl Process for Join {
         Ok(Step::Emit(ProcessEmission::new("out", Value::of(a + b))))
     }
 }
-fn compiled_join(shared_effects: Arc<AtomicUsize>, capacity: NonZeroUsize) -> CompiledNetwork {
+fn compiled_join(
+    readiness: Readiness,
+    shared_effects: Arc<AtomicUsize>,
+    capacity: NonZeroUsize,
+) -> CompiledNetwork {
     let mut builder = NetworkBuilder::new();
     let joined = builder
         .node(
@@ -58,10 +69,10 @@ fn compiled_join(shared_effects: Arc<AtomicUsize>, capacity: NonZeroUsize) -> Co
                 )
                 .unwrap(),
             ),
-            Arc::new(move || Join {
+            Arc::new(Ready(readiness, move || Join {
                 emitted: false,
                 shared_effects: shared_effects.clone(),
-            }),
+            })),
         )
         .unwrap();
     for port in ["a", "b"] {
@@ -85,11 +96,10 @@ fn start_bounded(
     if active.len() >= maximum {
         return None;
     }
-    let mut options = SessionOptions {
+    let options = SessionOptions {
         capture_capacity: one(),
         ..Default::default()
     };
-    options.readiness.insert("join".into(), Readiness::ALL);
     active.push(compiled.start_with_options(options));
     Some(active.len() - 1)
 }
@@ -99,7 +109,7 @@ fn independent_bounded_sessions_settle_crossed_request_arrivals_without_skipping
     // Independent process instances can still share explicitly supplied state.
     // This does not grant implicit cross-session access or relax queue FIFO.
     let shared_effects = Arc::new(AtomicUsize::new(0));
-    let compiled = compiled_join(shared_effects.clone(), one());
+    let compiled = compiled_join(Readiness::All, shared_effects.clone(), one());
     let mut active = Vec::new();
     let a = start_bounded(&compiled, &mut active, 2).unwrap();
     let b = start_bounded(&compiled, &mut active, 2).unwrap();
@@ -160,17 +170,18 @@ fn independent_bounded_sessions_settle_crossed_request_arrivals_without_skipping
 
 #[test]
 fn correlated_shared_session_keeps_crossed_request_pairs_isolated() {
-    // CorrelatedAll permits opt-in scoped selection past an unrelated FIFO
+    // A correlated policy permits opt-in scoped selection past an unrelated FIFO
     // head. Captures remain a single strict FIFO, so the host drains both.
     let effects = Arc::new(AtomicUsize::new(0));
-    let compiled = compiled_join(effects.clone(), NonZeroUsize::new(2).unwrap());
-    let mut options = SessionOptions {
+    let compiled = compiled_join(
+        correlated_all(),
+        effects.clone(),
+        NonZeroUsize::new(2).unwrap(),
+    );
+    let options = SessionOptions {
         capture_capacity: NonZeroUsize::new(2).unwrap(),
         ..Default::default()
     };
-    options
-        .readiness
-        .insert("join".into(), Readiness::CORRELATED_ALL);
     let mut session = compiled.start_with_options(options);
     let first = session.begin_request(Some("out")).unwrap();
     let second = session.begin_request(Some("out")).unwrap();
@@ -219,14 +230,15 @@ fn correlated_shared_session_keeps_crossed_request_pairs_isolated() {
 #[test]
 fn cancelling_queued_shared_request_preserves_other_correlated_work() {
     let effects = Arc::new(AtomicUsize::new(0));
-    let compiled = compiled_join(effects.clone(), NonZeroUsize::new(2).unwrap());
-    let mut options = SessionOptions {
+    let compiled = compiled_join(
+        correlated_all(),
+        effects.clone(),
+        NonZeroUsize::new(2).unwrap(),
+    );
+    let options = SessionOptions {
         capture_capacity: NonZeroUsize::new(2).unwrap(),
         ..Default::default()
     };
-    options
-        .readiness
-        .insert("join".into(), Readiness::CORRELATED_ALL);
     let mut session = compiled.start_with_options(options);
     let cancelled = session.begin_request(Some("out")).unwrap();
     let survivor = session.begin_request(Some("out")).unwrap();
@@ -245,10 +257,6 @@ fn cancelling_queued_shared_request_preserves_other_correlated_work() {
     assert_eq!(
         session.request_status(cancelled).unwrap(),
         RequestStatus::Cancelled
-    );
-    assert_eq!(
-        session.request_disposal(cancelled).unwrap().queued_packets,
-        1
     );
     session.close_request(survivor).unwrap();
     let report = session.run_until_idle(128);
@@ -276,14 +284,15 @@ fn cancelling_queued_shared_request_preserves_other_correlated_work() {
 
 #[test]
 fn request_scoped_capture_skips_unrelated_buffered_head_without_reordering_global_fifo() {
-    let compiled = compiled_join(Arc::new(AtomicUsize::new(0)), NonZeroUsize::new(2).unwrap());
-    let mut options = SessionOptions {
+    let compiled = compiled_join(
+        correlated_all(),
+        Arc::new(AtomicUsize::new(0)),
+        NonZeroUsize::new(2).unwrap(),
+    );
+    let options = SessionOptions {
         capture_capacity: NonZeroUsize::new(2).unwrap(),
         ..Default::default()
     };
-    options
-        .readiness
-        .insert("join".into(), Readiness::CORRELATED_ALL);
     let mut session = compiled.start_with_options(options);
     let first = session.begin_request(Some("out")).unwrap();
     let second = session.begin_request(Some("out")).unwrap();
@@ -338,14 +347,15 @@ fn request_scoped_capture_skips_unrelated_buffered_head_without_reordering_globa
 
 #[test]
 fn request_scoped_capture_preserves_same_request_fifo_and_foreign_authentication() {
-    let compiled = compiled_join(Arc::new(AtomicUsize::new(0)), NonZeroUsize::new(2).unwrap());
-    let mut options = SessionOptions {
+    let compiled = compiled_join(
+        correlated_all(),
+        Arc::new(AtomicUsize::new(0)),
+        NonZeroUsize::new(2).unwrap(),
+    );
+    let options = SessionOptions {
         capture_capacity: NonZeroUsize::new(2).unwrap(),
         ..Default::default()
     };
-    options
-        .readiness
-        .insert("join".into(), Readiness::CORRELATED_ALL);
     let mut session = compiled.start_with_options(options.clone());
     let mut other = compiled.start_with_options(options);
     let own = session.begin_request(None).unwrap();
@@ -388,14 +398,15 @@ fn saturated_shared_join() -> (
     Arc<AtomicUsize>,
 ) {
     let effects = Arc::new(AtomicUsize::new(0));
-    let compiled = compiled_join(effects.clone(), NonZeroUsize::new(2).unwrap());
-    let mut options = SessionOptions {
+    let compiled = compiled_join(
+        correlated_all(),
+        effects.clone(),
+        NonZeroUsize::new(2).unwrap(),
+    );
+    let options = SessionOptions {
         capture_capacity: one(),
         ..Default::default()
     };
-    options
-        .readiness
-        .insert("join".into(), Readiness::CORRELATED_ALL);
     let mut session = compiled.start_with_options(options);
     let first = session.begin_request(Some("out")).unwrap();
     let second = session.begin_request(Some("out")).unwrap();
@@ -430,12 +441,6 @@ fn capture_capacity_one_reports_scoped_backpressure_without_discarding_any_outpu
             .take_request_output(second, "out")
             .unwrap()
             .is_none()
-    );
-    assert!(
-        session
-            .blocked_queues()
-            .iter()
-            .any(|wait| { wait.capacity == 1 && wait.occupancy == 1 })
     );
     assert_eq!(
         session.request_status(second).unwrap(),
@@ -480,7 +485,6 @@ fn cancelling_committed_head_capture_frees_capacity_for_unrelated_pending_reques
         session.request_status(first).unwrap(),
         RequestStatus::Cancelled
     );
-    assert_eq!(session.request_disposal(first).unwrap().queued_packets, 1);
     assert!(
         session
             .failure()

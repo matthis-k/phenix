@@ -12,8 +12,7 @@ use phenix_graph::{
     network::NetworkBuilder,
     process::{ActivationJob, DispatchResult, Process, ProcessContext, ProcessDispatcher, Step},
     runtime::{
-        Readiness, ReadinessPolicy, ReadinessSnapshot, RequestFailurePolicy, RequestStatus,
-        SessionOptions, SessionState,
+        Readiness, ReadinessPolicy, ReadinessSnapshot, RequestStatus, SessionOptions, SessionState,
     },
 };
 use std::{
@@ -98,6 +97,10 @@ fn verify_external_lock_order(
     driver.join().unwrap();
 }
 
+#[path = "support/ready.rs"]
+mod ready;
+use ready::Ready;
+
 struct CompleteInput;
 impl Process for CompleteInput {
     fn step(&mut self, context: &mut ProcessContext) -> Result<Step, phenix_graph::Failure> {
@@ -149,14 +152,10 @@ impl ReadinessPolicy for LockingReadiness {
 fn readiness_callback_does_not_hold_wake_mutex_while_entering_plugin_lock() {
     for _ in 0..ROUNDS {
         let (probe, observed) = probe();
-        let mut options = SessionOptions::default();
-        options.readiness.insert(
-            "worker".into(),
-            Readiness::new(Arc::new(LockingReadiness {
-                probe: probe.clone(),
-            })),
-        );
-        let mut session = simple_network(|| CompleteInput).start_with_options(options);
+        let readiness = Readiness::from_policy(LockingReadiness {
+            probe: probe.clone(),
+        });
+        let mut session = simple_network(Ready(readiness, || CompleteInput)).start();
         assert!(
             session
                 .failure()
@@ -255,7 +254,6 @@ fn recovery_factory_does_not_hold_wake_mutex_while_entering_plugin_lock() {
             RequestWaitWake { waiting: false }
         });
         let mut session = compiled.start_with_options(SessionOptions {
-            request_failure_policy: RequestFailurePolicy::RestartAffectedProcess,
             ..SessionOptions::default()
         });
         assert_eq!(spawned.load(Ordering::SeqCst), 1);
@@ -300,59 +298,6 @@ fn recovery_factory_does_not_hold_wake_mutex_while_entering_plugin_lock() {
                         .map(phenix_graph::Failure::summary)
                         .is_none()
                 );
-            },
-        );
-    }
-}
-
-#[test]
-fn targeted_process_notification_cannot_deadlock_with_external_readiness_mutex() {
-    for _ in 0..ROUNDS {
-        let (probe, observed) = probe();
-        let mut options = SessionOptions::default();
-        options.readiness.insert(
-            "worker".into(),
-            Readiness::new(Arc::new(LockingReadiness {
-                probe: probe.clone(),
-            })),
-        );
-        let mut session = simple_network(|| CompleteInput).start_with_options(options);
-        let notifier = session.process_notifier("worker").unwrap();
-        verify_external_lock_order(
-            &probe,
-            observed,
-            move || notifier.notify(),
-            move || {
-                session.inject("input", Value::of(23_u64)).unwrap();
-                assert_eq!(session.run_until_idle(16).steps, 1);
-                assert_eq!(session.state(), SessionState::Quiescent);
-                assert!(session.failure().is_none());
-            },
-        );
-    }
-}
-
-#[test]
-fn targeted_process_notification_cannot_deadlock_with_external_dispatcher_mutex() {
-    for _ in 0..ROUNDS {
-        let (probe, observed) = probe();
-        let options = SessionOptions {
-            dispatcher: Arc::new(LockingDispatcher {
-                probe: probe.clone(),
-            }),
-            ..SessionOptions::default()
-        };
-        let mut session = simple_network(|| CompleteInput).start_with_options(options);
-        session.inject("input", Value::of(29_u64)).unwrap();
-        let notifier = session.process_notifier("worker").unwrap();
-        verify_external_lock_order(
-            &probe,
-            observed,
-            move || notifier.notify(),
-            move || {
-                assert_eq!(session.run_until_idle(16).steps, 1);
-                assert_eq!(session.state(), SessionState::Quiescent);
-                assert!(session.failure().is_none());
             },
         );
     }

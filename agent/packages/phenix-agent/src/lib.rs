@@ -10,7 +10,7 @@ use phenix_graph::{
     PortDef, Process, ProcessContext, ProcessEmission, ProcessFactory, Step, Value,
     compose::{Edit, NetworkPatch},
     network::{ConnectionDef, PortPath},
-    runtime::{PolicyDeclaration, Readiness, ReadinessPolicy, ReadinessSnapshot},
+    runtime::{Readiness, ReadinessPolicy, ReadinessSnapshot},
 };
 use phenix_kernel::{ContractDefinition, Contribution, Key};
 use phenix_plugin::{Failure, PluginInstance, Registrar};
@@ -388,11 +388,8 @@ impl ProcessFactory for ToolFeedbackFactory {
 struct ToolFeedbackReadiness;
 
 impl ReadinessPolicy for ToolFeedbackReadiness {
-    fn declaration(&self) -> PolicyDeclaration {
-        PolicyDeclaration {
-            rule: None,
-            correlated: true,
-        }
+    fn correlated(&self) -> bool {
+        true
     }
 
     fn select(&self, snapshot: &ReadinessSnapshot) -> Vec<String> {
@@ -410,10 +407,6 @@ impl ReadinessPolicy for ToolFeedbackReadiness {
         } else {
             vec!["input".into()]
         }
-    }
-
-    fn notification_driven(&self) -> bool {
-        true
     }
 }
 

@@ -1,7 +1,7 @@
 mod support;
 
 use phenix_graph::{
-    Interface,
+    Interface, PortDef,
     component::ComponentDef,
     compose::{Edit, NetworkPatch},
     process::{
@@ -127,14 +127,14 @@ impl PluginInstance for WorkerPlugin {
                 Edit::Add {
                     path: "worker".into(),
                     definition: Arc::new(ComponentDef::primitive(
-                        Arc::new(Interface::new([], []).unwrap()),
+                        Arc::new(Interface::new([PortDef::local::<()>("run")], []).unwrap()),
                         Arc::new(move || Worker {
                             probe: probe.clone(),
                             mode,
                         }),
                     )),
                 },
-                Edit::AddSource("worker".into()),
+                Edit::expose_input("run", [("worker", "run")], support::capacity()),
             ]),
         )
         .register(into)
@@ -163,6 +163,9 @@ fn check_worker_reentry(mode: Mode) {
     .unwrap();
     let kernel = Arc::new(kernel);
     *probe.kernel.lock().unwrap() = Some(Arc::downgrade(&kernel));
+    kernel
+        .inject("run", phenix_graph::Value::local(()))
+        .unwrap();
 
     let driver = thread::current().id();
     let report = kernel.run_steps(1).unwrap();
@@ -303,6 +306,9 @@ fn reused_os_worker_clears_failed_guards_without_removing_inherited_identity() {
                 .unwrap();
                 let kernel = Arc::new(kernel);
                 *probe.kernel.lock().unwrap() = Some(Arc::downgrade(&kernel));
+                kernel
+                    .inject("run", phenix_graph::Value::local(()))
+                    .unwrap();
                 let (_, job) = kernel.with_session(|s| s.next_job().unwrap()).unwrap();
                 let (done, completion) = mpsc::channel();
                 let worker_kernel = kernel.clone();

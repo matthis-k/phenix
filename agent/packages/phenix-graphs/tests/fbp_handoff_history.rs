@@ -3,7 +3,7 @@
 //! single-owner; no completion is cloned or reconstructed for a retry.
 use phenix_graph::{
     CallbackPhase, Failure, FailureKind, Value,
-    connection::{ConnectionError, ConnectionQueue, ConnectionSet, FanoutTarget, Packet},
+    connection::{ConnectionError, ConnectionQueue, ConnectionSet, Packet},
     interface::{Interface, PortDef},
     network::NetworkBuilder,
     process::{
@@ -154,7 +154,7 @@ fn retained_connection_full_and_session_backpressure_do_not_rerun_effects() {
         NonZeroUsize::new(1).unwrap(),
         Value::of(0_u64).identity(),
     )]);
-    let targets = [FanoutTarget::identity(0)];
+    let targets = [0];
     let initial = Packet::new(Value::of(0_u64));
     let mut initial_transaction = connections.prepare(&initial, &targets).unwrap();
     connections.commit(&mut initial_transaction).unwrap();
@@ -436,25 +436,6 @@ fn terminal_cleanup_errors_are_accepted_transitions_not_state_refusals() {
     assert_eq!(
         finish.finish_idle(),
         Err(HandoffError::InvalidState(HandoffState::Finished))
-    );
-
-    let mut publication = admitted(Box::new(PanicProcessDrop {
-        emit: true,
-        emitted: false,
-    }));
-    let job = publication.next_job().unwrap();
-    assert!(matches!(
-        publication.complete(job.run()).unwrap(),
-        Ok(Step::Emit(_))
-    ));
-    assert_eq!(
-        publication.publication_failed(),
-        Err(HandoffError::DestructorPanicked)
-    );
-    assert_eq!(publication.state(), HandoffState::Failed);
-    assert_eq!(
-        publication.publication_failed(),
-        Err(HandoffError::InvalidState(HandoffState::Failed))
     );
 
     let mut cancel = ProcessHandoff::new(Box::new(PanicProcessDrop {

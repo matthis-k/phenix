@@ -67,12 +67,12 @@ fn reg(id: &str, deps: &[&str], edits: Vec<Edit>) -> Registration {
 fn splice(id: &str, dependencies: &[&str]) -> Registration {
     reg(id, dependencies, vec![add(id), splice_edit(id)])
 }
-/// `a` feeds `b`, plus an unconnected source.
+/// `a` feeds `b`, plus an unconnected component.
 fn base() -> NetworkDef {
     let mut builder = NetworkBuilder::new();
     let a = builder.add("a", primitive()).unwrap();
     let b = builder.add("b", primitive()).unwrap();
-    let source = builder
+    builder
         .add("source", Arc::new(component(&[], &["out"])))
         .unwrap();
     builder
@@ -88,7 +88,6 @@ fn base() -> NetworkDef {
     builder
         .expose_output("result", b.output::<i64>("out").unwrap())
         .unwrap();
-    builder.start(&source).unwrap();
     builder.build().unwrap()
 }
 fn edges(composer: &Composer) -> Vec<ConnectionDef> {
@@ -164,12 +163,6 @@ fn an_edit_that_does_not_apply_names_its_reason_and_changes_nothing() {
             },
         ),
         (
-            Edit::AddSource("source".into()),
-            DuplicateSource {
-                path: "source".into(),
-            },
-        ),
-        (
             Edit::splice(
                 ("b", "out"),
                 ("a", "in"),
@@ -235,7 +228,6 @@ fn a_network_that_does_not_compile_is_discarded() {
             [port("a", "in"), port("missing", "in")],
             cap(),
         )],
-        vec![Edit::AddSource("a".into())],
         // Two definitions of one contract.
         vec![Edit::add("x", claimed), Edit::add("y", wrong)],
     ] {

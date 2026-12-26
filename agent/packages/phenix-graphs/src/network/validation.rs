@@ -55,13 +55,6 @@ pub(super) fn port<'a>(
             .ok_or_else(|| NetworkError::UnknownOutput(path.clone()))
     }
 }
-pub(super) fn validate_source(name: &str, component: &ComponentDef) -> Result<(), NetworkError> {
-    if !component.interface.inputs().is_empty() {
-        Err(NetworkError::InvalidSource(name.into()))
-    } else {
-        Ok(())
-    }
-}
 pub(super) fn validate_claims(
     interface: &Interface,
     claims: &[Contract],
@@ -127,17 +120,6 @@ pub(super) fn validate_network(network: &NetworkDef) -> Result<(), NetworkError>
             &network.interface.outputs()[name].value,
             &actual.value,
         )?;
-    }
-    let mut sources = BTreeSet::new();
-    for name in &network.sources {
-        let component = network
-            .instances
-            .get(name)
-            .ok_or_else(|| NetworkError::UnknownProcess(name.clone()))?;
-        validate_source(name, component)?;
-        if !sources.insert(name) {
-            return Err(NetworkError::InvalidSource(name.clone()));
-        }
     }
     Ok(())
 }
