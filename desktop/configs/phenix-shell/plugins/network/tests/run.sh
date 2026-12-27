@@ -12,6 +12,7 @@ pragma Singleton
 import QtQml
 QtObject {
     property var calls: []
+    property var notice
     property string property: ""
 }
 QML
@@ -20,12 +21,20 @@ import QtQuick
 Item {
     id: process
     property var stdout
+    property bool running: false
     signal exited(int exitCode)
+    function finish() {
+        running = false;
+        exited(0);
+    }
     function exec(options) {
         Commands.calls = Commands.calls.concat([options.command]);
         // A notification stays until someone acts on it.
-        if (options.command[0] === "notify-send")
+        if (options.command[0] === "notify-send") {
+            running = true;
+            Commands.notice = process;
             return;
+        }
         Qt.callLater(() => {
             if (process.stdout)
                 process.stdout.text = Commands.property;
