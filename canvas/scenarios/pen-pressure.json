@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "pen-pressure",
+  "description": "One stroke goes from a hairline to the full size and back, and the pressure settings reach the pen.",
+  "steps": [
+    {"do": "tool", "tool": "phenix.ink.pen"},
+    {"do": "parameter", "tool": "phenix.ink.pen", "key": "width", "value": 38},
+    {"do": "pen", "points": [[347, 655, 0.04], [410, 525, 0.06], [500, 425, 0.15], [620, 325, 0.25], [740, 253, 0.22], [840, 225, 0.18], [930, 207, 0.08], [990, 225, 0.2], [1021, 287, 0.38], [995, 365, 0.6], [920, 407, 0.95], [820, 415, 0.97], [710, 430, 0.93], [630, 460, 0.8], [590, 495, 0.35], [530, 550, 0.1], [445, 623, 0.03]]},
+    {"do": "expect", "note": "one stroke, one object", "state": {"objects.count": 1, "objects.painted": 1, "error": ""}},
+    {"do": "screenshot", "name": "contrast"},
+    {"do": "parameter", "tool": "phenix.ink.pen", "key": "pressure_sensitivity", "value": 0.8},
+    {"do": "parameter", "tool": "phenix.ink.pen", "key": "pressure_width", "value": 0.0},
+    {"do": "pen", "points": [[400, 740, 0.1], [1000, 740, 0.9]]},
+    {"do": "expect", "note": "a constant-width stroke draws too", "state": {"objects.count": 2, "objects.painted": 2, "error": ""}},
+    {"do": "screenshot", "name": "constant"}
+  ]
+}

@@ -1316,7 +1316,7 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     }
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"pressure_range":[0.,0.5]}}))?;
     let limited=bounds(e.hover_sample(canvas_ink::TOOL,upright)?);
-    assert!((limited.0-5.5).abs()<1e-6);
+    assert!((limited.0-5.2).abs()<1e-6);
     let normal=bounds(e.hover_sample(tool,upright)?);
     assert!(normal.0>0.&&(normal.0-normal.1).abs()<1e-6);
     let tilted=canvas_core::PointerSample{tilt:Some(canvas_core::PenTilt{inclination:1.3,azimuth:Some(0.)}),..upright};

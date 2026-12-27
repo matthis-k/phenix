@@ -443,7 +443,7 @@ mod tests {
         use canvas_core::Transform;
         let ink=Ink{samples:(0..=1000).map(|i|Sample::new(Point::new(i as f64,0.),0.6)).collect(),
             width:2.,smoothing:0.,color:[25,40,55],secondary_color:None,color_slot:None,opacity:0.8,pressure:false,pressure_opacity:0.,
-            uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
+            uniform_coverage:false,pressure_range:[0.,1.],pressure_sensitivity:0.5,pressure_width:0.9,flow:0.7,texture:None};
         let transform=Transform::rotation(0.3).then(Transform::translation(Point::new(25.,70.)));
         let piece=EraseFragment::new(ink,transform);
         let point=transform.apply(Point::new(750.,0.));
