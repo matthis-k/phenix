@@ -14,6 +14,7 @@ QtObject {
 
     readonly property WifiDomain wifi: WifiDomain {
         backend: network.backend
+        connectivity: network.connectivity
         pageGlyph: network.iconName
         searchLabel: label
         alert: network.connected ? 0 : 1
@@ -36,7 +37,9 @@ QtObject {
 
     readonly property bool connected: network.backend.connected
     readonly property bool networkingEnabled: network.backend.networkingEnabled
-    readonly property string connectivity: network.backend.connectivity
+    // A VPN blocks NetworkManager's internet check outside its tunnel.
+    readonly property string connectivity: network.backend.connectivity === "limited" && links.some(link => link.connected)
+        ? "full" : network.backend.connectivity
     readonly property string iconName: network.backend.iconName
     function connectivityLabel(state) { return network.backend.connectivityLabel(state); }
     function setNetworkingEnabled(value) { return network.backend.setNetworkingEnabled(value); }

@@ -8,6 +8,7 @@ Model.ToggleDomain {
     id: wifi
 
     required property QtObject backend
+    property string connectivity: backend.connectivity
     role: "wifi"
     label: qsTr("Wi-Fi")
     pageTitle: qsTr("Network")
@@ -38,7 +39,7 @@ Model.ToggleDomain {
         }
         if (wifi.backend.currentOperationLastError) return qsTr("Last network action failed");
         if (!wifi.backend.connected) return qsTr("No active connection");
-        switch (wifi.backend.connectivity) {
+        switch (wifi.connectivity) {
         case "portal": return qsTr("Sign-in required");
         case "limited": return qsTr("Limited connectivity");
         default: return ""; // Current connection identifies the interface already.
@@ -46,7 +47,7 @@ Model.ToggleDomain {
     }
     accent: {
         if (!wifi.backend.networkingEnabled) return Config.styling.text1;
-        if (wifi.backend.connecting || ["portal", "limited"].includes(wifi.backend.connectivity))
+        if (wifi.backend.connecting || ["portal", "limited"].includes(wifi.connectivity))
             return Config.styling.warning;
         if (wifi.backend.connected) return Config.styling.good;
         if (wifi.backend.wifiEnabled) return Config.styling.warning;

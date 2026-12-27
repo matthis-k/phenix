@@ -25,6 +25,11 @@ ShellPlugin {
         links: Shell.contributions("network.links")
     }
 
+    NetworkSignIn {
+        connectivity: model.connectivity
+        networkName: model.wifi.connectedSsid
+    }
+
     NetworkActions {
         id: actions
         network: model
