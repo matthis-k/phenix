@@ -283,8 +283,9 @@ mkPhenixAgent {
 fields as an entry there, without `requires`. The build fails and names the
 plugin if one it requires is not listed, or if a plugin is listed twice. A
 package from this repository needs no `src`. The `phenix-agent` package is
-`mkPhenixAgent` with every plugin of `plugins.json`. To leave some out, override
-its list:
+`mkPhenixAgent` with every plugin of `plugins.json`. `phenix-agent-full` adds those
+of [`plugins.full.json`](plugins.full.json), which aim at the same quality for
+fewer tokens. To leave some out, override its list:
 
 ```nix
 phenix-agent.override (agent: {
@@ -753,6 +754,7 @@ You talk to the chat you opened, and it reports what the agents found.
 | `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` and `diff-review` |
 | `session.review` | Tools to let two models work on one change until both approve it, and to let several models review the project together |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
+| `session.project-map` | A map of the `--agent-project`: its folders, their size, what they are and use. Only in `phenix-agent-full` |
 
 Remove an entry from `plugins.json` to remove the feature. `options` of
 `session.agents` limits what one chat can start: `sessions` in total, `running` at
@@ -784,6 +786,7 @@ phenix-agent run --frontend acp --session-root /private/session-root \
 
 - `--agent-project` lets agents read the project **without asking you for each
   file**, and send its content to their provider. This includes untracked files.
+  With `session.project-map`, the chat itself also gets the map, but no other content.
 - Agents write only in private worktrees below the session root (Linux). They start
   from the last commit, so uncommitted changes are missing. The host commits their
   work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout

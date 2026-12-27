@@ -8,6 +8,7 @@
 //!   then each checks the findings of the others.
 //! - [`log`] records what the sessions do, and adds a command that shows where
 //!   work was done twice.
+//! - [`project_map`] tells sessions what is where in the project.
 //!
 //! Each is one entry in the program's plugin list and works without the others.
 //! Sessions never talk to each other directly: this program passes messages on.
@@ -19,6 +20,7 @@ mod code;
 mod git;
 mod joint;
 mod log;
+mod map;
 mod review;
 mod tools;
 
@@ -47,4 +49,11 @@ impl PluginInstance for LogPlugin {
 
 pub fn log() -> Result<impl PluginInstance, Error> {
     Ok(LogPlugin(SessionExtension::new("log", log::Log)))
+}
+
+pub fn project_map() -> Result<impl PluginInstance, Error> {
+    Ok(SessionExtension::new(
+        "project-map",
+        map::ProjectMap::default(),
+    ))
 }

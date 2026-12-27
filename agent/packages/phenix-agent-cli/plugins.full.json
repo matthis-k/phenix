@@ -1,0 +1,9 @@
+{
+  "session.project-map": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::project_map",
+    "requires": [
+      "command.run"
+    ]
+  }
+}
