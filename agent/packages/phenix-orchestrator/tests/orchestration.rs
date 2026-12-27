@@ -657,6 +657,146 @@ fn an_agent_gets_the_report_of_another_one_word_for_word() {
     );
 }
 
+fn joint(models: &[&str]) -> Act {
+    Act::Call(
+        "joint-review",
+        json!({"name": "r", "goal": "is it sound?", "areas": ["errors", "speed"], "models": models}),
+    )
+}
+
+fn judged(finding: &str, verdict: &str, evidence: &str) -> Act {
+    let judgement = json!({"finding": finding, "verdict": verdict, "evidence": evidence});
+    Act::Call("judge-findings", json!({"judgements": [judgement]}))
+}
+
+#[test]
+fn reviewers_work_alone_and_then_check_each_other() {
+    let test = Test::new("joint", |session, input| match (session, input) {
+        (MAIN, "go") => joint(&["one", "two"]),
+        (MAIN, input) => Act::Say(format!("main: {input}")),
+        ("r-A", input) if input.starts_with("Goal of the review:") => Act::Call(
+            "report-findings",
+            json!({
+                "findings": [
+                    {"area": "errors", "title": "ignored", "text": "readme:1 is ignored"},
+                    {"area": "errors", "title": "wrong", "text": "readme:1 is wrong"},
+                ],
+                "areas": [{"area": "errors", "examined": true, "note": "read readme"}],
+            }),
+        ),
+        ("r-A", input) if input.starts_with("You did not say") => Act::Call(
+            "report-findings",
+            json!({"findings": [], "areas":
+                [{"area": "speed", "examined": false, "note": "nothing to run"}]}),
+        ),
+        ("r-B", input) if input.starts_with("Goal of the review:") => Act::Call(
+            "report-findings",
+            json!({"findings": [], "areas": [
+                {"area": "errors", "examined": true, "note": "searched"},
+                {"area": "speed", "examined": false, "note": "no benchmark"}]}),
+        ),
+        ("r-B", input) if input.starts_with("Now check") => judged("A1", "confirmed", "saw it"),
+        // It forgot the second one.
+        ("r-B", input) if input.starts_with("You did not judge A2") => {
+            judged("A2", "refuted", "it says hello")
+        }
+        ("r-A", input) if input.starts_with("These findings") => {
+            judged("A2", "confirmed", "hello is wrong")
+        }
+        ("r-B", input) if input.starts_with("These findings") => {
+            judged("A2", "refuted", "still fine")
+        }
+        (name, _) => Act::Say(format!("  words of {name}\n\tend")),
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert!(answer.contains("\"name\":\"r-B\""), "{answer}");
+    let (messages, _) = test.turn();
+    let result = &messages[0].prompt.text;
+    let part = |from: &str, to: &str| {
+        let rest = result
+            .split_once(from)
+            .unwrap_or_else(|| panic!("{result}"))
+            .1;
+        rest.split_once(to)
+            .unwrap_or_else(|| panic!("{result}"))
+            .0
+            .to_owned()
+    };
+    let agreed = part("## Agreed", "## Disputed");
+    assert!(agreed.contains(": 1\n\nA1 [errors] ignored"), "{result}");
+    assert!(
+        agreed.contains("B (test/two): confirmed. saw it"),
+        "{result}"
+    );
+    let disputed = part("## Disputed", "## Coverage");
+    assert!(disputed.contains("A2 [errors] wrong"), "{result}");
+    assert!(
+        disputed.contains("A (test/one): confirmed. hello is wrong"),
+        "{result}"
+    );
+    assert!(
+        disputed.contains("B (test/two): refuted. still fine"),
+        "{result}"
+    );
+    assert!(result.contains("speed: NOT COVERED"), "{result}");
+    assert!(!result.contains("errors: NOT COVERED"), "{result}");
+
+    // Nobody sees the other report before the own one is done.
+    let prompts = |name: &str| {
+        let all = test.exchanges(name).into_iter();
+        let own = all.filter(|exchange| exchange.context.is_some());
+        own.map(|exchange| exchange.received).collect::<Vec<_>>()
+    };
+    let [first, check, reminder, dispute] = <[_; 4]>::try_from(prompts("r-B")).unwrap();
+    assert!(!first.contains("words of"));
+    assert!(
+        check.contains("A1 [errors] ignored\nreadme:1 is ignored"),
+        "{check}"
+    );
+    assert!(check.ends_with("words of r-A\n\tend"), "{check}");
+    assert!(reminder.contains("A2"));
+    assert!(
+        dispute.contains("A (test/one)") && !dispute.contains("A1"),
+        "{dispute}"
+    );
+    // The first model had nothing to check, only its own finding to defend.
+    assert_eq!(prompts("r-A").len(), 3);
+    let first = test.exchanges("r-A").remove(0);
+    let tools = &first.context.as_ref().unwrap().tools;
+    assert!(tools.contains(&"code-search".into()) && tools.contains(&"code-size".into()));
+}
+
+#[test]
+fn a_joint_review_goes_on_without_a_reviewer_that_fails() {
+    let test = Test::new("joint-fail", |session, input| match (session, input) {
+        (MAIN, "go") => joint(&["one", "two"]),
+        (MAIN, "again") => joint(&["one"]),
+        ("r-A", input) if input.starts_with("Goal of the review:") => Act::Call(
+            "report-findings",
+            json!({
+                "findings": [{"area": "errors", "title": "ignored", "text": "readme:1"}],
+                "areas": [
+                    {"area": "errors", "examined": true, "note": "read"},
+                    {"area": "speed", "examined": true, "note": "read"}],
+            }),
+        ),
+        ("r-B", _) => Act::Fail(ModelProblem::no_model("no such model")),
+        (_, input) => Act::Say(input.into()),
+    });
+    test.write("go");
+    test.turn();
+    let (messages, _) = test.turn();
+    let result = &messages[0].prompt.text;
+    assert!(result.contains("- B (test/two): failed: "), "{result}");
+    assert!(
+        result.contains("Not checked by anybody else: 1"),
+        "{result}"
+    );
+    test.write("again");
+    assert!(test.turn().1.contains("2 to 4 models"));
+}
+
 #[test]
 fn stopping_the_orchestrator_stops_its_agents_without_a_new_turn() {
     let test = Test::new("stop", |session, input| match (session, input) {
@@ -870,7 +1010,10 @@ fn models_receive_exactly_what_the_other_one_sent() {
         let seen = context(exchange);
         assert!(seen.instructions.contains("the orchestrator, started you"));
         assert!(!seen.instructions.contains("You can start agents"));
-        assert_eq!(seen.tools, ["run-check", CREATE, REMOVE]);
+        assert_eq!(
+            seen.tools,
+            ["code-search", "code-size", "run-check", CREATE, REMOVE]
+        );
         assert!(!format!("{exchange:?}").contains("private goal"));
     }
     let turn = |prompt: &str, answer: &str| (prompt.to_owned(), vec![], answer.to_owned());

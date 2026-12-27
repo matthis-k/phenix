@@ -750,7 +750,7 @@ You talk to the chat you opened, and it reports what the agents found.
 | Plugin | Adds |
 | --- | --- |
 | `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` and `diff-review` |
-| `session.review` | Tools to let two models work on one change until both approve it |
+| `session.review` | Tools to let two models work on one change until both approve it, and to let several models review the project together |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 
 Remove an entry from `plugins.json` to remove the feature. `options` of
@@ -793,7 +793,10 @@ phenix-agent run --frontend acp --session-root /private/session-root \
   with your permissions**, gets only a few harmless environment variables, and ends
   after 30 minutes. What it changes in tracked files is undone.
 
-A review goes like this:
+Agents with files can also search them (`code-search`) and measure lines and nesting
+(`code-size`). Both leave out files that Git ignores.
+
+A review that changes the project goes like this:
 
 1. Both models read the project and assess the task without seeing each other.
 2. Each criticizes the other's assessment once.
@@ -802,6 +805,20 @@ A review goes like this:
 5. They swap. The run ends when both approve the same commit and its checks pass.
 6. At the round limit the chat shows you both positions. Your decision continues the
    review.
+
+A joint review only reads. Ask for example "let Opus and GPT review the error handling and
+the performance together". Two to four models take part, and Phenix runs these steps:
+
+1. Every model reviews all areas alone, records its findings and says for each area what it
+   examined.
+2. Each gets the full reports of the others, looks at each finding itself, and confirms it,
+   refutes it or calls it unclear, with evidence.
+3. Disputed findings get one more round, in which an author can also withdraw one.
+4. The chat gets the agreed, disputed, withdrawn and unchecked findings, and the areas that
+   nobody covered, and writes the result for you.
+
+A model that fails or that you stop leaves the review, and the others go on. A joint review
+does not continue after a restart. The checks do not run in it.
 
 `phenix-agent churn --session-root PATH [NAME] [--json]` shows where work was done
 twice: lines that one model wrote and the other replaced, findings that came back,

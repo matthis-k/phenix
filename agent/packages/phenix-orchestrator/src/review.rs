@@ -6,34 +6,35 @@
 //! its checks pass, or at a round limit. This program passes everything on and
 //! decides when it is over; no model can.
 use crate::{
-    agents::{WORKTREES, orchestrator},
+    agents::WORKTREES,
+    ask::{self, Answer, Broke},
     changes::{self, Change, Reply},
     checks::{self, Check},
+    code,
     git::{self, Worktree},
+    joint::{self, Joints},
     tools::{offer, pick_effort, pick_model, shorten, text, texts, valid_name},
 };
 use phenix_agent::model::context::Skill;
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
 use phenix_sessions::{
-    Context, Files, Finished, Message, NewSession, Outcome, Parts, ProblemKind, Project, Service,
-    SessionPlugin, TurnResult,
+    Context, Files, Finished, Message, NewSession, Parts, Project, Service, SessionPlugin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const KIND: &str = "review";
 const VERDICT: &str = "review-verdict";
 const PATCH: usize = 64 * 1024;
 const ASSESSMENT: usize = 16 * 1024;
-const RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +49,7 @@ pub struct Reviews {
     options: Options,
     /// By ID of the parent and name.
     runs: Runs,
+    joints: Joints,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,6 +121,15 @@ enum End {
     Undecided,
     Stopped,
     Failed(String),
+}
+
+impl From<Broke> for End {
+    fn from(broke: Broke) -> Self {
+        match broke {
+            Broke::Stopped => Self::Stopped,
+            Broke::Failed(reason) => Self::Failed(reason),
+        }
+    }
 }
 
 impl From<String> for End {
@@ -282,47 +293,19 @@ impl Run {
         self.service.is_closed() || self.progress().stops != self.stops()
     }
 
-    fn send(&self, model: usize, text: &str) -> Result<mpsc::Receiver<TurnResult>, End> {
+    fn send(&self, model: usize, text: &str) -> Result<Answer, End> {
         if self.stopped() {
             return Err(End::Stopped);
         }
-        let (sender, receiver) = mpsc::channel();
-        let from = orchestrator(&self.service, &self.parent);
-        let message = Message::from_session(&self.parent, &from, text);
-        self.service
-            .send(&self.sessions[model], message, move |result| {
-                let _ = sender.send(result);
-            })?;
-        Ok(receiver)
+        let session = &self.sessions[model];
+        Ok(ask::send(&self.service, &self.parent, session, text)?)
     }
 
-    /// Wait for the answer. A provider that is briefly unavailable gets another
-    /// chance.
-    fn answer(
-        &self,
-        model: usize,
-        text: &str,
-        mut receiver: mpsc::Receiver<TurnResult>,
-    ) -> Result<String, End> {
-        let mut retries = RETRIES.iter();
-        loop {
-            let result = receiver.recv().map_err(|_| End::Stopped)?;
-            match result.outcome {
-                Outcome::Complete => return Ok(result.answer),
-                Outcome::Cancelled => return Err(End::Stopped),
-                Outcome::Failed(problem) => {
-                    if problem.kind == ProblemKind::Unavailable
-                        && let Some(delay) = retries.next()
-                    {
-                        thread::sleep(*delay);
-                        receiver = self.send(model, text)?;
-                        continue;
-                    }
-                    let name = &self.names[model];
-                    return Err(End::Failed(format!("{name}: {}", problem.message)));
-                }
-            }
-        }
+    fn answer(&self, model: usize, text: &str, answer: Answer) -> Result<String, End> {
+        ask::wait(answer, || self.send(model, text)).map_err(|end| match end {
+            End::Failed(reason) => End::Failed(format!("{}: {reason}", self.names[model])),
+            end => end,
+        })
     }
 
     fn ask(&self, model: usize, text: &str) -> Result<String, End> {
@@ -706,6 +689,7 @@ impl Reviews {
         Self {
             options,
             runs: Runs::default(),
+            joints: Joints::default(),
         }
     }
 }
@@ -841,8 +825,10 @@ impl SessionPlugin for Reviews {
         let id = context.session.id.clone();
         let runs = self.runs.clone();
         if context.session.parent.is_some() {
-            if context.session.kind.as_deref() != Some(KIND) {
-                return Ok(parts);
+            match context.session.kind.as_deref() {
+                Some(KIND) => {}
+                Some(joint::KIND) => return joint::equip(context, &self.joints, parts),
+                _ => return Ok(parts),
             }
             parts.skills.push(Skill {
                 id: KIND.into(),
@@ -850,6 +836,7 @@ impl SessionPlugin for Reviews {
                 instructions: REVIEWER.into(),
             });
             parts = checks::offer_checks(context, parts)?;
+            parts = code::offer_code(context, parts)?;
             return offer(
                 parts,
                 VERDICT,
@@ -893,6 +880,7 @@ impl SessionPlugin for Reviews {
                 },
             );
         }
+        parts = joint::offer_start(context, &self.joints, parts)?;
         // Without a project there is nothing to review, but a stored
         // conversation may still contain these calls.
         let name = || ("name", text("Name of the review"), true);
@@ -990,7 +978,7 @@ impl SessionPlugin for Reviews {
 
     fn finished(&self, context: &Context, turn: &Finished) {
         let session = context.session;
-        let (Some(KIND), Some(parent), Some(words)) =
+        let (Some(KIND | joint::KIND), Some(parent), Some(words)) =
             (session.kind.as_deref(), &session.parent, &turn.from_user)
         else {
             return;
@@ -1070,7 +1058,7 @@ mod tests {
         progress.checks.push(Check {
             name: "test".into(),
             passed: false,
-            elapsed: Duration::ZERO,
+            elapsed: std::time::Duration::ZERO,
             output: String::new(),
         });
         assert!(!progress.agreed());

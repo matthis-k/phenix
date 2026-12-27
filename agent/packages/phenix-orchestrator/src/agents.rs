@@ -1,7 +1,7 @@
 //! Tools that let a session the user opened start others and direct them.
 use crate::{
     changes::{self, Change, Reply},
-    checks,
+    checks, code,
     git::{self, Worktree},
     tools::{matching, offer, pick_effort, pick_model, shorten, text, texts, valid_name},
 };
@@ -294,7 +294,7 @@ fn abilities(service: &Service) -> String {
     };
     format!(
         "Your agents work on the project {}. With files \"none\" they have no files, with \
-         \"read\" they can list and read files, and with \"write\" they can also {writers}. \
+         \"read\" they can list, read, search and measure files, and with \"write\" they can also {writers}. \
          They cannot run other commands.",
         project.path.display()
     )
@@ -462,6 +462,7 @@ impl SessionPlugin for Agents {
                 instructions.push_str(COMMITTED);
                 parts = checks::offer_checks(context, parts)?;
             }
+            parts = code::offer_code(context, parts)?;
             parts.skills.push(Skill {
                 id: AGENT.into(),
                 description: "How to work for the orchestrator".into(),

@@ -3,16 +3,21 @@
 //! - [`agents`] gives every session that the user opened tools to start
 //!   sessions on other models, write to them and stop them.
 //! - [`review`] lets two models work on one change: both assess it, one writes,
-//!   the other reviews, and they swap until both approve the same commit.
+//!   the other reviews, and they swap until both approve the same commit. It
+//!   also lets several models review the project together: each alone first,
+//!   then each checks the findings of the others.
 //! - [`log`] records what the sessions do, and adds a command that shows where
 //!   work was done twice.
 //!
 //! Each is one entry in the program's plugin list and works without the others.
 //! Sessions never talk to each other directly: this program passes messages on.
 mod agents;
+mod ask;
 mod changes;
 mod checks;
+mod code;
 mod git;
+mod joint;
 mod log;
 mod review;
 mod tools;
