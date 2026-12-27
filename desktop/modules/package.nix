@@ -156,6 +156,7 @@
           brightnessctl
           coreutils
           fd
+          findutils
           gawk
           glib
           gnugrep
@@ -185,11 +186,13 @@
         "cat"
         "df"
         "fd"
+        "find"
         "gio"
         "grimblast"
         "head"
         "ip"
         "loginctl"
+        "ls"
         "mkdir"
         "nmcli"
         "notify-send"

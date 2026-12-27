@@ -15,6 +15,8 @@ Components.SemanticColumn {
     property int rowHeight: 56
     property int iconSize: 32
     property int visibleResultRows: 12
+    // The space on the screen. Longer results scroll.
+    property real maximumHeight: Infinity
     property bool showSubtitles: true
     property bool showActionHint: true
     property bool showEvidence: false
@@ -84,17 +86,19 @@ Components.SemanticColumn {
 
     Item {
         id: resultsFrame
+        readonly property real heightLimit: Math.max(root.rowHeight,
+            Math.min(root.rowHeight * root.visibleResultRows, root.maximumHeight - y))
         readonly property real targetHeight: {
             const contentHeight = root.resultTransitions.contentHeight || resultsList.contentHeight || 0;
             const bootstrapHeight = root.resultTransitions.hasActiveItems ? root.rowHeight : 0;
-            return Math.min(Math.max(contentHeight, bootstrapHeight), root.rowHeight * root.visibleResultRows);
+            return Math.min(Math.max(contentHeight, bootstrapHeight), heightLimit);
         }
 
         visible: targetHeight > 0 || resultsList.contentHeight > 0
         clip: true
         Layout.fillWidth: true
         Layout.preferredHeight: targetHeight
-        Layout.maximumHeight: root.rowHeight * root.visibleResultRows
+        Layout.maximumHeight: heightLimit
 
         function ensureActiveVisible() {
             if (root.controller.selectedIndex < 0)
@@ -118,7 +122,7 @@ Components.SemanticColumn {
             if (y < resultsList.contentY)
                 resultsList.contentY = y;
             else if (y + height > resultsList.contentY + resultsList.height)
-                resultsList.contentY = Math.max(0, y + height - resultsList.height);
+                resultsList.contentY = Math.max(0, Math.min(y, y + height - resultsList.height));
         }
 
         Connections {

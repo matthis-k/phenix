@@ -16,12 +16,22 @@ function request(raw, home, exactAppNames) {
     const scoped = /^@files?(?:\s+|$)/i.exec(text);
     if (scoped) text = text.slice(scoped[0].length).trim();
     const anchored = /^(?:"((?:~\/|\/)[^"]+)"|((?:~\/|\/)\S+))\s+(\S.*)$/.exec(text);
-    if (anchored) return { mode: "directory", folder: expand(anchored[1] || anchored[2], home), term: anchored[3] };
+    // A file name holds no slash: "~/My Documents/plan" is a path to browse.
+    if (anchored && !anchored[3].includes("/")) return { mode: "directory", folder: expand(anchored[1] || anchored[2], home), term: anchored[3] };
     if (scoped && text && !text.startsWith("/") && !text.startsWith("~"))
         return { mode: "scoped", folder: home, term: text };
     if (!scoped && exactTerm(text) && (exactAppNames || []).includes(text.toLowerCase()))
         return { mode: "exact", folder: home, term: text };
     return null;
+}
+
+// A path to browse lists its last folder and filters it by what follows. The
+// typed folder is kept, so that going deeper extends what the user wrote.
+function browse(raw, home) {
+    const text = String(raw || "").trim();
+    const typed = /^(?:@files?\s+)?(~?\/(?:.*\/)?)([^/]*)$/i.exec(text);
+    if (!typed || /[\u0000-\u001f]/.test(text)) return null;
+    return { typed: text.slice(0, text.length - typed[2].length), folder: expand(typed[1], home), filter: typed[2] };
 }
 
 function command(intent, max) {
@@ -38,4 +48,4 @@ function exactFilename(path, term) {
     return name === wanted || name.startsWith(wanted + ".");
 }
 
-if (typeof module !== "undefined") module.exports = { request, command, exactFilename };
+if (typeof module !== "undefined") module.exports = { request, browse, command, exactFilename };

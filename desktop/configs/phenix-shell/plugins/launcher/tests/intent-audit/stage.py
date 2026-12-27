@@ -39,8 +39,8 @@ module("Quickshell", {
     "Quickshell": (True, 'QtObject { function env(key) { return ""; } }'),
 })
 module("Quickshell.Io", {
-    "Process": (False, "QtObject { property var stdout; property bool running; signal exited(int code, int status) }"),
-    "SplitParser": (False, "QtObject { signal read(string data) }"),
+    "Process": (False, "QtObject { property var stdout; property bool running; signal exited(int code, int status); function exec(options) {} }"),
+    "SplitParser": (False, "QtObject { property string splitMarker; signal read(string data) }"),
     "StdioCollector": (False, "QtObject { property bool waitForEnd; property string text; signal streamFinished() }"),
 })
 module("qs.services", {

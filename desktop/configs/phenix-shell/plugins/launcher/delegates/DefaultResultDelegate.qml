@@ -531,7 +531,6 @@ UI.Surface {
                         TableModelColumn { display: "executable" }
                         TableModelColumn { display: "key" }
                         TableModelColumn { display: "filterable" }
-                        TableModelColumn { display: "lazy" }
                         TableModelColumn { display: "control" }
                         TableModelColumn { display: "alwaysExpanded" }
                         TableModelColumn { display: "presentation" }
@@ -700,7 +699,7 @@ UI.Surface {
                 var idx = childTreeView.index(row, 0);
                 if (!idx.valid || childTreeView.isExpanded(row))
                     continue;
-                var policyIdx = childTreeView.index(row, 13);
+                var policyIdx = childTreeView.index(row, 12);
                 if (!policyIdx.valid)
                     continue;
                 if (treeModel.data(policyIdx, "display") && treeModel.hasChildren(idx)) {
@@ -739,7 +738,6 @@ UI.Surface {
                 executable: !!child.executable,
                 key: child.id || child.nodeId || String(i),
                 filterable: !!child.filterable,
-                lazy: !!child.lazy,
                 control: null,
                 alwaysExpanded: child.alwaysExpanded === true,
                 presentation: child.presentation || null,
@@ -749,8 +747,6 @@ UI.Surface {
                 treeRow.control = child.control;
             if (child.children && child.children.length > 0)
                 treeRow.rows = root.buildTreeRows(child.children);
-            else if (child.lazy)
-                treeRow.rows = [];
             out.push(treeRow);
         }
         return out;

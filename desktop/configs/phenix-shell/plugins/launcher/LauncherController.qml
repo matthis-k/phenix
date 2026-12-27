@@ -223,7 +223,6 @@ Item {
     function findTreeRowData(key) { return navigation.findTreeRowData(key); }
     function findInChildren(row, key) { return navigation.findInChildren(row, key); }
     function findParentResultByKey(key) { return navigation.findParentResultByKey(key); }
-    function loadLazyChildren(key) { navigation.loadLazyChildren(key); }
     function patchRow(key, patch) { return navigation.patchRow(key, patch); }
     function findResultByKey(key) { return navigation.findResultByKey(key); }
     function selectResultByKey(key) { return navigation.selectResultByKey(key); }

@@ -934,12 +934,13 @@ PanelWindow {
         // field's fixed height, not by the number or height of results.
         readonly property real resultRadius: Math.min(Config.styling.shapeRadius, content.searchHeight / 2)
         property real revealOffset: root.launcherRevealed ? 0 : -Config.spacing.sm
+        readonly property real restingTop: Math.max(Config.spacing.xxl, root.height * 0.16)
 
         width: Math.min(640, Math.max(360, root.width * 0.42))
         height: content.implicitHeight + contentInset * 2
         opacity: root.launcherRevealed ? 1 : 0
         anchors.top: parent.top
-        anchors.topMargin: Math.max(Config.spacing.xxl, root.height * 0.16) + revealOffset
+        anchors.topMargin: restingTop + revealOffset
         anchors.horizontalCenter: parent.horizontalCenter
         color: Config.controlTones.window
         border.color: Config.styling.bg4
@@ -967,6 +968,7 @@ PanelWindow {
             rowHeight: root.rowHeight
             iconSize: root.iconSize
             visibleResultRows: root.visibleResultRows
+            maximumHeight: root.height - card.restingTop - 2 * card.contentInset - Config.spacing.xxl
             inputFocused: root.visible && !root.closing
             showSubtitles: root.showSubtitles
             showActionHint: root.showActionHint
