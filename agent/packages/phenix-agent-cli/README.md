@@ -786,12 +786,15 @@ phenix-agent run --frontend acp --session-root /private/session-root \
 - Agents write only in private worktrees below the session root (Linux). They start
   from the last commit, so uncommitted changes are missing. The host commits their
   work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout
-  or your branches and merges nothing. Worktrees that were unused for two weeks
+  or your branches and merges nothing. If you moved that branch or have it checked
+  out, the next commits go to `phenix/NAME-ID-2`, and so on. Worktrees that were unused for two weeks
   are removed; branches stay.
 - `--agent-check` adds a command that the host runs in a worktree after each change.
   Agents can also run it, but cannot change it. It **runs code that a model wrote,
   with your permissions**, gets only a few harmless environment variables, and ends
-  after 30 minutes. What it changes in tracked files is undone.
+  after 30 minutes. Afterwards the host undoes its changes, except in files that Git
+  ignores, and ends the processes it started. If a model wrote an ignored file, the
+  report says that no commit has it.
 
 Agents with files can also search them (`code-search`) and measure lines and nesting
 (`code-size`). Both leave out files that Git ignores.
@@ -804,18 +807,22 @@ A review that changes the project goes like this:
 4. The other one reviews the commit and records findings.
 5. They swap. The run ends when both approve the same commit and its checks pass.
 6. At the round limit the chat shows you both positions. Your decision continues the
-   review.
+   review, and both models get it.
+
+If you stop a review or a model fails, continuing also shows the reviewer what the
+interrupted turn wrote, and runs the checks that did not finish.
 
 A joint review only reads. Ask for example "let Opus and GPT review the error handling and
 the performance together". Two to four models take part, and Phenix runs these steps:
 
-1. Every model reviews all areas alone, records its findings and says for each area what it
-   examined.
+1. Every model reviews all areas alone, records its findings and says for each area whether
+   it examined it fully, partly or not at all.
 2. Each gets the full reports of the others, looks at each finding itself, and confirms it,
-   refutes it or calls it unclear, with evidence.
+   refutes it or calls it unclear, with evidence. It can also say that two findings are the
+   same defect, which then counts once.
 3. Disputed findings get one more round, in which an author can also withdraw one.
 4. The chat gets the agreed, disputed, withdrawn and unchecked findings, and the areas that
-   nobody covered, and writes the result for you.
+   were only partly covered or not at all, and writes the result for you.
 
 A model that fails or that you stop leaves the review, and the others go on. A joint review
 does not continue after a restart. The checks do not run in it.

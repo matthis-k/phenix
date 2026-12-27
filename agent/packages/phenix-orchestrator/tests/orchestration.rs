@@ -678,22 +678,22 @@ fn reviewers_work_alone_and_then_check_each_other() {
             "report-findings",
             json!({
                 "findings": [
-                    {"area": "errors", "title": "ignored", "text": "readme:1 is ignored"},
-                    {"area": "errors", "title": "wrong", "text": "readme:1 is wrong"},
+                    {"area": "errors", "severity": "low", "title": "ignored", "text": "readme:1 is ignored"},
+                    {"area": "errors", "severity": "low", "title": "wrong", "text": "readme:1 is wrong"},
                 ],
-                "areas": [{"area": "errors", "examined": true, "note": "read readme"}],
+                "areas": [{"area": "errors", "examined": "fully", "note": "read readme"}],
             }),
         ),
         ("r-A", input) if input.starts_with("You did not say") => Act::Call(
             "report-findings",
             json!({"findings": [], "areas":
-                [{"area": "speed", "examined": false, "note": "nothing to run"}]}),
+                [{"area": "speed", "examined": "no", "note": "nothing to run"}]}),
         ),
         ("r-B", input) if input.starts_with("Goal of the review:") => Act::Call(
             "report-findings",
             json!({"findings": [], "areas": [
-                {"area": "errors", "examined": true, "note": "searched"},
-                {"area": "speed", "examined": false, "note": "no benchmark"}]}),
+                {"area": "errors", "examined": "fully", "note": "searched"},
+                {"area": "speed", "examined": "no", "note": "no benchmark"}]}),
         ),
         ("r-B", input) if input.starts_with("Now check") => judged("A1", "confirmed", "saw it"),
         // It forgot the second one.
@@ -724,13 +724,16 @@ fn reviewers_work_alone_and_then_check_each_other() {
             .to_owned()
     };
     let agreed = part("## Agreed", "## Disputed");
-    assert!(agreed.contains(": 1\n\nA1 [errors] ignored"), "{result}");
+    assert!(
+        agreed.contains(": 1\n\nA1 [errors, low] ignored"),
+        "{result}"
+    );
     assert!(
         agreed.contains("B (test/two): confirmed. saw it"),
         "{result}"
     );
     let disputed = part("## Disputed", "## Coverage");
-    assert!(disputed.contains("A2 [errors] wrong"), "{result}");
+    assert!(disputed.contains("A2 [errors, low] wrong"), "{result}");
     assert!(
         disputed.contains("A (test/one): confirmed. hello is wrong"),
         "{result}"
@@ -740,7 +743,7 @@ fn reviewers_work_alone_and_then_check_each_other() {
         "{result}"
     );
     assert!(result.contains("speed: NOT COVERED"), "{result}");
-    assert!(!result.contains("errors: NOT COVERED"), "{result}");
+    assert!(result.contains("errors: covered by all"), "{result}");
 
     // Nobody sees the other report before the own one is done.
     let prompts = |name: &str| {
@@ -751,7 +754,7 @@ fn reviewers_work_alone_and_then_check_each_other() {
     let [first, check, reminder, dispute] = <[_; 4]>::try_from(prompts("r-B")).unwrap();
     assert!(!first.contains("words of"));
     assert!(
-        check.contains("A1 [errors] ignored\nreadme:1 is ignored"),
+        check.contains("A1 [errors, low] ignored\nreadme:1 is ignored"),
         "{check}"
     );
     assert!(check.ends_with("words of r-A\n\tend"), "{check}");
@@ -775,10 +778,10 @@ fn a_joint_review_goes_on_without_a_reviewer_that_fails() {
         ("r-A", input) if input.starts_with("Goal of the review:") => Act::Call(
             "report-findings",
             json!({
-                "findings": [{"area": "errors", "title": "ignored", "text": "readme:1"}],
+                "findings": [{"area": "errors", "severity": "low", "title": "ignored", "text": "readme:1"}],
                 "areas": [
-                    {"area": "errors", "examined": true, "note": "read"},
-                    {"area": "speed", "examined": true, "note": "read"}],
+                    {"area": "errors", "examined": "fully", "note": "read"},
+                    {"area": "speed", "examined": "fully", "note": "read"}],
             }),
         ),
         ("r-B", _) => Act::Fail(ModelProblem::no_model("no such model")),
@@ -1276,6 +1279,104 @@ fn a_dispute_ends_at_the_round_limit_and_continues_with_a_decision() {
     assert!(messages[0].prompt.text.contains("after 4 rounds"));
 }
 
+/// The prompts of a session, without tool results.
+fn prompts(test: &Test, session: &str) -> Vec<String> {
+    let all = test.exchanges(session).into_iter();
+    let own = all.filter(|exchange| exchange.context.is_some());
+    own.map(|exchange| exchange.received).collect()
+}
+
+#[test]
+fn work_of_an_interrupted_writer_is_checked_and_reviewed() {
+    let test = Test::new("cut", |session, input| match (session, input) {
+        (MAIN, "go") => review("cut"),
+        (MAIN, text) if text.ends_with("again") => Act::Call(
+            "review-continue",
+            json!({"name": "cut", "decision": "keep it", "rounds": 1}),
+        ),
+        (MAIN, _) => say("ok"),
+        (_, text) if text.contains("The user decided") => {
+            Act::Call("review-verdict", json!({"approve": true}))
+        }
+        (_, text) if text.starts_with("Round 1: you write") => {
+            Act::Call(CREATE, json!({"path": "result", "text": "good\n"}))
+        }
+        (_, text) if text.starts_with("Created") => Act::Fail(ModelProblem::no_model("gone")),
+        _ => say("noted"),
+    });
+    test.write("go");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages[0].prompt.text;
+    assert!(
+        report.contains("failed after 0 complete rounds"),
+        "{report}"
+    );
+    assert!(report.contains("result | 1 +"), "{report}");
+    assert!(report.contains("The checks have not run"), "{report}");
+    let writer = test.child("cut-1-one").id;
+    // The block of a model that is gone ends with a message from the user.
+    let (sender, done) = mpsc::channel();
+    let send = move |_| sender.send(()).unwrap();
+    test.service
+        .send(&writer, Message::user("hi"), send)
+        .unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
+    test.write("again");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages.last().unwrap().prompt.text;
+    assert!(report.contains("both approve commit"), "{report}");
+    assert!(report.contains("Check good passed"), "{report}");
+    let prompt = prompts(&test, "cut-2-two").pop().unwrap();
+    assert!(prompt.contains("The user decided: keep it"), "{prompt}");
+    assert!(prompt.contains("+good"), "{prompt}");
+}
+
+#[test]
+fn checks_that_a_stop_interrupted_run_again() {
+    let check = "echo >> ../ran; if [ -e ../slow ]; then sleep 60; fi; true";
+    let test = Test::with_check("recheck", ("good", check), |session, input| {
+        match (session, input) {
+            (MAIN, "go") => review("again"),
+            (MAIN, "again") => Act::Call("review-continue", json!({"name": "again", "rounds": 1})),
+            (MAIN, _) => say("ok"),
+            (_, text) if text.starts_with("Round 1: you write") => {
+                Act::Call(CREATE, json!({"path": "result", "text": "good\n"}))
+            }
+            (_, text) if text.starts_with("Round") || text.starts_with("Created") => {
+                Act::Call("review-verdict", json!({"approve": true}))
+            }
+            // The file exists already.
+            (_, text) if text.starts_with("error: ") => {
+                Act::Call("review-verdict", json!({"approve": true}))
+            }
+            _ => say("noted"),
+        }
+    });
+    let trees = test.root.join("worktrees");
+    fs::create_dir_all(&trees).unwrap();
+    fs::write(trees.join("slow"), "").unwrap();
+    let ran = || fs::read(trees.join("ran")).map_or(0, |ran| ran.len());
+    test.write("go");
+    test.turn();
+    test.wait(|| ran() == 1);
+    test.service.stop(&test.child("again-1-one").id);
+    fs::remove_file(trees.join("slow")).unwrap();
+    test.wait(|| {
+        test.write("what happened");
+        let (messages, _) = test.turn();
+        messages.len() == 2 && messages[0].prompt.text.contains("was stopped after")
+    });
+    test.write("again");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages[0].prompt.text;
+    assert!(report.contains("both approve commit"), "{report}");
+    assert!(report.contains("Check good passed"), "{report}");
+    assert_eq!(ran(), 2);
+}
+
 #[test]
 fn stopping_one_reviewer_ends_the_review() {
     let test = Test::new("halt", |session, input| match (session, input) {
@@ -1299,7 +1400,7 @@ fn stopping_one_reviewer_ends_the_review() {
     test.wait(|| {
         test.write("what happened");
         let (messages, _) = test.turn();
-        messages.len() == 2 && messages[0].prompt.text.contains("was stopped in round")
+        messages.len() == 2 && messages[0].prompt.text.contains("was stopped after")
     });
     assert!(!test.service.is_writer(&test.child("halt-1-one").id));
 }

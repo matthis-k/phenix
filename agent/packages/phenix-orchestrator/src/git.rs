@@ -1,6 +1,7 @@
 //! Private Git worktrees. The user's checkout and branches never change: a
 //! worktree has a detached HEAD, and its commits appear on a branch
-//! `phenix/<name>` that the user can merge.
+//! `phenix/<name>` that the user can merge. If the user has that one checked out
+//! or moved it, the next commits appear on `phenix/<name>-2`, and so on.
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -230,8 +231,72 @@ impl Worktree {
         command
     }
 
+    /// The first branch and those that take over when the user has one in use.
+    fn branches(&self) -> impl Iterator<Item = String> {
+        let first = format!("{PREFIX}{}", self.name);
+        let more = (2..).map({
+            let first = first.clone();
+            move |number| format!("{first}-{number}")
+        });
+        std::iter::once(first).chain(more)
+    }
+
+    fn tip(&self, branch: &str) -> Option<String> {
+        let name = format!("refs/heads/{branch}");
+        let found = run(
+            self.git().args(["rev-parse", "--verify", "--quiet", &name]),
+            None,
+        );
+        found.ok().map(|commit| commit.trim().to_owned())
+    }
+
+    /// The branch that has the last commit.
     pub fn branch(&self) -> String {
-        format!("{PREFIX}{}", self.name)
+        let head = self.head().ok();
+        let mut existing = self
+            .branches()
+            .map_while(|branch| Some((self.tip(&branch)?, branch)));
+        let current = existing.find(|(tip, _)| Some(tip) == head.as_ref());
+        current.map_or_else(|| format!("{PREFIX}{}", self.name), |(_, branch)| branch)
+    }
+
+    /// Put a commit on a branch. One that the user moved or has checked out stays
+    /// as it is, and another one takes over.
+    fn advance(&self, before: &str, commit: &str) -> Result<(), String> {
+        let trees = run(
+            git(&self.project).args(["worktree", "list", "--porcelain"]),
+            None,
+        )?;
+        let free = |branch: &str, tip: Option<&str>| match tip {
+            None => true,
+            Some(tip) => {
+                let used = format!("branch refs/heads/{branch}");
+                tip == before && !trees.lines().any(|line| line == used)
+            }
+        };
+        for branch in self.branches() {
+            let tip = self.tip(&branch);
+            if free(&branch, tip.as_deref()) {
+                // Git refuses if the user moved it in the meantime.
+                let name = format!("refs/heads/{branch}");
+                let old = tip.unwrap_or_else(|| "0".repeat(commit.len()));
+                return run(self.git().args(["update-ref", &name, commit, &old]), None).map(drop);
+            }
+        }
+        unreachable!("there is always a next name")
+    }
+
+    /// What Git ignores in the worktree. A directory of only such files is one entry.
+    pub fn ignored(&self) -> Result<Vec<String>, String> {
+        let options = [
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ];
+        let names = run(self.git().arg("ls-files").args(options), None)?;
+        Ok(names.split_terminator('\0').map(Into::into).collect())
     }
 
     pub fn head(&self) -> Result<String, String> {
@@ -264,16 +329,7 @@ impl Worktree {
             Some(message),
         )?;
         let commit = self.head()?;
-        let branch = format!("refs/heads/{}", self.branch());
-        // Do not move a branch that the user changed.
-        let old = run(
-            self.git()
-                .args(["rev-parse", "--verify", "--quiet", &branch]),
-            None,
-        );
-        if old.map_or(true, |old| old.trim() == before) {
-            run(self.git().args(["update-ref", &branch, &commit]), None)?;
-        }
+        self.advance(&before, &commit)?;
         Ok(Some(commit))
     }
 
@@ -508,6 +564,34 @@ pub(crate) mod tests {
         let again = Worktree::open(&project, &tree.path).unwrap();
         assert_eq!(again.head().unwrap(), third);
         assert!(Worktree::create(&project, &trees, "x", "--help").is_err());
+        fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_branch_that_the_user_has_in_use_stays_as_it_is() {
+        let (project, trees) = project("branches");
+        let tree = Worktree::create(&project, &trees, "work", "HEAD").unwrap();
+        let commit = |text: &str| {
+            fs::write(tree.path.join("file"), text).unwrap();
+            let commit = tree.commit("a", text).unwrap().unwrap();
+            assert_eq!(tree.tip(&tree.branch()), Some(commit.clone()));
+            (tree.branch(), commit)
+        };
+        let (first, one) = commit("1");
+        run(git(&project).args(["checkout", "--quiet", &first]), None).unwrap();
+        let (second, _) = commit("2");
+        assert_eq!(second, format!("{first}-2"));
+        assert_eq!(tree.tip(&first), Some(one.clone()));
+        assert!(!has_changes(&project));
+        assert_eq!(commit("3").0, second);
+        // The user goes back to an earlier state.
+        run(
+            git(&project).args(["branch", "--force", &second, &one]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(commit("4").0, format!("{first}-3"));
+        assert_eq!(tree.tip(&second), Some(one));
         fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 

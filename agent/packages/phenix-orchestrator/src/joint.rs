@@ -32,6 +32,8 @@ const WHOLE: usize = 64 * 1024;
 const PASSAGE: usize = 2 * 1024;
 const REVIEWERS: std::ops::RangeInclusive<usize> = 2..=4;
 const AREAS: usize = 12;
+const SEVERITIES: [&str; 3] = ["high", "medium", "low"];
+const EXAMINED: [&str; 3] = ["fully", "partly", "no"];
 
 /// By ID of the parent and name.
 pub type Joints = Arc<Mutex<BTreeMap<String, Arc<Joint>>>>;
@@ -46,12 +48,14 @@ with code-search and measure it with code-size, but not change it or run it. The
 tells you what to do in each turn and passes reports on. You cannot talk to the others.
 
 A finding is a concrete problem or a concrete answer to the goal: name the file and line, \
-what is wrong and what follows from it. Report what you have checked in the files, not \
-what is likely. Do not raise matters of taste.
+what is wrong, when it happens and what follows from it. Report what you have checked in \
+the files, not what is likely. Do not raise matters of taste. An area is examined only \
+partly if its answer needs something that you could not do, such as running the tests.
 
 When you judge a finding of somebody else, look at the place yourself. Confirm it only if \
 you saw that it holds, refute it only with evidence against it, and say unclear if you \
-cannot tell. Do not give in to be polite, and do not defend your own finding against \
+cannot tell. If it is the same defect as another finding, also yours, name that one in \
+same_as. Do not give in to be polite, and do not defend your own finding against \
 good evidence.";
 
 #[derive(ContractValue, Serialize, Deserialize)]
@@ -75,6 +79,8 @@ struct Raised {
     #[serde(default)]
     area: String,
     #[serde(default)]
+    severity: String,
+    #[serde(default)]
     title: String,
     #[serde(default)]
     text: String,
@@ -86,7 +92,7 @@ struct Covered {
     #[serde(default)]
     area: String,
     #[serde(default)]
-    examined: bool,
+    examined: String,
     #[serde(default)]
     note: String,
 }
@@ -109,6 +115,8 @@ struct Judgement {
     verdict: String,
     #[serde(default)]
     evidence: String,
+    #[serde(default)]
+    same_as: String,
 }
 
 #[derive(ContractValue, Serialize, Deserialize)]
@@ -149,8 +157,11 @@ struct Finding {
     id: String,
     by: usize,
     area: String,
+    severity: String,
     title: String,
     text: String,
+    /// The place in the list of an earlier finding about the same defect.
+    same_as: Option<usize>,
     /// By reviewer. Its author can only have one after the last round.
     opinions: BTreeMap<usize, Opinion>,
 }
@@ -195,7 +206,7 @@ struct Progress {
     phase: Phase,
     findings: Vec<Finding>,
     /// What each reviewer says about each area.
-    covered: BTreeMap<(usize, String), (bool, String)>,
+    covered: BTreeMap<(usize, String), (String, String)>,
     /// The text of each reviewer's report.
     reports: Vec<String>,
     /// Why a reviewer does not take part any more.
@@ -237,6 +248,19 @@ impl Progress {
         {
             return Err("nothing was recorded: every finding needs a title and a text".into());
         }
+        let severities = report.findings.iter();
+        let severities = severities.map(|finding| ("severity", &finding.severity, SEVERITIES));
+        let examined = report.areas.iter();
+        let examined = examined.map(|covered| ("examined", &covered.examined, EXAMINED));
+        let mut choices = severities.chain(examined);
+        if let Some((name, _, allowed)) =
+            choices.find(|(_, given, allowed)| !allowed.contains(&given.as_str()))
+        {
+            return Err(format!(
+                "nothing was recorded: {name} is one of {}",
+                allowed.join(", ")
+            ));
+        }
         let unexplained = |covered: &&Covered| covered.note.trim().is_empty();
         if let Some(covered) = report.areas.iter().find(unexplained) {
             return Err(format!(
@@ -253,8 +277,10 @@ impl Progress {
                 id,
                 by,
                 area: finding.area,
+                severity: finding.severity,
                 title: finding.title,
                 text: finding.text,
+                same_as: None,
                 opinions: BTreeMap::new(),
             });
         }
@@ -285,6 +311,34 @@ impl Progress {
         finding.result() == Outcome::Disputed || finding.opinions.values().any(|o| o.again)
     }
 
+    /// The first finding about the same defect.
+    fn first(&self, mut index: usize) -> usize {
+        while let Some(earlier) = self.findings[index].same_as {
+            index = earlier;
+        }
+        index
+    }
+
+    fn unite(&mut self, one: usize, other: usize) {
+        let (one, other) = (self.first(one), self.first(other));
+        if one != other {
+            self.findings[one.max(other)].same_as = Some(one.min(other));
+        }
+    }
+
+    /// The findings with this result, each with the later ones about the same
+    /// defect and the same result.
+    fn with(&self, result: Outcome) -> Vec<(&Finding, Vec<&Finding>)> {
+        let mut defects: BTreeMap<usize, Vec<&Finding>> = BTreeMap::new();
+        for (index, finding) in self.findings.iter().enumerate() {
+            if finding.result() == result {
+                defects.entry(self.first(index)).or_default().push(finding);
+            }
+        }
+        let split = |mut same: Vec<_>| (same.remove(0), same);
+        defects.into_values().map(split).collect()
+    }
+
     fn judge(&mut self, by: usize, judgements: Vec<Judgement>) -> Result<Value, String> {
         let phase = self.phase;
         if !matches!(phase, Phase::Check | Phase::Dispute) {
@@ -313,14 +367,25 @@ impl Progress {
             if judgement.evidence.trim().is_empty() {
                 return refuse("give your evidence");
             }
+            let same_as = match judgement.same_as.trim() {
+                "" => None,
+                other => match self.findings.iter().position(|finding| finding.id == other) {
+                    Some(other) if other != index => Some(other),
+                    _ => return refuse("same_as names another finding"),
+                },
+            };
+            let same_as = same_as.filter(|_| *verdict == Verdict::Confirmed);
             let opinion = Opinion {
                 verdict: *verdict,
                 evidence: judgement.evidence,
                 again: phase == Phase::Dispute,
             };
-            accepted.push((index, opinion));
+            accepted.push((index, opinion, same_as));
         }
-        for (index, opinion) in accepted {
+        for (index, opinion, same_as) in accepted {
+            if let Some(other) = same_as {
+                self.unite(index, other);
+            }
             self.findings[index].opinions.insert(by, opinion);
         }
         let left: Vec<_> = self.left(by).iter().map(|finding| &finding.id).collect();
@@ -445,11 +510,12 @@ impl Joint {
             let Finding {
                 id,
                 area,
+                severity,
                 title,
                 text: what,
                 ..
             } = finding;
-            let _ = write!(text, "\n{id} [{area}] {title}\n{what}\n");
+            let _ = write!(text, "\n{id} [{area}, {severity}] {title}\n{what}\n");
         }
         let _ = write!(text, "\n{}", progress.reports[reviewer]);
         shorten(&text, WHOLE)
@@ -521,9 +587,10 @@ impl Joint {
 
     fn describe(&self, finding: &Finding, limit: usize) -> String {
         let mut text = format!(
-            "{} [{}] {}, by {}\n{}",
+            "{} [{}, {}] {}, by {}\n{}",
             finding.id,
             finding.area,
+            finding.severity,
             finding.title,
             self.who(finding.by),
             shorten(&finding.text, limit)
@@ -547,13 +614,7 @@ impl Joint {
         self.dispute();
         self.enter(Phase::Over);
         let progress = self.progress();
-        let count = |result| {
-            progress
-                .findings
-                .iter()
-                .filter(|f| f.result() == result)
-                .count()
-        };
+        let count = |result| progress.with(result).len();
         self.service.record(&json!({
             "type": "joint-review", "name": self.name, "parent": self.parent,
             "models": self.reviewers.iter().map(|info| &info.model).collect::<Vec<_>>(),
@@ -588,43 +649,44 @@ impl Joint {
             (Outcome::Unchecked, "Not checked by anybody else"),
         ];
         for (result, title) in sections {
-            let found: Vec<_> = progress
-                .findings
-                .iter()
-                .filter(|f| f.result() == result)
-                .collect();
+            let found = progress.with(result);
             if found.is_empty() && matches!(result, Outcome::Withdrawn | Outcome::Unchecked) {
                 continue;
             }
             let _ = write!(text, "\n\n## {title}: {}", found.len());
-            for finding in found {
+            for (finding, same) in found {
                 let _ = write!(text, "\n\n{}", self.describe(finding, PASSAGE));
+                for other in same {
+                    let other = self.describe(other, PASSAGE);
+                    let _ = write!(text, "\n\nThe same defect, also reported: {other}");
+                }
             }
         }
         text.push_str("\n\n## Coverage");
         for area in &self.areas {
             let said = |by: usize| Some((by, progress.covered.get(&(by, area.clone()))?));
             let said: Vec<_> = (0..self.reviewers.len()).filter_map(said).collect();
-            let covered = said.iter().any(|(_, (examined, _))| *examined);
-            let _ = write!(
-                text,
-                "\n\n{area}{}",
-                if covered { "" } else { ": NOT COVERED" }
-            );
+            let all = |wanted: &str| said.iter().all(|(_, (examined, _))| examined == wanted);
+            let state = if said.is_empty() || all("no") {
+                "NOT COVERED"
+            } else if said.len() == self.reviewers.len() && all("fully") {
+                "covered by all"
+            } else {
+                "PARTLY COVERED"
+            };
+            let _ = write!(text, "\n\n{area}: {state}");
             for (by, (examined, note)) in said {
-                let examined = if *examined {
-                    "examined"
-                } else {
-                    "not examined"
-                };
                 let note = shorten(note, PASSAGE);
-                let _ = write!(text, "\n- {}: {examined}. {note}", letter(by));
+                let _ = write!(text, "\n- {}: examined {examined}. {note}", letter(by));
             }
         }
         text.push_str(
             "\n\nWrite the result for the user: what is agreed, what is disputed, and what was \
-             not covered. Give your own judgement of each disputed finding by its evidence, and \
-             mark it as yours. Ask the user about what the evidence does not settle.",
+             not or only partly covered. Give each finding with its severity, its file and \
+             line, and when it happens. Count the same defect once. Give your own judgement of \
+             each disputed finding by its evidence, and mark it as yours. Ask the user about \
+             what the evidence does not settle. Name again what you could not do as the user \
+             asked, such as a model or a level of effort.",
         );
         text
     }
@@ -791,14 +853,17 @@ pub fn equip(context: &Context, joints: &Joints, mut parts: Parts) -> Result<Par
         "Every problem that you found and checked",
         json!({
             "area": area(), "title": text("One line"),
-            "text": text("path:line, what is wrong, what follows from it, and how you know"),
+            "severity": {"type": "string", "enum": SEVERITIES},
+            "text": text(
+                "path:line, what is wrong, when it happens, what follows from it, and how you know",
+            ),
         }),
-        &["area", "title", "text"],
+        &["area", "severity", "title", "text"],
     );
     let areas = schema(
         "One entry for each area",
         json!({
-            "area": area(), "examined": {"type": "boolean"},
+            "area": area(), "examined": {"type": "string", "enum": EXAMINED},
             "note": text("What you examined, or why you could not"),
         }),
         &["area", "examined", "note"],
@@ -821,6 +886,7 @@ pub fn equip(context: &Context, joints: &Joints, mut parts: Parts) -> Result<Par
             "finding": text("Its ID, such as B2"),
             "verdict": {"type": "string", "enum": names},
             "evidence": text("What you saw in the files, with path:line"),
+            "same_as": text("ID of another finding about the same defect, if there is one"),
         }),
         &["finding", "verdict", "evidence"],
     );
@@ -844,12 +910,13 @@ mod tests {
         Report {
             findings: vec![Raised {
                 area: area.into(),
+                severity: "high".into(),
                 title: "t".into(),
                 text: "x".into(),
             }],
             areas: vec![Covered {
                 area: area.into(),
-                examined: true,
+                examined: "fully".into(),
                 note: "all".into(),
             }],
         }
@@ -860,6 +927,7 @@ mod tests {
             finding: finding.into(),
             verdict: verdict.into(),
             evidence: "f:1".into(),
+            same_as: String::new(),
         }]
     }
 
@@ -900,5 +968,35 @@ mod tests {
         progress.judge(0, judgement("A1", "refuted")).unwrap();
         assert_eq!(progress.findings[0].result(), Outcome::Withdrawn);
         assert!(progress.left(0).is_empty());
+    }
+
+    #[test]
+    fn the_same_defect_counts_once() {
+        let areas = ["one".to_owned()];
+        let mut progress = Progress::new(3);
+        for by in 0..3 {
+            progress.report(by, &areas, raised("one")).unwrap();
+        }
+        progress.phase = Phase::Check;
+        let same = |finding: &str, same_as: &str| {
+            let mut judgements = judgement(finding, "confirmed");
+            judgements[0].same_as = same_as.into();
+            judgements
+        };
+        assert!(progress.judge(0, same("B1", "B1")).is_err());
+        assert!(progress.judge(0, same("B1", "B2")).is_err());
+        progress.judge(0, same("C1", "B1")).unwrap();
+        progress.judge(1, same("C1", "A1")).unwrap();
+        // Everybody says so, in a circle.
+        progress.judge(1, same("A1", "B1")).unwrap();
+        progress.judge(2, judgement("A1", "confirmed")).unwrap();
+        progress.judge(2, judgement("B1", "refuted")).unwrap();
+        let agreed = progress.with(Outcome::Agreed);
+        assert_eq!(agreed.len(), 1);
+        assert_eq!(
+            (agreed[0].0.id.as_str(), agreed[0].1[0].id.as_str()),
+            ("A1", "C1")
+        );
+        assert_eq!(progress.with(Outcome::Disputed).len(), 1);
     }
 }
