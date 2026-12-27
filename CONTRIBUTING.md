@@ -261,9 +261,9 @@ unless the maintainer explicitly revises scope.
 
 ## Pause and resume
 
-Use one root tracking issue for the current queue
-([#54](https://github.com/matthis-k/phenix/issues/54)). Record the
-checkpoint, PR links, unsubmitted work, blockers and next action. Use the
-dispositions **keep**, **extract**, **superseded** and **defer**. During a
-pause, hold releases and new feature starts, and preserve branch tips and
-local worktrees. Compare content before closing or deleting anything.
+Open issues and pull requests are the queue. Before a pause, open one issue
+that records the last good commit on `main`, PR links, unsubmitted work,
+blockers and next action. Close it when work resumes. Use the dispositions
+**keep**, **extract**, **superseded** and **defer**. During a pause, hold
+releases and new feature starts, and preserve branch tips and local
+worktrees. Compare content before closing or deleting anything.
