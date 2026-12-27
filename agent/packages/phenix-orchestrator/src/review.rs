@@ -808,7 +808,7 @@ fn start(
     let trees = service.directory().ok_or("no directory")?.join(WORKTREES);
     let tree = Worktree::create(&project.path, &trees, &arguments.name, base)?;
     let commit = tree.head()?;
-    let mut started = Vec::new();
+    let mut started: Vec<phenix_sessions::Info> = Vec::new();
     for (index, (model, effort)) in picked.iter().zip(efforts).enumerate() {
         let session = NewSession {
             parent: parent.into(),
@@ -821,9 +821,10 @@ fn start(
         match service.start(&session) {
             Ok(info) => started.push(info),
             Err(error) => {
-                if started.is_empty() {
-                    tree.discard();
+                for info in &started {
+                    service.withdraw(&info.id);
                 }
+                tree.discard();
                 return Err(error);
             }
         }

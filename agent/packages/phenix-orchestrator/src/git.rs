@@ -352,6 +352,9 @@ impl Worktree {
             self.git()
                 .args(["diff", "--no-color", "--no-ext-diff", "--no-textconv"])
                 .args(["--no-renames", "--ignore-submodules=all"])
+                // The user's settings must not change what is parsed here.
+                .args(["--src-prefix=a/", "--dst-prefix=b/"])
+                .arg("--inter-hunk-context=0")
                 .args(options)
                 .args([from, to]),
             None,
@@ -377,7 +380,11 @@ impl Worktree {
     pub fn change(&self, base: &str, from: &str, to: &str, author: &str) -> Result<Change, String> {
         let mut change = Change::default();
         let range = format!("{base}..{from}");
-        let log = run(self.git().args(["log", "--format=%H%x09%an", &range]), None)?;
+        let log = run(
+            self.git()
+                .args(["log", "--no-show-signature", "--format=%H%x09%an", &range]),
+            None,
+        )?;
         let authors: BTreeMap<_, _> = log.lines().filter_map(|l| l.split_once('\t')).collect();
         let patch = self.diff(&["--unified=0"], from, to)?;
         let mut removed: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -531,6 +538,10 @@ pub(crate) mod tests {
     #[test]
     fn a_worktree_measures_who_rewrote_whom_and_leaves_the_checkout_alone() {
         let (project, trees) = project("churn");
+        for setting in ["diff.noprefix=true", "diff.interHunkContext=9"] {
+            let (name, value) = setting.split_once('=').unwrap();
+            run(git(&project).args(["config", name, value]), None).unwrap();
+        }
         let tree = Worktree::create(&project, &trees, "work", "HEAD").unwrap();
         let base = tree.head().unwrap();
         assert_eq!(tree.commit("a", "nothing").unwrap(), None);
