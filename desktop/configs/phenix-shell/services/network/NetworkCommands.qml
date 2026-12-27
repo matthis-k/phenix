@@ -173,7 +173,7 @@ QtObject {
     function _checkWiredConnection() {
         root.tracer.trace("checkWiredConnection");
         root.wiredCheckProcess.exec({
-            command: ["nmcli", "-g", "DEVICE,TYPE,STATE,IP4.ADDRESS", "device", "status"]
+            command: ["nmcli", "-g", "DEVICE,TYPE,STATE", "device", "status"]
         });
     }
 
