@@ -411,6 +411,9 @@ pub struct Setup {
     pub factory: Box<dyn Factory>,
     pub plugins: Vec<Arc<dyn SessionPlugin>>,
     pub project: Option<Project>,
+    /// Sessions may run any command with the user's permissions. The user's chats
+    /// run them here, others in their worktree.
+    pub shell: Option<PathBuf>,
     /// Private directory for plugin data.
     pub directory: PathBuf,
 }
@@ -730,6 +733,11 @@ impl Service {
 
     pub fn project(&self) -> Option<&Project> {
         self.setup()?.project.as_ref()
+    }
+
+    /// Where the user's chats run commands; see [`Setup::shell`].
+    pub fn shell(&self) -> Option<&PathBuf> {
+        self.setup()?.shell.as_ref()
     }
 
     pub fn directory(&self) -> Option<&PathBuf> {

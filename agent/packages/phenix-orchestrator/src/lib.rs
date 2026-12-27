@@ -8,6 +8,8 @@
 //!   then each checks the findings of the others.
 //! - [`log`] records what the sessions do, and adds a command that shows where
 //!   work was done twice.
+//! - [`shell`] lets the user's chats and agents with a worktree run any command,
+//!   if the user allows it.
 //!
 //! Each is one entry in the program's plugin list and works without the others.
 //! Sessions never talk to each other directly: this program passes messages on.
@@ -16,10 +18,12 @@ mod ask;
 mod changes;
 mod checks;
 mod code;
+mod command;
 mod git;
 mod joint;
 mod log;
 mod review;
+mod shell;
 mod tools;
 
 use phenix_launcher::Error;
@@ -51,4 +55,8 @@ impl PluginInstance for LogPlugin {
 
 pub fn log() -> Result<impl PluginInstance, Error> {
     Ok(LogPlugin(SessionExtension::new("log", log::Log)))
+}
+
+pub fn shell() -> Result<impl PluginInstance, Error> {
+    Ok(SessionExtension::new(shell::SHELL, shell::Shell))
 }

@@ -236,6 +236,10 @@ Agents then read this project without asking you for each file, and change it on
 private worktrees. Every line of `PHENIX_AGENT_CHECKS` is a command that runs code
 they wrote with your permissions.
 
+Set `PHENIX_SHELL=1` to let chats and writing agents run any command **with your
+permissions and without asking**; read
+[what that means](../agent/packages/phenix-agent-cli/README.md#agents-and-reviews) first.
+
 ### Project files
 
 Start Neovim in the project directory and choose a model that supports tools.
@@ -253,7 +257,7 @@ Then ask it to read a specific file and summarize it.
 - The model sees 12 recent completed turns and can search this chat's older
   messages. It works until it is done or you stop it, unless you set
   `PHENIX_MAX_TOOL_CALLS` to limit the tool calls of a turn. It has no write or
-  command grant. Review interrupted reads before continuing.
+  command grant without `PHENIX_SHELL`. Review interrupted reads before continuing.
 - Use `:Phenix usage` for the account's usage limits and the last completed live
   turn. Token counts are the last provider report, with `?` for missing values. Replay clears the turn.
 

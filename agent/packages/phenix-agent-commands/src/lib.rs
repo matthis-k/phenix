@@ -534,6 +534,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
                 factory: Box::new(management::Starter(management.clone())),
                 plugins: phenix_sessions::plugins(plugins),
                 project: agents,
+                shell: args.shell.then(std::env::current_dir).transpose()?,
                 directory: root.canonicalize()?,
             })?;
         }
@@ -541,6 +542,9 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     }
     if !args.agents.is_empty() {
         return Err(io::Error::other("agent options do not go with --provider").into());
+    }
+    if args.shell {
+        return Err(io::Error::other("--shell does not go with --provider").into());
     }
     if args.model_classes.is_some() {
         return Err(io::Error::other("--model-classes does not go with --provider").into());

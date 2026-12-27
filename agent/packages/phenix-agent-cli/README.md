@@ -756,6 +756,7 @@ You talk to the chat you opened, and it reports what the agents found.
 | --- | --- |
 | `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` and `diff-review` |
 | `session.review` | Tools to let two models work on one change until both approve it, and to let several models review the project together |
+| `session.shell` | With `--shell`, a tool to run any command |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 
 Remove an entry from `plugins.json` to remove the feature. Agents and reviews go on
@@ -801,6 +802,20 @@ phenix-agent run --frontend acp --session-root /private/session-root \
   after 30 minutes. Afterwards the host undoes its changes, except in files that Git
   ignores, and ends the processes it started. If a model wrote an ignored file, the
   report says that no commit has it.
+
+`--shell` gives chats a `shell` tool in the directory where you started, and agents that
+write one in their worktree. It works without `--agent-project` too. Agents that only read
+get none.
+
+- Every command runs **with your permissions and without asking you**. It can read, change
+  and send everything that you can, so the questions about `.env` and other secrets do not
+  protect them any more. Text that a model reads, such as a web page, can mislead it into
+  running something. There is no sandbox yet.
+- Each command is a new shell without input. It ends after 10 minutes, together with what
+  it left in the background.
+- Variables whose names suggest secrets, such as `OPENAI_API_KEY`, are not passed on.
+- If an agent commits or switches branches in its worktree, Phenix moves `HEAD` back and
+  keeps the files, because it commits them itself.
 
 Agents with files can also search them (`code-search`) and measure lines and nesting
 (`code-size`). Both leave out files that Git ignores.

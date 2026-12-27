@@ -31,6 +31,13 @@
     ],
     "options": {}
   },
+  "session.shell": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::shell",
+    "requires": [
+      "command.run"
+    ]
+  },
   "session.log": {
     "package": "phenix-orchestrator",
     "entry": "phenix_orchestrator::log",

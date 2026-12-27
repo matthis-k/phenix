@@ -57,6 +57,10 @@ pub struct RunArgs {
     /// Ask before every project read in a chat, also in a Git project.
     #[arg(long)]
     pub ask_every_read: bool,
+    /// Let chats, and agents that write, run any command with your permissions.
+    /// Nothing asks you first.
+    #[arg(long, requires = "session_root")]
+    pub shell: bool,
     #[command(flatten)]
     pub identity: SessionIdentityArgs,
     #[command(flatten)]

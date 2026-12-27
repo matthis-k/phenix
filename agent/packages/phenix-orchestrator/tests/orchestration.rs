@@ -357,6 +357,7 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
     let loaded = [
         load("agents", Box::new(agents)),
         load("review", Box::new(review)),
+        load("shell", Box::new(phenix_orchestrator::shell().unwrap())),
         load("log", Box::new(phenix_orchestrator::log().unwrap())),
     ];
     let mut plugins = catalog.instance();
@@ -372,6 +373,7 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
                 path: root.join("project"),
                 checks: BTreeMap::from([(check.into(), command)]),
             }),
+            shell: Some(root.join("project")),
             directory: root.into(),
         })
         .unwrap();
@@ -1021,7 +1023,14 @@ fn models_receive_exactly_what_the_other_one_sent() {
         assert!(!seen.instructions.contains("You can start agents"));
         assert_eq!(
             seen.tools,
-            ["code-search", "code-size", "run-check", CREATE, REMOVE]
+            [
+                "code-search",
+                "code-size",
+                "run-check",
+                "shell",
+                CREATE,
+                REMOVE
+            ]
         );
         assert!(!format!("{exchange:?}").contains("private goal"));
     }
@@ -1880,4 +1889,86 @@ fn a_review_that_cannot_start_leaves_no_session_open() {
     }
     let trees = fs::read_dir(test.root.join("worktrees")).unwrap();
     assert_eq!(trees.count(), 0);
+}
+
+#[test]
+fn chats_and_writing_agents_run_commands_where_they_work() {
+    let test = Test::new("shell", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("shell", json!("pwd; stat -c %a . ; exit 3")),
+        (MAIN, text) if text.contains("status: 3") => Act::Call(
+            "agent-start",
+            json!({"name": "writer", "task": "write", "files": "write"}),
+        ),
+        ("writer", text) if text.starts_with("write") => Act::Call(
+            "shell",
+            json!(
+                "echo hi > made && git add . && git switch -qc mine && \
+                   git -c user.name=a -c user.email=a@b commit -qm mine; sleep 60 & exit 0"
+            ),
+        ),
+        (_, text) => Act::Say(text.into()),
+    });
+    let began = Instant::now();
+    test.write("go");
+    test.turn();
+    let (_, report) = test.turn();
+    // What runs in the background does not hold up the command.
+    assert!(began.elapsed() < Duration::from_secs(30));
+    let sent = |session: &str| -> String {
+        let exchanges = test.exchanges.lock().unwrap();
+        let own = exchanges.iter().filter(|one| one.session == session);
+        own.map(|one| format!("{}\n", one.received)).collect()
+    };
+    let project = test.root.join("project");
+    assert!(
+        sent(MAIN).contains(project.to_str().unwrap()),
+        "{}",
+        sent(MAIN)
+    );
+    assert!(
+        sent("writer").contains("moved HEAD back"),
+        "{}",
+        sent("writer")
+    );
+    // The agent's own commit does not keep its work from the branch.
+    assert!(!project.join("made").exists());
+    let branches = git(
+        &project,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/phenix",
+        ],
+    );
+    let branch = branches.trim();
+    assert!(
+        !branch.contains('\n') && report.contains(branch),
+        "{report}"
+    );
+    assert_eq!(git(&project, &["show", &format!("{branch}:made")]), "hi\n");
+    // Nothing of the output stays.
+    let logs = fs::read_dir(&test.root).unwrap();
+    let logs = logs.filter(|entry| entry.as_ref().unwrap().path().extension().is_some());
+    assert_eq!(logs.count(), 0);
+}
+
+#[test]
+fn an_agent_that_only_reads_has_no_shell() {
+    let test = Test::new("no-shell", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call(
+            "agent-start",
+            json!({"name": "reader", "task": "look", "files": "read"}),
+        ),
+        _ => Act::Say("done".into()),
+    });
+    test.write("go");
+    test.turn();
+    test.turn();
+    let exchanges = test.exchanges.lock().unwrap();
+    let tools = |session: &str| {
+        let mut own = exchanges.iter().filter(|one| one.session == session);
+        own.find_map(|one| one.context.clone()).unwrap().tools
+    };
+    assert!(tools(MAIN).contains(&"shell".into()));
+    assert!(!tools("reader").contains(&"shell".into()));
 }

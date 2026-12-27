@@ -1,6 +1,7 @@
 //! Runs the commands that the user allowed for checking a worktree. They run
 //! code that a model wrote, with the user's permissions.
 use crate::{
+    command,
     git::Worktree,
     tools::{self, offer},
 };
@@ -11,16 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::Command,
     sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const INTERVAL: Duration = Duration::from_millis(50);
 /// No other variable is passed on, because one may hold a key.
 const ENVIRONMENT: [&str; 8] = [
     "PATH",
@@ -65,14 +64,15 @@ static BUSY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 pub struct Busy(PathBuf);
 
 impl Busy {
-    fn wait(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<Self> {
+    /// `None` if it was cancelled first.
+    pub fn wait(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<Self> {
         while !cancelled() {
             let mut busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
             if busy.insert(path.to_owned()) {
                 return Some(Self(path.to_owned()));
             }
             drop(busy);
-            thread::sleep(INTERVAL);
+            thread::sleep(command::INTERVAL);
         }
         None
     }
@@ -118,89 +118,22 @@ pub fn left_out(tree: &Worktree) -> Option<String> {
     })
 }
 
-/// End everything that a command started. What it started in a session of its
-/// own stays.
-fn stop(child: &mut Child) -> Option<ExitStatus> {
-    #[cfg(unix)]
-    if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
-        // The child is not reaped yet, so its ID still belongs to it.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-    let _ = child.kill();
-    child.wait().ok()
-}
-
-/// Whether the command ended. It is not reaped, so that its group can be stopped.
-#[cfg(unix)]
-fn ended(child: &mut Child) -> std::io::Result<bool> {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-    let pid = Pid::from_raw(child.id() as i32).expect("a child has an ID");
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    Ok(waitid(WaitId::Pid(pid), options)?.is_some())
-}
-
-#[cfg(not(unix))]
-fn ended(child: &mut Child) -> std::io::Result<bool> {
-    Ok(child.try_wait()?.is_some())
-}
-
 fn execute(
     argv: &[String],
     tree: &Worktree,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(bool, String), String> {
-    let log = tree.path.with_extension("check.log");
-    let result = execute_into(&log, argv, tree, cancelled);
-    let _ = fs::remove_file(&log);
-    result
-}
-
-fn execute_into(
-    log: &Path,
-    argv: &[String],
-    tree: &Worktree,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<(bool, String), String> {
-    let failed = |error: std::io::Error| error.to_string();
-    let output = File::create(log).map_err(failed)?;
     let mut command = Command::new(&argv[0]);
-    command
-        .args(&argv[1..])
-        .current_dir(&tree.path)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(output.try_clone().map_err(failed)?)
-        .stderr(output);
+    command.args(&argv[1..]).current_dir(&tree.path).env_clear();
     for name in ENVIRONMENT {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{}: {error}", argv[0]))?;
-    let deadline = Instant::now() + TIMEOUT;
-    let status = loop {
-        if ended(&mut child).map_err(failed)? {
-            break stop(&mut child).ok_or("its result is unknown")?;
-        }
-        let late = Instant::now() > deadline;
-        if late || cancelled() {
-            stop(&mut child);
-            return Err(match late {
-                true => format!("it took longer than {} minutes", TIMEOUT.as_secs() / 60),
-                false => "stopped before it finished".into(),
-            });
-        }
-        thread::sleep(INTERVAL);
-    };
-    let output = fs::read(log).map_err(failed)?;
-    let output = String::from_utf8_lossy(&output);
-    let start = output.ceil_char_boundary(output.len().saturating_sub(SHOWN));
-    let output = format!("{status}\n{}", output[start..].trim());
-    Ok((status.success(), output))
+    let log = tree.path.with_extension("check.log");
+    let output = command::execute(command, &log, (0, SHOWN), TIMEOUT, cancelled)?;
+    let status = output.status?;
+    Ok((status.success(), format!("{status}\n{}", output.text)))
 }
 
 /// Run some checks, one after the other. They cannot change the files, except
@@ -306,7 +239,7 @@ pub fn offer_checks(context: &Context, parts: Parts) -> Result<Parts, CallbackEr
 mod tests {
     use super::*;
     use crate::git;
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, fs};
 
     #[test]
     fn a_check_reports_its_result_and_cannot_change_files_or_outlive_a_stop() {

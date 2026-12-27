@@ -299,6 +299,17 @@ impl Worktree {
         Ok(names.split_terminator('\0').map(Into::into).collect())
     }
 
+    /// Let `HEAD` name this commit again and no branch, without touching files.
+    /// Whether it did not.
+    pub fn detach(&self, commit: &str) -> Result<bool, String> {
+        let attached = run(self.git().args(["symbolic-ref", "--quiet", "HEAD"]), None).is_ok();
+        if !attached && self.head()? == commit {
+            return Ok(false);
+        }
+        let options = ["update-ref", "--no-deref", "HEAD", commit];
+        run(self.git().args(options), None).map(|_| true)
+    }
+
     pub fn head(&self) -> Result<String, String> {
         Ok(run(self.git().args(["rev-parse", "HEAD"]), None)?
             .trim()
