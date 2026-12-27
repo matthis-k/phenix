@@ -223,6 +223,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
     let ModelBuild {
         provider,
         model,
+        effort,
         authority,
         codecs,
         limits,
@@ -250,6 +251,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
                 Arc::new(move || target.authorize())
             },
             limits,
+            effort: effort.clone(),
             codecs: codecs.clone(),
             mark_reasoning: mark_reasoning.clone(),
             turn: None,
@@ -264,6 +266,7 @@ struct Backend {
     endpoint: String,
     authorize: Authorize,
     limits: Limits,
+    effort: Option<String>,
     codecs: Codecs,
     /// Learned from a refusal, so that later turns avoid it.
     mark_reasoning: Arc<AtomicBool>,
@@ -300,14 +303,18 @@ impl ModelBackend for Backend {
         let request = {
             let (turn, protocol) = (turn.clone(), self.protocol.clone());
             let (model, limits) = (profile.model.clone(), self.limits);
+            let effort = self.effort.clone();
             let (authorize, mark) = (self.authorize.clone(), self.mark_reasoning.clone());
             move || {
                 let turn = stream::lock(&turn);
+                let effort = effort.as_deref();
                 let body = match &protocol {
                     Wire::Chat(chat) => {
-                        chat.request(&model, &turn, limits, mark.load(Ordering::Relaxed))?
+                        chat.request(&model, effort, &turn, limits, mark.load(Ordering::Relaxed))?
                     }
-                    Wire::Responses { plan } => responses::request(&model, &turn, limits, *plan)?,
+                    Wire::Responses { plan } => {
+                        responses::request(&model, effort, &turn, limits, *plan)?
+                    }
                 };
                 drop(turn);
                 let headers = authorize()
@@ -337,6 +344,7 @@ impl ChatCompletions {
     fn request(
         &self,
         model: &str,
+        effort: Option<&str>,
         turn: &tools::Turn,
         limits: Limits,
         mark_reasoning: bool,
@@ -356,6 +364,9 @@ impl ChatCompletions {
             "stream_options": {"include_usage": true},
             "n": 1,
         });
+        if let Some(level) = effort {
+            body["reasoning_effort"] = json!(level);
+        }
         if let Some(tokens) = limits.completion_tokens {
             body["max_completion_tokens"] = json!(tokens);
         }
@@ -398,13 +409,14 @@ mod tests {
         let turn = tools::Turn::new("second", &[], &context, &Codecs::new()).unwrap();
         let protocol = ChatCompletions::default();
         let bytes = protocol
-            .request("example", &turn, Limits::default(), false)
+            .request("example", None, &turn, Limits::default(), false)
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(body.get("max_completion_tokens").is_none());
         let capped = protocol
             .request(
                 "example",
+                Some("high"),
                 &turn,
                 Limits {
                     completion_tokens: Some(17),
@@ -413,10 +425,10 @@ mod tests {
                 false,
             )
             .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&capped).unwrap()["max_completion_tokens"],
-            17
-        );
+        let capped: Value = serde_json::from_slice(&capped).unwrap();
+        assert_eq!(capped["max_completion_tokens"], 17);
+        assert_eq!(capped["reasoning_effort"], "high");
+        assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["model"], "example");
         assert_eq!(body["messages"][0]["content"], "first");
         assert_eq!(body["messages"][1]["content"], "answer");
@@ -427,6 +439,7 @@ mod tests {
             protocol
                 .request(
                     "example",
+                    None,
                     &turn,
                     Limits {
                         request_bytes: Some(1),
@@ -454,18 +467,20 @@ mod tests {
         let turn = tools::Turn::new("", &[image], &context, &Codecs::new()).unwrap();
         let url = "data:image/png;base64,AQID";
         let chat = ChatCompletions::default()
-            .request("example", &turn, Limits::default(), false)
+            .request("example", None, &turn, Limits::default(), false)
             .unwrap();
         let chat: Value = serde_json::from_slice(&chat).unwrap();
         let part = json!({"type": "image_url", "image_url": {"url": url}});
         let text = json!({"type": "text", "text": "look"});
         assert_eq!(chat["messages"][0]["content"], json!([text, part]));
         assert_eq!(chat["messages"][2]["content"], json!([part]));
-        let plan = responses::request("example", &turn, Limits::default(), true).unwrap();
+        let plan =
+            responses::request("example", Some("high"), &turn, Limits::default(), true).unwrap();
         let plan: Value = serde_json::from_slice(&plan).unwrap();
         let part = json!({"type": "input_image", "image_url": url});
         let text = json!({"type": "input_text", "text": "look"});
         assert_eq!(plan["input"][0]["content"], json!([text, part]));
         assert_eq!(plan["input"][2]["content"], json!([part]));
+        assert_eq!(plan["reasoning"], json!({"effort": "high"}));
     }
 }

@@ -296,6 +296,7 @@ impl SessionPlugin for Agents {
             instructions: ORCHESTRATOR.into(),
         });
         parts = changes::offer_explain_diff(context, parts)?;
+        parts = changes::offer_review_diff(context, parts)?;
         let bind = || (context.service.clone(), id.clone());
         let name = || ("name", text("Name of the agent"), true);
         let (service, parent) = bind();

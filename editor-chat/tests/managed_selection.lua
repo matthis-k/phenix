@@ -379,4 +379,25 @@ tree.press("q")
 open()
 vim.api.nvim_win_close(0, true)
 assert(settled == 1 and failure.kind == "cancelled")
+-- The effort is only a question if the provider reports levels, and it is part of the
+-- selection only if the user chose one.
+do
+  local select_one, asked, answer = vim.ui.select, 0, nil
+  vim.ui.select = function(items, _, done)
+    asked = asked + 1
+    done(items[answer], answer)
+  end
+  local function choose(efforts, index)
+    answer = index
+    local got = {}
+    picker.choose_effort({ model_id = "m" }, "Model", efforts, function(...) got = { ... } end)
+    return got
+  end
+  assert(vim.deep_equal(choose(nil), { { model_id = "m" }, "Model" }) and asked == 0)
+  assert(vim.deep_equal(choose({ "low", "high" }, 1), { { model_id = "m" }, "Model" }) and asked == 1)
+  assert(vim.deep_equal(choose({ "low", "high" }, 3), { { model_id = "m", effort = "high" }, "Model, high" }))
+  assert(choose({ "low" }, nil)[1] == nil)
+  vim.ui.select = select_one
+end
+
 print("Managed folder picker passes")

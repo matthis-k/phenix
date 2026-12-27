@@ -1239,3 +1239,32 @@ fn a_chat_explains_a_diff_from_the_message() {
     assert_eq!(explained["segments"][0]["hunks"], json!([2, 1]));
     assert_eq!(explained["segments"][0]["parts"][0]["to"], 9);
 }
+
+#[test]
+fn a_chat_reviews_a_diff_from_the_message() {
+    let finding = |severity: &str| {
+        json!([{"hunk": 1, "from": 2, "severity": severity, "title": "One", "text": "Breaks"},
+            {"severity": "low", "title": "Two", "text": "No test"}])
+    };
+    let test = Test::new("diff-review", move |session, input| {
+        match (session, input) {
+            (MAIN, "go") => Act::Call(
+                "diff-review",
+                json!({"diff": "d1", "overview": "All", "findings": finding("awful")}),
+            ),
+            (MAIN, text) if text.contains("high, medium or low") => Act::Call(
+                "diff-review",
+                json!({"diff": "d1", "overview": "All", "findings": finding("high")}),
+            ),
+            (_, input) => Act::Say(input.into()),
+        }
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert_eq!(answer, "recorded");
+    let reviewed = &test.service.published(MAIN)["reviewed"];
+    assert_eq!(reviewed["diff"], "d1");
+    let first = json!({"hunk": 1, "from": 2, "severity": "high", "title": "One", "text": "Breaks"});
+    assert_eq!(reviewed["findings"][0], first);
+    assert!(reviewed["findings"][1].get("hunk").is_none());
+}

@@ -6,9 +6,11 @@ local comment = require("phenix.review.comment")
 local explain_diff = require("phenix.review.explain")
 local git = require("phenix.review.git")
 local guide = require("phenix.review.guide")
+local message = require("phenix.review.message")
 local page = require("phenix.review.page")
 local paint = require("phenix.review.paint")
 local record = require("phenix.review.record")
+local remarks = require("phenix.review.remarks")
 local sides = require("phenix.review.sides")
 local sources = require("phenix.review.sources")
 
@@ -29,7 +31,7 @@ local M = {}
 ---@field loaded? phenix.review.Hunk[] the hunks that the page still shows
 ---@field folds phenix.review.Fold[] where the page has them now
 ---@field closed table<string, boolean> which of them are closed, by key; the others are if the user has seen them
----@field asked? string who explains it now
+---@field asked? string who explains or reviews it now
 ---@field chat boolean whether the plugin is there that an agent needs
 ---@field stacked? boolean both sides of a hunk below each other, although there is room
 ---@field fits? boolean whether there is room for two sides
@@ -45,11 +47,11 @@ local M = {}
 local HELP = {
   "<Tab>    the hunk is seen: close its fold, go to the next one",
   "<S-Tab>  go to the previous hunk",
-  "x        the hunk is seen, or not",
+  "x        the hunk is seen, or not; on a finding, dismiss it, or not",
   "za       close or open a hunk or a part, zM all, zR none",
   "c        comment on the line, the selection or the part; while a",
   "         comment is open, add the lines to it; on a comment, change",
-  "         it; an empty one is removed",
+  "         it; an empty one is removed; on a finding, make it your comment",
   "<CR>     on code: the whole file, before and after",
   "         on a comment or finding: go to its lines",
   "gl       the same file with language servers",
@@ -59,7 +61,10 @@ local HELP = {
   "A        approve: merge this commit into your checkout",
   "X        discard: delete the branch",
   "<leader>pe",
-  "         let an agent explain the change; choose its model first",
+  "         let an agent explain the change; choose its model and effort",
+  "<leader>pr",
+  "         let an agent review the change; its findings stay with you until",
+  "         you make a comment of one",
   "R        load what changed since",
   "q        close; comments stay",
 }
@@ -83,7 +88,7 @@ local function decided()
   vim.api.nvim_exec_autocmds("User", { pattern = "PhenixReviewDecided", modeline = false })
 end
 
-local close, load, show_first, ask_for_explanation
+local close, load, show_first
 
 -- Page ----------------------------------------------------------------------
 
@@ -298,7 +303,8 @@ local function show(review, index)
   if line == nil then return end
   local top = line
   while top > 1 and review.rows[top - 1].about == review.rows[line].about and not review.rows[top].part
-    and review.rows[top - 1].hunk == nil and review.rows[top - 1].to == nil and review.rows[top - 1].note == nil do
+    and review.rows[top - 1].hunk == nil and review.rows[top - 1].to == nil and review.rows[top - 1].note == nil
+    and review.rows[top - 1].remark == nil do
     top = top - 1
   end
   vim.api.nvim_win_call(review.window, function()
@@ -339,6 +345,11 @@ local function step(review, offset)
 end
 
 local function toggle_seen(review)
+  local remark = row_here(review).remark
+  if remark ~= nil then
+    remark.done = remark.done == nil and "dismissed" or nil
+    return changed(review)
+  end
   local index = row_here(review).hunk
   if index == nil then return end
   set_seen(review, index, not review.record.viewed[review.keys[index]])
@@ -402,6 +413,9 @@ end
 
 local function edit(review, note, refs)
   comment.write(review, note, refs, function(kept)
+    for _, remark in ipairs(kept.remark and review.record.review and review.record.review.remarks or {}) do
+      if remark.id == kept.remark then remark.done = kept.text ~= "" and "taken" or nil end
+    end
     local others = vim.tbl_filter(function(item) return item.id ~= kept.id end, review.record.notes)
     if kept.text == "" then
       review.record.notes = others
@@ -416,6 +430,15 @@ local function edit(review, note, refs)
   end)
 end
 
+-- A finding becomes a comment that the user can change before anybody gets it.
+local function take_over(review, remark, about)
+  for _, note in ipairs(review.record.notes) do
+    if note.remark == remark.id then return edit(review, vim.deepcopy(note), {}) end
+  end
+  edit(review, { id = tostring(vim.uv.hrtime()), text = remarks.comment(remark), about = about,
+    refs = { remark.ref }, remark = remark.id }, {})
+end
+
 local function start_comment(review, refs, about)
   edit(review, { id = tostring(vim.uv.hrtime()), text = "", about = about, refs = {} }, refs)
 end
@@ -427,6 +450,9 @@ local function write_comment(review)
   local row = review.rows[last]
   if first == last and row.note ~= nil and review.editor == nil then
     return edit(review, vim.deepcopy(row.note), {})
+  end
+  if first == last and row.remark ~= nil and review.editor == nil then
+    return take_over(review, row.remark, row.about or comment.WHOLE)
   end
   start_comment(review, selection(review, first, last, column), row.about or comment.WHOLE)
 end
@@ -460,7 +486,7 @@ local function go(review)
   local row = row_here(review)
   if row.hunk ~= nil then return open_code(review) end
   if row.to ~= nil then return show(review, row.to) end
-  local ref = row.note and row.note.refs[1]
+  local ref = row.note and row.note.refs[1] or row.remark and row.remark.ref
   if row.finding ~= nil then
     local path, line = row.finding.text:match("^([^\n]-):(%d+)")
     if path ~= nil and git.commit(review.change.project, row.finding.commit) ~= nil then
@@ -490,14 +516,15 @@ local function send_to(review, session, text)
   local change, notes = review.change, review.record.notes
   close(review)
   require("phenix_nvim.actions").load_session(session, function()
-    record.write(change, { notes = {}, viewed = review.record.viewed, sent = change.commit, guide = review.record.guide })
+    record.write(change, { notes = {}, viewed = review.record.viewed, sent = change.commit,
+      guide = review.record.guide, review = review.record.review })
     decided()
     require("phenix_nvim.runtime").prompt(session, { { kind = "text", text = text } }, function(_, problem)
       if problem == nil then return end
       -- They may not have reached the agent. New ones may exist by now.
       local kept = record.read(change)
       record.write(change, { notes = vim.list_extend(vim.deepcopy(notes), kept.notes), viewed = kept.viewed,
-        guide = kept.guide })
+        guide = kept.guide, review = kept.review })
       decided()
       warn("The turn failed, so your comments are still in the review")
     end)
@@ -569,29 +596,75 @@ local function discard(review)
   say(("Deleted. For now `git branch NAME %s` still brings it back"):format(change.commit:sub(1, 12)))
 end
 
--- Diffs that an agent was asked to explain, by name. The page may be closed before
--- the answer is there.
----@type table<string, { change: phenix.review.Change, hunks: phenix.review.Hunk[], session?: string,
----left_out: string[], state?: string }>
+---@class phenix.review.Task what an agent can do with a diff for the user
+---@field key "guide"|"review" where the record has the result
+---@field published string where the agent has it
+---@field start string
+---@field state string after the name of the model
+---@field failed string
+---@field silent string
+---@field prompt fun(change: phenix.review.Change, hunks: phenix.review.Hunk[], left_out: string[]): string, string[]?
+---@field read fun(change: phenix.review.Change, hunks: phenix.review.Hunk[], published: any, left_out: string[]): table?
+
+---@type table<string, phenix.review.Task>
+local TASKS = {
+  explain = { key = "guide", published = "explained", prompt = explain_diff.prompt, read = explain_diff.guide,
+    start = "Starting an agent that explains this …", state = " explains this …", failed = "No explanation: ",
+    silent = "The agent did not explain the diff. Its session has the answer" },
+  review = { key = "review", published = "reviewed", prompt = remarks.prompt, read = remarks.read,
+    start = "Starting an agent that reviews this …", state = " reviews this …", failed = "No review: ",
+    silent = "The agent did not review the diff. Its session has the answer" },
+}
+
+-- What agents were asked to do, by diff and task. The page may be closed before the
+-- answer is there.
+---@type table<string, { task: phenix.review.Task, change: phenix.review.Change, hunks: phenix.review.Hunk[],
+---session?: string, by?: string, left_out: string[], shortened?: string[], state?: string }>
 local pending = {}
 
+local function name_of(change, kind) return message.id(change) .. " " .. kind end
+
+-- What agents do for this diff now, for the user.
+local function states(change)
+  local found = {}
+  for _, kind in ipairs({ "explain", "review" }) do
+    local wanted = pending[name_of(change, kind)]
+    if wanted ~= nil then found[#found + 1] = wanted.state end
+  end
+  return #found > 0 and table.concat(found, " · ") or nil
+end
+
+-- Show what agents do now wherever the diff is open.
+local function show_states(change)
+  for _, open in pairs(reviews) do
+    if message.id(open.change) == message.id(change) then
+      open.asked = states(change)
+      render(open)
+    end
+  end
+end
+
 ---@return boolean whether an answer arrived
-local function take_answer(id)
-  local wanted = pending[id]
+local function take_answer(name)
+  local wanted = pending[name]
   local agent = wanted and wanted.session and require("phenix_nvim.runtime").agent(wanted.session)
-  local guide = agent and explain_diff.guide(wanted.change, wanted.hunks, (agent.published or {}).explained, wanted.left_out)
-  if guide == nil then return false end
-  guide.left_out = #wanted.left_out > 0 and wanted.left_out or nil
-  pending[id] = nil
+  local result = agent and wanted.task.read(wanted.change, wanted.hunks,
+    (agent.published or {})[wanted.task.published], wanted.left_out)
+  if result == nil then return false end
+  local function some_of(list) return list ~= nil and #list > 0 and list or nil end
+  result.left_out, result.shortened = some_of(wanted.left_out), some_of(wanted.shortened)
+  result.by = wanted.by
+  pending[name] = nil
+  local key = wanted.task.key
   for _, review in pairs(reviews) do
     local change = review.change
     if change.branch == wanted.change.branch and change.project == wanted.change.project then
-      review.asked = nil
-      review.record.guide = guide
+      review.asked = states(change)
+      review.record[key] = result
       save(review)
-      -- Who only waited for it begins with what it explains first.
+      -- Who only waited for an explanation begins with what it explains first.
       local row = row_here(review)
-      local waited = row.head and row.hunk == review.order[1] and next(review.record.viewed) == nil
+      local waited = key == "guide" and row.head and row.hunk == review.order[1] and next(review.record.viewed) == nil
       if load(review, change) == nil then
         render(review)
         if waited then show_first(review) end
@@ -600,7 +673,7 @@ local function take_answer(id)
     end
   end
   local kept = record.read(wanted.change)
-  kept.guide = guide
+  kept[key] = result
   record.write(wanted.change, kept)
   return true
 end
@@ -611,42 +684,37 @@ local function some(paths)
   return #paths > 3 and ("%s and %d more"):format(text, #paths - 3) or text
 end
 
----Let a session of its own explain the diff. The open chats stay as they are, and
----an explanation that is there stays until the new one is complete.
----@param options { model?: string, ask?: boolean } see `start_background` of the chat
+---Let a session of its own explain or review the diff. The open chats stay as they
+---are, and what is there stays until the new result is complete.
+---@param kind "explain"|"review"
+---@param options { model?: string, ask?: boolean, effort?: boolean } see `start_background` of the chat
 ---@param left_out string[] files that the agent does not get
-local function explain(review, options, left_out)
+local function start_task(review, kind, options, left_out)
   local runtime = require("phenix_nvim.runtime")
-  local change, hunks, id = review.change, review.uncut, explain_diff.id(review.change)
-  if pending[id] ~= nil then return say(pending[id].state) end
-  local wanted = { change = change, hunks = hunks, left_out = left_out }
-  pending[id] = wanted
-  local function show_state(text)
-    wanted.state = text
-    for _, open in pairs(reviews) do
-      if explain_diff.id(open.change) == id then
-        open.asked = text
-        render(open)
-      end
-    end
+  local task, change, hunks, name = TASKS[kind], review.change, review.uncut, name_of(review.change, kind)
+  if pending[name] ~= nil then return say(pending[name].state) end
+  local wanted = { task = task, change = change, hunks = hunks, left_out = left_out, state = task.start }
+  pending[name] = wanted
+  show_states(change)
+  local function stop(text)
+    pending[name] = nil
+    show_states(change)
+    if text ~= nil then warn(text) end
   end
-  show_state("Starting an agent that explains this …")
   runtime.start_background(vim.tbl_extend("force", options, { withheld = left_out }), function(session, problem, label)
     if session == nil then
-      pending[id] = nil
-      show_state(nil)
-      if problem and problem.kind ~= "cancelled" then warn(problem.message or "No agent could start") end
-      return
+      return stop(problem and problem.kind ~= "cancelled" and (problem.message or "No agent could start") or nil)
     end
-    wanted.session = session
-    show_state((label or "An agent") .. " explains this …")
-    runtime.prompt(session, { { kind = "text", text = explain_diff.prompt(change, hunks, left_out) } }, function(_, failure)
-      if pending[id] == wanted and not take_answer(id) then
-        pending[id] = nil
-        show_state(nil)
+    wanted.session, wanted.by = session, label or "an agent"
+    wanted.state = (label or "An agent") .. task.state
+    show_states(change)
+    local text
+    text, wanted.shortened = task.prompt(change, hunks, left_out)
+    runtime.prompt(session, { { kind = "text", text = text } }, function(_, failure)
+      if pending[name] == wanted and not take_answer(name) then
         -- The chat adds where the prompt is, but nobody wrote this one.
-        warn(failure and "No explanation: " .. (failure.message or "the agent failed"):gsub(" Your prompt is still.*", "")
-          or "The agent did not explain the diff. Its session has the answer")
+        stop(failure and task.failed .. (failure.message or "the agent failed"):gsub(" Your prompt is still.*", "")
+          or task.silent)
       end
       runtime.end_background(session)
     end)
@@ -654,14 +722,18 @@ local function explain(review, options, left_out)
 end
 
 ---The user pressed the key, so only files that Git does not know need a question.
-function ask_for_explanation(review, options)
-  if not review.chat then return warn("Only the Phenix chat plugin can explain a diff") end
-  if review.asked then return say(review.asked) end
-  local untracked = review.change.untracked or {}
-  if #untracked == 0 then return explain(review, options, {}) end
+---@param kind "explain"|"review"
+local function ask_for(review, kind)
+  if not review.chat then return warn("Only the Phenix chat plugin can " .. kind .. " a diff") end
+  local running = pending[name_of(review.change, kind)]
+  if running ~= nil then return say(running.state) end
+  local untracked, options = review.change.untracked or {}, { ask = true, effort = true }
+  if #untracked == 0 then return start_task(review, kind, options, {}) end
   vim.ui.select({ "Leave them out", "Share them, too" }, { prompt = "Not in Git: " .. some(untracked) },
     function(_, choice)
-      if choice ~= nil and reviews[review.tab] == review then explain(review, options, choice == 1 and untracked or {}) end
+      if choice ~= nil and reviews[review.tab] == review then
+        start_task(review, kind, options, choice == 1 and untracked or {})
+      end
     end)
 end
 
@@ -677,7 +749,7 @@ local function offer_explanation(review)
     format_item = function(answer) return answer[1] end,
   }, function(answer)
     if answer == nil or reviews[review.tab] ~= review then return end
-    if answer[2] ~= nil then return explain(review, {}, answer[2]) end
+    if answer[2] ~= nil then return start_task(review, "explain", {}, answer[2]) end
     review.record.declined = review.change.commit
     save(review)
   end)
@@ -713,7 +785,8 @@ local function map_keys(review)
   map("S", send, "send the comments to the agent")
   map("A", approve, "approve and merge")
   map("X", discard, "discard the branch")
-  map("<leader>pe", function() ask_for_explanation(review, { ask = true }) end, "explain with a model")
+  map("<leader>pe", function() ask_for(review, "explain") end, "explain with a model")
+  map("<leader>pr", function() ask_for(review, "review") end, "review with a model")
   map("R", M.reload, "load what the agent did since")
   map("q", close, "close")
   map("g?", help, "help")
@@ -738,7 +811,7 @@ function load(review, change)
   review.uncut = hunks
   hunks, explained, review.whole = guide.cut(hunks, found and found.cuts or {}, explained)
   review.change, review.hunks, review.guide, review.newer = change, hunks, found, nil
-  review.asked = (pending[explain_diff.id(change)] or {}).state
+  review.asked = states(change)
   review.record = kept
   review.segments, review.rest = guide.arrange(hunks, found and found.segments or {}, explained)
   review.keys = vim.tbl_map(key_of, hunks)
@@ -811,7 +884,7 @@ end
 
 ---Take over what agents tell. Shown code changes only when the user asks.
 function M.refresh()
-  for id in pairs(pending) do take_answer(id) end
+  for name in pairs(pending) do take_answer(name) end
   if next(reviews) == nil then return end
   for _, change in ipairs(changes.all()) do
     for _, review in pairs(reviews) do
@@ -900,9 +973,9 @@ local function open_with(change, problem, options)
   end
   local review = M.open(change)
   if review == nil or not review.chat or ai == false or ai == nil and not change.context then return end
-  if change.running or review.asked or review.guide ~= nil and guide.current(review.guide, review.change) then return end
+  if change.running or pending[name_of(review.change, "explain")] or review.guide ~= nil and guide.current(review.guide, review.change) then return end
   if ai ~= nil then
-    explain(review, { model = type(ai) == "string" and ai or nil }, review.change.untracked or {})
+    start_task(review, "explain", { model = type(ai) == "string" and ai or nil }, review.change.untracked or {})
   elseif review.record.declined ~= review.change.commit then
     -- The page comes first, so that the user knows what the question is about.
     vim.schedule(function() if reviews[review.tab] == review then offer_explanation(review) end end)

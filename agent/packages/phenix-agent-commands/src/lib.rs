@@ -72,6 +72,7 @@ struct ChatModel<'a> {
     plugins: Plugins,
     instance: &'a ProviderInstance,
     model: &'a binding::Model,
+    effort: Option<&'a str>,
     limits: Limits,
 }
 
@@ -88,6 +89,7 @@ fn chat_kernel(
                 chat.plugins,
                 &chat.model.protocol_id,
                 &chat.model.model_id,
+                chat.effort,
                 chat_codecs(tools)?,
                 chat.limits,
             )
@@ -618,6 +620,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         plugins,
         instance: &instance,
         model: &model,
+        effort: None,
         limits: provider_limits,
     };
     let show = match frontend {

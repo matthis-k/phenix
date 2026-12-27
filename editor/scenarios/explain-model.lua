@@ -34,6 +34,7 @@ return scenario("choose the model that explains a diff", {
   wait_for({ type = "text", text = "month 12% · 5h", window = 0 }),
   look({ window = 0 }),
   keys("G<CR>"),
+  -- Only the key asks for the effort, too.
   wait_for("says s-2"),
 
   -- The key always asks. What is there stays until the new one is complete.
@@ -45,6 +46,16 @@ return scenario("choose the model that explains a diff", {
   expect("says s-2"),
   keys("<Space>pe", { interval_ms = 50 }),
   wait_for({ type = "window", title = "Choose a model / OpenCode Go" }),
+  keys("<CR>"),
+  -- Without this answer nothing starts.
+  wait_for("Effort of OpenCode Go / GLM 5.3-Flash"),
+  keys("<Esc>"),
+  wait_for_no("Effort of OpenCode Go"),
+  expect("says s-2"),
+  keys("<Space>pe", { interval_ms = 50 }),
+  wait_for({ type = "window", title = "Choose a model / OpenCode Go" }),
+  keys("<CR>"),
+  wait_for("Effort of OpenCode Go"),
   keys("<CR>"),
   wait_for("says s-3"),
   keys("q"),

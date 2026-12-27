@@ -39,6 +39,9 @@ pub struct Binding {
     session_id: String,
     workspace: (u64, u64),
     pub model: Model,
+    /// The chosen level of effort. `None` keeps the model's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub access: Access,
     /// A session without this never gets access to the project later.
     #[serde(default, rename = "preset", skip_serializing_if = "Option::is_none")]
@@ -121,6 +124,7 @@ impl Binding {
         id: &str,
         cwd: &Path,
         model: Model,
+        effort: Option<String>,
         access: Access,
         project: Option<ProjectAccess>,
     ) -> io::Result<Self> {
@@ -128,6 +132,7 @@ impl Binding {
             session_id: id.into(),
             workspace: workspace(cwd)?,
             model,
+            effort,
             access,
             project,
             started: None,
@@ -204,9 +209,10 @@ impl Editable {
         &self.current.value
     }
 
-    pub fn rebound(&self, model: Model, access: Access) -> Binding {
+    pub fn rebound(&self, model: Model, effort: Option<String>, access: Access) -> Binding {
         Binding {
             model,
+            effort,
             access,
             ..self.current.value.clone()
         }

@@ -18,7 +18,7 @@ use phenix_agent::{
 use phenix_graph::{Failure, process::Cancellation};
 use phenix_provider::{
     Anonymous, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelDiscovery, ModelProtocol,
-    ProtocolDefinition, ProviderDefinition,
+    ProtocolDefinition, ProviderDefinition, valid_effort,
 };
 use phenix_provider_json::Codecs;
 use std::{
@@ -87,12 +87,17 @@ impl ModelProtocol for ClaudeCode {
         let ModelBuild {
             provider,
             model,
+            effort,
             codecs,
             limits,
             ..
         } = build;
         if !valid_model(&model) {
             return Err(fail("invalid Claude Code model ID"));
+        }
+        // Like the model, this becomes a process argument.
+        if effort.as_deref().is_some_and(|level| !valid_effort(level)) {
+            return Err(fail("invalid Claude Code effort"));
         }
         if limits.completion_tokens.is_some() {
             return Err(fail("Claude Code cannot enforce a completion token limit"));
@@ -103,6 +108,7 @@ impl ModelProtocol for ClaudeCode {
             ModelProfile::new(provider, model),
             move || Backend {
                 executable: executable.clone(),
+                effort: effort.clone(),
                 codecs: codecs.clone(),
                 limits,
                 paused: Paused::default(),
@@ -132,6 +138,7 @@ fn pause(paused: &Paused, session: Option<Session>) -> Option<Session> {
 
 struct Backend {
     executable: PathBuf,
+    effort: Option<String>,
     codecs: Codecs,
     limits: Limits,
     paused: Paused,
@@ -155,6 +162,7 @@ impl ModelBackend for Backend {
                 Session::start(
                     &self.executable,
                     &profile.model,
+                    self.effort.as_deref(),
                     prompt::render(&text, &images, &context, &self.codecs)?,
                     self.codecs.bind(&context.tools)?,
                     self.limits,

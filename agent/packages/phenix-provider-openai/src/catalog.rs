@@ -124,6 +124,7 @@ impl AccountCatalog {
                             id: model.slug,
                             label: Some(model.display_name),
                             images: None,
+                            efforts: model.efforts,
                         })
                         .collect()
                 })

@@ -441,7 +441,7 @@ local function selects_models(client)
 end
 
 ---@param options? { accounts?: boolean, note?: string, remember?: boolean }
----@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?, efforts: string[]?)
 local function choose_managed(client, session_id, options, callback)
   local management = management_of(client)
   local model = LastModel.get()
@@ -463,12 +463,12 @@ local function choose_managed(client, session_id, options, callback)
       if again then state.usage[usage_key(account)] = nil end
       refresh_usage_soon(client, account, done)
     end,
-  }, options or {}), function(selection, problem, label, images)
+  }, options or {}), function(selection, problem, label, images, efforts)
     if selection and (options or {}).remember ~= false then
       LastModel.set({ label = label, selection = selection, images = images })
       emit("status", M.status())
     end
-    callback(selection, problem, label, images)
+    callback(selection, problem, label, images, efforts)
   end)
 end
 
@@ -500,7 +500,8 @@ end
 
 -- Create a session with the model that the user chose last. Ask only if there
 -- is none or its account cannot use it now.
----@param options { model?: string, ask?: boolean, remember?: boolean } `model` by name, or always `ask`
+---@param options { model?: string, ask?: boolean, effort?: boolean, remember?: boolean } `model` by name, or
+---always `ask`; then also for its `effort`
 local function new_managed(client, options, superseded, settled)
   local selections = require("phenix_nvim.managed_selection")
   local function create(selection, label, images, refused)
@@ -521,9 +522,14 @@ local function new_managed(client, options, superseded, settled)
     return false
   end
   local function ask(note)
-    choose_managed(client, nil, { note = note, remember = options.remember }, function(selection, problem, label, images)
+    choose_managed(client, nil, { note = note, remember = options.remember }, function(selection, problem, label, images, efforts)
       if not current() then return end
-      if problem then settled(nil, problem) else create(selection, label, images) end
+      if problem then settled(nil, problem); return end
+      selections.choose_effort(selection, label, options.effort and efforts or nil, function(chosen, name)
+        if not current() then return end
+        if chosen then create(chosen, name, images)
+        else settled(nil, { kind = "cancelled", message = "Model selection cancelled" }) end
+      end)
     end)
   end
   if options.model then
@@ -581,8 +587,8 @@ end
 -- if this host creates sessions without a choice.
 ---Start a session for another plugin. The open chats stay as they are, and so
 ---does the model that new chats start with.
----@param options { model?: string, ask?: boolean, withheld?: string[] } like for a new chat, by name such as
----"ChatGPT/gpt6.3-sol", or always choose from the list; questions about `withheld` files are answered with no
+---@param options { model?: string, ask?: boolean, effort?: boolean, withheld?: string[] } like for a new chat, by
+---name such as "ChatGPT/gpt6.3-sol", or always choose from the list, with its `effort`; questions about `withheld` files are answered with no
 ---@param callback fun(session_id: string?, problem: table?, label: string?)
 function M.start_background(options, callback)
   connected(function(client, err)
@@ -598,7 +604,7 @@ function M.start_background(options, callback)
     if selects_models(client) then
       -- A choice for this must not change new chats, but the first one is better
       -- than to ask again the next time.
-      new_managed(client, { model = options.model, ask = options.ask, remember = LastModel.get() == nil },
+      new_managed(client, { model = options.model, ask = options.ask, effort = options.effort, remember = LastModel.get() == nil },
         function() return false end, settled)
     elseif options.model then
       callback(nil, { kind = "unavailable", message = "This agent does not let the editor choose a model" })

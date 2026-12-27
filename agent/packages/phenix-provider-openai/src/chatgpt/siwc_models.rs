@@ -12,6 +12,8 @@ const MAX_MODELS: usize = 1024;
 pub struct ChatGptModel {
     pub slug: String,
     pub display_name: String,
+    /// Not in the SIWC docs, so a catalog may leave it out.
+    pub efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,12 @@ pub fn parse_chatgpt_models(body: &[u8]) -> Result<Vec<ChatGptModel>, CatalogErr
         result.push(ChatGptModel {
             slug: slug.to_owned(),
             display_name: label.unwrap_or(slug).to_owned(),
+            efforts: entry["supported_reasoning_levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|level| level["effort"].as_str().map(str::to_owned))
+                .collect(),
         });
     }
     Ok(result)
@@ -78,7 +86,8 @@ mod tests {
     #[test]
     fn keep_documented_visible_models_in_original_order() {
         let response = br#"{"models":[
-          {"slug":"gpt-6.1-sol","display_name":"GPT 6.1 Sol","visibility":"list"},
+          {"slug":"gpt-6.1-sol","display_name":"GPT 6.1 Sol","visibility":"list",
+           "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
           {"slug":"hidden-preview","display_name":"Preview","visibility":"hidden"},
           {"slug":"gpt-5.6","display_name":"GPT 5.6","visibility":"list"}
         ]}"#;
@@ -88,10 +97,12 @@ mod tests {
                 ChatGptModel {
                     slug: "gpt-6.1-sol".into(),
                     display_name: "GPT 6.1 Sol".into(),
+                    efforts: vec!["low".into(), "high".into()],
                 },
                 ChatGptModel {
                     slug: "gpt-5.6".into(),
                     display_name: "GPT 5.6".into(),
+                    efforts: Vec::new(),
                 },
             ]
         );
