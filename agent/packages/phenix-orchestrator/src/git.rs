@@ -198,7 +198,7 @@ impl Files {
 }
 
 /// What one commit changed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Change {
     pub files: usize,
     pub added: usize,
@@ -207,6 +207,8 @@ pub struct Change {
     pub rewrote_other: usize,
     /// Removed lines that the same author wrote since the base commit.
     pub rewrote_own: usize,
+    /// Why the rewritten lines are not all counted.
+    pub uncounted: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -221,6 +223,18 @@ pub struct Worktree {
 impl Worktree {
     /// Check `base` out into a new directory below `parent`.
     pub fn create(project: &Path, parent: &Path, name: &str, base: &str) -> Result<Self, String> {
+        // A worktree has the whole repository, which is more than the user gave.
+        if !run(git(project).args(["rev-parse", "--show-prefix"]), None)?
+            .trim()
+            .is_empty()
+        {
+            return Err(
+                "the project is a folder inside a Git repository, so agents can only \
+                        read it; to let them write, the user must give them the repository's \
+                        top folder"
+                    .into(),
+            );
+        }
         let base = format!("{base}^{{commit}}");
         let base = run(
             git(project).args([
@@ -471,13 +485,26 @@ impl Worktree {
             return Ok(change);
         }
         for (file, ranges) in removed {
+            // `blame.ignoreRevsFile` may name a file that this project does not have,
+            // and then Git fails. It cannot be unset, only not read.
             let blame = run(
                 self.git()
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
                     .args(["blame", "--porcelain"])
                     .args(ranges)
                     .args([from, "--", file]),
                 None,
-            )?;
+            );
+            let blame = match blame {
+                Ok(blame) => blame,
+                // The project's own settings can have it, too. The work matters more
+                // than its statistics.
+                Err(error) => {
+                    change.uncounted = Some(error);
+                    break;
+                }
+            };
             for line in blame.lines().filter(|line| !line.starts_with('\t')) {
                 let commit = line.split(' ').next().unwrap_or_default();
                 match authors.get(commit) {
@@ -615,6 +642,13 @@ pub(crate) mod tests {
         let change = tree.change(&base, &second, &third, "b").unwrap();
         // `one` was there before.
         assert_eq!((change.removed, change.rewrote_own), (2, 1));
+        assert_eq!(change.uncounted, None);
+        // Git's blame fails with this.
+        let missing = ["config", "blame.ignoreRevsFile", ".git-blame-ignore-revs"];
+        run(git(&project).args(missing), None).unwrap();
+        let change = tree.change(&base, &second, &third, "b").unwrap();
+        assert_eq!((change.removed, change.rewrote_own), (2, 0));
+        assert!(change.uncounted.unwrap().contains(".git-blame-ignore-revs"));
 
         assert_eq!(
             fs::read_to_string(project.join("file")).unwrap(),
@@ -628,6 +662,10 @@ pub(crate) mod tests {
         let again = Worktree::open(&project, &tree.path).unwrap();
         assert_eq!(again.head().unwrap(), third);
         assert!(Worktree::create(&project, &trees, "x", "--help").is_err());
+        let folder = project.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let refused = Worktree::create(&folder, &trees, "x", "HEAD").unwrap_err();
+        assert!(refused.contains("top folder"), "{refused}");
         fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 

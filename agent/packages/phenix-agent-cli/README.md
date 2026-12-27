@@ -775,7 +775,8 @@ An agent is an ordinary session. `session/list` names its parent, and `session/l
 opens it, also while it works. You can write to it; the chat that started it gets
 a note. A message to a busy session waits. Cancelling the first chat also stops its
 agents. After a restart, agents are listed as stopped and continue with the next
-message. A review does not continue by itself after a restart, but its branch stays.
+message. A review cannot continue after a restart, but its branch stays: start a new
+review with that branch as its base.
 
 Agents have no files by default. Two options give them a Git project:
 
@@ -796,7 +797,8 @@ phenix-agent run --frontend acp --session-root /private/session-root \
   work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout
   or your branches and merges nothing. If you moved that branch or have it checked
   out, the next commits go to `phenix/NAME-ID-2`, and so on. Worktrees that were unused for two weeks
-  are removed; branches stay.
+  are removed; branches stay. If the project is a folder inside a repository, agents
+  can only read it, because a worktree always holds the whole repository.
 - `--agent-check` adds a command that the host runs in a worktree after each change.
   Agents can also run it, but cannot change it. It **runs code that a model wrote,
   with your permissions**, gets only a few harmless environment variables, and ends

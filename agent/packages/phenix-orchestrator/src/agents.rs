@@ -446,6 +446,7 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
         let reply = Reply {
             session: session.id.clone(),
             intro: "I reviewed your change. Please work on these points:".into(),
+            restarted: None,
         };
         Change::new(session.display_name(), &tree, &before, reply)
     });

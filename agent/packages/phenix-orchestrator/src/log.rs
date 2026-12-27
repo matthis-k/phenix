@@ -257,6 +257,7 @@ fn summary(id: &str, records: &[&Value]) -> Value {
         "outcome": end.map_or(json!("not finished"), |end| end["outcome"].clone()),
         "rounds": rounds.len(), "added": added, "removed": sum("removed"),
         "rewritten": twice,
+        "rewritten_uncounted": rounds.iter().find_map(|round| round["uncounted"].as_str()),
         "rewritten_percent": (twice * 100).checked_div(added).unwrap_or(0),
         "models": models, "findings_that_came_back": returned,
         "rounds_that_closed_nothing": idle,
@@ -283,6 +284,9 @@ fn render(run: &Value) -> String {
          later ({} % of the added ones)",
         run["added"], run["removed"], run["rewritten"], run["rewritten_percent"]
     );
+    if let Some(error) = run["rewritten_uncounted"].as_str() {
+        let _ = writeln!(text, "  not all replaced lines could be counted: {error}");
+    }
     for (model, numbers) in run["models"].as_object().into_iter().flatten() {
         let _ = writeln!(
             text,
