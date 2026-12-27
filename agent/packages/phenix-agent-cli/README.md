@@ -760,6 +760,12 @@ agents together, without cached input. `rounds` of `session.review` is the defau
 round limit. Your own messages are never limited, and `--max-tool-calls` and similar
 options do not apply to agents.
 
+Agents do not talk to each other. The chat can attach the last report of one agent to a
+message for another one. Phenix adds the text word for word, below a line that starts with
+"Attached by Phenix" and names the agent and its model, and tells the chat what was
+delivered and when the receiver reads it. An unknown agent or one without a report is an
+error, and nothing is sent. A report over 64 KiB is cut, and both sides see that.
+
 An agent is an ordinary session. `session/list` names its parent, and `session/load`
 opens it, also while it works. You can write to it; the chat that started it gets
 a note. A message to a busy session waits. Cancelling the first chat also stops its

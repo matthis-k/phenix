@@ -84,7 +84,7 @@ impl Message {
 
     /// What [`Message::split`] needs to undo `join`. Nothing for one message of
     /// the user.
-    pub(crate) fn parts(messages: &[Self]) -> Vec<PromptPart> {
+    pub fn parts(messages: &[Self]) -> Vec<PromptPart> {
         if let [message] = messages
             && message.origin == Origin::User
         {

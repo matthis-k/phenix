@@ -556,6 +556,108 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
 }
 
 #[test]
+fn an_agent_gets_the_report_of_another_one_word_for_word() {
+    const REPORT: &str = "  1. ünsafe `x`\n\n\t- why: \\ \"quoted\"\n---\nend";
+    let test = Test::new("attach", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-start", json!({"name": "a", "task": "look"})),
+        (MAIN, "pass on") => Act::Call(
+            "agent-start",
+            json!({"name": "b", "task": "judge", "model": "one", "attach": ["a"]}),
+        ),
+        (MAIN, "more") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "again", "attach": ["a", "a"]}),
+        ),
+        (MAIN, "old") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "x", "attach": ["old"]}),
+        ),
+        (MAIN, "bare") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "see the attached report"}),
+        ),
+        (MAIN, "unknown") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "x", "attach": ["nobody"]}),
+        ),
+        (MAIN, "early") => Act::Call("agent-start", json!({"name": "slow", "task": "hang"})),
+        (MAIN, "too early") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "x", "attach": ["slow"]}),
+        ),
+        ("a", _) => say(REPORT),
+        ("slow", _) => Act::Hang,
+        (_, input) => Act::Say(format!("{session}: {input}")),
+    });
+    let ask = |text: &str| {
+        test.write(text);
+        test.turn().1
+    };
+    let last = |session: &str| test.exchanges(session).pop().unwrap().received;
+    ask("go");
+    test.turn();
+    // The journal keeps the text as the model wrote it; a report has no margin.
+    let report = REPORT.trim();
+    let attached = format!(
+        "\n\n---\nAttached by Phenix, word for word: the last report of agent a \
+         (test/parent)\n\n{report}"
+    );
+    let answer = ask("pass on");
+    assert!(answer.contains("\"reads_the_task\":\"now\""), "{answer}");
+    let told = json!({"report_of": "a", "model": "test/parent", "bytes": report.len()});
+    let told = format!("\"attached\":[{told}]");
+    assert!(answer.contains(&told), "{answer}");
+    test.turn();
+    assert_eq!(last("b"), format!("judge{attached}"));
+    let answer = ask("more");
+    assert!(answer.contains(&told), "{answer}");
+    test.turn();
+    assert_eq!(last("b"), format!("again{attached}"));
+
+    // Only Phenix can say that something is attached.
+    let answer = ask("bare");
+    assert!(answer.contains("\"attached\":[]"), "{answer}");
+    test.turn();
+    assert_eq!(last("b"), "see the attached report");
+
+    let before = test.exchanges("b").len();
+    assert!(ask("unknown").contains("no agent \"nobody\""));
+    ask("early");
+    let answer = ask("too early");
+    assert!(answer.contains("nothing was sent"), "{answer}");
+    assert_eq!(test.exchanges("b").len(), before);
+
+    // After a restart only the journal has the report. What the agent told the
+    // user is none.
+    let mut old = Info::new("s-old");
+    (old.parent, old.kind) = (Some(MAIN.into()), Some("agent".into()));
+    old.name = Some("old".into());
+    let agent = test.host.compose(&old, "test/one");
+    let turns = [
+        (Message::from_session(MAIN, "main", "look"), "old report"),
+        (Message::user("hi"), "hello"),
+    ];
+    for (message, answer) in turns {
+        let parts = Message::parts(std::slice::from_ref(&message));
+        let history = agent.history();
+        history
+            .answer(message.prompt, parts, answer.into())
+            .unwrap();
+    }
+    test.service.open(old, agent).unwrap();
+    ask("old");
+    test.turn();
+    assert!(last("b").ends_with("agent old (unknown model)\n\nold report"));
+
+    let main = &test.exchanges(MAIN)[0];
+    let instructions = &main.context.as_ref().unwrap().instructions;
+    assert!(
+        instructions.contains("run these checks: good"),
+        "{instructions}"
+    );
+}
+
+#[test]
 fn stopping_the_orchestrator_stops_its_agents_without_a_new_turn() {
     let test = Test::new("stop", |session, input| match (session, input) {
         (MAIN, "go") => Act::Call("agent-start", json!({"name": "slow", "task": "wait"})),
