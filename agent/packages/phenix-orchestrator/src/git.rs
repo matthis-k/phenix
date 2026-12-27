@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -53,6 +53,94 @@ fn run(command: &mut Command, input: Option<&str>) -> Result<String, String> {
         return Err(format!("git: {}", error.trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The files that Git knows or would add, in the project or in a worktree of it.
+pub enum Files {
+    Project(PathBuf),
+    Worktree(Worktree),
+}
+
+impl Files {
+    pub fn of(project: &Path, worktree: Option<&Path>) -> Result<Self, String> {
+        Ok(match worktree {
+            Some(path) => Self::Worktree(Worktree::open(project, path)?),
+            None => Self::Project(project.into()),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        match self {
+            Self::Project(path) => path,
+            Self::Worktree(tree) => &tree.path,
+        }
+    }
+
+    fn git(&self) -> Command {
+        let mut command = match self {
+            Self::Project(path) => git(path),
+            Self::Worktree(tree) => tree.git(),
+        };
+        // A path from a model is a path and no pattern.
+        command.arg("--literal-pathspecs");
+        command
+    }
+
+    pub fn list(&self, path: &str) -> Result<Vec<String>, String> {
+        let options = ["--cached", "--others", "--exclude-standard", "-z", "--"];
+        let names = run(self.git().arg("ls-files").args(options).arg(path), None)?;
+        Ok(names.split_terminator('\0').map(Into::into).collect())
+    }
+
+    /// Matching lines up to `limit` bytes, and whether there are more.
+    pub fn search(
+        &self,
+        pattern: &str,
+        path: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, bool), String> {
+        let failed = |error: io::Error| format!("git: {error}");
+        let options = ["-nIE", "--untracked", "--no-color", "--no-textconv"];
+        let mut child = self
+            .git()
+            .arg("grep")
+            .args(options)
+            .args(["-e", pattern, "--", path])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let mut found = Vec::new();
+        let mut output = child.stdout.take().expect("piped");
+        let mut buffer = [0; 8192];
+        while found.len() <= limit && !cancelled() {
+            match output.read(&mut buffer).map_err(failed)? {
+                0 => break,
+                read => found.extend_from_slice(&buffer[..read]),
+            }
+        }
+        if found.len() > limit {
+            // Only whole lines, unless the first one is too long already.
+            let end = found[..limit].iter().rposition(|byte| *byte == b'\n');
+            found.truncate(end.map_or(limit, |end| end + 1));
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok((String::from_utf8_lossy(&found).into_owned(), true));
+        }
+        if cancelled() {
+            let _ = child.kill();
+        }
+        drop(output);
+        let output = child.wait_with_output().map_err(failed)?;
+        // 1 means that nothing was found.
+        if !matches!(output.status.code(), Some(0 | 1)) {
+            let error = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("git: {}", error.trim()));
+        }
+        Ok((String::from_utf8_lossy(&found).into_owned(), false))
+    }
 }
 
 /// What one commit changed.
