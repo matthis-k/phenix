@@ -236,10 +236,6 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
 
     let requests = server.join().unwrap();
     let outcome = |value: Value| value.to_string();
-    assert_eq!(
-        requests[0]["tool_choice"],
-        json!({"type": "auto", "disable_parallel_tool_use": true})
-    );
     assert_eq!(requests[0]["tools"][0]["name"], "tool_0");
     assert_eq!(
         requests[0]["tools"][0]["input_schema"]["required"],
@@ -253,7 +249,7 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
             {"role": "assistant", "content": [{"type": "tool_use", "id": "history_0_0",
                 "name": "tool_0", "input": {"value": "earlier"}}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "history_0_0",
-                "content": outcome(json!({"output": "found", "failure": null})), "is_error": false}]},
+                "content": "found", "is_error": false}]},
             {"role": "user", "content": "next"},
         ])
     );

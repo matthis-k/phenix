@@ -171,7 +171,7 @@ its requests, and `catalog`, the route of the provider's model list:
 
 | Protocol | Offered by | Also takes |
 | --- | --- | --- |
-| `chat-completions` | `protocols.basic` | `parallel_tool_calls_parameter`: `false` if the endpoint rejects that field |
+| `chat-completions` | `protocols.basic` | |
 | `responses` | `protocols.basic` | Without options it is the variant of ChatGPT accounts |
 | `messages` | `protocols.messages` | |
 

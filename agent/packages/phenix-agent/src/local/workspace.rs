@@ -8,7 +8,7 @@ use rustix::fs::{Dir, Mode, OFlags, ResolveFlags, openat2};
 pub mod edit;
 use std::{
     fs::File,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::{Component, Path},
 };
 
@@ -47,20 +47,19 @@ impl Workspace {
         self
     }
 
-    fn open(&self, path: &str, directory: bool) -> Result<File, String> {
-        if self
+    fn approve(&self, tool: &str, argument: &str) -> Result<(), String> {
+        let denied = self
             .approval
             .as_ref()
-            .is_some_and(|check| !check(if directory { LIST } else { READ }, path))
-        {
+            .is_some_and(|check| !check(tool, argument));
+        if denied {
             return Err("project access denied".into());
         }
-        let flags = if directory {
-            OFlags::RDONLY | OFlags::DIRECTORY
-        } else {
-            OFlags::RDONLY
-        };
-        self.open_flags(path, flags)
+        Ok(())
+    }
+
+    fn directory(&self, path: &str) -> Result<File, String> {
+        self.open_flags(path, OFlags::RDONLY | OFlags::DIRECTORY)
     }
 
     fn open_flags(&self, path: &str, flags: OFlags) -> Result<File, String> {
@@ -86,11 +85,24 @@ impl Workspace {
         Ok(File::from(fd))
     }
 
-    pub fn read(&self, path: &str) -> Result<String, String> {
-        let file = self.open(path, false)?;
+    /// Read a file, or only some of its lines: `src/lib.rs:20-80`.
+    pub fn read(&self, wanted: &str) -> Result<String, String> {
+        // The user approves the whole argument.
+        self.approve(READ, wanted)?;
+        let (path, lines) = match lines(wanted) {
+            Some((path, first, last)) => (path, Some((first, last))),
+            None => (wanted, None),
+        };
+        let file = self.open_flags(path, OFlags::RDONLY)?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
-            return Err("expected a bounded regular file".into());
+        if !metadata.is_file() {
+            return Err("expected a regular file".into());
+        }
+        if let Some((first, last)) = lines {
+            return passage(BufReader::new(file), first, last);
+        }
+        if metadata.len() > MAX_BYTES as u64 {
+            return Err("the file is too large; read some of its lines, such as PATH:1-400".into());
         }
         let mut bytes = Vec::new();
         file.take(MAX_BYTES as u64 + 1)
@@ -103,7 +115,9 @@ impl Workspace {
     }
 
     pub fn list(&self, path: &str) -> Result<String, String> {
-        let dir = Dir::new(self.open(path, true)?).map_err(|e| e.to_string())?;
+        self.approve(LIST, path)?;
+        let directory = self.directory(path)?;
+        let dir = Dir::new(directory).map_err(|e| e.to_string())?;
         let mut names = Vec::new();
         let mut bytes = 0;
         for entry in dir {
@@ -124,6 +138,45 @@ impl Workspace {
     }
 }
 
+/// Split `PATH:FIRST-LAST`.
+fn lines(wanted: &str) -> Option<(&str, usize, usize)> {
+    let (path, range) = wanted.rsplit_once(':')?;
+    let (first, last) = range.split_once('-')?;
+    Some((path, first.parse().ok()?, last.parse().ok()?))
+}
+
+fn passage(mut file: impl BufRead, first: usize, last: usize) -> Result<String, String> {
+    if first == 0 || last < first {
+        return Err("lines count from 1, and the last one is not before the first".into());
+    }
+    let mut text = String::new();
+    let mut number = 0;
+    let mut line = Vec::new();
+    while number < last {
+        line.clear();
+        let limit = MAX_BYTES as u64 + 1;
+        let read = file
+            .by_ref()
+            .take(limit)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        number += 1;
+        if read as u64 == limit || (number >= first && text.len() + read > MAX_BYTES) {
+            return Err("these lines exceed the limit of 128 KiB".into());
+        }
+        if number >= first {
+            text.push_str(std::str::from_utf8(&line).map_err(|_| "workspace file is not UTF-8")?);
+        }
+    }
+    if number < first {
+        return Err(format!("the file has only {number} lines"));
+    }
+    Ok(text)
+}
+
 /// Both tools use the same capability without exposing its directory handle.
 /// This plugin can be placed in any host-selected environment.
 pub struct ReadWorkspace;
@@ -133,7 +186,10 @@ impl PluginInstance for ReadWorkspace {
         Tool::with_resource(READ, WORKSPACE, |workspace: &Workspace, path: String| {
             workspace.read(&path)
         })
-        .description("Read a UTF-8 file relative to the granted workspace root (128 KiB max)")
+        .description(
+            "Read a UTF-8 file relative to the granted workspace root (128 KiB max), or only some \
+             of its lines: src/lib.rs:20-80",
+        )
         .register(registrar)?;
         Tool::with_resource(LIST, WORKSPACE, |workspace: &Workspace, path: String| {
             workspace.list(&path)
@@ -179,9 +235,24 @@ mod tests {
         assert!(workspace.list("escape").is_err());
         fs::write(root.join("large"), vec![b'x'; MAX_BYTES + 1]).unwrap();
         assert!(workspace.read("large").is_err());
+        assert!(workspace.read("large:1-1").is_err());
+        fs::write(root.join("lines"), "1\n2\n3\n4").unwrap();
+        for (range, text) in [("1-1", "1\n"), ("2-3", "2\n3\n"), ("4-99", "4")] {
+            assert_eq!(workspace.read(&format!("lines:{range}")).unwrap(), text);
+        }
+        for wrong in ["lines:0-1", "lines:3-2", "lines:5-6", "../outside:1-1"] {
+            assert!(workspace.read(wrong).is_err(), "{wrong}");
+        }
+        fs::write(root.join("many"), "line\n".repeat(MAX_BYTES)).unwrap();
+        assert!(workspace.read("many").is_err());
+        assert_eq!(workspace.read("many:90000-90001").unwrap(), "line\nline\n");
         fs::rename(&root, parent.join("renamed")).unwrap();
         fs::create_dir(&root).unwrap();
         assert_eq!(workspace.read("nested/text").unwrap(), "contents");
+        // The user approves the lines, not only the file.
+        let workspace = workspace.with_approval(|_, value| value == "lines:1-1");
+        assert!(workspace.read("lines:1-1").is_ok());
+        assert!(workspace.read("lines").is_err());
         fs::remove_dir_all(parent).unwrap();
     }
 }

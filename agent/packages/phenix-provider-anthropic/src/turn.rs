@@ -8,8 +8,8 @@ use anthropic::types::messages::{
 use base64::prelude::{BASE64_STANDARD, Engine};
 use phenix_agent::{PromptImage, ToolCall, ToolResult, TurnPrompt, model::context::ModelContext};
 use phenix_graph::Failure;
-use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
-use serde_json::{Value, json};
+use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, failure, tool_name};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -79,7 +79,7 @@ impl Turn {
                 messages.push(MessageParam::assistant(content));
                 messages.push(MessageParam::user([answer(
                     &id,
-                    codecs.outcome(call, &tool.outcome)?,
+                    codecs.answer(call, &tool.outcome)?,
                     tool.outcome.failure().is_some(),
                 )]));
                 position = next;
@@ -155,10 +155,11 @@ impl Turn {
         // Signed thinking blocks must return unchanged to this model.
         // Never persist them in the provider-neutral journal.
         self.messages.push(message.into());
-        self.results
-            .extend(rejections.into_iter().map(|Rejection { id, reason }| {
-                answer(&id, json!({"output": null, "failure": reason}), true)
-            }));
+        self.results.extend(
+            rejections
+                .into_iter()
+                .map(|Rejection { id, reason }| answer(&id, failure(&reason), true)),
+        );
         Ok(self.next())
     }
 
@@ -172,7 +173,7 @@ impl Turn {
         let outcome = result.outcome();
         self.results.push(answer(
             &id,
-            codecs.outcome(&call, outcome)?,
+            codecs.answer(&call, outcome)?,
             outcome.failure().is_some(),
         ));
         Ok(self.next())
@@ -212,9 +213,9 @@ fn visible(text: &str) -> Vec<ContentBlockParam> {
     vec![ContentBlockParam::text(text)]
 }
 
-fn answer(id: &str, outcome: Value, failed: bool) -> ContentBlockParam {
+fn answer(id: &str, outcome: String, failed: bool) -> ContentBlockParam {
     ToolResultBlockParam::new(id)
-        .content(outcome.to_string())
+        .content(outcome)
         .is_error(failed)
         .into()
 }

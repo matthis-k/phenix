@@ -1,9 +1,7 @@
 //! The Claude API with a Console API key. A Claude plan is a different way to
 //! pay with its own provider, `claude-code`; neither replaces the other.
 //! <https://platform.claude.com/docs/en/api/messages>
-use anthropic::types::messages::{
-    CacheControlEphemeral, MessageCreateParams, ToolChoice, ToolChoiceAuto,
-};
+use anthropic::types::messages::{CacheControlEphemeral, MessageCreateParams};
 use phenix_agent::{
     ModelInput,
     model::{Model, ModelBackend, ModelOutput, ModelProfile, ModelStream},
@@ -224,9 +222,7 @@ fn request(
     }
     let tools = turn.declarations()?;
     if !tools.is_empty() {
-        params = params.tools(tools).tool_choice(ToolChoice::Auto(
-            ToolChoiceAuto::new().disable_parallel_tool_use(true),
-        ));
+        params = params.tools(tools);
     }
     let mut body = serde_json::to_value(&params)
         .map_err(|error| Failure::external("Anthropic request serialization failed", error))?;

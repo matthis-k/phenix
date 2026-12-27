@@ -42,7 +42,6 @@ mod roundtrip;
 pub struct ChatCompletions {
     route: Cow<'static, str>,
     catalog: Option<Cow<'static, str>>,
-    send_parallel_tool_calls: bool,
 }
 
 impl Default for ChatCompletions {
@@ -59,16 +58,7 @@ impl ChatCompletions {
         Self {
             route: route.into(),
             catalog,
-            send_parallel_tool_calls: true,
         }
-    }
-
-    /// Some compatible endpoints reject even `parallel_tool_calls: false`.
-    /// Omit the field for those declarations. Models can request several tools
-    /// at once either way; they run one after the other.
-    pub fn without_parallel_tool_calls_parameter(mut self) -> Self {
-        self.send_parallel_tool_calls = false;
-        self
     }
 }
 
@@ -130,13 +120,6 @@ struct ChatOptions {
     route: String,
     /// Model catalog in the OpenAI format, if the provider has one.
     catalog: Option<String>,
-    /// See [`ChatCompletions::without_parallel_tool_calls_parameter`].
-    #[serde(default = "enabled")]
-    parallel_tool_calls_parameter: bool,
-}
-
-fn enabled() -> bool {
-    true
 }
 
 #[derive(Deserialize)]
@@ -162,12 +145,8 @@ impl PluginInstance for Protocols {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
         registrar.add(ProtocolFactory::new(CHAT_COMPLETIONS, |value| {
             let chat: ChatOptions = options(CHAT_COMPLETIONS, value)?;
-            let protocol = ChatCompletions::with_routes(chat.route, chat.catalog.map(Cow::from));
-            Ok(if chat.parallel_tool_calls_parameter {
-                protocol
-            } else {
-                protocol.without_parallel_tool_calls_parameter()
-            })
+            let catalog = chat.catalog.map(Cow::from);
+            Ok(ChatCompletions::with_routes(chat.route, catalog))
         }))?;
         registrar.add(ProtocolFactory::new(RESPONSES, |value| {
             let ResponsesOptions { route, catalog } = options(RESPONSES, value)?;
@@ -396,9 +375,6 @@ impl ChatCompletions {
         let declarations = turn.declarations();
         if !declarations.is_empty() {
             body["tools"] = json!(declarations);
-            if self.send_parallel_tool_calls {
-                body["parallel_tool_calls"] = json!(false);
-            }
         }
         let bytes =
             serde_json::to_vec(&body).map_err(|_| fail("OpenAI request serialization failed"))?;

@@ -65,7 +65,7 @@ impl EditableWorkspace {
     }
 
     fn create_directories(&self, path: &str) -> Result<(), String> {
-        let mut dir = self.0.open(".", true)?;
+        let mut dir = self.0.directory(".")?;
         for part in path.split('/').filter(|part| *part != ".") {
             match fs::mkdirat(&dir, part, Mode::RWXU) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
@@ -93,7 +93,7 @@ impl EditableWorkspace {
         let parent = path.parent().and_then(Path::to_str).unwrap_or("");
         let dir = self
             .0
-            .open(if parent.is_empty() { "." } else { parent }, true)?;
+            .directory(if parent.is_empty() { "." } else { parent })?;
         let name = path.file_name().ok_or("invalid file name")?;
         fs::unlinkat(&dir, name, AtFlags::empty()).map_err(|error| error.to_string())?;
         Ok("Deleted".into())
@@ -124,7 +124,7 @@ impl EditableWorkspace {
         if self.1.is_some() {
             self.create_directories(parent)?;
         }
-        let dir = self.0.open(parent, true)?;
+        let dir = self.0.directory(parent)?;
         let mut nonce = [0_u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| "temporary name unavailable")?;
         let temporary = format!(".phenix-create-{:032x}", u128::from_ne_bytes(nonce));

@@ -14,8 +14,8 @@ entry directly, in plain Markdown, without mentioning this format. The JSON esca
 that follow its array.";
 const WITHOUT_TOOLS: &str = "You have no tools in this conversation; if a request \
 needs file contents that are not included, ask for them.";
-const WITH_TOOLS: &str = "Phenix runs your tools, and the user may decline a call. Each \
-result is a JSON object with \"output\" and \"failure\". Do not repeat a declined call.";
+const WITH_TOOLS: &str = "Phenix runs your tools, and the user may decline a call. A call \
+that failed returns a JSON object with \"output\" and \"failure\". Do not repeat a declined call.";
 
 pub(crate) fn system(tools: bool) -> String {
     format!(

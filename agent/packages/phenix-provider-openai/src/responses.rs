@@ -78,7 +78,6 @@ pub(super) fn request(
         } else {
             json!(declarations)
         };
-        body["parallel_tool_calls"] = json!(false);
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
     let bytes = serde_json::to_vec(&body).map_err(|_| fail("Responses serialization failed"))?;

@@ -86,19 +86,14 @@ fn delta(value: Value, finish: Value) -> Value {
 #[test]
 fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
     // `responses` says whether that format is used, and then for a plan.
-    for (advanced, omit_parallel, responses) in [
-        (false, false, None),
-        (true, false, None),
-        (true, true, None),
-        (false, false, Some(true)),
-        (true, false, Some(true)),
-        (true, false, Some(false)),
+    for (advanced, responses) in [
+        (false, None),
+        (true, None),
+        (false, Some(true)),
+        (true, Some(true)),
+        (true, Some(false)),
     ] {
-        let protocol = if omit_parallel {
-            super::ChatCompletions::default().without_parallel_tool_calls_parameter()
-        } else {
-            super::ChatCompletions::default()
-        };
+        let protocol = super::ChatCompletions::default();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let route = if responses.is_some() {
@@ -123,8 +118,8 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             };
             let mut first = accept();
             let body = read_request(&mut first, "fixture-key");
-            let expected = (!omit_parallel).then_some(json!(false));
-            assert_eq!(body.get("parallel_tool_calls"), expected.as_ref());
+            // The model may request several tools at once.
+            assert!(body.get("parallel_tool_calls").is_none());
             let name = if advanced { "tool_1" } else { "tool_0" };
             let expected_output = if advanced {
                 json!({"count": 42})
@@ -176,7 +171,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                 assert_eq!(input[4]["call_id"], "call_fixture");
                 let result: Value =
                     serde_json::from_str(input[4]["output"].as_str().unwrap()).unwrap();
-                assert_eq!(result["output"], expected_output);
+                assert_eq!(result, expected_output);
                 reply(
                     &mut second,
                     &[
@@ -219,7 +214,8 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
 
             let mut second = accept();
             let body = read_request(&mut second, "rotated-key");
-            assert_eq!(body.get("parallel_tool_calls"), expected.as_ref());
+            // The model may request several tools at once.
+            assert!(body.get("parallel_tool_calls").is_none());
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 3);
             assert_eq!(messages[1]["content"], "looking");
@@ -227,8 +223,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
             assert_eq!(messages[2]["tool_call_id"], "call_fixture");
             let result: Value =
                 serde_json::from_str(messages[2]["content"].as_str().unwrap()).unwrap();
-            assert_eq!(result["output"], expected_output);
-            assert!(result["failure"].is_null());
+            assert_eq!(result, expected_output);
             reply(
                 &mut second,
                 &[

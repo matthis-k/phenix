@@ -3,7 +3,7 @@ use crate::fail;
 use base64::prelude::{BASE64_STANDARD, Engine};
 use phenix_agent::{PromptImage, ToolCall, ToolResult, TurnPrompt, model::context::ModelContext};
 use phenix_graph::Failure;
-use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
+use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, failure, tool_name};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,7 +106,7 @@ impl Turn {
                     arguments: json!({"value": arguments}).to_string(),
                 };
                 messages.push(request(text, std::slice::from_ref(&wire)));
-                messages.push(answer(&wire.id, codecs.outcome(&tool.call, &tool.outcome)?));
+                messages.push(answer(&wire.id, codecs.answer(&tool.call, &tool.outcome)?));
                 position = next;
             }
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
@@ -196,10 +196,11 @@ impl Turn {
             message[REASONING] = reasoning_text.into();
         }
         self.messages.push(message);
-        self.messages
-            .extend(rejections.into_iter().map(|Rejection { id, reason }| {
-                self::answer(&id, json!({"output": null, "failure": reason}))
-            }));
+        self.messages.extend(
+            rejections
+                .into_iter()
+                .map(|Rejection { id, reason }| self::answer(&id, failure(&reason))),
+        );
         Ok(self.calls.start_next())
     }
 
@@ -211,7 +212,7 @@ impl Turn {
     ) -> Result<Option<ToolCall>, Failure> {
         let (id, call) = self.calls.finish(result)?;
         self.messages
-            .push(answer(&id, codecs.outcome(&call, result.outcome())?));
+            .push(answer(&id, codecs.answer(&call, result.outcome())?));
         Ok(self.calls.start_next())
     }
 }
@@ -238,8 +239,8 @@ fn request(text: &str, calls: &[WireCall]) -> Value {
     json!({"role": "assistant", "content": text, "tool_calls": calls.collect::<Vec<_>>()})
 }
 
-fn answer(id: &str, outcome: Value) -> Value {
-    json!({"role": "tool", "tool_call_id": id, "content": outcome.to_string()})
+fn answer(id: &str, outcome: String) -> Value {
+    json!({"role": "tool", "tool_call_id": id, "content": outcome})
 }
 
 #[cfg(test)]
@@ -335,7 +336,7 @@ mod tests {
         assert_eq!(turn.feedback(&result, &codecs).unwrap(), None);
         assert_eq!(turn.messages[1]["tool_calls"][0]["id"], "call_1");
         assert_eq!(turn.messages[2]["tool_call_id"], "call_1");
-        assert_eq!(content(&turn.messages[2])["output"], 42);
+        assert_eq!(content(&turn.messages[2]), 42);
         assert!(turn.feedback(&result, &codecs).is_err());
     }
 
@@ -524,9 +525,7 @@ mod tests {
         let function = &turn.messages[1]["tool_calls"][0]["function"];
         let args: Value = serde_json::from_str(function["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(args, json!({"value": {"archived_query": "query"}}));
-        let reply: Value =
-            serde_json::from_str(turn.messages[2]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(reply["output"], "archived-42");
+        assert_eq!(turn.messages[2]["content"], "archived-42");
         let historical_name = &function["name"].as_str().unwrap().to_owned();
         assert_eq!(
             accept(&mut turn, historical_name, r#"{"value":"query"}"#),
