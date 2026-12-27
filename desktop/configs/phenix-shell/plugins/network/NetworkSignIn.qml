@@ -10,6 +10,8 @@ Item {
 
     required property string connectivity
     required property string networkName
+    // The name of a connection, such as a VPN, that is on but needs internet first.
+    property string waiting: ""
 
     property string address: ""
     readonly property string fallbackAddress: "http://nmcheck.gnome.org/check_network_status.txt"
@@ -53,7 +55,8 @@ Item {
                 notice.exec({ command: ["notify-send", "--app-name", qsTr("Network"),
                     "--icon", "network-wireless-symbolic", "--print-id", "--expire-time", "0",
                     "--action", "default=" + qsTr("Open login page"), title,
-                    qsTr("This network needs a login before you can use the internet.")] });
+                    waiting ? qsTr("This network needs a login. %1 waits until then, so your traffic is not protected.").arg(waiting)
+                        : qsTr("This network needs a login before you can use the internet.")] });
         }
     }
 

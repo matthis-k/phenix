@@ -40,6 +40,14 @@ TestCase {
         compare(calls("notify-send").length, 1);
     }
 
+    function test_says_that_the_vpn_waits() {
+        signIn.waiting = "VPN";
+        signIn.connectivity = "portal";
+        tryVerify(() => calls("notify-send").length === 1);
+        const text = calls("notify-send")[0];
+        verify(text[text.length - 1].includes("VPN waits until then"));
+    }
+
     function test_disappears_after_the_login() {
         signIn.connectivity = "portal";
         tryVerify(() => calls("notify-send").length === 1);
