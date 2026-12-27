@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     error::Error,
     fs, io,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -119,6 +119,8 @@ pub struct Host {
     anonymous: Vec<Model>,
     /// Levels of effort of anonymous models, by name, as far as a catalog told them.
     efforts: BTreeMap<String, Vec<String>>,
+    /// Connections whose models were listed, so that their efforts are known.
+    listed: BTreeSet<(String, String)>,
     /// Anonymous connections of which every model is granted.
     open: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
@@ -599,6 +601,7 @@ impl Host {
             leases: BTreeMap::new(),
             anonymous,
             efforts: BTreeMap::new(),
+            listed: BTreeSet::new(),
             open,
         })
     }
@@ -1109,6 +1112,14 @@ impl Host {
     /// Every model of every usable account, with the selection a client would
     /// send for it.
     fn offers(&mut self) -> Vec<(ModelInfo, Value)> {
+        // Only a list says which efforts a model has, and no client may have
+        // asked for it yet.
+        for open in self.open.clone() {
+            let connection = (open.provider_id, open.connection_id);
+            if !self.listed.contains(&connection) {
+                let _ = self.anonymous_catalog(&connection.0, &connection.1, None);
+            }
+        }
         let mut offers: Vec<_> = self
             .anonymous
             .iter()
@@ -1825,6 +1836,7 @@ impl Management for Host {
                 }
             }
         }
+        self.listed.insert((provider.into(), connection.into()));
         Ok(
             json!({"profile_id": null, "revision": 0, "models": models, "next_cursor": null,
             "unlisted_example": example}),
@@ -2308,5 +2320,10 @@ fn a_confirmed_model_stays_in_the_catalog() {
         ids(host().anonymous_catalog("known", "api", None).unwrap()),
         ["new", "Old"]
     );
+    // An agent can use them, and their efforts, before any client asks for the list.
+    let offers = host().offers();
+    let offered: Vec<_> = offers.iter().map(|(model, _)| model.id.as_str()).collect();
+    let name = |id: &str| format!("known/api/chat-completions/{id}");
+    assert_eq!(offered, [name("new"), name("old-1")]);
     fs::remove_dir_all(&root).unwrap();
 }

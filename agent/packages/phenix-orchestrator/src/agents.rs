@@ -396,15 +396,20 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
     let author = session.model.as_deref().unwrap_or("model");
     let before = tree.head()?;
     let message = format!("Work of agent {}\n", session.display_name());
-    let Some(commit) = tree.commit(author, &message)? else {
-        return Ok("It changed no files in this turn.".into());
+    // A stopped turn may have left a check that still ends.
+    let quiet = checks::quiet(&tree);
+    let commit = tree.commit(author, &message)?;
+    drop(quiet);
+    let left_out = checks::left_out(&tree).map_or_else(String::new, |text| format!("\n{text}"));
+    let Some(commit) = commit else {
+        return Ok(format!("It changed no files in this turn.{left_out}"));
     };
     let mut text = format!(
         "Changes of this turn, commit {} on branch {}:\n{}",
         &commit[..12.min(commit.len())],
         tree.branch(),
         tree.summary(&before, &commit)?
-    );
+    ) + &left_out;
     let mut change = changes::of(context.service, &session.id).unwrap_or_else(|| {
         let reply = Reply {
             session: session.id.clone(),
