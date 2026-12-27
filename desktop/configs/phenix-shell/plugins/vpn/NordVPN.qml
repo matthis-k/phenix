@@ -270,8 +270,10 @@ Singleton {
         try { data = JSON.parse(text); } catch (error) { return; }
         if (!data || !data.revision || !Number.isFinite(data.publishedMs) || typeof data.details !== "string")
             return;
-        const age = Date.now() - data.publishedMs;
-        if (age < 0 || age >= 35000)
+        const age = Math.max(0, Date.now() - data.publishedMs);
+        // Older host modules repeat their status. Newer ones write each change once.
+        const expires = !data.untilChange;
+        if (expires && age >= 35000)
             return;
         if (data.revision !== root.desiredRevision) {
             // External CLI request, or an older snapshot awaiting reconciliation.
@@ -287,8 +289,12 @@ Singleton {
         root.snapshotLive = true;
         root.retrySeconds = Math.max(0, root.retrySeconds - Math.floor(age / 1000));
         root.parseStatus(data.details);
-        heartbeat.interval = 35000 - age;
-        heartbeat.restart();
+        if (expires) {
+            heartbeat.interval = 35000 - age;
+            heartbeat.restart();
+        } else {
+            heartbeat.stop();
+        }
     }
 
     function refreshIntent() {
