@@ -172,7 +172,9 @@ impl EditableWorkspace {
             return Err("file exceeds edit limit".into());
         }
         let text = String::from_utf8(bytes).map_err(|_| "file is not UTF-8")?;
-        let position = text.find(&args.old).ok_or("expected text not found")?;
+        let position = text.find(&args.old).ok_or(
+            "expected text not found; give it as in the file, without the line numbers of a read",
+        )?;
         // Overlapping matches are also ambiguous.
         let next = position + text[position..].chars().next().unwrap().len_utf8();
         if text[next..].contains(&args.old) {
@@ -203,7 +205,10 @@ pub fn edit_tool() -> Tool {
         WRITABLE,
         |workspace: &EditableWorkspace, args: Edit| workspace.edit(args),
     )
-    .description("Replace one unique exact text match in an existing granted workspace file")
+    .description(
+        "Replace one unique exact text match in an existing granted workspace file. Leave out the \
+         line numbers that a read adds, such as 40|",
+    )
 }
 
 pub fn remove_tool() -> Tool {
