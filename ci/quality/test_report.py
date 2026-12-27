@@ -180,6 +180,23 @@ class Reports(unittest.TestCase):
         d, log = self.report(status=2)
         self.assertEqual(d["status"], "incomplete")
 
+    def test_crate_inherits_from_the_nearest_workspace(self):
+        crate = '[package]\nname = "core"\n[dependencies]\nalias.workspace = true\n'
+        files = {
+            ".github/code-quality.toml": '[dependencies]\ncore = ["product"]\n',
+            "Cargo.toml": '[workspace.dependencies]\nalias = "1"\n',
+            "crates/core/Cargo.toml": crate,
+            "canvas/Cargo.toml": '[workspace.dependencies]\nalias = { package = "product" }\n',
+            "canvas/crates/core/Cargo.toml": crate,
+        }
+        for name, text in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        self.commit()
+        data, _ = self.report()
+        self.assertEqual([(x["rule"], x["path"]) for x in data["findings"]],
+                         [("S2.dependency", "canvas/crates/core/Cargo.toml")])
+
     def test_unsafe_path_does_not_create_commands(self):
         (self.root / "a\n::error::oops.rs").write_text("unsafe { new() }")
         self.commit()

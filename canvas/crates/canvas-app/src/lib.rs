@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use canvas_core::notebook::{Notebook,NotebookLabel,Page,PageEntry,PageId,PageInfo,PageLayout,PagePaper,PageSize};
 use canvas_core::paper::{PaperGrid};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
-use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
+use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::{Mutex,MutexGuard}};
 
 struct Session {
     editor: Editor,
@@ -290,8 +290,23 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 // Serialize disk writers and notebook changes, but never hold the editor
 // lock during routine SQLite serialization or writes.
 static SAVE_LOCK:Mutex<()>=Mutex::new(());
+/// The session, also after a tool panicked in it. Edits replace the document as a whole, so it
+/// is intact and must stay savable. Only what was in progress is dropped.
+fn lock_session()->MutexGuard<'static,Option<Session>>{
+    SESSION.lock().unwrap_or_else(|poisoned|{
+        SESSION.clear_poison();
+        let mut guard=poisoned.into_inner();
+        if let Some(s)=guard.as_mut(){
+            s.live=None;s.invocation=None;
+            s.published.clear();s.published_revision=None;
+            // The edit may have been applied before the panic.
+            s.dirty=true;
+        }
+        guard
+    })
+}
 fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
-    let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
+    let mut guard = lock_session();
     f(guard.as_mut().ok_or("no open document")?)
 }
 // Errors are local to the synchronous native caller. No shared global
@@ -346,7 +361,7 @@ pub fn open_replay(path:PathBuf,change:impl FnOnce(&mut Editor)->Result<()>)->Re
     change(&mut s.editor)?;
     // Never persist diagnostic state or write over another notebook.
     s.dirty=false;
-    *SESSION.lock().map_err(|_|"session poisoned")?=Some(s);
+    *lock_session()=Some(s);
     Ok(())
 }
 /// Ask a plugin's Rust part, by the ID of the request it contributed.
@@ -614,7 +629,7 @@ fn new_page_document(paper:Option<[u8;3]>)->Result<Document>{
 }
 fn open_notebook(path:PathBuf,paper:Option<[u8;3]>)->Result<bool>{
     let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
-    let mut session=SESSION.lock().map_err(|_| "session poisoned")?;
+    let mut session=lock_session();
     if let Some(old)=session.as_mut() { if old.diagnostic.is_some(){return Err("stop diagnostic recording before switching notebooks".into());} old.save()?; }
     let mut opened=Session::open_with_paper(path,paper)?;
     if let Some(old)=session.as_ref(){
@@ -1520,7 +1535,7 @@ pub unsafe extern "C" fn canvas_diagnostic_native_start(build:*const c_char,bund
             CStr::from_ptr(bundle)
         }.to_bytes())?;
         if recording.native.truncated{return Err("native diagnostic is truncated".into());}
-        let mut slot=SESSION.lock().map_err(|_|"session poisoned")?;
+        let mut slot=lock_session();
         if slot.is_some(){return Err("native replay requires a fresh process".into());}
         let editor=recording.semantic.native_replay_editor(&build,canvas_standard::contributions()?)?;
         let mut s=Session::open(path)?;
@@ -2520,6 +2535,25 @@ fn contact_wire_retains_only_complete_unchanged_chunks(){
         assert_eq!(patched["bounds"],full["bounds"]);
         assert_eq!(cached,fresh);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_notebook_can_still_be_edited_and_saved_after_a_tool_panicked()->Result<()>{
+    struct Scratch(PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+    let Scratch(path)=&Scratch(std::env::temp_dir().join(format!("canvas-panic-{}.canvas",std::process::id())));
+    open_notebook(path.clone(),None)?;
+    let line=|y|canvas_core::scenario_samples("pen",&[Point::new(30.,y),Point::new(90.,y)]);
+    assert!(guard(false,||session(|s|{s.commit(canvas_ink::TOOL,&line(40.))?;s.dirty=true;Ok(true)})));
+    assert!(canvas_save());
+    // The edit is applied, but the call never gets to mark the notebook as changed.
+    assert!(!guard(false,||session(|s|{s.commit(canvas_ink::TOOL,&line(80.))?;s.dirty=false;panic!("tool")})));
+    assert!(canvas_save());
+    assert_eq!(Notebook::open(path)?.active_page()?.document.objects().len(),2);
+    assert!(canvas_undo()&&canvas_save());
+    assert_eq!(Notebook::open(path)?.active_page()?.document.objects().len(),1);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -90,8 +90,7 @@ QtObject {
         const state = {
             hasWiredConnection: false,
             wifiDeviceName: "",
-            wiredDeviceName: "",
-            wiredAddress: ""
+            wiredDeviceName: ""
         };
 
         for (let i = 0; i < lines.length; ++i) {
@@ -103,14 +102,12 @@ QtObject {
             const device = parts[0];
             const type = parts[1];
             const status = parts[2];
-            const address = parts[3] || "";
 
             if (type === "wifi" && status === "connected") {
                 state.wifiDeviceName = device;
             } else if (type === "ethernet" && status === "connected" && !state.hasWiredConnection) {
                 state.hasWiredConnection = true;
                 state.wiredDeviceName = device;
-                state.wiredAddress = address;
             }
         }
 

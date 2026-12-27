@@ -41,6 +41,19 @@ _: {
     in
     {
       packages.phenix-maintenance = maintenance;
+      checks.code-quality =
+        pkgs.runCommand "phenix-code-quality-tests"
+          {
+            nativeBuildInputs = [
+              pkgs.git
+              (pkgs.python3.withPackages (ps: [ ps.pygments ]))
+            ];
+          }
+          ''
+            export HOME="$TMPDIR"
+            python3 -B ${../ci/quality}/test_report.py
+            touch "$out"
+          '';
       apps.phenix-maintenance = {
         type = "app";
         program = lib.getExe maintenance;

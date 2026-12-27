@@ -1,6 +1,7 @@
 """Report review evidence from tracked blobs. Findings never affect exit status."""
 import argparse
 from collections import Counter
+from functools import cache as cache_calls
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -51,15 +52,25 @@ def collect(head, base=None):
     policy = policy_config(config(current, ".github/code-quality.toml"))
 
     def snapshot(files, label):
-        workspace = config(files, "Cargo.toml").get("workspace", {}).get("dependencies", {})
+        manifest = cache_calls(lambda name: config(files, name))
+
+        def workspace(path):
+            """Name and dependencies of the nearest manifest with a workspace, as Cargo picks it."""
+            for folder in PurePosixPath(path).parents:
+                name = str(folder / "Cargo.toml")
+                if "workspace" in manifest(name):
+                    return name, manifest(name)["workspace"].get("dependencies", {})
+            return None, {}
+
         results, counts = {}, Counter()
         for path, oid in sorted(files.items()):
             if path == ".github/code-quality.toml":
                 continue
-            key = path, oid, files.get("Cargo.toml") if path.endswith(".toml") else None
             try:
+                root, inherited = workspace(path) if path.endswith(".toml") else (None, {})
+                key = path, oid, files.get(root)
                 if key not in cache:
-                    cache[key] = analyze(path, read(oid), policy, workspace)
+                    cache[key] = analyze(path, read(oid), policy, inherited)
                 findings, metrics = cache[key]
             except (UnicodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 problems.append({"revision": label, "path": path, "error": type(exc).__name__})
