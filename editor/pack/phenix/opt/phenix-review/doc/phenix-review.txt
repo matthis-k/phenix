@@ -110,8 +110,8 @@ KEYS                                                       *phenix-review-keys*
   X        discard: delete the branch, after a question
   <leader>pe
            choose a model that explains the change, also a second time. The old
-           explanation stays until the new one is complete. In the list, `e`
-           changes how much the model thinks, if its provider reports levels
+           explanation stays until the new one is complete. In the list, `l`
+           on a model opens its levels of effort, if its provider reports them
   <leader>pr
            the same for a review of the change, see |phenix-review-findings|. Both
            can run at the same time

@@ -350,31 +350,24 @@ function M.choose(client, choice, callback)
   local folders, accounts, by_folder, keyless = {}, {}, {}, {}
   local view
 
-  -- The effort of each model that has one, so that loading again keeps it.
-  local levels = {}
-  local function level_key(selection)
-    return table.concat({ selection.provider_id, selection.connection_id, selection.profile_id or "",
-      selection.protocol_id, selection.model_id }, "\0")
-  end
-  if choice.current then levels[level_key(choice.current)] = choice.current.effort end
-
   -- `model` is what the provider says about it.
   local function model_entry(selection, model)
     local label = model.label or model.id
     local images
     if type(model.images) == "boolean" then images = model.images end
+    local current = same_model(selection, choice.current)
+    -- The model in use keeps its effort until the user chooses another one.
+    local used = current and choice.current.effort or nil
+    local function value(effort)
+      return { selection = selection, label = label, images = images, effort = effort }
+    end
     local entry = { label = label, detail = label ~= model.id and model.id or nil,
-      value = { selection = selection, label = label, images = images },
-      current = same_model(selection, choice.current) }
-    local key, efforts = level_key(selection), efforts_of(model)
-    entry.setting = levels[key] and levels[key] .. " effort"
+      value = value(used), current = current, setting = used and used .. " effort" }
+    local efforts = efforts_of(model)
     if efforts then
-      -- From the default to each level and back.
-      function entry.adjust()
-        local at = 0
-        for index, level in ipairs(efforts) do if level == levels[key] then at = index end end
-        levels[key] = efforts[at + 1]
-        entry.setting = (levels[key] or "default") .. " effort"
+      entry.variants = { { label = "default", value = value(nil), current = used == nil } }
+      for _, level in ipairs(efforts) do
+        entry.variants[#entry.variants + 1] = { label = level, value = value(level), current = used == level }
       end
     end
     return entry
@@ -713,7 +706,7 @@ function M.choose(client, choice, callback)
         title = choice.accounts and "Accounts and models"
           or choice.continues and "Change model" or "Choose a model",
         note = note, warning = choice.note, folders = folders, open = not choice.accounts and open or nil,
-        adjust = "effort",
+        variants = "effort",
         remove = {
           label = "sign out",
           run = function(folder)
@@ -730,7 +723,7 @@ function M.choose(client, choice, callback)
         },
         on_choose = function(value)
           local selection, label = M.with_effort(value.selection,
-            M.describe(value.selection, value.label), levels[level_key(value.selection)])
+            M.describe(value.selection, value.label), value.effort)
           callback(selection, nil, label, value.images)
         end,
         on_cancel = function() callback(nil, problem("cancelled", "Model selection cancelled")) end,

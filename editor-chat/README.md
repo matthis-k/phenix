@@ -142,11 +142,10 @@ account does not work, its row says why. The colors repeat what the text says.
 | Key | Action |
 | --- | --- |
 | `j` `k` | Move |
-| `Enter` | Open a folder, choose a model, start a sign-in, or unlock the keyring |
-| `l` | Open a folder |
+| `Enter` | Open a folder, choose a model or an effort, start a sign-in, or unlock the keyring |
+| `l` | Open a folder, or the levels of effort of a model that has them |
 | `h` `Backspace` | Go back |
 | `/` | Filter; at the top this searches all folders |
-| `e` | Change how much the model thinks, if it has levels; `Ctrl-e` while you filter |
 | `r` | Load again |
 | `x` | Sign out of this account, after a question |
 | `q` `Esc` | Close and keep your draft |

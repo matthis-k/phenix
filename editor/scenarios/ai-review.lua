@@ -20,9 +20,10 @@ return scenario("let a model review a diff", {
   wait_for({ type = "window", title = "Choose a model" }),
   keys("<CR>"),
   wait_for({ type = "window", title = "Choose a model / OpenCode Go" }),
-  -- From the default to low and to high.
-  keys("Gee"),
-  wait_for({ type = "text", text = "high effort", window = 0 }),
+  -- Below the model are its levels of effort.
+  keys("Gl"),
+  wait_for({ type = "window", title = "/ OpenCode Go / GLM 5.3-Flash" }),
+  keys("Gk", { interval_ms = 50 }),
   look(),
   keys("<CR>"),
   wait_for("Reviewed by OpenCode Go / GLM 5.3-Flash, high: 3 findings"),
@@ -80,10 +81,11 @@ return scenario("let a model review a diff", {
   look(),
   keys("<Space>pr", { interval_ms = 50 }),
   wait_for({ type = "window", title = "Choose a model / OpenCode Go" }),
-  -- The list knows the last effort. After the highest one comes the default.
+  -- The list knows the last effort.
   expect({ type = "text", text = "high effort", window = 0 }),
-  keys("ee"),
-  wait_for({ type = "text", text = "default effort", window = 0 }),
+  keys("l"),
+  wait_for({ type = "text", text = "✓ high", window = 0 }),
+  keys("2k"),
   keys("<CR>"),
   wait_for("I read both files, no effort."),
   expect("· 3 findings"),

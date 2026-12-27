@@ -379,7 +379,7 @@ tree.press("q")
 open()
 vim.api.nvim_win_close(0, true)
 assert(settled == 1 and failure.kind == "cancelled")
--- "e" goes through the levels that a provider reports, without choosing yet.
+-- "l" opens the levels that a provider reports. Only Enter accepts.
 do
   readiness["claude-code"] = { ready = true }
   reported["claude-code"] = { { id = "opus", label = "Opus 5.6", efforts = { "low", "high" } },
@@ -391,13 +391,19 @@ do
   local function on(label) vim.api.nvim_win_set_cursor(0, { vim.fn.search(label, "w"), 0 }) end
   local function row() return vim.api.nvim_get_current_line() end
   on("Haiku")
-  tree.press("e")
-  assert(not row():find("effort"), row())
+  tree.press("l")
+  assert(tree.open() and vim.fn.search("Opus 5.6", "wn") > 0 and not row():find("effort"), row())
   on("Opus 5.6")
-  for _, level in ipairs({ "low", "high", "default", "low", "high" }) do
-    tree.press("e")
-    assert(row():find("Opus 5.6", 1, true) and row():find(level .. " effort", 1, true), row())
-  end
+  assert(row():find("effort ›", 1, true), row())
+  tree.press("l")
+  assert(vim.deep_equal(tree.lines(), { "   ..", " ✓ default", "   low", "   high" }), vim.inspect(tree.lines()))
+  on("low")
+  tree.press("l")
+  assert(tree.open())
+  tree.press("h")
+  assert(row():find("Opus 5.6", 1, true), row())
+  tree.press("l")
+  on("high")
   tree.press("<CR>")
   assert(result.model_id == "opus" and result.effort == "high", vim.inspect(result))
 
