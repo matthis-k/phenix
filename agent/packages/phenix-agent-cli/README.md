@@ -716,7 +716,7 @@ tools in the environment `project`:
 | Tool | You approve |
 | --- | --- |
 | `workspace-list` | One directory listing, up to 512 names |
-| `workspace-read` | One UTF-8 file, up to 128 KiB |
+| `workspace-read` | One UTF-8 file, up to 128 KiB, or some of its lines: `PATH:FIRST-LAST`. Every tenth line starts with its number, such as `40|` |
 
 Review the provider, root and relative path before allowing a request.
 Approval shares that result with the provider and saves it in plaintext in
