@@ -341,6 +341,22 @@ mod tests {
     }
 
     #[test]
+    fn arguments_that_a_model_wrapped_twice_still_work() {
+        let (codecs, context) = fixture();
+        for (written, meant) in [
+            (json!({"value": "query"}).to_string(), "query"),
+            // Any other JSON may be what the tool needs.
+            (json!({"query": "a"}).to_string(), r#"{"query":"a"}"#),
+            (json!({"value": 1}).to_string(), r#"{"value":1}"#),
+        ] {
+            let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
+            let arguments = json!({"value": written}).to_string();
+            let call = accept(&mut turn, "tool_0", &arguments).unwrap();
+            assert_eq!(call.arguments.as_text(), Some(meant));
+        }
+    }
+
+    #[test]
     fn malformed_calls_do_not_run_and_the_model_learns_why() {
         let (codecs, context) = fixture();
         for (name, arguments, reason) in [

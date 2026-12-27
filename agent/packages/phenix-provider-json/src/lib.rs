@@ -470,7 +470,9 @@ mod tests {
             output: Some(output("partly")),
             reason: "stopped".into(),
         });
-        assert_eq!(failed, r#"{"output":"partly","failure":"stopped"}"#);
+        // The features of other crates in the build decide the order of the keys.
+        let failed: Value = serde_json::from_str(&failed).unwrap();
+        assert_eq!(failed, json!({"output": "partly", "failure": "stopped"}));
     }
 
     #[test]

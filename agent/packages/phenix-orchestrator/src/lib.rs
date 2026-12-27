@@ -9,6 +9,7 @@
 //! - [`log`] records what the sessions do, and adds a command that shows where
 //!   work was done twice.
 //! - [`project_map`] tells sessions what is where in the project.
+//! - [`chat_search`] lets the user's own chat search the project.
 //!
 //! Each is one entry in the program's plugin list and works without the others.
 //! Sessions never talk to each other directly: this program passes messages on.
@@ -56,4 +57,8 @@ pub fn project_map() -> Result<impl PluginInstance, Error> {
         "project-map",
         map::ProjectMap::default(),
     ))
+}
+
+pub fn chat_search() -> Result<impl PluginInstance, Error> {
+    Ok(SessionExtension::new("chat-search", code::ChatSearch))
 }

@@ -56,6 +56,54 @@ fn run(command: &mut Command, input: Option<&str>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Names that suggest a secret. A search leaves these files out, because nobody is
+/// asked before it runs.
+const SECRETS: [&str; 43] = [
+    ".env",
+    ".env.*",
+    ".envrc",
+    ".git-credentials",
+    ".netrc",
+    ".npmrc",
+    ".pgpass",
+    ".pypirc",
+    ".aws/**",
+    ".azure/**",
+    ".docker/**",
+    ".gnupg/**",
+    ".kube/**",
+    ".ssh/**",
+    "*.jks",
+    "*.kdbx",
+    "*.key",
+    "*.keystore",
+    "*.p12",
+    "*.pem",
+    "*.pfx",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "id_rsa",
+    "credentials",
+    "credentials.ini",
+    "credentials.json",
+    "credentials.toml",
+    "credentials.yaml",
+    "credentials.yml",
+    "secret",
+    "secret.ini",
+    "secret.json",
+    "secret.toml",
+    "secret.yaml",
+    "secret.yml",
+    "secrets",
+    "secrets.ini",
+    "secrets.json",
+    "secrets.toml",
+    "secrets.yaml",
+    "secrets.yml",
+];
+
 /// The files that Git knows or would add, in the project or in a worktree of it.
 pub enum Files {
     Project(PathBuf),
@@ -103,11 +151,16 @@ impl Files {
     ) -> Result<(String, bool), String> {
         let failed = |error: io::Error| format!("git: {error}");
         let options = ["-nIE", "--untracked", "--no-color", "--no-textconv"];
-        let mut child = self
-            .git()
+        let mut command = match self {
+            Self::Project(path) => git(path),
+            Self::Worktree(tree) => tree.git(),
+        };
+        let mut child = command
             .arg("grep")
             .args(options)
-            .args(["-e", pattern, "--", path])
+            // The path from the model is a path and no pattern.
+            .args(["-e", pattern, "--", &format!(":(literal){path}")])
+            .args(SECRETS.map(|name| format!(":(exclude,icase,glob)**/{name}")))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

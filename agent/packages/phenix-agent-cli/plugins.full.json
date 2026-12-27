@@ -6,6 +6,13 @@
       "command.run"
     ]
   },
+  "session.chat-search": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::chat_search",
+    "requires": [
+      "command.run"
+    ]
+  },
   "session.recent-turns": {
     "package": "phenix-history",
     "entry": "phenix_history::recent",

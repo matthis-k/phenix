@@ -359,6 +359,10 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
         load("review", Box::new(review)),
         load("log", Box::new(phenix_orchestrator::log().unwrap())),
         load("map", Box::new(phenix_orchestrator::project_map().unwrap())),
+        load(
+            "chat-search",
+            Box::new(phenix_orchestrator::chat_search().unwrap()),
+        ),
     ];
     let mut plugins = catalog.instance();
     for (key, plugin) in loaded {
@@ -584,6 +588,24 @@ fn sessions_on_the_project_start_with_its_map() {
     assert!(main.iter().all(|text| *text == main[0]));
     assert!(instructions("read")[0].contains(map));
     assert!(!instructions("none")[0].contains("(1 lines)"));
+}
+
+#[test]
+fn the_chat_searches_the_project_but_an_agent_without_files_does_not() {
+    let test = Test::new("chat-search", |session, input| match (session, input) {
+        (MAIN, "find") => Act::Call("code-search", json!({"pattern": "."})),
+        (MAIN, "go") => Act::Call("agent-start", json!({"name": "none", "task": "look"})),
+        _ => say("ok"),
+    });
+    test.write("find");
+    test.turn();
+    test.write("go");
+    test.turn();
+    test.turn();
+    let main = test.exchanges(MAIN);
+    assert!(main[1].received.contains("readme:1:"), "{main:?}");
+    let none = test.exchanges("none").remove(0).context.unwrap();
+    assert!(!none.tools.contains(&"code-search".into()), "{none:?}");
 }
 
 #[test]
