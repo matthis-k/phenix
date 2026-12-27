@@ -1,13 +1,14 @@
 //! Real SQLite restoration and provider-visible history. No fake storage.
 
 use phenix_agent::{
-    AgentEvent, ImagesCodec, PromptImage, UserPrompt,
+    AgentEvent, ImagesCodec, PromptImage, ToolCall, ToolOutcome, UserPrompt,
     conversation::{
         Conversation, ConversationCodec, PartsCodec, PromptPart, PromptParts, PromptSender,
-        TurnRecord,
+        ToolExchange, TurnRecord,
     },
     harness::{self, Composition, Environment},
     model::{context::ModelContext, fake::provider},
+    tools::ToolValue,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
@@ -179,7 +180,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
             },
         )
     };
-    let recent = |keep| history.recent_turns(NonZeroUsize::new(keep).unwrap());
+    let recent = |keep| history.recent_turns(NonZeroUsize::new(keep).unwrap(), None);
     // The trimming step needs the conversation step it follows.
     assert!(compose(vec![recent(2)]).is_err());
     let kernel = compose(vec![recent(2), history.extension()]).unwrap();
@@ -202,6 +203,48 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
         assert_eq!(response, format!("{expected:#?}"));
     }
     assert_eq!(history.load().unwrap()[..5], turns);
+
+    // Notes count from the first stored turn, also when older turns are gone.
+    let long = "x".repeat(2000);
+    let exchange = ToolExchange {
+        position: 0,
+        call: ToolCall {
+            name: "read".into(),
+            arguments: ToolValue::new(&"file".to_owned()),
+            environment: "local".into(),
+        },
+        outcome: ToolOutcome::Succeeded {
+            output: ToolValue::new(&long),
+        },
+    };
+    let with_tool = TurnRecord {
+        tools: vec![exchange],
+        ..turns[0].clone()
+    };
+    history.append(7, &with_tool).unwrap();
+    history.append(8, &turns[0]).unwrap();
+    let mut expected = ModelContext {
+        tools: BTreeMap::from([("local".into(), BTreeMap::new())]),
+        history: history.load().unwrap()[6..].to_vec(),
+        ..Default::default()
+    };
+    let note = "[Phenix left out this old result of 2000 bytes. Its ID is 8.1.]";
+    expected.history[1].tools[0].outcome = ToolOutcome::Succeeded {
+        output: ToolValue::new(&note.to_owned()),
+    };
+    let keep = NonZeroUsize::new(2).unwrap();
+    let extension = history.recent_turns(keep, Some(1000));
+    let kernel = compose(vec![extension, history.extension()]).unwrap();
+    let mut response = String::new();
+    history
+        .run_turn(&kernel, "inspect".into(), Default::default(), |event| {
+            if let AgentEvent::Delta(text) = event {
+                response.push_str(text);
+            }
+        })
+        .unwrap();
+    assert_eq!(response, format!("{expected:#?}"));
+    assert_eq!(history.load().unwrap()[7], with_tool);
     std::fs::remove_file(path).unwrap();
 }
 

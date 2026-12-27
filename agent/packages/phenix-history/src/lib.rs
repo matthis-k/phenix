@@ -1,7 +1,8 @@
 //! Session plugins that decide how much of a long chat the model sees.
 //!
 //! - [`recent`] shows it only the newest turns. The stored chat stays complete.
-//!   Turns that only other sessions caused do not count.
+//!   Turns that only other sessions caused do not count. It can also leave out
+//!   old tool results, which the model can then ask for again.
 //! - [`search`] lets it look up older messages of the same chat.
 //!
 //! Each works without the other. Both apply to chats that the user opened, not
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 use std::{convert::Infallible, num::NonZeroUsize};
 
 const SEARCH: &str = "history-search";
+const RESULT: &str = "history-result";
 const HITS: usize = 6;
 const MAX_QUERY: usize = 256;
 
@@ -51,16 +53,39 @@ impl SessionPlugin for Search {
 struct Recent {
     /// Completed turns with a message from the user that the model sees.
     turns: NonZeroUsize,
+    /// Bytes of tool results from before the latest turn that may pile up until
+    /// they leave. Without it they stay as long as their turn.
+    results: Option<usize>,
 }
 
 impl SessionPlugin for Recent {
     fn extend(&self, context: &Context, mut parts: Parts) -> Result<Parts, CallbackError> {
         if context.session.parent.is_none() {
-            let recent = context.history.recent_turns(self.turns);
+            let recent = context.history.recent_turns(self.turns, self.results);
             parts.extensions.push(recent);
+            if self.results.is_some() {
+                let history = context.history.clone();
+                let tool = Tool::new(RESULT, move |id: String| result(&history, &id)).description(
+                    "Show an old tool result of this session that was left out, by its ID. A \
+                     file may have changed since: to see it as it is now, read it instead.",
+                );
+                parts.tools = parts.tools.with_tool(tool);
+            }
         }
         Ok(parts)
     }
+}
+
+fn result(history: &Conversation, id: &str) -> Result<String, String> {
+    let (turn, call) = id
+        .split_once('.')
+        .and_then(|(turn, call)| Some((turn.parse::<usize>().ok()?, call.parse::<usize>().ok()?)))
+        .ok_or("expected an ID such as 3.2")?;
+    let turns = history.load().map_err(|_| "history unavailable")?;
+    let tools = turn.checked_sub(1).and_then(|turn| turns.get(turn));
+    let tool = tools.and_then(|turn| turn.tools.get(call.checked_sub(1)?));
+    let output = tool.and_then(|tool| tool.outcome.output()?.as_text());
+    Ok(output.ok_or("there is no such result")?.to_owned())
 }
 
 fn find(history: &Conversation, query: &str) -> Result<String, String> {
@@ -87,7 +112,11 @@ fn find(history: &Conversation, query: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use phenix_agent::conversation::{ConversationCodec, TurnRecord};
+    use phenix_agent::{
+        ToolCall, ToolOutcome,
+        conversation::{ConversationCodec, ToolExchange, TurnRecord},
+        tools::ToolValue,
+    };
     use phenix_sessions::{Info, Service};
     use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 
@@ -145,7 +174,13 @@ mod tests {
     fn only_chats_of_the_user_are_extended() {
         let (service, history) = (Service::new(), history(&[]));
         let turns = NonZeroUsize::new(2).unwrap();
-        let plugins: [&dyn SessionPlugin; 2] = [&Search, &Recent { turns }];
+        let plugins: [&dyn SessionPlugin; 2] = [
+            &Search,
+            &Recent {
+                turns,
+                results: Some(1),
+            },
+        ];
         for parent in [None, Some("s-1".to_owned())] {
             let chat = parent.is_none();
             let mut session = Info::new("s-2");
@@ -165,8 +200,36 @@ mod tests {
     }
 
     #[test]
+    fn a_result_that_was_left_out_can_be_shown_again() {
+        let history = history(&[("a", "b")]);
+        let exchange = |output: ToolValue| ToolExchange {
+            position: 0,
+            call: ToolCall {
+                name: "read".into(),
+                arguments: ToolValue::new(&"file".to_owned()),
+                environment: "local".into(),
+            },
+            outcome: ToolOutcome::Succeeded { output },
+        };
+        let turn = TurnRecord {
+            prompt: "c".into(),
+            images: Vec::new(),
+            assistant: String::new(),
+            tools: ["one", "two"]
+                .map(|text| exchange(ToolValue::new(&text.to_owned())))
+                .into(),
+        };
+        history.append(1, &turn).unwrap();
+        assert_eq!(result(&history, "2.2").unwrap(), "two");
+        for id in ["", "2", "0.1", "1.1", "2.0", "2.3", "3.1", "-1.1"] {
+            assert!(result(&history, id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
     fn a_limit_of_no_turns_is_refused() {
         assert!(recent(r#"{"turns": 1}"#).is_ok());
+        assert!(recent(r#"{"turns": 1, "results": 9}"#).is_ok());
         for options in [r#"{"turns": 0}"#, "{}", r#"{"turns": 1, "x": 1}"#] {
             assert!(recent(options).is_err(), "{options}");
         }

@@ -283,8 +283,8 @@ mkPhenixAgent {
 fields as an entry there, without `requires`. The build fails and names the
 plugin if one it requires is not listed, or if a plugin is listed twice. A
 package from this repository needs no `src`. The `phenix-agent` package is
-`mkPhenixAgent` with every plugin of `plugins.json`. `phenix-agent-full` adds those
-of [`plugins.full.json`](plugins.full.json), which aim at the same quality for
+`mkPhenixAgent` with every plugin of `plugins.json`. `phenix-agent-full` adds or
+replaces those of [`plugins.full.json`](plugins.full.json), which aim at the same quality for
 fewer tokens. To leave some out, override its list:
 
 ```nix
@@ -737,7 +737,7 @@ the project, and the reverse.
 
 | Plugin | Effect |
 | --- | --- |
-| `session.recent-turns` | The model receives only your 12 to 23 latest messages with what followed them, and reviewed interruptions. `turns` sets the lower number; that many leave at once, so that the start of the chat stays cached. Turns that only agents caused do not count. You still see the full chat |
+| `session.recent-turns` | The model receives only your 12 to 23 latest messages with what followed them, and reviewed interruptions. `turns` sets the lower number; that many leave at once, so that the start of the chat stays cached. Turns that only agents caused do not count. You still see the full chat. With `results`, long tool results from before the latest turn also leave, together once they exceed that many bytes. The model sees a note with an ID and can ask for the result again with `history-result`. `phenix-agent-full` sets 100,000 |
 | `session.history-search` | The model can search the completed messages of the same chat, up to six excerpts |
 
 They apply to chats that you open without `--provider`, not to agents. Leave them

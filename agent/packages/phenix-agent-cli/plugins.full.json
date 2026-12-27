@@ -5,5 +5,16 @@
     "requires": [
       "command.run"
     ]
+  },
+  "session.recent-turns": {
+    "package": "phenix-history",
+    "entry": "phenix_history::recent",
+    "requires": [
+      "command.run"
+    ],
+    "options": {
+      "turns": 12,
+      "results": 100000
+    }
   }
 }
