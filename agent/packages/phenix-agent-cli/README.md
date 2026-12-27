@@ -846,10 +846,12 @@ one is an error at the start. It does not work with `--provider`.
 
 Without such a model the session is `blocked` for `usage-limit`, and `retry_at` tells when it
 tries again, in milliseconds since 1970: at the reset time that the provider reports, or else
-after 5, 15 and 30 minutes and then every hour. The prompt request stays open. A message,
+after 5, 15 and 30 minutes and then every hour. With several models, the earliest time
+counts. The prompt request stays open. A message,
 another model or `session/cancel` ends the wait. Closing the program ends it too, and the
 prompt stays in the journal as an interrupted turn. `instead_of` names the model that another
-one replaces.
+one
+replaces; the session keeps that model until the user chooses another or it reaches a limit too.
 
 During the wait, `_phenix/sessions/summarize` with `sessionId` and `stop` lets a model from the
 list `summary` write what the state of the task is. That model gets no tools and does not go

@@ -271,7 +271,10 @@ impl Factory for Shared {
                 info.selection = Some(json!(model));
                 Route::Other(Box::new((self.0.compose(&info, model), info)))
             }
-            Go::WaitFor(ms) => Route::Wait(Some(phenix_sessions::now() + ms)),
+            Go::WaitFor(ms) => Route::Wait {
+                until: Some(phenix_sessions::now() + ms),
+                maybe_sooner: false,
+            },
         })
     }
 

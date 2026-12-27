@@ -4,7 +4,7 @@ use crate::{
     ChatModel,
     binding::{self, Access, Binding, Model, ProjectAccess, Started, StartedFiles},
     chat_kernel, credentials, open_history, project, providers,
-    routing::{Classes, Entry, Left, Reports},
+    routing::{Classes, Entry, Left, Reports, wait},
     session_database,
 };
 use credentials::AccountStore;
@@ -1447,14 +1447,11 @@ impl Factory for Starter {
             models.push((current.clone(), selection.clone()));
         }
         let mut reports = Reports::default();
-        let mut resets = Vec::new();
+        let mut spent = Vec::new();
         for (model, selection) in models {
             let left = self.left(&mut reports, &model, &selection);
-            if let Left::Nothing(reset) = left {
-                resets.extend(reset);
-                continue;
-            }
-            if tried.contains(&model) {
+            if left != Left::Maybe || tried.contains(&model) {
+                spent.push(left);
                 continue;
             }
             if model == current {
@@ -1465,7 +1462,7 @@ impl Factory for Starter {
                 return Some(Route::Other(Box::new(composed)));
             }
         }
-        Some(Route::Wait(resets.into_iter().min()))
+        Some(wait(&spent))
     }
 
     fn summarize(

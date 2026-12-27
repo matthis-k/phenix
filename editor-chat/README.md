@@ -133,7 +133,8 @@ is `phenix/model-classes.json` in your configuration directory:
 ```
 
 The order is yours. Only models of accounts that you signed in to are used. The model that
-goes on receives the whole conversation, so list only providers that may see it.
+goes on receives the whole conversation, so list only providers that may see it. The chat
+keeps this model until you switch back with `:Phenix model`.
 
 While a chat waits, `:Phenix cancel` asks how to go on: stop, stop with a summary of the
 state until now, or get that summary and keep waiting. A model from the list `summary`

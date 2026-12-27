@@ -1,7 +1,7 @@
 //! Which model goes on when one reached its usage limit. The user lists models
 //! that may stand in for each other; nothing else ever changes the model.
 use crate::binding::Model;
-use phenix_sessions::{Account, UsageQuery, now};
+use phenix_sessions::{Account, Route, UsageQuery, now};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -138,6 +138,19 @@ fn left(report: &Value, model: &str) -> Left {
     Left::Nothing(last.filter(|reset| *reset > now()))
 }
 
+/// Wait for the first of these models. One that was refused although its provider
+/// reports no reached limit may be back at any time.
+pub fn wait(spent: &[Left]) -> Route {
+    let reset = |left: &Left| match left {
+        Left::Nothing(reset) => *reset,
+        Left::Maybe => None,
+    };
+    Route::Wait {
+        until: spent.iter().filter_map(reset).min(),
+        maybe_sooner: spent.iter().any(|left| reset(left).is_none()),
+    }
+}
+
 /// Asks each account once.
 #[derive(Default)]
 pub struct Reports(Vec<(Account, Value)>);
@@ -193,6 +206,21 @@ mod tests {
         ] {
             assert_eq!(Entry::parse(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_known_reset_does_not_hide_a_model_with_an_unknown_one() {
+        let waits = |spent: &[Left]| match wait(spent) {
+            Route::Wait {
+                until,
+                maybe_sooner,
+            } => (until, maybe_sooner),
+            _ => panic!("no wait"),
+        };
+        let (late, soon) = (Left::Nothing(Some(9)), Left::Nothing(Some(5)));
+        assert_eq!(waits(&[late, soon]), (Some(5), false));
+        assert_eq!(waits(&[late, Left::Maybe]), (Some(9), true));
+        assert_eq!(waits(&[late, Left::Nothing(None)]), (Some(9), true));
     }
 
     #[test]

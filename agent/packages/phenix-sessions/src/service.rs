@@ -356,9 +356,13 @@ pub enum Route {
     Same,
     /// With another model, already bound to the session.
     Other(Box<Composed>),
-    /// No allowed model has usage left. The time, in milliseconds since 1970, is
-    /// when a provider says that this changes.
-    Wait(Option<u64>),
+    /// No allowed model has usage left.
+    Wait {
+        /// When a provider says that this changes, in milliseconds since 1970.
+        until: Option<u64>,
+        /// Another model may have usage earlier, but its provider does not say when.
+        maybe_sooner: bool,
+    },
 }
 
 /// The host's side of starting sessions. It decides which accounts, models and
@@ -1452,10 +1456,10 @@ impl Service {
             })
         };
         while signal.load(Ordering::Acquire) == RUN {
-            let until = match setup.factory.route(&session, &trial.refused) {
+            let (until, maybe_sooner) = match setup.factory.route(&session, &trial.refused) {
                 None => return false,
                 Some(Route::Same) if trial.refused.is_empty() => return true,
-                Some(Route::Same) => None,
+                Some(Route::Same) => (None, true),
                 Some(Route::Other(composed)) => {
                     let (agent, info) = *composed;
                     let next = Next::Model(info.model.clone());
@@ -1465,12 +1469,20 @@ impl Service {
                     trial.moved = true;
                     return true;
                 }
-                Some(Route::Wait(until)) => until,
+                Some(Route::Wait {
+                    until,
+                    maybe_sooner,
+                }) => (until, maybe_sooner),
             };
             feed.note(limited(Next::Wait, trial.waits > 0));
             let minutes = WAIT_MINUTES[trial.waits.min(WAIT_MINUTES.len() - 1)];
             trial.waits += 1;
-            let at = until.unwrap_or_else(|| now() + minutes * 60_000);
+            let guess = now() + minutes * 60_000;
+            let at = match until {
+                Some(until) if maybe_sooner => until.min(guess),
+                Some(until) => until,
+                None => guess,
+            };
             trial.refused.clear();
             trial.moved = false;
             match self.pause(id, turn, feed, signal, &problem, at) {
