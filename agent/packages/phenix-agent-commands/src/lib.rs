@@ -13,6 +13,7 @@ mod options;
 mod project;
 mod providers;
 mod recovery;
+mod routing;
 mod sessions;
 use clap::{ArgMatches, Args, FromArgMatches};
 use phenix_kernel::CallbackError;
@@ -512,12 +513,17 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         if agents.is_some() && root.is_none() {
             return Err(io::Error::other("agents require a private session root").into());
         }
+        if let Some(path) = &args.model_classes {
+            // A mistake in the file should not wait for the first limit.
+            routing::Classes(path.clone()).read()?;
+        }
         if let Some(root) = &root {
             let sessions = management::Sessions {
                 root: root.canonicalize()?,
                 limits,
                 service: service.clone(),
                 project: agents.clone(),
+                classes: args.model_classes.map(routing::Classes),
             };
             management.enable_sessions(sessions, project);
         }
@@ -535,6 +541,9 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     }
     if !args.agents.is_empty() {
         return Err(io::Error::other("agent options do not go with --provider").into());
+    }
+    if args.model_classes.is_some() {
+        return Err(io::Error::other("--model-classes does not go with --provider").into());
     }
     if args.credential_store.is_some()
         || !args.grant_account.is_empty()

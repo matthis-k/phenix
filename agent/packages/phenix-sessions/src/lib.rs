@@ -12,6 +12,7 @@ mod frontend;
 mod host;
 mod plugin;
 mod service;
+mod summary;
 mod tools;
 mod turn;
 
@@ -24,7 +25,9 @@ pub use host::{
 pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};
 pub use service::{
     Block, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo, NewSession, Origin,
-    Project, Reservation, Service, Setup, State,
+    Project, Reservation, Route, Service, Setup, State,
 };
 pub use tools::{Directory, FileAccess, FileTools, Grants, ToolGrant, ToolOptions};
-pub use turn::{Agent, Event, Feed, Outcome, Problem, ProblemKind, Stats, Timed, TurnResult, now};
+pub use turn::{
+    Agent, Event, Feed, Limited, Next, Outcome, Problem, ProblemKind, Stats, Timed, TurnResult, now,
+};

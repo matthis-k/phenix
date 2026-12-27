@@ -4,6 +4,7 @@ local util = require("phenix_nvim.util")
 local M = {}
 
 local roots = {
+  "alternatives",
   "auth",
   "cancel",
   "capabilities",
@@ -114,6 +115,15 @@ function M.execute(options)
       actions.choose_selection()
     else
       usage("Usage: Phenix model")
+    end
+    return
+  end
+
+  if command == "alternatives" then
+    if #args == 0 or #args == 1 and vim.list_contains({ "edit", "summary" }, args[1]) then
+      actions.choose_alternative(args[1])
+    else
+      usage("Usage: Phenix alternatives [summary|edit]")
     end
     return
   end
@@ -265,6 +275,9 @@ function M.complete(arglead, cmdline, cursorpos)
     local values = { "clipboard" }
     vim.list_extend(values, vim.fn.getcompletion(arglead, "file"))
     return matches(values, arglead)
+  end
+  if args[1] == "alternatives" and #args == 1 then
+    return matches({ "edit", "summary" }, arglead)
   end
   if args[1] == "effort" and #args == 1 then
     return matches(actions.known_efforts(), arglead)

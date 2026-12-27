@@ -2,7 +2,7 @@
 //! no messages except the task-related texts that a review records: findings.
 use phenix_kernel::CallbackError;
 use phenix_launcher::{Command, Error, clap};
-use phenix_sessions::{Event, Info, Listener, Origin, Outcome, Service, SessionPlugin, now};
+use phenix_sessions::{Event, Info, Listener, Next, Origin, Outcome, Service, SessionPlugin, now};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -92,6 +92,17 @@ impl Listener for Recorder {
                     "outcome": outcome, "problem": problem, "tools": stats.tool_calls,
                     "failed_tools": stats.failed_tools, "tokens": stats.tokens,
                     "ms": stats.elapsed.as_millis() as u64,
+                });
+                self.write(state, record);
+            }),
+            Event::Limited(limited) => self.with(|state| {
+                let (next, model) = match &limited.next {
+                    Next::Model(model) => ("model", model.clone()),
+                    Next::Wait => ("wait", None),
+                };
+                let record = json!({
+                    "type": "limit", "session": session, "limited": limited.model,
+                    "problem": limited.problem, "next": next, "model": model,
                 });
                 self.write(state, record);
             }),

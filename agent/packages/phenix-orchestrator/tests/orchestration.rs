@@ -15,7 +15,7 @@ use phenix_plugin::PluginInstance;
 use phenix_provider_json::{Codecs, text, workspace};
 use phenix_sessions::{
     Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
-    NewSession, Origin, Outcome, Parts, Project, Service, Setup, State, Timed,
+    NewSession, Origin, Outcome, Parts, Project, Route, Service, Setup, State, Timed,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use serde_json::{Value, json};
@@ -155,6 +155,9 @@ struct Host {
     service: Mutex<Option<Service>>,
     script: Script,
     exchanges: Arc<Mutex<Vec<Exchange>>>,
+    /// Without one, a usage limit ends the turn.
+    route: Mutex<Option<Router>>,
+    summaries: Mutex<Vec<String>>,
 }
 
 impl Host {
@@ -257,7 +260,34 @@ impl Factory for Shared {
         });
         Ok((agent, info))
     }
+
+    fn route(&self, session: &Info, refused: &[Value]) -> Option<Route> {
+        let next = (self.0.route.lock().unwrap().as_ref()?)(session, refused);
+        Some(match next {
+            Go::Same => Route::Same,
+            Go::To(model) => {
+                let mut info = session.clone();
+                info.model = Some(model.into());
+                info.selection = Some(json!(model));
+                Route::Other(Box::new((self.0.compose(&info, model), info)))
+            }
+            Go::WaitFor(ms) => Route::Wait(Some(phenix_sessions::now() + ms)),
+        })
+    }
+
+    fn summarize(&self, request: &str, _: &dyn Fn() -> bool) -> Result<(String, String), String> {
+        self.0.summaries.lock().unwrap().push(request.into());
+        Ok(("test/short".into(), "half done".into()))
+    }
 }
+
+enum Go {
+    Same,
+    To(&'static str),
+    WaitFor(u64),
+}
+
+type Router = Box<dyn Fn(&Info, &[Value]) -> Go + Send>;
 
 /// Sends every turn start and end of the orchestrator to the test.
 struct Watch(
@@ -368,6 +398,8 @@ impl Test {
             service: Mutex::new(Some(service.clone())),
             script: Arc::new(script),
             exchanges: exchanges.clone(),
+            route: Mutex::default(),
+            summaries: Mutex::default(),
         });
         let (sender, turns) = mpsc::channel();
         service.listen(Arc::new(Watch(Mutex::new(sender), Mutex::default())));
@@ -388,6 +420,10 @@ impl Test {
         self.service
             .send(MAIN, Message::user(text), |_| {})
             .unwrap();
+    }
+
+    fn route(&self, route: impl Fn(&Info, &[Value]) -> Go + Send + 'static) {
+        *self.host.route.lock().unwrap() = Some(Box::new(route));
     }
 
     /// The messages and the answer of the orchestrator's next turn.
@@ -1081,6 +1117,175 @@ fn a_stop_drops_the_messages_of_a_blocked_session_but_not_the_block() {
     test.service.stop(MAIN);
     assert_eq!(info().state, State::Blocked(Block::UsageLimit));
     assert_eq!(info().queued, 0);
+}
+
+/// Refuses until the flag is unset, and then answers with the input.
+fn limited(flag: &Arc<AtomicBool>) -> impl Fn(&str, &str) -> Act + Send + Sync + 'static {
+    let limited = flag.clone();
+    move |_, input| match limited.load(Ordering::Acquire) {
+        true => Act::Fail(LIMIT),
+        false => Act::Say(format!("answer: {input}")),
+    }
+}
+
+#[test]
+fn a_turn_goes_on_with_another_model_at_a_usage_limit() {
+    let test = Test::new("alternative", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-start", json!({"name": "helper", "task": "help"})),
+        ("helper", "help") => Act::Fail(LIMIT),
+        (_, input) => Act::Say(format!("answer: {input}")),
+    });
+    // The first alternative of the agent cannot answer either.
+    test.route(
+        |session, refused| match (session.name.as_deref(), refused.len()) {
+            (Some("helper"), 0) => Go::To("test/one"),
+            (Some("helper"), _) => Go::WaitFor(60_000),
+            _ => Go::Same,
+        },
+    );
+    test.write("go");
+    test.turn();
+    let helper = || test.child("helper");
+    test.wait(|| helper().state == State::Blocked(Block::UsageLimit));
+    let info = helper();
+    assert!(info.retry_at.unwrap() > phenix_sessions::now());
+    assert_eq!(info.model.as_deref(), Some("test/one"));
+    assert_eq!(info.instead_of.as_deref(), Some("test/parent"));
+    assert_eq!(info.problem.as_deref(), Some("no allowance is left"));
+    // Its report did not reach the orchestrator, which can still write to it.
+    assert!(test.turns.recv_timeout(Duration::from_millis(100)).is_err());
+    let more = Message::from_session(MAIN, "orchestrator", "more");
+    test.service.send(&info.id, more, |_| {}).unwrap();
+    assert_eq!(helper().queued, 1);
+    let models: Vec<_> = test
+        .exchanges("helper")
+        .into_iter()
+        .map(|e| e.model)
+        .collect();
+    assert_eq!(models, ["test/parent", "test/one"]);
+}
+
+#[test]
+fn a_turn_waits_for_usage_and_then_goes_on() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let test = Test::new("wait", limited(&flag));
+    let limit = flag.clone();
+    test.route(
+        move |_, refused| match (refused.is_empty(), limit.load(Ordering::Acquire)) {
+            (true, false) => Go::Same,
+            _ => Go::WaitFor(50),
+        },
+    );
+    let state = || test.service.info(MAIN).unwrap().state;
+    test.write("one");
+    test.wait(|| state() == State::Blocked(Block::UsageLimit));
+    test.write("two");
+    // The message made it try again, and the limit is still there.
+    test.wait(|| test.exchanges(MAIN).len() == 2);
+    assert!(test.turns.recv_timeout(Duration::from_millis(200)).is_err());
+    flag.store(false, Ordering::Release);
+    assert_eq!(
+        test.turn(),
+        (vec![Message::user("one")], "answer: one".into())
+    );
+    assert_eq!(
+        test.turn(),
+        (vec![Message::user("two")], "answer: two".into())
+    );
+    test.wait(|| state() == State::Idle);
+    let info = test.service.info(MAIN).unwrap();
+    assert_eq!((info.problem, info.retry_at), (None, None));
+    let history = test
+        .service
+        .replay(MAIN, |history, _| history.read_history().unwrap());
+    let history = history.unwrap();
+    // The refused tries left nothing behind.
+    assert_eq!((history.turns.len(), history.recoveries.len()), (2, 0));
+    assert_eq!(history.times[0].len(), 2);
+}
+
+#[test]
+fn the_user_can_read_the_state_of_a_waiting_task_and_stop_it() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let test = Test::new("summary", limited(&flag));
+    test.route(|_, _| Go::WaitFor(60_000));
+    let ask = |stop| {
+        let (sender, written) = mpsc::channel();
+        test.service
+            .summarize(MAIN, stop, move |result| sender.send(result).unwrap());
+        written.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    assert!(ask(false).is_err());
+    test.write("one");
+    let state = || test.service.info(MAIN).unwrap().state;
+    test.wait(|| state() == State::Blocked(Block::UsageLimit));
+    let report = Message::from_session("other", "helper", "found it");
+    test.service.send(MAIN, report, |_| {}).unwrap();
+
+    ask(false).unwrap();
+    assert_eq!(state(), State::Blocked(Block::UsageLimit));
+    let request = test.host.summaries.lock().unwrap()[0].clone();
+    assert!(request.contains("Message from the user, not answered yet\n\none"));
+    assert!(request.contains("Message from helper, not read yet\n\nfound it"));
+    let seen = |event: &Event| match event {
+        Event::Limited(limited) => Some(format!("{:?}", limited.next)),
+        Event::Summary { model, text } => Some(format!("{model}: {text}")),
+        _ => None,
+    };
+    let live = test.service.replay(MAIN, |_, live| {
+        let live = live.unwrap().iter();
+        live.filter_map(|timed| seen(&timed.event))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(live.unwrap(), ["Wait", "test/short: half done"]);
+
+    ask(true).unwrap();
+    test.turn();
+    test.wait(|| state() == State::Idle);
+    let info = test.service.info(MAIN).unwrap();
+    assert_eq!((info.queued, info.last), (0, Some(Last::Stopped)));
+    // The next turn, of any model, knows the state.
+    flag.store(false, Ordering::Release);
+    test.write("go on");
+    test.turn();
+    let context = test.exchanges(MAIN).pop().unwrap().context.unwrap();
+    let state = "State until now, written by test/short:\n\nhalf done";
+    assert_eq!(context.history, [("one".into(), Vec::new(), state.into())]);
+}
+
+#[test]
+fn a_waiting_turn_ends_with_a_stop_and_goes_on_with_a_switched_model() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let test = Test::new("wait-stop", limited(&flag));
+    test.route(|_, _| Go::WaitFor(60_000));
+    let info = || test.service.info(MAIN).unwrap();
+    let waits = || info().state == State::Blocked(Block::UsageLimit);
+    test.write("one");
+    test.wait(waits);
+    test.service.stop(MAIN);
+    test.turn();
+    test.wait(|| info().state == State::Idle);
+
+    test.write("two");
+    test.wait(waits);
+    flag.store(false, Ordering::Release);
+    let reservation = test.service.reserve(MAIN).unwrap();
+    let two = Info {
+        model: Some("test/two".into()),
+        ..info()
+    };
+    let agent = test.host.compose(&two, "test/two");
+    reservation.replace(agent, two, true);
+    drop(reservation);
+    assert_eq!(test.turn().1, "answer: two");
+    assert_eq!(test.exchanges(MAIN).pop().unwrap().model, "test/two");
+
+    flag.store(true, Ordering::Release);
+    test.wait(|| info().state == State::Idle);
+    test.write("three");
+    test.wait(waits);
+    test.service.close_session(MAIN).unwrap();
+    test.wait(|| test.service.info(MAIN).is_none());
 }
 
 #[test]

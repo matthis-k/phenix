@@ -244,5 +244,103 @@ vim.cmd("Phenix session new")
 assert(require("phenix_nvim.sidebar").current_surface().session_id == nil)
 shows("week limit reached")
 runtime.disconnect()
+
+vim.env.XDG_CONFIG_HOME = vim.fn.tempname()
+-- A turn that waits for usage says so and asks how the wait ends.
+local managed = handlers.initialize
+handlers.initialize = function(params)
+  local answer = managed(params)
+  answer.agentCapabilities._meta[META .. "managedSessions"] = true
+  return answer
+end
+start({ reported = false, observed_at = vim.NIL, windows = {} })
+require("phenix_nvim").new_session()
+assert(vim.wait(1000, function() return runtime.status().session_id == "s-1" end, 5))
+handlers["session/prompt"] = nil
+runtime.prompt("s-1", { { kind = "text", text = "hi" } }, function() end)
+local retry = (now + 60) * 1000
+local function changed(fields)
+  process.on_stdout(21, { vim.json.encode({ jsonrpc = "2.0", method = "_phenix/session/changed",
+    params = vim.tbl_extend("force", { sessionId = "s-1", state = "running", model = "claude-code / sonnet",
+      selection = offer, account = { provider_id = "claude-code", connection_id = "local" } }, fields) }), "" })
+end
+changed({})
+assert(vim.wait(1000, function() return session_bar():find("working", 1, true) end, 5), session_bar())
+notice = nil
+changed({ state = "blocked", blocked = "usage-limit", problem = "A limit", retry_at = retry })
+assert(vim.wait(1000, function() return session_bar():find("◌ waits for usage", 1, true) end, 5), session_bar())
+assert(notice:find("This chat waits and tries again at " .. soon, 1, true), notice)
+assert(resize(100):find(":Phenix cancel for choices", 1, true), bar())
+-- The next try is not told again.
+notice = nil
+changed({})
+changed({ state = "blocked", blocked = "usage-limit", problem = "A limit", retry_at = retry })
+vim.wait(50)
+assert(notice == nil, notice)
+local wanted, offered
+handlers["_phenix/sessions/summarize"] = function(params) wanted = params; return {} end
+local pick
+vim.ui.select = function(items, options, callback)
+  offered = vim.tbl_map(options.format_item, items)
+  callback(items[pick])
+end
+for index, stop in pairs({ [2] = true, [3] = false }) do
+  pick, wanted = index, nil
+  vim.cmd("Phenix cancel")
+  assert(vim.wait(1000, function() return wanted end, 5))
+  assert(vim.deep_equal(wanted, { sessionId = "s-1", stop = stop }), vim.inspect(wanted))
+end
+assert(#offered == 3 and offered[1] == "Stop")
+handlers["_phenix/sessions/summarize"] = function() return nil, { code = -32602, message = "Invalid params",
+  data = "no summary class" } end
+vim.cmd("Phenix cancel")
+assert(vim.wait(1000, function() return notice and notice:find(":Phenix alternatives summary", 1, true) end, 5), notice)
+local stopped
+handlers["session/cancel"] = function() stopped = true end
+local send = vim.fn.chansend
+vim.fn.chansend = function(channel, raw)
+  if raw:find("session/cancel", 1, true) then stopped = true end
+  return send(channel, raw)
+end
+pick = 1
+vim.cmd("Phenix cancel")
+assert(stopped)
+-- Another model takes over.
+changed({ model = "claude-code / opus", instead_of = "claude-code / sonnet",
+  selection = vim.tbl_extend("force", offer, { model_id = "opus" }) })
+assert(vim.wait(1000, function() return bar():find("opus", 1, true) end, 5), bar())
+assert(notice:find("goes on with claude-code / opus", 1, true), notice)
+
+-- The lists of models that may stand in for each other.
+local alternatives = require("phenix_nvim.alternatives")
+local opus = { provider_id = "claude-code", connection_id = "local", protocol_id = "claude-code",
+  model_id = "opus", effort = "high" }
+local gpt = { provider_id = "openai", connection_id = "chatgpt", protocol_id = "responses", model_id = "gpt" }
+assert(alternatives.add(gpt, opus) == nil)
+assert(alternatives.add(offer, gpt) == nil)
+assert(alternatives.add(offer, opus):find("already", 1, true))
+assert(alternatives.add(offer) == nil)
+assert(vim.deep_equal(alternatives.read(), {
+  opus = { "claude-code/local/claude-code/opus high", "openai/chatgpt/responses/gpt",
+    "claude-code/local/claude-code/sonnet" },
+  summary = { "claude-code/local/claude-code/sonnet" },
+}), vim.inspect(alternatives.read()))
+vim.fn.writefile({ '{"a": ["openai/chatgpt/gpt low"]}' }, alternatives.path())
+assert(alternatives.add(opus, gpt) == nil and #alternatives.read().a == 2)
+vim.fn.writefile({ "[1]" }, alternatives.path())
+assert(alternatives.add(opus, gpt):find("not a JSON object", 1, true))
+
+-- The command takes the model from the usual list and keeps the chat's model.
+vim.fn.delete(alternatives.path())
+vim.cmd("Phenix alternatives")
+assert(vim.wait(1000, tree.open, 5))
+tree.pick("Claude plan", "sonnet")
+assert(vim.wait(1000, function() return notice:find(":Phenix alternatives edit", 1, true) end, 5), notice)
+assert(vim.deep_equal(alternatives.read(), {
+  opus = { "claude-code/local/claude-code/opus", "claude-code/local/claude-code/sonnet" } }),
+  vim.inspect(alternatives.read()))
+assert(bar():find("opus", 1, true), bar())
+vim.cmd("Phenix alternatives edit")
+assert(vim.api.nvim_buf_get_name(0) == alternatives.path())
 print("Usage limits show above the prompt")
 vim.cmd("qa!")

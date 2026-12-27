@@ -3,6 +3,7 @@
 local Client = require("phenix_client")
 local ACP = require("phenix_client.acp")
 local Config = require("phenix_nvim.config")
+local waiting = require("phenix_nvim.waiting")
 local LastModel = require("phenix_nvim.last_model")
 local Transcript = require("phenix_client.transcript")
 local auth_ui = require("phenix_nvim.ui.auth")
@@ -134,7 +135,12 @@ local function managed(client)
 end
 
 local function learn_agent(session_id, agent)
+  local before = state.agents[session_id]
   state.agents[session_id] = agent
+  if before and agent.model ~= before.model and (agent.instead_of or before.instead_of) then
+    -- The runtime changed the model, not this editor.
+    state.models[session_id] = nil
+  end
   if agent.parent then session_title.name(session_id, agent.name) end
   if agent.model and not state.models[session_id] then
     state.models[session_id] = { label = agent.model }
@@ -291,7 +297,9 @@ function M.connect(callback)
   end)
   client:on("session.changed", function(event)
     if state.client ~= client then return end
+    local before = state.agents[event.session_id]
     learn_agent(event.session_id, event.agent)
+    waiting.tell(event.session_id, before, event.agent)
     -- A closed session is loaded again when it is needed.
     if event.agent.state == "stored" then state.known[event.session_id] = nil end
     if event.agent.state == "running" then M.follow_workers(event.agent.parent, { running = true }) end
@@ -852,6 +860,8 @@ end
 ---@field asking boolean whether it waits for the user to allow a tool
 ---@field model? string
 ---@field problem? string why it is blocked or its last turn failed
+---@field retry_at? integer when it tries again after a usage limit, in milliseconds since 1970
+---@field instead_of? string the model whose usage limit made it go on with another one
 ---@field queued integer
 ---@field published? table<string, any> what plugins of the host tell about it, by key
 
@@ -1053,6 +1063,46 @@ function M.cancel(session_id)
   dismiss_session(session_id)
   state.client:cancel(session_id, function(_, err)
     if err then vim.notify(err.message or tostring(err), vim.log.levels.ERROR) end
+  end)
+end
+
+---Let another model write the state of a session that waits for usage.
+---@param stop boolean whether the session stops waiting after that
+function M.summarize(session_id, stop, callback)
+  connected(function(client, problem)
+    if problem then callback(nil, problem); return end
+    client:summarize(session_id, stop, callback)
+  end)
+end
+
+---Choose a model that may go on when the current one reaches its usage limit, or one
+---that writes summaries.
+---@param options { draft?: boolean, summary?: boolean }
+---@param callback fun(label: string?, problem: table?)
+function M.choose_alternative(options, callback)
+  connected(function(client, problem)
+    if problem then callback(nil, problem); return end
+    if not selects_models(client) then
+      callback(nil, { kind = "unsupported", message = "This Phenix runtime offers no choice of models" })
+      return
+    end
+    local last, current, label = LastModel.get(), nil, nil
+    if not options.summary then
+      local id = not options.draft and state.active or nil
+      if id then current, label = selection_of(id), (state.models[id] or {}).label
+      elseif last then current, label = last.selection, last.label end
+      if not current then
+        callback(nil, { kind = "unsupported", message = "Choose a model first with :Phenix model" })
+        return
+      end
+    end
+    local note = options.summary and "This model writes summaries while a chat waits for usage"
+      or "This model goes on when " .. (label or current.model_id) .. " reaches its usage limit"
+    choose_managed(client, nil, { note = note, remember = false }, function(selection, failure, chosen)
+      if not selection then callback(nil, failure); return end
+      local refused = require("phenix_nvim.alternatives").add(selection, current)
+      callback(not refused and chosen or nil, refused and { kind = "invalid", message = refused } or nil)
+    end)
   end)
 end
 
@@ -1803,7 +1853,9 @@ function M.status(session_id)
   local id = session_id or state.active
   local model = id and state.models[id]
   local agent = id and state.agents[id]
-  local running = id and state.running[id] ~= nil or agent and agent.state == "running"
+  -- The prompt of a turn that waits for usage is still open.
+  local running = id and state.running[id] ~= nil and not waiting.waits(agent)
+    or agent and agent.state == "running"
   local account = id and account_of(id)
   local usage = account and vim.deepcopy(state.usage[usage_key(account)]) or nil
   local refused = id and state.refused[id] or agent and agent.blocked == "usage-limit" or false

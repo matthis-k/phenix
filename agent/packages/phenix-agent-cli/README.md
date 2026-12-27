@@ -827,6 +827,38 @@ messages stay. Any message from the user tries again, oldest message first, and 
 another model for the first three reasons. An agent that writes to a blocked agent gets
 the reason as an error instead.
 
+### Go on after a usage limit
+
+A turn that reaches a usage limit does not end. `--model-classes PATH` names a JSON file with
+lists of models that may stand in for each other:
+
+```json
+{"large": ["claude-code/local/claude-opus-5-5 high", "openai/chatgpt/gpt-5.6"],
+ "summary": ["claude-code/local/claude-haiku-4-5"]}
+```
+
+An entry is `PROVIDER/CONNECTION/MODEL`, optionally with the protocol before the model and
+with a level of effort after a space. The first list, by name, that has the current model
+counts. Its first model that the user is signed in to and that has usage left goes on with
+the same turn. It gets the conversation and the outcomes of the tools that ran already. A
+provider that does not tell its usage is tried. The file is read at each limit; an invalid
+one is an error at the start. It does not work with `--provider`.
+
+Without such a model the session is `blocked` for `usage-limit`, and `retry_at` tells when it
+tries again, in milliseconds since 1970: at the reset time that the provider reports, or else
+after 5, 15 and 30 minutes and then every hour. The prompt request stays open. A message,
+another model or `session/cancel` ends the wait. Closing the program ends it too, and the
+prompt stays in the journal as an interrupted turn. `instead_of` names the model that another
+one replaces.
+
+During the wait, `_phenix/sessions/summarize` with `sessionId` and `stop` lets a model from the
+list `summary` write what the state of the task is. That model gets no tools and does not go
+on with the task. The text arrives as a message of the session. With `stop: true` it ends the
+turn as its answer, and with `false` the session keeps waiting. The request fails if the
+session does not wait or no listed model can write, and the wait goes on.
+
+### What sessions publish
+
 `published` has what plugins tell about the session, by key. Agents and reviews
 publish a `change` when there is one for the user to judge: `project`, `directory`,
 `branch`, `base` and `commit`, `running` while somebody works on it, `outcome`,
