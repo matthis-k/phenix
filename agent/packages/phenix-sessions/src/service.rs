@@ -290,17 +290,18 @@ impl Info {
 }
 
 /// Limits on the sessions that one session starts. They do not limit messages
-/// that the user writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// that the user writes. Without any, sessions work until they are done or the
+/// user stops them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     /// Sessions started in total.
-    pub sessions: usize,
+    pub sessions: Option<usize>,
     /// Sessions running at the same time. Others wait.
-    pub running: usize,
+    pub running: Option<usize>,
     /// Turns of one session that were not started by the user.
-    pub turns: usize,
+    pub turns: Option<usize>,
     /// Tokens of all started sessions together.
-    pub tokens: u64,
+    pub tokens: Option<u64>,
 }
 
 /// A model that a new session can use. The ID is opaque to plugins.
@@ -491,10 +492,11 @@ impl Table {
             .filter(move |entry| entry.info.parent.as_deref() == Some(parent))
     }
 
-    fn over_budget(&self, parent: &str) -> bool {
-        self.limits.is_some_and(|limits| {
-            self.children(parent).map(|e| e.info.tokens).sum::<u64>() >= limits.tokens
-        })
+    /// The token limit, if the sessions that `parent` started have reached it.
+    fn spent(&self, parent: &str) -> Option<u64> {
+        let limit = self.limits?.tokens?;
+        let tokens: u64 = self.children(parent).map(|e| e.info.tokens).sum();
+        (tokens >= limit).then_some(limit)
     }
 
     /// Whether the next turn of this session may start now.
@@ -506,12 +508,13 @@ impl Table {
             return false;
         }
         let from_user = |queued: &Queued| queued.message.origin == Origin::User;
-        match (&entry.info.parent, self.limits) {
-            (Some(parent), Some(limits)) if !entry.queue.iter().any(from_user) => {
+        let running = self.limits.and_then(|limits| limits.running);
+        match (&entry.info.parent, running) {
+            (Some(parent), Some(limit)) if !entry.queue.iter().any(from_user) => {
                 self.children(parent)
                     .filter(|e| e.running.is_some())
                     .count()
-                    < limits.running
+                    < limit
             }
             _ => true,
         }
@@ -890,11 +893,12 @@ impl Service {
             let stops = entry.stops;
             let starting = table.starting.get(parent).copied().unwrap_or(0);
             if let Some(limits) = table.limits {
-                if table.children(parent).count() + starting >= limits.sessions {
-                    return Err(format!("limit of {} agents reached", limits.sessions));
+                let started = table.children(parent).count() + starting;
+                if let Some(limit) = limits.sessions.filter(|limit| started >= *limit) {
+                    return Err(format!("limit of {limit} agents reached"));
                 }
-                if table.over_budget(parent) {
-                    return Err(budget_reached(limits));
+                if let Some(limit) = table.spent(parent) {
+                    return Err(budget_reached(limit));
                 }
             }
             *table.starting.entry(parent.clone()).or_default() += 1;
@@ -965,11 +969,11 @@ impl Service {
             if let (Some(parent), Some(limits)) = (&entry.info.parent, table.limits)
                 && !by_user
             {
-                if table.over_budget(parent) {
-                    return Err(budget_reached(limits));
+                if let Some(limit) = table.spent(parent) {
+                    return Err(budget_reached(limit));
                 }
-                if entry.turns >= limits.turns {
-                    return Err(format!("limit of {} turns reached", limits.turns));
+                if let Some(limit) = limits.turns.filter(|limit| entry.turns >= *limit) {
+                    return Err(format!("limit of {limit} turns reached"));
                 }
             }
             let entry = table.sessions.get_mut(id).expect("checked above");
@@ -1167,7 +1171,7 @@ impl Service {
                 parent = entry.info.parent.clone();
             }
             if let Some(parent) = parent
-                && table.over_budget(&parent)
+                && table.spent(&parent).is_some()
             {
                 for entry in table.children(&parent).filter(|entry| !entry.by_user) {
                     if let Some(signal) = &entry.running {
@@ -1292,7 +1296,8 @@ impl Service {
                 let problem = match signal.load(Ordering::Acquire) {
                     OVER_BUDGET => self
                         .limits()
-                        .map(|limits| Problem::new(ProblemKind::Limit, budget_reached(limits))),
+                        .and_then(|limits| limits.tokens)
+                        .map(|limit| Problem::new(ProblemKind::Limit, budget_reached(limit))),
                     SIGNED_OUT => self.info(id).and_then(|info| {
                         let kind = ProblemKind::Model(Some(Need::SignIn));
                         Some(Problem::new(kind, info.problem?))
@@ -1343,6 +1348,6 @@ fn settle(queued: Queued, result: &TurnResult) {
     }
 }
 
-fn budget_reached(limits: Limits) -> String {
-    format!("limit of {} tokens reached", limits.tokens)
+fn budget_reached(limit: u64) -> String {
+    format!("limit of {limit} tokens reached")
 }

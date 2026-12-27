@@ -311,7 +311,7 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
             Loaded(plugin),
         )
     };
-    let limits = r#"{"sessions": 4, "running": 2, "turns": 20, "tokens": 1000000}"#;
+    let limits = r#"{"running": 2}"#;
     let agents = phenix_orchestrator::agents(limits).unwrap();
     let review = phenix_orchestrator::review(r#"{"rounds": 3}"#).unwrap();
     let loaded = [
@@ -550,19 +550,23 @@ fn limits_apply_to_agents_and_not_to_the_user() {
         (_, input) => Act::Say(format!("answer: {input}")),
     });
     let limits = Limits {
-        sessions: 1,
-        running: 1,
-        turns: 1,
-        tokens: 100,
+        sessions: Some(1),
+        running: Some(1),
+        turns: Some(1),
+        tokens: Some(100),
     };
     test.service.set_limits(limits);
     test.write("go");
     test.turn();
     test.turn();
     let id = test.child("one").id;
-    let from = Message::from_session(MAIN, "main", "more");
-    let refused = test.service.send(&id, from, |_| {}).unwrap_err();
+    let from = || Message::from_session(MAIN, "main", "more");
+    let refused = test.service.send(&id, from(), |_| {}).unwrap_err();
     assert!(refused.contains("limit of 1 turns"), "{refused}");
+    // Nothing is limited unless someone asks for it.
+    test.service.set_limits(Limits::default());
+    test.service.send(&id, from(), |_| {}).unwrap();
+    test.service.set_limits(limits);
     test.service
         .send(&id, Message::user("more"), |_| {})
         .unwrap();
@@ -575,6 +579,8 @@ fn limits_apply_to_agents_and_not_to_the_user() {
     };
     let refused = test.service.start(&session).unwrap_err();
     assert!(refused.contains("limit of 1 agents"), "{refused}");
+    test.service.set_limits(Limits::default());
+    test.service.start(&session).unwrap();
 }
 
 /// Two models build a term through a third, two turns each. Both evaluate it

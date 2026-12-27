@@ -752,11 +752,12 @@ You talk to the chat you opened, and it reports what the agents found.
 | `session.review` | Tools to let two models work on one change until both approve it |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 
-Remove an entry from `plugins.json` to remove the feature. `options` of
-`session.agents` limits what one chat can start: `sessions` in total, `running` at
-the same time, `turns` that you did not start for each agent, and `tokens` of all
-agents together, without cached input. `rounds` of `session.review` is the default
-round limit. Your own messages are never limited, and `--max-tool-calls` and similar
+Remove an entry from `plugins.json` to remove the feature. Agents and reviews go on
+until they are done or you stop them. Set `options` of `session.agents` to limit what
+one chat can start: `sessions` in total, `running` at the same time, `turns` that you
+did not start for each agent, and `tokens` of all agents together, without cached
+input. `rounds` of `session.review` limits reviews that name no limit themselves.
+Your own messages are never limited, and `--max-tool-calls` and similar
 options do not apply to agents.
 
 An agent is an ordinary session. `session/list` names its parent, and `session/load`
@@ -793,7 +794,7 @@ A review goes like this:
 3. The first one writes. The host commits and runs the checks.
 4. The other one reviews the commit and records findings.
 5. They swap. The run ends when both approve the same commit and its checks pass.
-6. At the round limit the chat shows you both positions. Your decision continues the
+6. At the round limit, if there is one, the chat shows you both positions. Your decision continues the
    review.
 
 `phenix-agent churn --session-root PATH [NAME] [--json]` shows where work was done

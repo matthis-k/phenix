@@ -29,10 +29,10 @@ const LISTED_MODELS: usize = 100;
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
-    sessions: usize,
-    running: usize,
-    turns: usize,
-    tokens: u64,
+    sessions: Option<usize>,
+    running: Option<usize>,
+    turns: Option<usize>,
+    tokens: Option<u64>,
 }
 
 pub struct Agents {

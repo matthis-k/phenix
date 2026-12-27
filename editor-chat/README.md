@@ -213,8 +213,9 @@ Then ask it to read a specific file and summarize it.
   Secrets in other files are not recognized.
 - Set `PHENIX_ASK_EVERY_READ=1` before you start Neovim to be asked every time.
 - File contents and listings go to the provider and remain in plaintext chat history.
-- The model sees 12 recent completed turns, can search this chat's older
-  messages and gets up to 50 tool calls per turn, or `PHENIX_MAX_TOOL_CALLS`. It has no write or
+- The model sees 12 recent completed turns and can search this chat's older
+  messages. It works until it is done or you stop it, unless you set
+  `PHENIX_MAX_TOOL_CALLS` to limit the tool calls of a turn. It has no write or
   command grant. Review interrupted reads before continuing.
 - Use `:Phenix usage` for the account's usage limits and the last completed live
   turn. Token counts are the last provider report, with `?` for missing values. Replay clears the turn.
