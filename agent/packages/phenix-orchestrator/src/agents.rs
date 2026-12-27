@@ -3,7 +3,7 @@ use crate::{
     changes::{self, Change, Reply},
     checks,
     git::{self, Worktree},
-    tools::{matching, offer, pick_model, shorten, text, valid_name},
+    tools::{matching, offer, pick_effort, pick_model, shorten, text, valid_name},
 };
 use phenix_agent::model::context::Skill;
 use phenix_graph::ContractValue;
@@ -95,6 +95,8 @@ struct Start {
     #[serde(default)]
     model: String,
     #[serde(default)]
+    effort: String,
+    #[serde(default)]
     files: String,
 }
 
@@ -145,8 +147,9 @@ fn start(service: &Service, parent: &str, arguments: Start) -> Result<Value, Str
     }
     let model = match arguments.model.as_str() {
         "" => None,
-        wanted => Some(pick_model(service, wanted)?.id),
+        wanted => Some(pick_model(service, wanted)?),
     };
+    let effort = pick_effort(model.as_ref(), &arguments.effort)?;
     let project = service
         .project()
         .ok_or("the user did not give agents a project; start it without files");
@@ -171,7 +174,8 @@ fn start(service: &Service, parent: &str, arguments: Start) -> Result<Value, Str
         parent: parent.into(),
         name: arguments.name,
         kind: Some(kind.into()),
-        model,
+        model: model.map(|model| model.id),
+        effort,
         files,
     };
     let info = service.start(&session).inspect_err(|_| {
@@ -203,7 +207,10 @@ fn models(service: &Service, search: &str) -> Result<Value, String> {
     let listed: Vec<_> = found
         .iter()
         .take(LISTED_MODELS)
-        .map(|model| model.id.as_str())
+        .map(|model| match model.efforts.as_slice() {
+            [] => json!(model.id),
+            levels => json!({"id": model.id, "efforts": levels}),
+        })
         .collect();
     let more = found.len() - listed.len();
     Ok(json!({"models": listed, "not_listed": more}))
@@ -296,6 +303,7 @@ impl SessionPlugin for Agents {
             instructions: ORCHESTRATOR.into(),
         });
         parts = changes::offer_explain_diff(context, parts)?;
+        parts = changes::offer_review_diff(context, parts)?;
         let bind = || (context.service.clone(), id.clone());
         let name = || ("name", text("Name of the agent"), true);
         let (service, parent) = bind();
@@ -314,6 +322,14 @@ impl SessionPlugin for Agents {
                     "model",
                     text(
                         "Model ID from agent-models, or a unique part of one. Empty: your own model",
+                    ),
+                    false,
+                ),
+                (
+                    "effort",
+                    text(
+                        "How much the model thinks: one of its efforts in agent-models. \
+                         Empty: its default, or yours with your own model",
                     ),
                     false,
                 ),
@@ -379,7 +395,7 @@ impl SessionPlugin for Agents {
             parts,
             "agent-models",
             "List the models that an agent can use. IDs start with the provider and the \
-             kind of account that pays for it.",
+             kind of account that pays for it. Models with a choice of effort list its levels.",
             &[("search", text("Part of an ID or name"), false)],
             move |Search { search }, _| models(&service, &search),
         )

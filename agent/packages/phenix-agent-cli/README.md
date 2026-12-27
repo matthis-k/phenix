@@ -380,6 +380,9 @@ printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal \
   --credential anonymous --database :memory:
 ```
 
+`--effort high` says how much a model thinks. It works with every remote provider
+whose model has such levels.
+
 For managed or Advanced ACP, grant each model you want to offer, for example
 `--grant-anonymous-model claude-code/local/claude-code/sonnet`. Model IDs are the
 aliases or full names that `claude --model` accepts. Grant
@@ -622,6 +625,9 @@ ACP `session/new` request must include
 `_meta["io.github.matthis-k.phenix-ai/modelSelection"]` containing exactly
 `provider_id`, `connection_id`, `profile_id`, `protocol_id`, `model_id`
 and `revision` from that catalog. Stale or unoffered selections are denied.
+If the catalog lists `efforts` for the model, the selection can also have one of
+them as `effort`. Without it the model keeps its default. The session keeps the
+choice until another selection.
 The host verifies the exact credential again before composing, and refuses
 a changed credential on subsequent requests. Local credential removal or
 replacement revokes current instances. Removing an API key only deletes its
@@ -743,7 +749,7 @@ You talk to the chat you opened, and it reports what the agents found.
 
 | Plugin | Adds |
 | --- | --- |
-| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` |
+| `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` and `diff-review` |
 | `session.review` | Tools to let two models work on one change until both approve it |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 
@@ -799,9 +805,11 @@ findings and why a turn failed.
 
 A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
 capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
-`parent`, `name`, `kind`, `model`, `account`, `state`, `blocked`, `last`, `asking`, `queued`,
+`parent`, `name`, `kind`, `model`, `account`, `selection`, `state`, `blocked`, `last`, `asking`, `queued`,
 `problem`, `tokens` and `published`. `last` tells how the last turn ended: `complete`, `stopped` or
-`failed`. `asking` is true while the running turn waits for an approval. The states are:
+`failed`. `asking` is true while the running turn waits for an approval. `selection` is what
+a client sends to choose the same model and effort again, without the `revision`.
+The states are:
 
 | State | Meaning |
 | --- | --- |
@@ -830,6 +838,10 @@ name of a `diff` from the user's message, an `overview` and `segments` with the 
 `hunks`, or with `parts`: the `hunk` and its lines `from` and `to`. The client that sent
 the diff gave it the name and the numbers, and must show hunks and lines that no segment
 names, too. The tool reads no files.
+
+In the same way, `reviewed` follows a call of `diff-review`: the name of the `diff`, an
+`overview` and `findings`, each with a `severity` (`high`, `medium` or `low`), a `title` and
+a `text`, and with the `hunk` and its lines `from` and `to` unless it is about the whole diff.
 
 A `user_message_chunk` that another session wrote has an `origin` in its `_meta`.
 Updates that `session/load` replays have `replay`.

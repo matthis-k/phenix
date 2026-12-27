@@ -47,6 +47,9 @@ local function set_colors()
     PhenixReviewNote = "DiagnosticInfo",
     PhenixReviewNoteText = "DiagnosticInfo",
     PhenixReviewFinding = "DiagnosticWarn",
+    PhenixReviewHigh = "DiagnosticError",
+    PhenixReviewMedium = "DiagnosticWarn",
+    PhenixReviewLow = "DiagnosticHint",
   }) do
     vim.api.nvim_set_hl(0, name, { link = link, default = true })
   end
@@ -65,7 +68,7 @@ local function set_colors()
   set("Number", { fg = foreground("LineNr"), bg = code })
   set("NumberCurrent", { fg = text, bg = code, bold = true })
   set("Comment", { fg = mix(page, text, 0.7), italic = true })
-  for _, name in ipairs({ "Note", "Finding" }) do
+  for _, name in ipairs({ "Note", "Finding", "High", "Medium", "Low" }) do
     set(name .. "Sign", { fg = foreground("PhenixReview" .. name), bg = code })
   end
   for _, side in ipairs({ "Added", "Removed" }) do

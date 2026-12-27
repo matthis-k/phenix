@@ -110,6 +110,7 @@ fn backend(endpoint: String) -> Backend {
     codecs.register(phenix_provider_json::text()).unwrap();
     let key = MemorySecret::new(Zeroizing::new("fixture-key".into()));
     Backend {
+        effort: None,
         endpoint,
         authorize: Arc::new(move || {
             let key = phenix_credentials::SecretSource::load(&key)

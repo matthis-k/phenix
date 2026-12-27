@@ -17,6 +17,8 @@ const KEY: &str = "change";
 const DIRECTORY: &str = "changes";
 const EXPLAIN_DIFF: &str = "diff-explain";
 const EXPLAINED: &str = "explained";
+const REVIEW_DIFF: &str = "diff-review";
+const REVIEWED: &str = "reviewed";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Change {
@@ -269,6 +271,99 @@ pub fn offer_explain_diff(context: &Context, parts: Parts) -> Result<Parts, Call
                 return Err("every segment needs a title and a text".into());
             }
             service.publish(&id, EXPLAINED, json!(arguments));
+            Ok("recorded".into())
+        },
+    )
+}
+
+/// What a reviewer tells about a diff. Without a hunk it is about all of it.
+#[derive(ContractValue, Serialize, Deserialize)]
+#[contract(schema = "agent.session.diff-finding")]
+struct Remark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hunk: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to: Option<i64>,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    text: String,
+}
+
+const SEVERITIES: [&str; 3] = ["high", "medium", "low"];
+
+fn remarks() -> Value {
+    json!({
+        "type": "array",
+        "description": "One for each problem, the worst first. Empty if you found none",
+        "items": {
+            "type": "object",
+            "properties": {
+                "hunk": {"type": "integer",
+                    "description": "Number of its hunk. Leave it out if the finding is about the whole change"},
+                "from": {"type": "integer", "description": "First line in the hunk, by its number"},
+                "to": {"type": "integer", "description": "Last line. Name only the lines that are wrong"},
+                "severity": {"type": "string", "enum": SEVERITIES,
+                    "description": "high: breaks something that is used. medium: wrong in some \
+                        cases. low: worth a look"},
+                "title": text("The problem in a few words"),
+                "text": text(
+                    "When it happens, what goes wrong then, and how to fix it, in one to three \
+                     sentences. Say what you did not check",
+                ),
+            },
+            "required": ["severity", "title", "text"],
+            "additionalProperties": false,
+        },
+    })
+}
+
+#[derive(ContractValue, Serialize, Deserialize)]
+#[contract(schema = "agent.session.diff-review")]
+struct ReviewDiff {
+    #[serde(default)]
+    diff: String,
+    #[serde(default)]
+    overview: String,
+    #[serde(default)]
+    findings: Vec<Remark>,
+}
+
+/// Offer a tool that reviews a diff from the user's message. Like
+/// [`offer_explain_diff`], it reads nothing and the client checks the numbers.
+pub fn offer_review_diff(context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
+    let (service, id) = (context.service.clone(), context.session.id.clone());
+    offer(
+        parts,
+        REVIEW_DIFF,
+        "Give the user your review of a diff. They see each finding at its lines. Only for a \
+         message that asks for it and gives the diff a name and its hunks and lines numbers.",
+        &[
+            ("diff", text("The name of the diff"), true),
+            (
+                "overview",
+                text("What you looked at and what you could not check, in one or two sentences"),
+                true,
+            ),
+            ("findings", remarks(), true),
+        ],
+        move |arguments: ReviewDiff, _| {
+            if arguments.diff.is_empty() {
+                return Err("name the diff".into());
+            }
+            for finding in &arguments.findings {
+                if finding.title.trim().is_empty() || finding.text.trim().is_empty() {
+                    return Err("every finding needs a title and a text".into());
+                }
+                if !SEVERITIES.contains(&finding.severity.as_str()) {
+                    return Err("the severity of a finding is high, medium or low".into());
+                }
+            }
+            service.publish(&id, REVIEWED, json!(arguments));
             Ok("recorded".into())
         },
     )

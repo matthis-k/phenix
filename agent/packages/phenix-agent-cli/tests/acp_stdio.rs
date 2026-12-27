@@ -611,7 +611,12 @@ fn a_managed_session_continues_with_another_granted_model() {
     assert!(denied.get("error").is_some(), "{denied}");
     assert!(titles(&mut client)[0].contains("/ one"));
 
-    let (switched, _) = client.request(4, "session/load", with(load.clone(), &offers[1]));
+    let mut leveled = offers[1].clone();
+    leveled["effort"] = json!("--high");
+    let (denied, _) = client.request(12, "session/load", with(load.clone(), &leveled));
+    assert!(denied.get("error").is_some(), "{denied}");
+    leveled["effort"] = json!("high");
+    let (switched, _) = client.request(4, "session/load", with(load.clone(), &leveled));
     assert!(switched.get("result").is_some(), "{switched}");
     assert!(titles(&mut client)[0].contains("/ two"));
 
@@ -634,6 +639,9 @@ fn a_managed_session_continues_with_another_granted_model() {
     let expected = json!({"provider_id": "ovhcloud-anonymous", "connection_id": "api",
         "profile_id": null});
     assert_eq!(agent["account"], expected, "{listed}");
+    let chosen = json!("ovhcloud-anonymous / two (high)");
+    assert_eq!(agent["model"], chosen, "{listed}");
+    assert_eq!(agent["selection"], leveled, "{listed}");
 
     // A second launcher works at the same time, but not on the same session.
     let (mut second, _) = start(&["two"]);
@@ -667,6 +675,10 @@ fn a_managed_session_continues_with_another_granted_model() {
     let (mut current, _) = start(&["two"]);
     let (loaded, _) = current.request(2, "session/load", load);
     assert!(loaded.get("result").is_some(), "{loaded}");
+    let (listed, _) = current.request(3, "session/list", json!({"cwd": cwd}));
+    let sessions = listed["result"]["sessions"].as_array().unwrap();
+    let kept = |session: &Value| session["_meta"][format!("{META}/agent")]["model"] == chosen;
+    assert!(sessions.iter().any(kept), "{listed}");
     drop(current);
     std::fs::remove_dir_all(root).unwrap();
 }

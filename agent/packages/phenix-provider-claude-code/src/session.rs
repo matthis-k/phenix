@@ -51,6 +51,7 @@ impl Session {
     pub(crate) fn start(
         executable: &Path,
         model: &str,
+        effort: Option<&str>,
         prompt: prompt::Input,
         bindings: Vec<Binding>,
         limits: Limits,
@@ -63,6 +64,7 @@ impl Session {
                 prompt::system(!bindings.is_empty())
             ))
             .arg(format!("--model={model}"))
+            .args(effort.map(|level| format!("--effort={level}")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -330,6 +332,7 @@ pub(crate) mod tests {
             Session::start(
                 &self.0.join("claude"),
                 "sonnet",
+                Some("max"),
                 prompt.into(),
                 vec![],
                 limits,
@@ -403,6 +406,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello","us
             "--restricted",
             "--strict-mcp-config",
             "--model=sonnet",
+            "--effort=max",
         ] {
             assert!(
                 arguments.lines().any(|line| line == expected),
@@ -433,6 +437,7 @@ exit 1"#,
         let started = Session::start(
             Path::new("/nonexistent/claude"),
             "sonnet",
+            None,
             "".into(),
             vec![],
             Limits::default(),
@@ -565,6 +570,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'"#;
         let session = Session::start(
             &fake.0.join("claude"),
             "sonnet",
+            None,
             "x".into(),
             bindings,
             Limits::default(),
@@ -618,6 +624,7 @@ exec sleep 30"#,
         let session = Session::start(
             &fake.0.join("claude"),
             "sonnet",
+            None,
             "x".into(),
             bindings,
             Limits::default(),

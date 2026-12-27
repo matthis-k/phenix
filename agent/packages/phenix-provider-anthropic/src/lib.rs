@@ -98,6 +98,7 @@ impl ModelProtocol for Messages {
         let ModelBuild {
             provider,
             model,
+            effort,
             authority,
             codecs,
             limits,
@@ -122,6 +123,7 @@ impl ModelProtocol for Messages {
                     Arc::new(move || target.authorize())
                 },
                 limits,
+                effort: effort.clone(),
                 codecs: codecs.clone(),
                 turn: None,
             },
@@ -135,6 +137,7 @@ struct Backend {
     endpoint: String,
     authorize: Authorize,
     limits: Limits,
+    effort: Option<String>,
     codecs: Codecs,
     turn: Option<stream::SharedTurn>,
 }
@@ -169,8 +172,9 @@ impl ModelBackend for Backend {
         let request = {
             let (turn, authorize) = (turn.clone(), self.authorize.clone());
             let (model, limits) = (profile.model.clone(), self.limits);
+            let effort = self.effort.clone();
             move || {
-                let body = request(&model, &stream::lock(&turn), limits)?;
+                let body = request(&model, effort.as_deref(), &stream::lock(&turn), limits)?;
                 let mut headers = authorize()?.into_headers();
                 headers.push(VERSION_HEADER.to_owned().into());
                 Ok((headers, body))
@@ -186,9 +190,14 @@ impl ModelBackend for Backend {
     }
 }
 
-/// Thinking and effort keep each model's defaults, because models reject
-/// settings that they do not support.
-fn request(model: &str, turn: &turn::Turn, limits: Limits) -> Result<Vec<u8>, Failure> {
+/// Thinking keeps each model's default, and so does effort unless one was
+/// chosen, because models reject settings that they do not support.
+fn request(
+    model: &str,
+    effort: Option<&str>,
+    turn: &turn::Turn,
+    limits: Limits,
+) -> Result<Vec<u8>, Failure> {
     let tokens = limits.completion_tokens.unwrap_or(COMPLETION_TOKENS);
     let mut params = MessageCreateParams::new(model, turn.messages.clone(), tokens.into())
         // Each request repeats the conversation. Cached input costs less.
@@ -206,6 +215,9 @@ fn request(model: &str, turn: &turn::Turn, limits: Limits) -> Result<Vec<u8>, Fa
         .map_err(|error| Failure::external("Anthropic request serialization failed", error))?;
     // The SDK's streaming method sets this field, so its parameters lack it.
     body["stream"] = true.into();
+    if let Some(level) = effort {
+        body["output_config"]["effort"] = level.into();
+    }
     let body = body.to_string().into_bytes();
     if limits.request_bytes.is_some_and(|max| body.len() > max) {
         return Err(fail("Anthropic request exceeds byte limit"));
@@ -243,7 +255,7 @@ mod tests {
             ..Default::default()
         };
         let turn = turn::Turn::new("", &[image], &context, &Codecs::new()).unwrap();
-        let body = request("claude-opus-5-6", &turn, Limits::default()).unwrap();
+        let body = request("claude-opus-5-6", None, &turn, Limits::default()).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let image = serde_json::json!({
             "type": "image",
@@ -265,7 +277,13 @@ mod tests {
             request_bytes,
             ..Default::default()
         };
-        let body = request("claude-opus-5-6", &turn, limits(Some(17), None)).unwrap();
+        let body = request(
+            "claude-opus-5-6",
+            Some("high"),
+            &turn,
+            limits(Some(17), None),
+        )
+        .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             body,
@@ -274,9 +292,10 @@ mod tests {
                 "max_tokens": 17,
                 "messages": [{"role": "user", "content": "hello"}],
                 "cache_control": {"type": "ephemeral"},
+                "output_config": {"effort": "high"},
                 "stream": true
             })
         );
-        assert!(request("claude-opus-5-6", &turn, limits(None, Some(1))).is_err());
+        assert!(request("claude-opus-5-6", None, &turn, limits(None, Some(1))).is_err());
     }
 }

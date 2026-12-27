@@ -235,6 +235,10 @@ impl Factory for Shared {
         let model = |id: &str| ModelInfo {
             id: id.into(),
             label: id.into(),
+            efforts: match id {
+                "test/two" => vec!["low".into(), "high".into()],
+                _ => Vec::new(),
+            },
         };
         Ok(vec![model("test/one"), model("test/two")])
     }
@@ -247,7 +251,10 @@ impl Factory for Shared {
         info.files = session.files.clone();
         let model = session.model.clone().unwrap_or("test/parent".into());
         let agent = self.0.compose(&info, &model);
-        info.model = Some(model);
+        info.model = Some(match &session.effort {
+            Some(level) => format!("{model} ({level})"),
+            None => model,
+        });
         Ok((agent, info))
     }
 }
@@ -571,6 +578,7 @@ fn limits_apply_to_agents_and_not_to_the_user() {
         name: "two".into(),
         kind: None,
         model: None,
+        effort: None,
         files: Files::None,
     };
     let refused = test.service.start(&session).unwrap_err();
@@ -1238,4 +1246,55 @@ fn a_chat_explains_a_diff_from_the_message() {
     assert_eq!(explained["diff"], "d1");
     assert_eq!(explained["segments"][0]["hunks"], json!([2, 1]));
     assert_eq!(explained["segments"][0]["parts"][0]["to"], 9);
+}
+
+#[test]
+fn a_chat_reviews_a_diff_from_the_message() {
+    let finding = |severity: &str| {
+        json!([{"hunk": 1, "from": 2, "severity": severity, "title": "One", "text": "Breaks"},
+            {"severity": "low", "title": "Two", "text": "No test"}])
+    };
+    let test = Test::new("diff-review", move |session, input| {
+        match (session, input) {
+            (MAIN, "go") => Act::Call(
+                "diff-review",
+                json!({"diff": "d1", "overview": "All", "findings": finding("awful")}),
+            ),
+            (MAIN, text) if text.contains("high, medium or low") => Act::Call(
+                "diff-review",
+                json!({"diff": "d1", "overview": "All", "findings": finding("high")}),
+            ),
+            (_, input) => Act::Say(input.into()),
+        }
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert_eq!(answer, "recorded");
+    let reviewed = &test.service.published(MAIN)["reviewed"];
+    assert_eq!(reviewed["diff"], "d1");
+    let first = json!({"hunk": 1, "from": 2, "severity": "high", "title": "One", "text": "Breaks"});
+    assert_eq!(reviewed["findings"][0], first);
+    assert!(reviewed["findings"][1].get("hunk").is_none());
+}
+
+#[test]
+fn agents_get_an_effort_that_their_model_has() {
+    let start = |name: &str, model: &str, effort: &str| {
+        let arguments = json!({"name": name, "task": "go", "model": model, "effort": effort});
+        Act::Call("agent-start", arguments)
+    };
+    let test = Test::new("effort", move |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-models", json!({"search": ""})),
+        (MAIN, text) if text.contains("\"efforts\"") => {
+            assert!(text.contains("\"test/one\""), "{text}");
+            start("a", "test/two", "max")
+        }
+        (MAIN, text) if text.contains("is one of low, high") => start("a", "test/one", "high"),
+        (MAIN, text) if text.contains("test/one has no levels") => start("a", "test/two", "high"),
+        (_, input) => Act::Say(input.into()),
+    });
+    test.write("go");
+    test.turn();
+    let model = test.child("a").model;
+    assert_eq!(model.as_deref(), Some("test/two (high)"));
 }

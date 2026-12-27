@@ -42,8 +42,10 @@ impl ModelDiscovery for Offered {
         match control::answer_from(&self.0, request, timeout, context.cancelled)? {
             Ok(_) => Ok(ModelListing {
                 label: title(&id),
-                id,
                 images: None,
+                // The answer does not say which levels the model takes.
+                efforts: Vec::new(),
+                id,
             }),
             Err(reason) if reason.starts_with("Unable to validate") => {
                 Err(fail("Claude Code could not check this model now"))
@@ -119,6 +121,12 @@ fn listings(answer: &Value) -> Result<Vec<ModelListing>, Failure> {
             id: id.to_owned(),
             label,
             images: None,
+            efforts: model["supportedEffortLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|level| level.as_str().map(str::to_owned))
+                .collect(),
         });
     }
     if found.is_empty() {
@@ -208,6 +216,11 @@ echo '{{"type":"control_response","response":{{"request_id":"phenix",{answer}}}}
             shown,
             expected.map(|(id, label)| (id.to_owned(), label.to_owned()))
         );
+        let mut leveled = model("sonnet", "", "Sonnet", "");
+        leveled["supportedEffortLevels"] = json!(["low", "max"]);
+        let found = listings(&json!({"models": [leveled, model("haiku", "", "", "")]})).unwrap();
+        assert_eq!(found[0].efforts, ["low", "max"]);
+        assert!(found[1].efforts.is_empty());
         assert!(listings(&json!({"models": []})).is_err());
         assert!(listings(&json!({})).is_err());
     }

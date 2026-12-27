@@ -10,7 +10,7 @@ use crate::{
     changes::{self, Change, Reply},
     checks::{self, Check},
     git::{self, Worktree},
-    tools::{offer, pick_model, shorten, text, texts, valid_name},
+    tools::{offer, pick_effort, pick_model, shorten, text, texts, valid_name},
 };
 use phenix_agent::model::context::Skill;
 use phenix_graph::ContractValue;
@@ -162,6 +162,8 @@ struct Start {
     task: String,
     #[serde(default)]
     models: Vec<String>,
+    #[serde(default)]
+    efforts: Vec<String>,
     #[serde(default)]
     checks: Vec<String>,
     #[serde(default)]
@@ -731,6 +733,14 @@ fn start(
         return Err("a review needs exactly two models".into());
     };
     let picked = [pick_model(service, first)?, pick_model(service, second)?];
+    let efforts = match arguments.efforts.as_slice() {
+        [] => [None, None],
+        [first, second] => [
+            pick_effort(Some(&picked[0]), first)?,
+            pick_effort(Some(&picked[1]), second)?,
+        ],
+        _ => return Err("give one effort for each of the two models, or none".into()),
+    };
     let checks = if arguments.checks.is_empty() {
         project.checks.keys().cloned().collect()
     } else {
@@ -750,12 +760,13 @@ fn start(
     let tree = Worktree::create(&project.path, &trees, &arguments.name, base)?;
     let commit = tree.head()?;
     let mut started = Vec::new();
-    for (index, model) in picked.iter().enumerate() {
+    for (index, (model, effort)) in picked.iter().zip(efforts).enumerate() {
         let session = NewSession {
             parent: parent.into(),
             name: format!("{}-{}-{}", arguments.name, index + 1, short(&model.id)),
             kind: Some(KIND.into()),
             model: Some(model.id.clone()),
+            effort,
             files: Files::Worktree(tree.path.clone()),
         };
         match service.start(&session) {
@@ -905,6 +916,14 @@ impl SessionPlugin for Reviews {
                     "models",
                     texts("Two model IDs from agent-models. The first one writes first"),
                     true,
+                ),
+                (
+                    "efforts",
+                    texts(
+                        "How much each of the two models thinks: one of its efforts in \
+                         agent-models, or \"\" for its default. Empty: both defaults",
+                    ),
+                    false,
                 ),
                 (
                     "checks",

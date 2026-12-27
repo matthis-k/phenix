@@ -320,6 +320,9 @@ impl RequestAuthority {
 pub struct ModelBuild {
     pub provider: String,
     pub model: String,
+    /// How much the model should think, as one of [`ModelListing::efforts`].
+    /// `None` keeps the model's default.
+    pub effort: Option<String>,
     pub authority: RequestAuthority,
     pub codecs: Codecs,
     pub limits: Limits,
@@ -378,6 +381,19 @@ pub struct ModelListing {
     pub label: Option<String>,
     /// Whether prompts can contain images. `None` if the provider does not say.
     pub images: Option<bool>,
+    /// The levels of effort that the provider says a request can choose, from
+    /// low to high. Empty if there are none or the provider does not say.
+    pub efforts: Vec<String>,
+}
+
+/// Whether a level of effort is safe to show and to send on. Only the provider
+/// knows which levels exist.
+pub fn valid_effort(level: &str) -> bool {
+    level.len() <= 32
+        && level.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && level
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
 impl From<String> for ModelListing {
@@ -386,6 +402,7 @@ impl From<String> for ModelListing {
             id,
             label: None,
             images: None,
+            efforts: Vec::new(),
         }
     }
 }
@@ -436,6 +453,8 @@ pub struct ModelCatalog {
     pub labels: BTreeMap<String, String>,
     /// See [`ModelListing::images`]. Absent models did not say.
     pub images: BTreeMap<String, bool>,
+    /// See [`ModelListing::efforts`]. Absent models have no choice.
+    pub efforts: BTreeMap<String, Vec<String>>,
 }
 
 /// A protocol offered by a plugin. Provider declarations refer to it by ID and
@@ -1121,6 +1140,7 @@ impl ProviderInstance {
         plugins: &PluginSet,
         protocol: &str,
         model: &str,
+        effort: Option<&str>,
         codecs: Codecs,
         limits: Limits,
     ) -> Result<BoundModel, Failure> {
@@ -1137,6 +1157,7 @@ impl ProviderInstance {
             .model(ModelBuild {
                 provider: self.factory.provider.clone(),
                 model: model.into(),
+                effort: effort.map(str::to_owned),
                 authority,
                 codecs,
                 limits,
@@ -1177,6 +1198,7 @@ impl ProviderInstance {
         require_active(&self.authority.active)?;
         let mut labels = BTreeMap::new();
         let mut images = BTreeMap::new();
+        let mut efforts = BTreeMap::new();
         let models = listings
             .into_iter()
             .map(|listing| {
@@ -1186,12 +1208,18 @@ impl ProviderInstance {
                 if let Some(accepted) = listing.images {
                     images.insert(listing.id.clone(), accepted);
                 }
+                let mut levels = listing.efforts;
+                levels.retain(|level| valid_effort(level));
+                if !levels.is_empty() {
+                    efforts.insert(listing.id.clone(), levels);
+                }
                 listing.id
             })
             .collect();
         Ok(ModelCatalog {
             labels,
             images,
+            efforts,
             plugin: self.factory.plugin.clone(),
             revision: self.factory.revision,
             provider: self.factory.provider.clone(),
@@ -1382,7 +1410,14 @@ mod tests {
                 .unwrap()
         };
         let sent = |instance: &ProviderInstance| {
-            let model = instance.model(&plugins, "fixture", "m", Codecs::new(), Limits::default());
+            let model = instance.model(
+                &plugins,
+                "fixture",
+                "m",
+                None,
+                Codecs::new(),
+                Limits::default(),
+            );
             model.err().unwrap().to_string()
         };
         let instance = open();
@@ -1575,6 +1610,7 @@ mod tests {
                 &plugins,
                 "fixture",
                 "model",
+                None,
                 Codecs::new(),
                 Limits::default(),
             )

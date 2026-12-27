@@ -94,6 +94,26 @@ pub fn pick_model(service: &Service, wanted: &str) -> Result<ModelInfo, String> 
     }
 }
 
+/// Check a level of effort that a model asked for. Empty: the default.
+pub fn pick_effort(model: Option<&ModelInfo>, wanted: &str) -> Result<Option<String>, String> {
+    let Some(model) = model.filter(|_| !wanted.is_empty()) else {
+        // The host knows the levels of the parent's model.
+        return Ok((!wanted.is_empty()).then(|| wanted.to_owned()));
+    };
+    if model.efforts.iter().any(|level| level == wanted) {
+        return Ok(Some(wanted.into()));
+    }
+    Err(if model.efforts.is_empty() {
+        format!("{} has no levels of effort to choose from", model.id)
+    } else {
+        format!(
+            "the effort of {} is one of {}",
+            model.id,
+            model.efforts.join(", ")
+        )
+    })
+}
+
 pub fn matching(models: Vec<ModelInfo>, wanted: &str) -> Vec<ModelInfo> {
     let wanted = wanted.to_lowercase();
     let contains = |text: &str| text.to_lowercase().contains(&wanted);

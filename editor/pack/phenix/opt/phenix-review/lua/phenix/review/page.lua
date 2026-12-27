@@ -3,6 +3,7 @@
 local changes = require("phenix.review.changes")
 local comment = require("phenix.review.comment")
 local guide = require("phenix.review.guide")
+local remarks = require("phenix.review.remarks")
 local git = require("phenix.review.git")
 local sides = require("phenix.review.sides")
 
@@ -24,11 +25,18 @@ local M = {}
 ---@field about? string the part that a comment here is about
 ---@field note? phenix.review.Note
 ---@field finding? table
+---@field remark? phenix.review.Remark
 ---@field to? integer hunk that is shown elsewhere
 
 -- Prose in the whole width of a large screen is hard to read.
 local PROSE = 96
+local SEVERITY = { high = "PhenixReviewHigh", medium = "PhenixReviewMedium", low = "PhenixReviewLow" }
+local DONE = { dismissed = "dismissed", taken = "in your comment" }
 local SIGNS = { ["+"] = "PhenixReviewAddedSign", ["-"] = "PhenixReviewRemovedSign", [" "] = "PhenixReviewNumber" }
+
+local function count(number, word)
+  return ("%d %s%s"):format(number, word, number == 1 and "" or "s")
+end
 
 local function wrap(text, width)
   local lines = {}
@@ -69,8 +77,14 @@ function M.bar(review)
   elseif review.guide ~= nil and not guide.current(review.guide, change) then
     add(" · explanation is older", "PhenixReviewRest")
   end
+  local found = review.record.review
+  if found ~= nil and not guide.current(found, change) then
+    add(" · review is older", "PhenixReviewRest")
+  elseif found ~= nil and remarks.left(found.remarks) > 0 then
+    add(" · " .. count(remarks.left(found.remarks), "finding"), "PhenixReviewFinding")
+  end
   local notes = #review.record.notes
-  if notes > 0 then add((" · %d comment%s to send"):format(notes, notes == 1 and "" or "s"), "PhenixReviewNote") end
+  if notes > 0 then add(" · " .. count(notes, "comment") .. " to send", "PhenixReviewNote") end
   if change.running then
     add(" · somebody still works on it", "DiagnosticWarn")
   elseif changes.OUTCOMES[change.outcome] ~= nil then
@@ -126,6 +140,17 @@ function M.compose(review, width)
     local path, line = finding.text:match("^([^\n]-):(%d+)")
     if finding.open and finding.commit == change.commit and path ~= nil then
       marked[("new:%s:%s"):format(path, line)] = "%#PhenixReviewFindingSign#!"
+    end
+  end
+  local found = review.record.review
+  local reviewed = found ~= nil and guide.current(found, change)
+  for _, remark in ipairs(reviewed and found.remarks or {}) do
+    local ref = remark.ref
+    -- Marks on a whole hunk would tell nothing.
+    if remark.done == nil and ref ~= nil and #ref.code > 0 then
+      for line = ref.first, ref.last do
+        marked[("%s:%s:%d"):format(ref.side, ref.path, line)] = ("%%#%sSign#!"):format(SEVERITY[remark.severity])
+      end
     end
   end
   for _, note in ipairs(review.record.notes) do
@@ -237,6 +262,26 @@ function M.compose(review, width)
         { line, "PhenixReviewNoteText" } }, { note = note })
     end
   end
+  local function remark_rows(remark, part)
+    placed[remark] = true
+    local group, fields = SEVERITY[remark.severity], { remark = remark, about = part }
+    if remark.done ~= nil then
+      return add("remark:" .. remark.id, { { "✓ " .. remark.title, "PhenixReviewDim" },
+        { " · " .. DONE[remark.done], "PhenixReviewDim" } }, fields)
+    end
+    add("remark:" .. remark.id, { { "! " .. remark.severity .. "  ", group }, { remark.title, group } }, fields)
+    paragraph("remark:" .. remark.id .. ":", "  ", remark.text, "PhenixReviewText", fields)
+    if remark.lost then
+      add("lost:" .. remark.id, { { "  It names lines that are not there, so it may be about others.",
+        "PhenixReviewRest" } }, fields)
+    end
+  end
+  local function remarks_of(part, index)
+    for _, remark in ipairs(reviewed and found.remarks or {}) do
+      if remark.ref ~= nil and not placed[remark] and first_shown[index] == part
+        and comment.covers(remark.ref, review.hunks[index]) then remark_rows(remark, part) end
+    end
+  end
   local function notes_of(part, hunks, whole)
     for _, note in ipairs(review.record.notes) do
       local here = whole and note.about == part
@@ -257,6 +302,7 @@ function M.compose(review, width)
     if text ~= nil then paragraph("text:" .. name .. ":", "   ", text, "PhenixReviewText", { about = name }) end
     for _, index in ipairs(hunks) do
       hunk_rows(name, index)
+      remarks_of(name, index)
       notes_of(name, { index }, false)
     end
     notes_of(name, hunks, true)
@@ -268,11 +314,11 @@ function M.compose(review, width)
   end
   local whole = { about = comment.WHOLE }
   local files = vim.tbl_count(paths)
-  local status = { { ("%d file%s "):format(files, files == 1 and "" or "s") }, { "+" .. added .. " ", "Added" },
+  local status = { { count(files, "file") .. " " }, { "+" .. added .. " ", "Added" },
     { "-" .. removed, "Removed" } }
   local outcome = change.running and "somebody still works on it" or changes.OUTCOMES[change.outcome]
   if change.state ~= nil then status[#status + 1] = { " · " .. change.state, "PhenixReviewDim" } end
-  if change.texts ~= nil and (change.ai or review.asked or review.guide) then
+  if change.texts ~= nil and (change.ai or review.asked or review.guide or found) then
     status[#status + 1] = { " · an agent sees no more than that", "DiagnosticWarn" }
   end
   if outcome ~= nil then
@@ -304,10 +350,43 @@ function M.compose(review, width)
     paragraph("left-out:", "", "The agent did not get " .. table.concat(review.guide.left_out, ", ") .. ".",
       "PhenixReviewRest")
   end
-  if review.asked then
-    add("ask", { { review.asked, "PhenixReviewNote" } })
-  elseif review.guide == nil and review.chat then
-    add("ask", { { "<leader>pe lets an agent explain this.", "PhenixReviewDim" } })
+  if found ~= nil then
+    local place = reviewed and "" or found.commit == change.commit and " against " .. found.base:sub(1, 8)
+      or " at " .. found.commit:sub(1, 8)
+    add("review", { { ("Reviewed%s by %s: "):format(place, found.by), "PhenixReviewText" },
+      #found.remarks > 0 and { count(#found.remarks, "finding"), "PhenixReviewFinding" }
+        or { "nothing found, which does not prove that nothing is wrong", "PhenixReviewText" } }, whole)
+    if found.overview ~= "" then paragraph("review:", "", found.overview, "PhenixReviewText", whole) end
+    if found.left_out ~= nil then
+      paragraph("review-left-out:", "", "The reviewer did not get " .. table.concat(found.left_out, ", ") .. ".",
+        "PhenixReviewRest")
+    end
+    if found.shortened ~= nil then
+      paragraph("shortened:", "", "The diff is too long for one message, so the reviewer got only the beginning of hunks in "
+        .. table.concat(found.shortened, ", ") .. ".", "PhenixReviewRest")
+    end
+    if not reviewed then
+      add("review-stale", { { "What changed since is not reviewed." .. (#found.remarks > 0
+        and " Its findings are at the end." or ""), "PhenixReviewRest" } })
+    end
+    -- What is about the whole change has its text here, the others below their code.
+    for _, remark in ipairs(reviewed and found.remarks or {}) do
+      if remark.ref == nil then
+        remark_rows(remark, comment.WHOLE)
+      else
+        local dim = remark.done ~= nil and "PhenixReviewDim"
+        add("list:" .. remark.id, { { remark.done and "✓ " or "! ", dim or SEVERITY[remark.severity] },
+          { remark.title .. "  ", dim or "PhenixReviewText" }, { comment.place(remark.ref), dim or "PhenixReviewPath" } },
+          { remark = remark, about = comment.WHOLE })
+      end
+    end
+  end
+  if review.asked then add("ask", { { review.asked, "PhenixReviewNote" } }) end
+  if review.chat and not review.asked and (review.guide == nil or found == nil) then
+    local keys = {}
+    if review.guide == nil then keys[#keys + 1] = "<leader>pe lets an agent explain this" end
+    if found == nil then keys[#keys + 1] = "<leader>pr lets one review it" end
+    add("ask", { { table.concat(keys, ", ") .. ".", "PhenixReviewDim" } })
   end
   notes_of(comment.WHOLE, {}, true)
 
@@ -331,6 +410,19 @@ function M.compose(review, width)
         finding.open and "PhenixReviewFinding" or "PhenixReviewDim", { finding = finding, about = "Finding " .. finding.id })
     end
     for _, finding in ipairs(change.findings) do notes_of("Finding " .. finding.id, {}, true) end
+  end
+  -- Also those of a hunk that nobody can find.
+  local others = vim.tbl_filter(function(remark) return not placed[remark] end, found and found.remarks or {})
+  if #others > 0 then
+    add("gap:others", {})
+    add("others", { { reviewed and "Other findings" or "Findings of an earlier version", "PhenixReviewTitle" } })
+    for _, remark in ipairs(others) do
+      if remark.ref ~= nil then
+        add("place:" .. remark.id, { { comment.place(remark.ref), "PhenixReviewPath" } },
+          { remark = remark, about = comment.WHOLE })
+      end
+      remark_rows(remark, comment.WHOLE)
+    end
   end
   local left = vim.tbl_filter(function(note) return not placed[note] end, review.record.notes)
   if #left > 0 then
@@ -407,16 +499,17 @@ function M.foldtext()
   local chunks = {}
   for _, mark in ipairs(row.marks) do chunks[#chunks + 1] = { row.text:sub(mark[1] + 1, mark[2]), mark[3] } end
   if row.part then
-    local hunks, notes, known = 0, 0, {}
+    local hunks, notes, findings, known = 0, 0, 0, {}
     for line = first, last do
       local inside = rows[line]
       if inside.head then hunks = hunks + 1 end
       if inside.note ~= nil and not known[inside.note] then notes, known[inside.note] = notes + 1, true end
+      local remark = inside.remark
+      if remark ~= nil and remark.done == nil and not known[remark] then findings, known[remark] = findings + 1, true end
     end
-    chunks[#chunks + 1] = { (" · %d hunk%s"):format(hunks, hunks == 1 and "" or "s"), "PhenixReviewDim" }
-    if notes > 0 then
-      chunks[#chunks + 1] = { (" · %d comment%s"):format(notes, notes == 1 and "" or "s"), "PhenixReviewNote" }
-    end
+    chunks[#chunks + 1] = { " · " .. count(hunks, "hunk"), "PhenixReviewDim" }
+    if findings > 0 then chunks[#chunks + 1] = { " · " .. count(findings, "finding"), "PhenixReviewFinding" } end
+    if notes > 0 then chunks[#chunks + 1] = { " · " .. count(notes, "comment"), "PhenixReviewNote" } end
   end
   chunks[#chunks + 1] = { " …", "PhenixReviewDim" }
   return chunks

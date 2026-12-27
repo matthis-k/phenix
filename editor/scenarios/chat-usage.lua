@@ -16,7 +16,7 @@ return scenario("see how much usage is left", {
   chat.start_with_plan,
   -- The model is chosen before there is a session, and stays with the draft.
   choose_model(),
-  wait_for("glm-5.3-flash · OpenCode Go"),
+  wait_for("GLM 5.3-Flash · OpenCode Go"),
   -- What is left belongs to the account, so it is known before any prompt.
   wait_for("▆▆▆▆▆▆▆▆▆▆ month 12% left"),
   expect("1 new chat"),
@@ -55,7 +55,7 @@ return scenario("see how much usage is left", {
   keys("<Esc>"),
   click("+ "),
   wait_for("2 new chat"),
-  expect("glm-5.3-flash · OpenCode Go"),
+  expect("GLM 5.3-Flash · OpenCode Go"),
   -- The popup from before covers this corner for a moment.
   wait_for("▆▆▆▆▆▆▆▆▆▆ month 12% left"),
   chat.ask("And in short?"),

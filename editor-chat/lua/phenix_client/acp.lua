@@ -170,6 +170,13 @@ local function agent_info(value)
     info.account = { provider_id = account.provider_id, connection_id = account.connection_id,
       profile_id = type(account.profile_id) == "string" and account.profile_id or nil }
   end
+  -- Null stands for a part that does not apply.
+  if type(value.selection) == "table" and info.account and type(value.selection.model_id) == "string" then
+    info.selection = {}
+    for key, part in pairs(value.selection) do
+      if part ~= vim.NIL then info.selection[key] = part end
+    end
+  end
   return info
 end
 

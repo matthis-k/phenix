@@ -7,6 +7,7 @@ local roots = {
   "auth",
   "cancel",
   "capabilities",
+  "effort",
   "image",
   "logs",
   "model",
@@ -113,6 +114,15 @@ function M.execute(options)
       actions.choose_selection()
     else
       usage("Usage: Phenix model")
+    end
+    return
+  end
+
+  if command == "effort" then
+    if #args <= 1 then
+      actions.choose_effort(args[1])
+    else
+      usage("Usage: Phenix effort [level]")
     end
     return
   end
@@ -255,6 +265,9 @@ function M.complete(arglead, cmdline, cursorpos)
     local values = { "clipboard" }
     vim.list_extend(values, vim.fn.getcompletion(arglead, "file"))
     return matches(values, arglead)
+  end
+  if args[1] == "effort" and #args == 1 then
+    return matches(actions.known_efforts(), arglead)
   end
   if args[1] == "logs" and #args == 1 then
     return matches({ "all", "execution", "session" }, arglead)

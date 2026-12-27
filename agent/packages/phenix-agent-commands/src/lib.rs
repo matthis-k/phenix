@@ -72,6 +72,7 @@ struct ChatModel<'a> {
     plugins: Plugins,
     instance: &'a ProviderInstance,
     model: &'a binding::Model,
+    effort: Option<&'a str>,
     limits: Limits,
 }
 
@@ -88,6 +89,7 @@ fn chat_kernel(
                 chat.plugins,
                 &chat.model.protocol_id,
                 &chat.model.model_id,
+                chat.effort,
                 chat_codecs(tools)?,
                 chat.limits,
             )
@@ -433,12 +435,13 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         if args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
+            || args.effort.is_some()
             || args.credential.is_some()
             || args.database.is_some()
             || args.ephemeral
         {
             return Err(io::Error::other(
-                "--connection, --protocol, --model, --credential, --database and --ephemeral require --provider",
+                "--connection, --protocol, --model, --effort, --credential, --database and --ephemeral require --provider",
             )
             .into());
         }
@@ -557,6 +560,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         if args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
+            || args.effort.is_some()
             || args.credential.is_some()
             || !args.provider_limits.is_empty()
         {
@@ -618,6 +622,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         plugins,
         instance: &instance,
         model: &model,
+        effort: args.effort.as_deref(),
         limits: provider_limits,
     };
     let show = match frontend {
