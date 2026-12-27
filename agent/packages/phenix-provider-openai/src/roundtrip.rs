@@ -314,6 +314,8 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                         },
                         codecs: codecs.clone(),
                         mark_reasoning: Default::default(),
+                        conversation: Default::default(),
+                        carried: Default::default(),
                         turn: None,
                     },
                 ))
@@ -379,7 +381,11 @@ fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
             ),
             delta(json!({}), json!("tool_calls")),
         ],
-        vec![delta(json!({"content":"done"}), json!("stop"))],
+        vec![delta(
+            json!({"reasoning_content":"ah","content":"done"}),
+            json!("stop"),
+        )],
+        vec![delta(json!({"content":"bye"}), json!("stop"))],
     ];
     let server = thread::spawn(move || {
         let (mut refused, _) = listener.accept().unwrap();
@@ -409,6 +415,8 @@ fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
         },
         codecs,
         mark_reasoning: Default::default(),
+        conversation: Default::default(),
+        carried: Default::default(),
         turn: None,
     };
     let descriptor = ToolDescriptor {
@@ -427,11 +435,21 @@ fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
         }],
         ..Default::default()
     };
-    let mut input = ModelInput::Prompt(TurnPrompt {
-        text: "go".into(),
+    let mut later = context.clone();
+    later.history.push(TurnRecord {
+        prompt: "go".into(),
         images: vec![],
-        context: context.into(),
+        assistant: "done".into(),
+        tools: vec![],
     });
+    let prompt = |text: &str, context: ModelContext| {
+        ModelInput::Prompt(TurnPrompt {
+            text: text.into(),
+            images: vec![],
+            context: context.into(),
+        })
+    };
+    let mut input = prompt("go", context);
     let mut ran = vec![];
     loop {
         let profile = ModelProfile::new("fixture", "fixture");
@@ -453,7 +471,24 @@ fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
         ran.push(query);
     }
     assert_eq!(ran, ["a", "b"]);
-    let requests = server.join().unwrap();
+    let profile = ModelProfile::new("fixture", "fixture");
+    let next = backend.respond(prompt("more", later), &profile, None);
+    assert!(next.unwrap().all(|output| output.is_ok()));
+    let mut requests = server.join().unwrap();
+    // The next turn only appends, so the provider still has the rest cached.
+    let next = requests.pop().unwrap();
+    let before = requests.last().unwrap();
+    assert_eq!(next["tools"], before["tools"]);
+    let sent = before["messages"].as_array().unwrap();
+    let (repeated, new) = next["messages"].as_array().unwrap().split_at(sent.len());
+    assert_eq!(repeated, sent);
+    assert_eq!(
+        new,
+        [
+            json!({"role":"assistant","content":"done","reasoning_content":"ah"}),
+            json!({"role":"user","content":"more"}),
+        ]
+    );
     assert!(
         requests[0]["messages"][1]
             .get("reasoning_content")
@@ -525,6 +560,8 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                     },
                     codecs: Codecs::new(),
                     mark_reasoning: Default::default(),
+                    conversation: Default::default(),
+                    carried: Default::default(),
                     turn: None,
                 },
             )

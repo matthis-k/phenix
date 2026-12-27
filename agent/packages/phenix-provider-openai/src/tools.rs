@@ -1,7 +1,7 @@
 //! OpenAI function-name, argument-envelope and feedback adaptation.
 use crate::fail;
 use base64::prelude::{BASE64_STANDARD, Engine};
-use phenix_agent::{PromptImage, ToolCall, ToolResult, model::context::ModelContext};
+use phenix_agent::{PromptImage, ToolCall, ToolResult, TurnPrompt, model::context::ModelContext};
 use phenix_graph::Failure;
 use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
 use serde_json::{Value, json};
@@ -47,6 +47,8 @@ fn user(text: &str, images: &[PromptImage]) -> Value {
 pub(crate) struct Turn {
     pub messages: Vec<Value>,
     calls: Calls,
+    /// The model gave its final answer.
+    pub finished: bool,
 }
 
 impl Turn {
@@ -110,7 +112,31 @@ impl Turn {
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
         }
         messages.push(user(prompt, images));
-        Ok(Self { messages, calls })
+        Ok(Self {
+            messages,
+            calls,
+            finished: false,
+        })
+    }
+
+    /// Append the next turn. Everything before it stays as it was sent, so the
+    /// provider can still have it cached.
+    pub(crate) fn follow(&mut self, prompt: &TurnPrompt, codecs: &Codecs) -> Result<(), Failure> {
+        self.calls = Calls::new(codecs.bind(&prompt.context.tools)?);
+        self.messages.push(user(&prompt.text, &prompt.images));
+        self.finished = false;
+        Ok(())
+    }
+
+    /// Record the final answer.
+    pub(crate) fn finish(&mut self, answer: Answer) {
+        self.messages.extend(answer.reasoning_items);
+        let mut message = json!({"role": "assistant", "content": answer.text});
+        if !answer.reasoning_text.is_empty() {
+            message[REASONING] = answer.reasoning_text.into();
+        }
+        self.messages.push(message);
+        self.finished = true;
     }
 
     pub(crate) fn declarations(&self) -> Vec<Value> {
@@ -162,7 +188,7 @@ impl Turn {
             }
         }
         let rejections = self.calls.accept(requests)?;
-        // Reasoning is valid only within this turn. Never persist it in the
+        // Reasoning is valid only for this model. Never persist it in the
         // provider-neutral journal.
         self.messages.extend(reasoning_items);
         let mut message = request(&text, &calls);

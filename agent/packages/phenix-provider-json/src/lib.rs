@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 mod calls;
+mod carried;
 pub use calls::{Calls, Rejection, ToolRequest, tool_name};
+pub use carried::Carried;
 
 #[cfg(target_os = "linux")]
 pub mod workspace;

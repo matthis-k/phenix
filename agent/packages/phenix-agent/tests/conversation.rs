@@ -154,7 +154,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
     for (index, turn) in turns.iter().enumerate() {
         history.append(index, turn).unwrap();
     }
-    // An agent caused turns 2 and 4, so turns 1 and 3 are the user's newest.
+    // An agent caused turns 2 and 4.
     for index in ["2", "4"] {
         let sender = PromptSender {
             id: "s-2".into(),
@@ -182,21 +182,25 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
     let recent = |keep| history.recent_turns(NonZeroUsize::new(keep).unwrap());
     // The trimming step needs the conversation step it follows.
     assert!(compose(vec![recent(2)]).is_err());
-    let expected = ModelContext {
-        tools: BTreeMap::from([("local".into(), BTreeMap::new())]),
-        history: turns[1..].to_vec(),
-        ..Default::default()
-    };
     let kernel = compose(vec![recent(2), history.extension()]).unwrap();
-    let mut response = String::new();
-    history
-        .run_turn(&kernel, "inspect".into(), Default::default(), |event| {
-            if let AgentEvent::Delta(text) = event {
-                response.push_str(text);
-            }
-        })
-        .unwrap();
-    assert_eq!(response, format!("{expected:#?}"));
+    // Three turns of the user are one too many, which is no reason to change the
+    // start yet. With the fourth, two leave.
+    for start in [0, 3] {
+        let expected = ModelContext {
+            tools: BTreeMap::from([("local".into(), BTreeMap::new())]),
+            history: history.load().unwrap()[start..].to_vec(),
+            ..Default::default()
+        };
+        let mut response = String::new();
+        history
+            .run_turn(&kernel, "inspect".into(), Default::default(), |event| {
+                if let AgentEvent::Delta(text) = event {
+                    response.push_str(text);
+                }
+            })
+            .unwrap();
+        assert_eq!(response, format!("{expected:#?}"));
+    }
     assert_eq!(history.load().unwrap()[..5], turns);
     std::fs::remove_file(path).unwrap();
 }

@@ -367,8 +367,9 @@ phenix-agent run --frontend terminal --provider anthropic \
 
 ### Claude through Claude Code
 
-The `claude-code` provider runs your installed Claude Code (`claude -p`) once per
-turn. Claude Code signs in and contacts Anthropic itself. Phenix never sees
+The `claude-code` provider runs your installed Claude Code (`claude -p`). The
+process answers a turn and waits up to 15 minutes for the next one, so that the
+conversation is not sent again. Claude Code signs in and contacts Anthropic itself. Phenix never sees
 the credential, so the connection counts as anonymous. Install Claude Code and run
 `claude auth login` in a terminal first. Managed clients learn from
 `claude auth status` whether that is done. Phenix does not offer that sign-in:
@@ -735,7 +736,7 @@ the project, and the reverse.
 
 | Plugin | Effect |
 | --- | --- |
-| `session.recent-turns` | The model receives only the chat since your 12th latest message (`turns`), and reviewed interruptions. Turns that only agents caused do not count. You still see the full chat |
+| `session.recent-turns` | The model receives only your 12 to 23 latest messages with what followed them, and reviewed interruptions. `turns` sets the lower number; that many leave at once, so that the start of the chat stays cached. Turns that only agents caused do not count. You still see the full chat |
 | `session.history-search` | The model can search the completed messages of the same chat, up to six excerpts |
 
 They apply to chats that you open without `--provider`, not to agents. Leave them

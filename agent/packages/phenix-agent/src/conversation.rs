@@ -315,9 +315,11 @@ impl Conversation {
         })
     }
 
-    /// Show the model only the newest `keep` completed turns that the user took
-    /// part in, and the turns between and after them. So reports of other
-    /// sessions never push the user's messages out. Requires
+    /// Show the model only the newest completed turns that the user took part in,
+    /// and the turns between and after them. So reports of other sessions never
+    /// push the user's messages out. At least `keep` turns stay, and `keep`
+    /// older ones leave at once: the start of the conversation then changes
+    /// rarely, and providers can cache it. Requires
     /// [`Conversation::extension`]; the stored history stays complete.
     pub fn recent_turns(&self, keep: NonZeroUsize) -> Extension {
         let plugin = RecentTurns {
@@ -337,22 +339,24 @@ impl Conversation {
         })
     }
 
-    /// How many completed turns precede the newest `keep` ones of the user.
+    /// How many completed turns the model no longer sees.
     fn before_recent(&self, keep: NonZeroUsize) -> phenix_storage::Result<usize> {
         // A prompt without recorded parts is entirely the user's.
         let by_user = |parts: &Vec<PromptPart>| {
             parts.is_empty() || parts.iter().any(|part| part.sender.is_none())
         };
         let parts = self.read_history()?.parts;
-        let by_user = parts
+        let by_user: Vec<_> = parts
             .iter()
             .enumerate()
-            .rev()
-            .filter(|(_, parts)| by_user(parts));
-        Ok(by_user
+            .filter(|(_, parts)| by_user(parts))
             .map(|(index, _)| index)
-            .nth(keep.get() - 1)
-            .unwrap_or(0))
+            .collect();
+        let extra = by_user.len().saturating_sub(keep.get());
+        // Whole groups only: the start must stay the same for as long as
+        // possible, because providers cache it.
+        let dropped = extra - extra % keep;
+        Ok(if dropped == 0 { 0 } else { by_user[dropped] })
     }
 
     /// Freeze completed history and reviewed interruption context

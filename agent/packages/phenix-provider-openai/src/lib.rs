@@ -11,7 +11,7 @@ use phenix_plugin::{PluginInstance, Registrar};
 use phenix_provider::{
     Authorization, Limits, ModelBuild, ModelDiscovery, ModelProtocol, ProtocolFactory,
 };
-use phenix_provider_json::Codecs;
+use phenix_provider_json::{Carried, Codecs};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -21,6 +21,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+use uuid::Uuid;
 
 mod catalog;
 mod chatgpt;
@@ -224,6 +226,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
         provider,
         model,
         effort,
+        conversation,
         authority,
         codecs,
         limits,
@@ -238,6 +241,7 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
         return Err(fail("invalid OpenAI model configuration"));
     }
     let mark_reasoning = Arc::new(AtomicBool::new(false));
+    let carried = Carried::default();
     Ok(Model::new(
         format!("{provider}-model"),
         // Adapter capabilities do not prove capabilities of the selected
@@ -254,6 +258,8 @@ fn model(build: ModelBuild, route: &str, protocol: Wire) -> Result<Model, Failur
             effort: effort.clone(),
             codecs: codecs.clone(),
             mark_reasoning: mark_reasoning.clone(),
+            conversation,
+            carried: carried.clone(),
             turn: None,
         },
     ))
@@ -270,6 +276,9 @@ struct Backend {
     codecs: Codecs,
     /// Learned from a refusal, so that later turns avoid it.
     mark_reasoning: Arc<AtomicBool>,
+    conversation: Uuid,
+    /// The previous turn of this conversation, as it was sent.
+    carried: Carried<stream::SharedTurn>,
     turn: Option<stream::SharedTurn>,
 }
 
@@ -282,12 +291,24 @@ impl ModelBackend for Backend {
     ) -> Result<ModelStream, Failure> {
         match input {
             ModelInput::Prompt(prompt) => {
-                self.turn = Some(Arc::new(Mutex::new(tools::Turn::new(
-                    &prompt.text,
-                    &prompt.images,
-                    &prompt.context,
-                    &self.codecs,
-                )?)));
+                let previous = self.carried.take(&prompt).filter(|turn| {
+                    // A request that failed left the turn unfinished.
+                    stream::lock(turn).finished
+                });
+                let turn = match previous {
+                    Some(turn) => {
+                        stream::lock(&turn).follow(&prompt, &self.codecs)?;
+                        turn
+                    }
+                    None => Arc::new(Mutex::new(tools::Turn::new(
+                        &prompt.text,
+                        &prompt.images,
+                        &prompt.context,
+                        &self.codecs,
+                    )?)),
+                };
+                self.carried.keep(prompt, turn.clone());
+                self.turn = Some(turn);
             }
             ModelInput::ToolResult(result) => {
                 let turn = self
@@ -304,6 +325,7 @@ impl ModelBackend for Backend {
             let (turn, protocol) = (turn.clone(), self.protocol.clone());
             let (model, limits) = (profile.model.clone(), self.limits);
             let effort = self.effort.clone();
+            let conversation = self.conversation;
             let (authorize, mark) = (self.authorize.clone(), self.mark_reasoning.clone());
             move || {
                 let turn = stream::lock(&turn);
@@ -313,7 +335,8 @@ impl ModelBackend for Backend {
                         chat.request(&model, effort, &turn, limits, mark.load(Ordering::Relaxed))?
                     }
                     Wire::Responses { plan } => {
-                        responses::request(&model, effort, &turn, limits, *plan)?
+                        let plan = plan.then_some(conversation);
+                        responses::request(&model, effort, &turn, limits, plan)?
                     }
                 };
                 drop(turn);
@@ -474,13 +497,24 @@ mod tests {
         let text = json!({"type": "text", "text": "look"});
         assert_eq!(chat["messages"][0]["content"], json!([text, part]));
         assert_eq!(chat["messages"][2]["content"], json!([part]));
-        let plan =
-            responses::request("example", Some("high"), &turn, Limits::default(), true).unwrap();
+        let plan = responses::request(
+            "example",
+            Some("high"),
+            &turn,
+            Limits::default(),
+            Some(Uuid::nil()),
+        )
+        .unwrap();
         let plan: Value = serde_json::from_slice(&plan).unwrap();
         let part = json!({"type": "input_image", "image_url": url});
         let text = json!({"type": "input_text", "text": "look"});
         assert_eq!(plan["input"][0]["content"], json!([text, part]));
         assert_eq!(plan["input"][2]["content"], json!([part]));
         assert_eq!(plan["reasoning"], json!({"effort": "high"}));
+        assert_eq!(plan["prompt_cache_key"], Uuid::nil().simple().to_string());
+        // Other providers may refuse a field that they do not know.
+        let other = responses::request("example", None, &turn, Limits::default(), None).unwrap();
+        let other: Value = serde_json::from_slice(&other).unwrap();
+        assert!(other.get("prompt_cache_key").is_none());
     }
 }

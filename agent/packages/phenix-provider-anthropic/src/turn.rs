@@ -6,7 +6,7 @@ use anthropic::types::messages::{
     ToolUseBlockParam,
 };
 use base64::prelude::{BASE64_STANDARD, Engine};
-use phenix_agent::{PromptImage, ToolCall, ToolResult, model::context::ModelContext};
+use phenix_agent::{PromptImage, ToolCall, ToolResult, TurnPrompt, model::context::ModelContext};
 use phenix_graph::Failure;
 use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
 use serde_json::{Value, json};
@@ -19,6 +19,8 @@ pub(crate) struct Turn {
     calls: Calls,
     /// Results of the last answer. The API wants them all in one message.
     results: Vec<ContentBlockParam>,
+    /// The final answer is in `messages`.
+    pub finished: bool,
 }
 
 impl Turn {
@@ -93,7 +95,27 @@ impl Turn {
             messages,
             calls,
             results: vec![],
+            finished: false,
         })
+    }
+
+    /// Append the next turn. Everything before it stays as it was sent, so the
+    /// provider can still have it cached.
+    pub(crate) fn follow(&mut self, prompt: &TurnPrompt, codecs: &Codecs) -> Result<(), Failure> {
+        self.calls = Calls::new(codecs.bind(&prompt.context.tools)?);
+        self.messages.push(user(&prompt.text, &prompt.images));
+        self.finished = false;
+        Ok(())
+    }
+
+    /// Record the final answer, unless the API would reject it as input: it
+    /// refuses blank text and empty messages.
+    pub(crate) fn finish(&mut self, message: Message) {
+        let blank = |block: &ContentBlock| matches!(block, ContentBlock::Text(text) if text.text.trim().is_empty());
+        if !message.content.is_empty() && !message.content.iter().any(blank) {
+            self.messages.push(message.into());
+            self.finished = true;
+        }
     }
 
     pub(crate) fn declarations(&self) -> Result<Vec<ToolUnion>, Failure> {
@@ -130,7 +152,7 @@ impl Turn {
             return Err(problem::unreadable("no tool call").into());
         }
         let rejections = self.calls.accept(requests)?;
-        // Signed thinking blocks must return unchanged within this turn.
+        // Signed thinking blocks must return unchanged to this model.
         // Never persist them in the provider-neutral journal.
         self.messages.push(message.into());
         self.results

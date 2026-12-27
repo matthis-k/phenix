@@ -14,7 +14,7 @@ use phenix_provider::{
     ApiKey, Authorization, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelDiscovery,
     ModelProtocol, ProtocolDefinition, ProtocolFactory, ProviderDefinition,
 };
-use phenix_provider_json::Codecs;
+use phenix_provider_json::{Carried, Codecs};
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
@@ -102,6 +102,7 @@ impl ModelProtocol for Messages {
             authority,
             codecs,
             limits,
+            ..
         } = build;
         let target = authority.target(&self.route)?;
         if model.trim().is_empty()
@@ -112,6 +113,7 @@ impl ModelProtocol for Messages {
         {
             return Err(fail("invalid Anthropic model configuration"));
         }
+        let carried = Carried::default();
         Ok(Model::new(
             format!("{provider}-model"),
             // Advertise only capabilities backed by evidence for this model.
@@ -125,6 +127,7 @@ impl ModelProtocol for Messages {
                 limits,
                 effort: effort.clone(),
                 codecs: codecs.clone(),
+                carried: carried.clone(),
                 turn: None,
             },
         ))
@@ -139,6 +142,8 @@ struct Backend {
     limits: Limits,
     effort: Option<String>,
     codecs: Codecs,
+    /// The previous turn of this conversation, as it was sent.
+    carried: Carried<stream::SharedTurn>,
     turn: Option<stream::SharedTurn>,
 }
 
@@ -151,12 +156,24 @@ impl ModelBackend for Backend {
     ) -> Result<ModelStream, Failure> {
         match input {
             ModelInput::Prompt(prompt) => {
-                self.turn = Some(Arc::new(Mutex::new(turn::Turn::new(
-                    &prompt.text,
-                    &prompt.images,
-                    &prompt.context,
-                    &self.codecs,
-                )?)));
+                let previous = self.carried.take(&prompt).filter(|turn| {
+                    // A request that failed left the turn unfinished.
+                    stream::lock(turn).finished
+                });
+                let turn = match previous {
+                    Some(turn) => {
+                        stream::lock(&turn).follow(&prompt, &self.codecs)?;
+                        turn
+                    }
+                    None => Arc::new(Mutex::new(turn::Turn::new(
+                        &prompt.text,
+                        &prompt.images,
+                        &prompt.context,
+                        &self.codecs,
+                    )?)),
+                };
+                self.carried.keep(prompt, turn.clone());
+                self.turn = Some(turn);
             }
             ModelInput::ToolResult(result) => {
                 let turn = self
