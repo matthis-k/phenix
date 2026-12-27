@@ -15,6 +15,7 @@ use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
     path::Path,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -180,7 +181,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
             },
         )
     };
-    let recent = |keep| history.recent_turns(NonZeroUsize::new(keep).unwrap(), None);
+    let recent = |keep| history.recent_turns(NonZeroUsize::new(keep).unwrap(), Arc::new(|| None));
     // The trimming step needs the conversation step it follows.
     assert!(compose(vec![recent(2)]).is_err());
     let kernel = compose(vec![recent(2), history.extension()]).unwrap();
@@ -233,7 +234,7 @@ fn recent_turns_trim_the_model_context_but_not_the_stored_history() {
         output: ToolValue::new(&note.to_owned()),
     };
     let keep = NonZeroUsize::new(2).unwrap();
-    let extension = history.recent_turns(keep, Some(1000));
+    let extension = history.recent_turns(keep, Arc::new(|| Some(1000)));
     let kernel = compose(vec![extension, history.extension()]).unwrap();
     let mut response = String::new();
     history

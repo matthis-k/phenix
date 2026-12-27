@@ -737,7 +737,7 @@ the project, and the reverse.
 
 | Plugin | Effect |
 | --- | --- |
-| `session.recent-turns` | The model receives only your 12 to 23 latest messages with what followed them, and reviewed interruptions. `turns` sets the lower number; that many leave at once, so that the start of the chat stays cached. Turns that only agents caused do not count. You still see the full chat. With `results`, long tool results from before the latest turn also leave, together once they exceed that many bytes. The model sees a note with an ID and can ask for the result again with `history-result`. `phenix-agent-full` sets 100,000 |
+| `session.recent-turns` | The model receives only your 12 to 23 latest messages with what followed them, and reviewed interruptions. `turns` sets the lower number; that many leave at once, so that the start of the chat stays cached. Turns that only agents caused do not count. You still see the full chat. With `results`, long tool results from before the latest turn also leave, together once they exceed that many bytes. The model sees a note with an ID and can ask for the result again with `history-result`. `results_uncached` is the limit for a chat in which less than a fifth of the input came from the provider's cache, measured from 50,000 input tokens on. `phenix-agent-full` sets 100,000 and 20,000 |
 | `session.history-search` | The model can search the completed messages of the same chat, up to six excerpts |
 
 They apply to chats that you open without `--provider`, not to agents. Leave them
@@ -759,7 +759,8 @@ You talk to the chat you opened, and it reports what the agents found.
 Remove an entry from `plugins.json` to remove the feature. `options` of
 `session.agents` limits what one chat can start: `sessions` in total, `running` at
 the same time, `turns` that you did not start for each agent, and `tokens` of all
-agents together, without cached input. `rounds` of `session.review` is the default
+agents together, without cached input. The model is told to start agents only when you
+ask for them; `"start": "free"` lets it decide. `rounds` of `session.review` is the default
 round limit. Your own messages are never limited, and `--max-tool-calls` and similar
 options do not apply to agents.
 

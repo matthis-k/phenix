@@ -145,17 +145,25 @@ fn context_step(
     })
 }
 
+/// How many bytes of old tool results the model may see now. `None`: all.
+pub type ResultsLimit = Arc<dyn Fn() -> Option<usize> + Send + Sync>;
+
 struct RecentTurns {
     history: Conversation,
     keep: NonZeroUsize,
-    results: Option<usize>,
+    results: ResultsLimit,
 }
 impl PluginInstance for RecentTurns {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
-        let (history, keep, results) = (self.history.clone(), self.keep, self.results);
+        let (history, keep, results) = (self.history.clone(), self.keep, self.results.clone());
         Contribution::dynamic("main", move |context| {
             let model = MODEL.bind(context)?;
-            Ok(recent_patch(model.path(), history.clone(), keep, results))
+            Ok(recent_patch(
+                model.path(),
+                history.clone(),
+                keep,
+                results.clone(),
+            ))
         })
         .require(&MODEL)
         .after([Key::new(OWNER, "main")])
@@ -167,13 +175,13 @@ fn recent_patch(
     model: &str,
     history: Conversation,
     keep: NonZeroUsize,
-    results: Option<usize>,
+    results: ResultsLimit,
 ) -> NetworkPatch {
     let trim = context_step(move |context| {
         let skip = history
             .before_recent(keep)
             .map_err(|error| Failure::external("history load failed", error))?;
-        if let Some(limit) = results {
+        if let Some(limit) = results() {
             // Before turns leave, because the notes count from the first one.
             leave_out::leave_out(&mut context.history, limit);
         }
@@ -330,12 +338,12 @@ impl Conversation {
     /// and the turns between and after them. So reports of other sessions never
     /// push the user's messages out. At least `keep` turns stay, and `keep`
     /// older ones leave at once: the start of the conversation then changes
-    /// rarely, and providers can cache it. With `results`, long tool results
+    /// rarely, and providers can cache it. If `results` gives a limit, long tool results
     /// from before the latest turn also leave, together once they exceed that
     /// many bytes. A note names each as `TURN.CALL`, both counted from 1 in the
     /// stored history, so that the host can offer to show it again. Requires
     /// [`Conversation::extension`]; the stored history stays complete.
-    pub fn recent_turns(&self, keep: NonZeroUsize, results: Option<usize>) -> Extension {
+    pub fn recent_turns(&self, keep: NonZeroUsize, results: ResultsLimit) -> Extension {
         let plugin = RecentTurns {
             history: self.clone(),
             keep,

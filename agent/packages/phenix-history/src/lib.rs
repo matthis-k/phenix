@@ -7,14 +7,19 @@
 //!
 //! Each works without the other. Both apply to chats that the user opened, not
 //! to sessions that another session started.
-use phenix_agent::{conversation::Conversation, tools::Tool};
+use phenix_agent::{conversation::Conversation, model::status::Usage, tools::Tool};
 use phenix_kernel::CallbackError;
 use phenix_launcher::Error;
 use phenix_plugin::PluginInstance;
-use phenix_sessions::{Context, Parts, SessionExtension, SessionPlugin};
+use phenix_sessions::{Context, Finished, Parts, SessionExtension, SessionPlugin};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{convert::Infallible, num::NonZeroUsize};
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 const SEARCH: &str = "history-search";
 const RESULT: &str = "history-result";
@@ -28,7 +33,10 @@ pub fn search() -> Result<impl PluginInstance, Infallible> {
 
 /// Plugin entry point: `session.recent-turns`.
 pub fn recent(options: &str) -> Result<impl PluginInstance + use<>, Error> {
-    let recent: Recent = serde_json::from_str(options)?;
+    let recent = Recent {
+        options: serde_json::from_str(options)?,
+        read: Default::default(),
+    };
     Ok(SessionExtension::new("recent-turns", recent))
 }
 
@@ -48,22 +56,74 @@ impl SessionPlugin for Search {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Recent {
+struct Options {
     /// Completed turns with a message from the user that the model sees.
     turns: NonZeroUsize,
     /// Bytes of tool results from before the latest turn that may pile up until
     /// they leave. Without it they stay as long as their turn.
     results: Option<usize>,
+    /// The same for a chat whose provider turns out not to cache its input.
+    /// Old results then cost their full price with every request.
+    results_uncached: Option<usize>,
+}
+
+struct Recent {
+    options: Options,
+    /// What the model of each chat read since the program started.
+    read: Mutex<BTreeMap<String, Arc<Mutex<Read>>>>,
+}
+
+#[derive(Default)]
+struct Read {
+    input: u64,
+    cached: u64,
+    uncached: bool,
+}
+
+impl Read {
+    /// Less says little: the first request is never cached.
+    const ENOUGH: u64 = 50_000;
+
+    fn add(&mut self, usage: &Usage) {
+        // A provider that does not report cached input may still have some.
+        if let (Some(input), Some(cached)) = (usage.input_tokens, usage.cached_input_tokens) {
+            self.input += input;
+            self.cached += cached;
+        }
+        // It stays so. Going back and forth would change the start of the
+        // conversation, which is what caching needs to stay the same.
+        self.uncached |= self.input >= Self::ENOUGH && self.cached < self.input / 5;
+    }
+}
+
+impl Options {
+    fn limit(&self, read: &Read) -> Option<usize> {
+        let early = self.results_uncached.filter(|_| read.uncached);
+        early.or(self.results)
+    }
+}
+
+impl Recent {
+    fn read(&self, session: &str) -> Arc<Mutex<Read>> {
+        lock(&self.read).entry(session.into()).or_default().clone()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SessionPlugin for Recent {
     fn extend(&self, context: &Context, mut parts: Parts) -> Result<Parts, CallbackError> {
         if context.session.parent.is_none() {
-            let recent = context.history.recent_turns(self.turns, self.results);
+            let options = self.options;
+            let read = self.read(&context.session.id);
+            let limit = Arc::new(move || options.limit(&lock(&read)));
+            let recent = context.history.recent_turns(options.turns, limit);
             parts.extensions.push(recent);
-            if self.results.is_some() {
+            if options.results.or(options.results_uncached).is_some() {
                 let history = context.history.clone();
                 let tool = Tool::new(RESULT, move |id: String| result(&history, &id)).description(
                     "Show an old tool result of this session that was left out, by its ID. A \
@@ -73,6 +133,12 @@ impl SessionPlugin for Recent {
             }
         }
         Ok(parts)
+    }
+
+    fn finished(&self, context: &Context, turn: &Finished) {
+        if context.session.parent.is_none() {
+            lock(&self.read(&context.session.id)).add(&turn.result.stats.usage);
+        }
     }
 }
 
@@ -177,8 +243,12 @@ mod tests {
         let plugins: [&dyn SessionPlugin; 2] = [
             &Search,
             &Recent {
-                turns,
-                results: Some(1),
+                options: Options {
+                    turns,
+                    results: Some(1),
+                    results_uncached: None,
+                },
+                read: Default::default(),
             },
         ];
         for parent in [None, Some("s-1".to_owned())] {
@@ -224,6 +294,31 @@ mod tests {
         for id in ["", "2", "0.1", "1.1", "2.0", "2.3", "3.1", "-1.1"] {
             assert!(result(&history, id).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn results_leave_earlier_once_the_provider_turns_out_not_to_cache() {
+        let options: Options =
+            serde_json::from_str(r#"{"turns": 1, "results": 9, "results_uncached": 3}"#).unwrap();
+        let usage = |input, cached| Usage {
+            input_tokens: Some(input),
+            cached_input_tokens: cached,
+            ..Default::default()
+        };
+        let limit = |read: &Read| options.limit(read).unwrap();
+        let mut read = Read::default();
+        read.add(&usage(40_000, Some(0)));
+        // Too little to tell, and then a provider that does not say.
+        assert_eq!(limit(&read), 9);
+        read.add(&usage(400_000, None));
+        assert_eq!(limit(&read), 9);
+        read.add(&usage(20_000, Some(1000)));
+        assert_eq!(limit(&read), 3);
+        read.add(&usage(400_000, Some(400_000)));
+        assert_eq!(limit(&read), 3);
+        let mut cached = Read::default();
+        cached.add(&usage(100_000, Some(60_000)));
+        assert_eq!(limit(&cached), 9);
     }
 
     #[test]

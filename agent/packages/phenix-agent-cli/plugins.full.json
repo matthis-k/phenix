@@ -14,7 +14,8 @@
     ],
     "options": {
       "turns": 12,
-      "results": 100000
+      "results": 100000,
+      "results_uncached": 20000
     }
   }
 }
