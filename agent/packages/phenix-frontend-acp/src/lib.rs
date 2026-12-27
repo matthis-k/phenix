@@ -5,8 +5,8 @@ use phenix_agent::{
 };
 use phenix_graph::View;
 use phenix_sessions::{
-    Event, Frontend, Message, Origin, Outcome, Problem, ProblemKind, Refusal, RefusalKind, Stats,
-    TurnResult,
+    Event, Frontend, Limited, Message, Next, Origin, Outcome, Problem, ProblemKind, Refusal,
+    RefusalKind, Stats, TurnResult,
 };
 use std::convert::Infallible;
 
@@ -38,6 +38,7 @@ macro_rules! key {
 }
 pub(crate) use key;
 
+/// Marks a notice about the turn, which is not part of an answer.
 const RECOVERY: &str = key!("recovery");
 /// Who sent a message that the user did not write.
 const ORIGIN: &str = key!("origin");
@@ -160,6 +161,21 @@ fn shown(value: View) -> Value {
     }
 }
 
+fn limit_notice(limited: &Limited) -> String {
+    let model = limited.model.as_deref().unwrap_or("The model");
+    let next = match &limited.next {
+        Next::Model(next) => format!(
+            "{} goes on and starts this answer again.",
+            next.as_deref().unwrap_or("Another model")
+        ),
+        Next::Wait => "This turn waits and goes on by itself when there is usage again.".into(),
+    };
+    format!(
+        "{model} reached a usage limit: {} {next}",
+        limited.problem.trim_end()
+    )
+}
+
 /// Say when the content of this update began, if it is known.
 fn timed(mut update: SessionNotification, at: Option<u64>) -> SessionNotification {
     if let Some(at) = at {
@@ -244,6 +260,18 @@ impl Projection<'_> {
             }
             Event::Tool { id, call } => notify(self.tool(id, call)),
             Event::ToolFinished { id, outcome, .. } => notify(self.finished(id, outcome)),
+            Event::Limited(limited) if limited.repeated => Ok(()),
+            Event::Limited(limited) => {
+                let chunk = text(limit_notice(limited))
+                    .message_id(MessageId::new(format!("limit:{at}")))
+                    .meta(single(RECOVERY, true.into()));
+                notify(self.update(SessionUpdate::AgentMessageChunk(chunk)))
+            }
+            Event::Summary { model, text: state } => {
+                let chunk = text(format!("State until now, written by {model}:\n\n{state}"))
+                    .message_id(MessageId::new(format!("state:{at}")));
+                notify(self.update(SessionUpdate::AgentMessageChunk(chunk)))
+            }
             Event::Report(_) | Event::Ended(_) => Ok(()),
         }
     }

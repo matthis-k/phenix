@@ -5,6 +5,7 @@
 local runtime = require("phenix_nvim.runtime")
 local session_title = require("phenix_nvim.session_title")
 local usage = require("phenix_nvim.usage")
+local waiting = require("phenix_nvim.waiting")
 
 local M = {}
 local attached = {}
@@ -96,6 +97,8 @@ local function activity(status)
     return "Comment", "○ not connected"
   elseif status.asks then
     return "DiagnosticInfo", "◆ waiting for you"
+  elseif waiting.waits(agent) then
+    return "DiagnosticWarn", "◌ waits for usage", "tries again at " .. waiting.next_try(agent)
   elseif status.refused and status.execution_state ~= "running" then
     -- The prompt's bar says which limit and until when.
     return "DiagnosticError", "× blocked"
@@ -284,7 +287,8 @@ local function next_message_row(status, limit, width)
     local group = LEVELS.reached
     local what = (limit.label and limit.label .. " limit" or "Usage limit") .. " reached"
     local when = limit.reset and " · resets " .. limit.reset or ""
-    local texts = { what .. when .. " · :Phenix model to switch", what .. when,
+    local help = waiting.waits(status.agent) and " · :Phenix cancel for choices" or " · :Phenix model to switch"
+    local texts = { what .. when .. help, what .. when,
       limit.reset and "limit until " .. limit.reset or "limit reached" }
     local choices = {}
     for _, text in ipairs(texts) do table.insert(choices, { { { text, group } }, along }) end

@@ -190,6 +190,7 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
     let prompts = service.clone();
     let cancellation = service.clone();
     let inspected = service.clone();
+    let summarized = service.clone();
     let on_close = closed.clone();
     let connection = AgentRole
         .builder()
@@ -346,6 +347,16 @@ pub(super) fn serve_on<T: acp::ConnectTo<AgentRole>>(
             {
                 Some(graph) => reply.respond(graph),
                 None => reply.respond_with_error(invalid("unknown session")),
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: inspection::Summarize, reply, _peer| {
+                summarized.summarize(&request.session_id, request.stop, |written| {
+                    let answer = written.map(|()| serde_json::json!({}));
+                    let _ = reply.respond_with_result(answer.map_err(|error| invalid(&error)));
+                });
+                Ok(())
             },
             acp::on_receive_request!(),
         )

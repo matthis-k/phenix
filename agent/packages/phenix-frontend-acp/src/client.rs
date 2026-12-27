@@ -37,6 +37,8 @@ pub(crate) fn describe(info: &Info) -> Value {
         "state": info.state.as_str(),
         "blocked": info.state.block().map(Block::as_str),
         "problem": info.problem,
+        "retry_at": info.retry_at,
+        "instead_of": info.instead_of,
         "last": info.last.map(Last::as_str),
         "asking": info.asking,
         "model": info.model,

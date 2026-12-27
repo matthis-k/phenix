@@ -38,6 +38,7 @@ let
         --grant-provider openai/chatgpt --grant-provider opencode-go/api \
         --grant-provider anthropic/api \
         --session-root "$root" \
+        --model-classes "''${XDG_CONFIG_HOME:-$HOME/.config}/phenix/model-classes.json" \
         --grant-anonymous-model ovhcloud-anonymous/api/chat-completions/Olala-v1.0-mini-7A1B \
         --grant-anonymous-model claude-code/local/claude-code/sonnet \
         --grant-anonymous-model claude-code/local/claude-code/opus \

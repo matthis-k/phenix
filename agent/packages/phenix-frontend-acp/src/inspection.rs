@@ -1,4 +1,4 @@
-//! Passive view of a session's compiled network for development clients.
+//! Requests about one session that ACP does not have.
 use agent_client_protocol as acp;
 use phenix_graph::network::CompiledNetwork;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,17 @@ use serde_json::{Value, json};
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct SessionGraph {
     pub session_id: String,
+}
+
+/// Asks for the state of a task that waits for usage, written by another model.
+/// With `stop`, the session does not wait any longer after that. The answer comes
+/// when the state is written, or says why it was not.
+#[derive(Clone, Debug, Serialize, Deserialize, acp::JsonRpcRequest)]
+#[request(method = "_phenix/sessions/summarize", response = Value)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Summarize {
+    pub session_id: String,
+    pub stop: bool,
 }
 
 pub(crate) fn graph(network: &CompiledNetwork) -> Value {

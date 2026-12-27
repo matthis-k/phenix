@@ -2,6 +2,7 @@
 local agents = require("phenix_nvim.agents")
 local live_float = require("phenix_nvim.live_float")
 local rows = require("phenix_nvim.transcript.rows")
+local waiting = require("phenix_nvim.waiting")
 local runtime = require("phenix_nvim.runtime")
 local theme = require("phenix_nvim.transcript.theme")
 
@@ -88,7 +89,11 @@ function M.open(root)
     ["<CR>"] = function(row) if row and row.session then go(row.session) end end,
     o = function() go(root) end,
     t = function() float.close(); require("phenix_nvim.timeline").open(root) end,
-    x = function(row) if row and row.session then runtime.cancel(row.session) end end,
+    x = function(row)
+      if not (row and row.session) then return end
+      if waiting.waits(runtime.agent(row.session)) then waiting.choose(row.session)
+      else runtime.cancel(row.session) end
+    end,
   })
 end
 

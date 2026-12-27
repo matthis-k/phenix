@@ -23,6 +23,10 @@ pub struct RunArgs {
     /// MODEL can be `*` for every model that the connection reports.
     #[arg(long, requires = "session_root")]
     pub grant_anonymous_model: Vec<String>,
+    /// JSON file with lists of models that may stand in for each other when one
+    /// reaches its usage limit. It may be missing.
+    #[arg(long, value_name = "PATH", requires = "session_root")]
+    pub model_classes: Option<PathBuf>,
     /// Where managed accounts keep secrets: auto, keyring or file.
     #[arg(long)]
     pub credential_store: Option<String>,

@@ -765,14 +765,6 @@ cat "$(dirname "$0")/answer"
     let blocked = json!(["blocked", "sign-in", "failed"]);
     assert_eq!(states_seen.last(), Some(&blocked), "{events:?}");
 
-    // The user tries again after signing in, and the account has a limit.
-    fails_with("rate_limit");
-    let (_, events) = client.request(4, "session/prompt", prompt.clone());
-    let blocked = json!(["blocked", "usage-limit", "failed"]);
-    assert_eq!(states(&events).last(), Some(&blocked), "{events:?}");
-    let problem = events.last().unwrap()["problem"].as_str().unwrap();
-    assert!(problem.contains("usage or rate limit"), "{problem}");
-
     fails_with("model_not_found");
     let (_, events) = client.request(8, "session/prompt", prompt.clone());
     let blocked = json!(["blocked", "model", "failed"]);
@@ -791,6 +783,142 @@ cat "$(dirname "$0")/answer"
     assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
     let idle = json!(["idle", null, "complete"]);
     assert_eq!(states(&events).last(), Some(&idle), "{events:?}");
+    drop(client);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The journal, the accounts and the lists of the real host.
+#[cfg(unix)]
+#[test]
+fn a_usage_limit_moves_a_chat_to_a_listed_model_or_lets_it_wait() {
+    use std::os::unix::fs::DirBuilderExt;
+    const META: &str = "io.github.matthis-k.phenix-ai";
+    // Stands in for `claude`. Every model has a file with its answer.
+    const CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && echo '{"loggedIn":true,"authMethod":"claude.ai"}' && exit
+for argument; do case "$argument" in --model=*) model=${argument#--model=};; esac; done
+[ -z "$model" ] && exit 1
+cat > "$(dirname "$0")/request-$model"
+cat "$(dirname "$0")/answer-$model"
+"#;
+    let root = std::env::temp_dir().join(format!("phenix-limited-{}", std::process::id()));
+    let sessions = root.join("sessions");
+    let mut private = std::fs::DirBuilder::new();
+    private.mode(0o700).recursive(true);
+    private.create(&sessions).unwrap();
+    let program = root.join("claude");
+    let written = Command::new("sh")
+        .args(["-c", r#"printf %s "$1" > "$0" && chmod 700 "$0""#])
+        .arg(&program)
+        .arg(CLAUDE)
+        .status();
+    assert!(written.unwrap().success());
+    let answers = |model: &str, text: Option<&str>| {
+        let failed = text.is_none();
+        let end = json!({"type": "result", "subtype": "success", "is_error": failed,
+            "result": text.unwrap_or_default()});
+        let limit = json!({"type": "assistant", "message": {}, "error": "rate_limit"});
+        let lines = match failed {
+            true => format!("{limit}\n{end}\n"),
+            false => format!("{end}\n"),
+        };
+        std::fs::write(root.join(format!("answer-{model}")), lines).unwrap();
+    };
+    let classes = root.join("model-classes.json");
+    let lists = |lists: Value| std::fs::write(&classes, lists.to_string()).unwrap();
+    let mut path = root.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_phenix-agent"));
+    command
+        .env("PATH", path)
+        .args(["run", "--frontend", "acp", "--session-root"])
+        .arg(&sessions)
+        .arg("--model-classes")
+        .arg(&classes);
+    for model in ["sonnet", "opus", "haiku"] {
+        let grant = format!("claude-code/local/claude-code/{model}");
+        command.args(["--grant-anonymous-model", &grant]);
+    }
+    let mut client = Client::start(&mut command);
+    let managed = json!({"_meta": {(format!("{META}/managedSessions")): true}});
+    let (init, _) = client.request(
+        1,
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": managed}),
+    );
+    let offers = &init["result"]["agentCapabilities"]["_meta"][format!("{META}/anonymousModels")];
+    let meta = json!({(format!("{META}/modelSelection")): offers[0]});
+    let cwd = std::env::current_dir().unwrap();
+    let new = json!({"cwd": cwd, "mcpServers": [], "_meta": meta});
+    let (created, _) = client.request(2, "session/new", new);
+    let id = created["result"]["sessionId"].as_str().expect("session");
+    let prompt = |text: &str| json!({"sessionId": id, "prompt": [{"type": "text", "text": text}]});
+    let shown = |events: &[Value]| {
+        let texts = events
+            .iter()
+            .filter_map(|e| e["update"]["content"]["text"].as_str());
+        texts.map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    // The file is written after the start. Haiku comes first and has none left.
+    lists(
+        json!({"chat": ["claude-code/local/haiku", "claude-code/local/sonnet",
+        "claude-code/local/claude-code/opus"], "summary": ["claude-code/local/haiku"]}),
+    );
+    answers("sonnet", None);
+    answers("haiku", None);
+    answers("opus", Some("from opus"));
+    let (answered, events) = client.request(3, "session/prompt", prompt("hi"));
+    assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
+    let texts = shown(&events);
+    assert!(
+        texts[0].contains("claude-code / haiku goes on"),
+        "{texts:?}"
+    );
+    assert!(texts[1].contains("claude-code / opus goes on"), "{texts:?}");
+    assert_eq!(texts[2..], ["from opus"], "{texts:?}");
+    let last = events.iter().rfind(|event| event["state"].is_string());
+    let last = last.unwrap();
+    assert_eq!(last["model"], "claude-code / opus");
+    assert_eq!(last["instead_of"], "claude-code / sonnet");
+
+    // No model is left, so the turn waits until the user wants the state.
+    answers("opus", None);
+    let input = client.child.stdin.as_mut().unwrap();
+    let request = json!({"jsonrpc": "2.0", "id": 4, "method": "session/prompt",
+        "params": prompt("more")});
+    writeln!(input, "{request}").unwrap();
+    let next = |wanted: &dyn Fn(&Value) -> bool| loop {
+        let message = client
+            .incoming
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        if wanted(&message) {
+            break message;
+        }
+    };
+    let waits = next(&|message| message["params"]["blocked"] == "usage-limit");
+    assert!(waits["params"]["retry_at"].is_u64(), "{waits}");
+    answers("haiku", Some("half done"));
+    let ask = json!({"jsonrpc": "2.0", "id": 5, "method": "_phenix/sessions/summarize",
+        "params": {"sessionId": id, "stop": true}});
+    writeln!(input, "{ask}").unwrap();
+    let state = "State until now, written by claude-code / haiku:\n\nhalf done";
+    next(&|message| message["params"]["update"]["content"]["text"] == state);
+    let ended = next(&|message| message["id"] == 4);
+    assert_eq!(ended["result"]["stopReason"], "cancelled", "{ended}");
+    let request = std::fs::read_to_string(root.join("request-haiku")).unwrap();
+    assert!(request.contains("from opus"), "{request}");
+
+    // The chat keeps the model and the state.
+    drop(client);
+    let mut client = Client::start(&mut command);
+    client.request(1, "initialize", json!({"protocolVersion": 1}));
+    let load = json!({"sessionId": id, "cwd": cwd, "mcpServers": []});
+    let (loaded, events) = client.request(2, "session/load", load);
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    assert_eq!(shown(&events), ["hi", "from opus", "more", state]);
     drop(client);
     std::fs::remove_dir_all(root).unwrap();
 }

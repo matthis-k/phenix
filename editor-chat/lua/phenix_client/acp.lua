@@ -163,6 +163,7 @@ local function agent_info(value)
     published = type(value.published) == "table" and value.published or nil }
   info.queued = count(value.queued) and value.queued or 0
   info.tokens = count(value.tokens)
+  info.retry_at, info.instead_of = count(value.retry_at), text("instead_of")
   local account = value.account
   if type(account) == "table" and type(account.provider_id) == "string"
     and type(account.connection_id) == "string"
@@ -1091,6 +1092,9 @@ function Backend:call(op, args, callback)
     self:_request("session/close", { sessionId = args.session_id }, function(value, err)
       finish(callback, value and true or nil, err)
     end)
+  elseif op == "sessions.summarize" then
+    self:_request("_phenix/sessions/summarize", { sessionId = args.session_id, stop = args.stop },
+      function(value, err) finish(callback, value and true or nil, err) end)
   elseif op == "sessions.cancel" then
     for id, pending in pairs(self.permission_requests) do
       if pending.session_id == args.session_id then
