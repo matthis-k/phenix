@@ -31,7 +31,7 @@ package.loaded["phenix_client.acp"] = {
             cb(nil, { kind = "remote", provider_code = "AuthenticationRequired", message = "x" })
           else
             cb({ profile_id = "p1", revision = revision, models = { { id = "free", label = "Free",
-              connection_id = "api", protocol_id = "chat", selectable = true } } })
+              connection_id = "api", protocol_id = "chat", selectable = true, efforts = { "low", "high" } } } })
           end
         elseif method == "sessions.new" then
           calls.created = params.selection
@@ -168,6 +168,26 @@ vim.cmd("Phenix session new")
 frontend.new_session()
 assert(not tree.open() and calls.created.model_id == "free" and calls.created.revision == 8)
 
+-- Its effort, for the running chat and for the next one.
+notices = {}
+revision = 9
+vim.cmd("Phenix effort high")
+assert(calls.switched.session_id == surface.session_id and calls.switched.selection.effort == "high"
+  and calls.switched.selection.model_id == "free", vim.inspect(calls.switched))
+assert(notices[1] == "Phenix model: OpenRouter / Free, high", vim.inspect(notices))
+assert(vim.deep_equal(vim.fn.getcompletion("Phenix effort ", "cmdline"), { "default", "low", "high" }))
+vim.cmd("Phenix effort most")
+assert(notices[2]:find("no effort most, but default, low, high", 1, true), vim.inspect(notices))
+runtime.prompt(surface.session_id, { { kind = "text", text = "hi" } })
+vim.cmd("Phenix effort low")
+assert(notices[3]:find(":Phenix cancel", 1, true), vim.inspect(notices))
+answer({ stop_reason = "end_turn" })
+vim.cmd("Phenix session new")
+vim.cmd("Phenix effort low")
+assert(surface.session_id == nil and above_prompt():find("Free, low", 1, true), above_prompt())
+frontend.new_session()
+assert(calls.created.effort == "low", vim.inspect(calls.created))
+
 local asked, reply
 vim.ui.select = function(items, options, callback) asked, reply = options.prompt, callback end
 vim.cmd("Phenix auth")
@@ -187,7 +207,7 @@ tree.press("q")
 vim.cmd("Phenix session new")
 write("draft")
 vim.cmd("Phenix send")
-assert(tree.open() and vim.wo.winbar:find("OpenRouter / Free is not available", 1, true), vim.wo.winbar)
+assert(tree.open() and vim.wo.winbar:find("OpenRouter / Free, low is not available", 1, true), vim.wo.winbar)
 tree.press("q")
 assert(surface.session_id == nil)
 assert(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(surface.compose_win), 0, 1, false)[1] == "draft")

@@ -243,6 +243,9 @@ pub struct Info {
     pub model: Option<String>,
     /// Whose usage limits apply.
     pub account: Option<Account>,
+    /// What a client would send to select the same model and effort, except the
+    /// revision of a catalog.
+    pub selection: Option<serde_json::Value>,
     pub files: Files,
     pub state: State,
     /// How the last turn in this process ended.
@@ -273,6 +276,7 @@ impl Info {
             kind: None,
             model: None,
             account: None,
+            selection: None,
             files: Files::None,
             state: State::Stored,
             last: None,
@@ -308,6 +312,9 @@ pub struct Limits {
 pub struct ModelInfo {
     pub id: String,
     pub label: String,
+    /// Levels of effort to choose from, from low to high. Empty if the provider
+    /// reports none.
+    pub efforts: Vec<String>,
 }
 
 /// Which files a started session may use.
@@ -329,6 +336,8 @@ pub struct NewSession {
     pub kind: Option<String>,
     /// `None` uses the parent's model.
     pub model: Option<String>,
+    /// `None` uses the model's default, or the parent's effort with its model.
+    pub effort: Option<String>,
     pub files: Files,
 }
 
@@ -568,6 +577,7 @@ impl Reservation {
             if info.model.is_some() {
                 entry.info.model = info.model;
                 entry.info.account = info.account;
+                entry.info.selection = info.selection;
             }
             let solved = match entry.block {
                 Some(Block::SignIn) => true,

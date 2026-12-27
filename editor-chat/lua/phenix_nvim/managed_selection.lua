@@ -160,20 +160,62 @@ local function efforts_of(model)
   return type(model.efforts) == "table" and #model.efforts > 0 and model.efforts or nil
 end
 
----Let the user say how much a model that they chose should think. Only levels that its
----provider reports, so there may be nothing to ask.
----@param selection table
----@param label string
----@param efforts? string[]
----@param callback fun(selection: table?, label: string?) nil if the user left the question
-function M.choose_effort(selection, label, efforts, callback)
-  if efforts == nil then callback(selection, label); return end
-  local names = vim.list_extend({ "the model's default" }, efforts)
-  vim.ui.select(names, { prompt = "Effort of " .. label }, function(level, index)
-    if index == nil then callback(nil)
-    elseif index == 1 then callback(selection, label)
-    else callback(vim.tbl_extend("force", selection, { effort = level }), label .. ", " .. level) end
+---The same model with another effort.
+---@param level? string nil for the model's default
+---@return table selection, string label
+function M.with_effort(selection, label, level)
+  selection = vim.deepcopy(selection)
+  selection.effort = level
+  return selection, level and label .. ", " .. level or label
+end
+
+-- The catalog of an account or of a connection without one.
+local function catalog_of(client, account, callback)
+  local cached = catalogs[client] or {}
+  catalogs[client] = cached
+  local id = account.profile_id and folder_id(account)
+    or account.provider_id .. "/" .. account.connection_id
+  if cached[id] then callback(cached[id]); return end
+  fetch(client, account, function(catalog, failure)
+    cached[id] = catalog
+    callback(catalog, failure)
   end)
+end
+
+local function listed_model(catalog, wanted)
+  for _, model in ipairs(catalog and catalog.models or {}) do
+    if model.id == wanted.model_id and model.protocol_id == wanted.protocol_id then return model end
+  end
+end
+
+---How much a model can think, as its provider reports it.
+---@param wanted table the selection of the model
+---@param callback fun(efforts: string[]?, problem: table?, label: string?, selection: table?)
+---the selection is the same model as offered now, with its default effort
+function M.efforts(client, wanted, callback)
+  catalog_of(client, wanted, function(catalog, failure)
+    if failure then
+      callback(nil, problem("unavailable", explain(connection_label(wanted), failure, "try again"))); return
+    end
+    local model = listed_model(catalog, wanted)
+    local label = M.describe(wanted, model and (model.label or model.id))
+    local levels = model and efforts_of(model)
+    if not levels then
+      callback(nil, problem("unsupported", label .. " reports no levels of effort")); return
+    end
+    local selection = vim.deepcopy(wanted)
+    selection.effort = nil
+    if wanted.anonymous ~= true then selection.revision = catalog.revision end
+    callback(levels, nil, label, selection)
+  end)
+end
+
+---The levels that are known without asking the provider, for a completion.
+function M.known_efforts(client, wanted)
+  local cached = client and catalogs[client] or {}
+  local id = wanted.profile_id and folder_id(wanted) or wanted.provider_id .. "/" .. wanted.connection_id
+  local model = listed_model(cached[id], wanted)
+  return model and efforts_of(model) or {}
 end
 
 ---Find a model chosen earlier in what the runtime offers now.
@@ -182,28 +224,17 @@ end
 ---@param callback fun(selection: table?) nil if the account cannot use it now
 function M.renew(client, anonymous, wanted, callback)
   for _, offer in ipairs(anonymous or {}) do
-    if same_model(offer, wanted) then callback(vim.deepcopy(offer)); return end
+    if same_model(offer, wanted) then callback(M.with_effort(offer, "", wanted.effort), nil); return end
   end
   local keyless = wanted.anonymous == true
   if keyless and not vim.iter(anonymous or {}):any(function(offer)
     return offer.provider_id == wanted.provider_id and offer.connection_id == wanted.connection_id
   end) then callback(nil); return end
   if not keyless and type(wanted.profile_id) ~= "string" then callback(nil); return end
-  local cached = catalogs[client] or {}
-  catalogs[client] = cached
-  local function find(catalog)
-    for _, model in ipairs(catalog and catalog.models or {}) do
-      if model.id == wanted.model_id and model.protocol_id == wanted.protocol_id then
-        if keyless then return vim.deepcopy(wanted) end
-        return vim.tbl_extend("force", wanted, { revision = catalog.revision })
-      end
-    end
-  end
-  local id = keyless and wanted.provider_id .. "/" .. wanted.connection_id or folder_id(wanted)
-  if cached[id] then callback(find(cached[id])); return end
-  fetch(client, wanted, function(catalog)
-    cached[id] = catalog
-    callback(find(catalog))
+  catalog_of(client, wanted, function(catalog)
+    if not listed_model(catalog, wanted) then callback(nil)
+    elseif keyless then callback(vim.deepcopy(wanted))
+    else callback(vim.tbl_extend("force", wanted, { revision = catalog.revision })) end
   end)
 end
 
@@ -212,7 +243,8 @@ local function plain(text)
   return (text:lower():gsub("[^%w]", ""))
 end
 
----Find a model by the names that the list shows, or by identifiers.
+---Find a model by the names that the list shows, or by identifiers. A level of effort can
+---follow the name, such as "ChatGPT/gpt6.3-sol high".
 ---@param anonymous? table[] keyless offers from the runtime
 ---@param name string such as "ChatGPT/gpt6.3-sol"
 ---@param callback fun(found: { selection: table, label: string, images?: boolean }[], close: string[])
@@ -220,50 +252,66 @@ function M.find(client, anonymous, name, callback)
   local provider, model = name:match("^([^/]*)/(.*)$")
   if provider == nil then provider, model = "", name end
   provider, model = plain(provider), plain(model)
-  local cached = catalogs[client] or {}
-  catalogs[client] = cached
-  local found, close = {}, {}
+  -- A model with exactly this name comes before one with a level behind its name.
+  local found, leveled, close = {}, {}, {}
+  local function finish() callback(#found > 0 and found or leveled, vim.tbl_values(close)) end
   local function fits(connection)
     for _, own in ipairs({ connection_label(connection), connection.provider_id, connection.connection_id }) do
       if vim.startswith(plain(own), provider) then return true end
     end
     return false
   end
-  local function consider(selection, label, images)
+  local function consider(selection, label, images, efforts)
     local names = { plain(selection.model_id), plain(label) }
     local full = M.describe(selection, label)
+    for _, level in ipairs(efforts or {}) do
+      if names[1] .. plain(level) == model or names[2] .. plain(level) == model then
+        local chosen, title = M.with_effort(selection, full, level)
+        leveled[#leveled + 1] = { selection = chosen, label = title, images = images }
+        break
+      end
+    end
     if vim.list_contains(names, model) then
       found[#found + 1] = { selection = selection, label = full, images = images }
     elseif model ~= "" and (names[1]:find(model, 1, true) or names[2]:find(model, 1, true)
       or vim.startswith(names[1], model:sub(1, 4))) then
-      close[#close + 1] = full
+      close[selection.provider_id .. "/" .. (selection.profile_id or "") .. "/" .. selection.model_id] = full
     end
   end
   client:credential_capabilities(function(grants)
     client:list_providers(function(page)
       M.learn(page)
+      -- A connection without an account may list more than the runtime offers.
+      local keyless, listed = {}, {}
       for _, offer in ipairs(anonymous or {}) do
-        if fits(offer) then consider(vim.deepcopy(offer), offer.model_id) end
+        if fits(offer) then
+          local id = offer.provider_id .. "/" .. offer.connection_id
+          if not keyless[id] then
+            keyless[id] = true
+            listed[#listed + 1] = { provider_id = offer.provider_id, connection_id = offer.connection_id }
+          end
+          consider(vim.deepcopy(offer), offer.model_id)
+        end
       end
+      if #found > 0 then listed = {} end
       local accounts = type(grants) == "table" and type(grants.profiles) == "table" and grants.profiles or {}
-      accounts = vim.tbl_filter(fits, accounts)
+      accounts = vim.list_extend(vim.tbl_filter(fits, accounts), listed)
       local left = #accounts
-      if left == 0 then callback(found, close); return end
+      if left == 0 then finish(); return end
       for _, account in ipairs(accounts) do
-        local id = folder_id(account)
-        local function use(catalog)
-          cached[id] = catalog
+        catalog_of(client, account, function(catalog)
           for _, item in ipairs(catalog and catalog.models or {}) do
             local images
             if type(item.images) == "boolean" then images = item.images end
-            consider({ provider_id = account.provider_id, connection_id = account.connection_id,
-              profile_id = account.profile_id, protocol_id = item.protocol_id, model_id = item.id,
-              revision = catalog.revision }, item.label or item.id, images)
+            local selection = account.profile_id == nil and keyless_selection(account, item)
+              or { provider_id = account.provider_id, connection_id = account.connection_id,
+                profile_id = account.profile_id, protocol_id = item.protocol_id, model_id = item.id,
+                revision = catalog.revision }
+            consider(selection, item.label or item.id, images, efforts_of(item))
           end
           left = left - 1
-          if left == 0 then callback(found, close) end
-        end
-        if cached[id] then use(cached[id]) else fetch(client, account, use) end
+          if left == 0 then finish() end
+        end)
       end
     end)
   end)
@@ -295,13 +343,42 @@ end
 ---@field authenticate fun(method: table, callback: fun(value: any, problem: any))
 
 ---`images` tells whether the model reads images; nil if its provider does not say.
----`efforts` are the levels of effort that a request can choose, if the provider says so.
----@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?, efforts: string[]?)
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
 function M.choose(client, choice, callback)
   local cached = catalogs[client] or {}
   catalogs[client] = cached
   local folders, accounts, by_folder, keyless = {}, {}, {}, {}
   local view
+
+  -- The effort of each model that has one, so that loading again keeps it.
+  local levels = {}
+  local function level_key(selection)
+    return table.concat({ selection.provider_id, selection.connection_id, selection.profile_id or "",
+      selection.protocol_id, selection.model_id }, "\0")
+  end
+  if choice.current then levels[level_key(choice.current)] = choice.current.effort end
+
+  -- `model` is what the provider says about it.
+  local function model_entry(selection, model)
+    local label = model.label or model.id
+    local images
+    if type(model.images) == "boolean" then images = model.images end
+    local entry = { label = label, detail = label ~= model.id and model.id or nil,
+      value = { selection = selection, label = label, images = images },
+      current = same_model(selection, choice.current) }
+    local key, efforts = level_key(selection), efforts_of(model)
+    entry.setting = levels[key] and levels[key] .. " effort"
+    if efforts then
+      -- From the default to each level and back.
+      function entry.adjust()
+        local at = 0
+        for index, level in ipairs(efforts) do if level == levels[key] then at = index end end
+        levels[key] = efforts[at + 1]
+        entry.setting = (levels[key] or "default") .. " effort"
+      end
+    end
+    return entry
+  end
 
   for _, offer in ipairs(choice.anonymous or {}) do
     local id = offer.provider_id .. "/" .. offer.connection_id
@@ -392,8 +469,7 @@ function M.choose(client, choice, callback)
         cached[folder.id] = catalog
         folder.message = nil
         if added then
-          view.choose({ selection = keyless_selection(connection, added), label = added.label or added.id,
-            efforts = efforts_of(added) })
+          view.choose(model_entry(keyless_selection(connection, added), added).value)
           return
         end
         show_reported(connection, catalog)
@@ -410,11 +486,7 @@ function M.choose(client, choice, callback)
     if #catalog.models == 0 then return end
     local entries, models = {}, #catalog.models
     for _, model in ipairs(catalog.models) do
-      local selection = keyless_selection(connection, model)
-      local label = model.label or model.id
-      entries[#entries + 1] = { label = label, detail = label ~= model.id and model.id or nil,
-        value = { selection = selection, label = label, efforts = efforts_of(model) },
-        current = same_model(selection, choice.current) }
+      entries[#entries + 1] = model_entry(keyless_selection(connection, model), model)
     end
     if type(catalog.example) == "string" then
       entries[#entries + 1] = { label = "Another version…",
@@ -539,14 +611,7 @@ function M.choose(client, choice, callback)
         profile_id = account.profile_id, protocol_id = model.protocol_id,
         model_id = model.id, revision = catalog.revision,
       }
-      local label = model.label or model.id
-      local images
-      if type(model.images) == "boolean" then images = model.images end
-      folder.entries[#folder.entries + 1] = {
-        label = label, detail = label ~= model.id and model.id or nil,
-        value = { selection = selection, label = label, images = images, efforts = efforts_of(model) },
-        current = same_model(selection, choice.current),
-      }
+      folder.entries[#folder.entries + 1] = model_entry(selection, model)
     end
     folder.cells = { { { count(model_count(folder)) } } }
     if #folder.entries == 0 then
@@ -648,6 +713,7 @@ function M.choose(client, choice, callback)
         title = choice.accounts and "Accounts and models"
           or choice.continues and "Change model" or "Choose a model",
         note = note, warning = choice.note, folders = folders, open = not choice.accounts and open or nil,
+        adjust = "effort",
         remove = {
           label = "sign out",
           run = function(folder)
@@ -663,7 +729,9 @@ function M.choose(client, choice, callback)
           end,
         },
         on_choose = function(value)
-          callback(value.selection, nil, M.describe(value.selection, value.label), value.images, value.efforts)
+          local selection, label = M.with_effort(value.selection,
+            M.describe(value.selection, value.label), levels[level_key(value.selection)])
+          callback(selection, nil, label, value.images)
         end,
         on_cancel = function() callback(nil, problem("cancelled", "Model selection cancelled")) end,
         on_reload = function(folder)

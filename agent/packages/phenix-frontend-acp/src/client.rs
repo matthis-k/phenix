@@ -45,6 +45,7 @@ pub(crate) fn describe(info: &Info) -> Value {
             "connection_id": account.connection_id,
             "profile_id": account.profile_id,
         })),
+        "selection": info.selection,
         "queued": info.queued,
         "tokens": info.tokens,
         "published": info.published,

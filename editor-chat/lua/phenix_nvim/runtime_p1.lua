@@ -378,14 +378,21 @@ local function usage_key(account)
   return account.provider_id .. "/" .. account.connection_id .. "/" .. (account.profile_id or "")
 end
 
+-- The model of a session as the runtime takes it, if this editor chose it or the
+-- runtime tells it.
+local function selection_of(session_id)
+  local model, agent = state.models[session_id], state.agents[session_id]
+  return model and model.selection or agent and agent.selection
+end
+
 ---What a session draws from, or what the next one will.
 local function account_of(session_id)
   if session_id == nil then
     local last = LastModel.get()
     return last and last.selection
   end
-  local model, agent = state.models[session_id], state.agents[session_id]
-  return model and model.selection or agent and agent.account
+  local agent = state.agents[session_id]
+  return selection_of(session_id) or agent and agent.account
 end
 
 -- Ask after `delay` seconds how much an account has left. A later call replaces
@@ -441,14 +448,15 @@ local function selects_models(client)
 end
 
 ---@param options? { accounts?: boolean, note?: string, remember?: boolean }
----@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?, efforts: string[]?)
+---@param callback fun(selection: table?, problem: table?, label: string?, images: boolean?)
 local function choose_managed(client, session_id, options, callback)
   local management = management_of(client)
-  local model = LastModel.get()
-  if session_id then model = state.models[session_id] end
+  local last = LastModel.get()
+  local current = last and last.selection
+  if session_id then current = selection_of(session_id) end
   require("phenix_nvim.managed_selection").choose(client, vim.tbl_extend("force", {
     anonymous = management.anonymous_models, project_reads_ask = management.project_reads_ask,
-    continues = session_id ~= nil, current = model and model.selection,
+    continues = session_id ~= nil, current = current,
     authenticate = function(method, done)
       require("phenix_nvim.actions").authenticate_method(method, done)
     end,
@@ -463,12 +471,12 @@ local function choose_managed(client, session_id, options, callback)
       if again then state.usage[usage_key(account)] = nil end
       refresh_usage_soon(client, account, done)
     end,
-  }, options or {}), function(selection, problem, label, images, efforts)
+  }, options or {}), function(selection, problem, label, images)
     if selection and (options or {}).remember ~= false then
       LastModel.set({ label = label, selection = selection, images = images })
       emit("status", M.status())
     end
-    callback(selection, problem, label, images, efforts)
+    callback(selection, problem, label, images)
   end)
 end
 
@@ -500,8 +508,7 @@ end
 
 -- Create a session with the model that the user chose last. Ask only if there
 -- is none or its account cannot use it now.
----@param options { model?: string, ask?: boolean, effort?: boolean, remember?: boolean } `model` by name, or
----always `ask`; then also for its `effort`
+---@param options { model?: string, ask?: boolean, remember?: boolean } `model` by name, or always `ask`
 local function new_managed(client, options, superseded, settled)
   local selections = require("phenix_nvim.managed_selection")
   local function create(selection, label, images, refused)
@@ -522,14 +529,9 @@ local function new_managed(client, options, superseded, settled)
     return false
   end
   local function ask(note)
-    choose_managed(client, nil, { note = note, remember = options.remember }, function(selection, problem, label, images, efforts)
+    choose_managed(client, nil, { note = note, remember = options.remember }, function(selection, problem, label, images)
       if not current() then return end
-      if problem then settled(nil, problem); return end
-      selections.choose_effort(selection, label, options.effort and efforts or nil, function(chosen, name)
-        if not current() then return end
-        if chosen then create(chosen, name, images)
-        else settled(nil, { kind = "cancelled", message = "Model selection cancelled" }) end
-      end)
+      if problem then settled(nil, problem) else create(selection, label, images) end
     end)
   end
   if options.model then
@@ -587,8 +589,8 @@ end
 -- if this host creates sessions without a choice.
 ---Start a session for another plugin. The open chats stay as they are, and so
 ---does the model that new chats start with.
----@param options { model?: string, ask?: boolean, effort?: boolean, withheld?: string[] } like for a new chat, by
----name such as "ChatGPT/gpt6.3-sol", or always choose from the list, with its `effort`; questions about `withheld` files are answered with no
+---@param options { model?: string, ask?: boolean, withheld?: string[] } like for a new chat, by
+---name such as "ChatGPT/gpt6.3-sol", or always choose from the list; questions about `withheld` files are answered with no
 ---@param callback fun(session_id: string?, problem: table?, label: string?)
 function M.start_background(options, callback)
   connected(function(client, err)
@@ -604,7 +606,7 @@ function M.start_background(options, callback)
     if selects_models(client) then
       -- A choice for this must not change new chats, but the first one is better
       -- than to ask again the next time.
-      new_managed(client, { model = options.model, ask = options.ask, effort = options.effort, remember = LastModel.get() == nil },
+      new_managed(client, { model = options.model, ask = options.ask, remember = LastModel.get() == nil },
         function() return false end, settled)
     elseif options.model then
       callback(nil, { kind = "unavailable", message = "This agent does not let the editor choose a model" })
@@ -703,36 +705,41 @@ function M.follow_workers(parent, options, failed)
   end
 end
 
+local function is_busy(session_id, finish)
+  if M.status(session_id).execution_state ~= "running" then return false end
+  finish(nil, { kind = "busy",
+    message = "Wait for the answer, or stop it with :Phenix cancel, before changing the model" })
+  return true
+end
+
+local function apply_model(client, session_id, model, callback)
+  reload(client, session_id, state.active_revision, function(done)
+    client:switch_session(session_id, model.selection, function(result, failure)
+      if failure then
+        require("phenix_nvim.managed_selection").forget(client)
+      else
+        state.models[session_id] = model
+      end
+      done(result, failure)
+    end)
+  end, function(value, failure)
+    callback(value and { selected = model.label }, failure)
+  end)
+end
+
 -- Keep the conversation and answer its next prompts with another model.
 ---@param options? { accounts?: boolean, note?: string }
 local function switch_model(client, session_id, options, callback)
   local function finish(value, problem)
     if callback then callback(value, problem) end
   end
-  local function busy()
-    if M.status(session_id).execution_state ~= "running" then return false end
-    finish(nil, { kind = "busy",
-      message = "Wait for the answer, or stop it with :Phenix cancel, before changing the model" })
-    return true
-  end
   -- Signing in or out does not have to wait for an answer.
-  if not (options and options.accounts) and busy() then return end
+  if not (options and options.accounts) and is_busy(session_id, finish) then return end
   choose_managed(client, session_id, options, function(selection, problem, label, images)
     if retired_reply(client, callback) then return end
     if problem then finish(nil, problem); return end
-    if busy() then return end
-    reload(client, session_id, state.active_revision, function(done)
-      client:switch_session(session_id, selection, function(result, failure)
-        if failure then
-          require("phenix_nvim.managed_selection").forget(client)
-        else
-          state.models[session_id] = { label = label, selection = selection, images = images }
-        end
-        done(result, failure)
-      end)
-    end, function(value, failure)
-      finish(value and { selected = label }, failure)
-    end)
+    if is_busy(session_id, finish) then return end
+    apply_model(client, session_id, { label = label, selection = selection, images = images }, finish)
   end)
 end
 
@@ -1091,6 +1098,78 @@ function M.choose_model(callback, options)
       if callback then callback(value, problem) end
     end, auth_ui.select)
   end)
+end
+
+---Change how much the model of the active session thinks, or the model that the next
+---session starts with.
+---@param options? { draft?: boolean, level?: string } without `level` the user chooses; "default" leaves it to the model
+---@param callback fun(value: { selected: string }?, problem: table?)
+function M.choose_effort(options, callback)
+  options = options or {}
+  connected(function(client, err)
+    if err then callback(nil, err); return end
+    local session_id = not options.draft and state.active or nil
+    if not selects_models(client)
+      or session_id and management_of(client).session_model_switch ~= true
+    then
+      callback(nil, { kind = "unsupported", message = "This Phenix runtime offers no choice of effort here" })
+      return
+    end
+    local last = LastModel.get()
+    local wanted = last and last.selection
+    if session_id then wanted = selection_of(session_id) end
+    if not wanted then
+      callback(nil, { kind = "unsupported", message = "Choose a model first with :Phenix model" }); return
+    end
+    if session_id and is_busy(session_id, callback) then return end
+    local selections = require("phenix_nvim.managed_selection")
+    selections.efforts(client, wanted, function(efforts, problem, label, selection)
+      if retired_reply(client, callback) then return end
+      if problem then callback(nil, problem); return end
+      local function apply(level)
+        if retired_reply(client, callback) then return end
+        if session_id and is_busy(session_id, callback) then return end
+        local images
+        if session_id then images = (state.models[session_id] or {}).images else images = last.images end
+        local model = { images = images }
+        model.selection, model.label = selections.with_effort(selection, label, level)
+        if session_id then
+          apply_model(client, session_id, model, function(value, failure)
+            if value then LastModel.set(model) end
+            callback(value, failure)
+          end)
+        else
+          LastModel.set(model)
+          emit("status", M.status())
+          callback({ selected = model.label })
+        end
+      end
+      if options.level == "default" then apply(nil)
+      elseif options.level == nil then
+        local names = vim.list_extend({ "default" }, efforts)
+        vim.ui.select(names, { prompt = "Effort of " .. label, format_item = function(level)
+          return level .. (level == (wanted.effort or "default") and "  ✓" or "")
+        end }, function(level)
+          if level == nil then callback(nil, { kind = "cancelled", message = "Effort unchanged" })
+          else apply(level ~= "default" and level or nil) end
+        end)
+      elseif vim.list_contains(efforts, options.level) then apply(options.level)
+      else
+        callback(nil, { kind = "invalid", message = ("%s has no effort %s, but default, %s"):format(
+          label, options.level, table.concat(efforts, ", ")) })
+      end
+    end)
+  end)
+end
+
+---The levels to complete, as far as they are known already.
+---@param draft? boolean
+function M.known_efforts(draft)
+  local last = LastModel.get()
+  local wanted = last and last.selection
+  if not draft and state.active then wanted = selection_of(state.active) end
+  local known = wanted and require("phenix_nvim.managed_selection").known_efforts(state.client, wanted) or {}
+  return vim.list_extend({ "default" }, known)
 end
 
 -- Introspect only capabilities advertised by the connected runtime.

@@ -43,7 +43,10 @@ local function describe(session)
   return { parent = session.parent or vim.NIL, name = session.name or vim.NIL,
     state = session.state, blocked = session.blocked, last = session.last, asking = session.asking,
     published = session.published,
-    model = "scripted", queued = 0 }
+    model = "scripted", queued = 0,
+    account = plan and { provider_id = "opencode-go", connection_id = "go", profile_id = vim.NIL } or nil,
+    selection = plan and { anonymous = true, provider_id = "opencode-go", connection_id = "go",
+      profile_id = vim.NIL, protocol_id = "openai", model_id = "glm-5.3-flash", effort = session.effort } or nil }
 end
 
 local function changed(session, state)
@@ -179,6 +182,7 @@ local function turn(session, prompt, answer, origin)
   if answer == nil then
     answer = ANSWER
     if #prompt > 1 then answer = "I see " .. (#prompt - 1) .. " pictures." end
+    if words:find("How much effort", 1, true) then answer = "I use " .. (session.effort or "my default") .. " effort." end
     if words:find("split", 1, true) then answer = "I started two sessions." end
   end
   local function say(text)
@@ -323,6 +327,11 @@ local function needs_user(session, prompt, id)
   return false
 end
 
+local function select_model(session, params)
+  local selection = (params._meta or {})[META .. "modelSelection"]
+  if selection then session.effort = selection.effort end
+end
+
 local methods = {
   initialize = function()
     local meta = { [META .. "managedSessions"] = true }
@@ -354,7 +363,7 @@ local methods = {
   ["session/new"] = function(params)
     local session = create(params.cwd)
     session.open = true
-    session.effort = ((params._meta or {})[META .. "modelSelection"] or {}).effort
+    select_model(session, params)
     return { sessionId = session.id }
   end,
   ["session/list"] = function()
@@ -370,6 +379,7 @@ local methods = {
         _meta = { [META .. "replay"] = true, [META .. "time"] = entry.time } } })
     end
     session.open = true
+    select_model(session, params)
     return vim.empty_dict()
   end,
   ["session/prompt"] = function(params)

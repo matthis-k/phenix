@@ -1479,6 +1479,27 @@ local function continue_provider_selection(provider, provider_name, generation)
   end)
 end
 
+-- Never the model of another chat than the one that is shown.
+local function shows_draft()
+  local surface = sidebar.current_surface()
+  return surface ~= nil and surface.session_id == nil
+end
+
+---@param level? string without it the user chooses
+function M.choose_effort(level)
+  runtime.choose_effort({ level = level, draft = shows_draft() }, function(selection, problem)
+    if selection then
+      util.notify("Phenix model: " .. selection.selected, vim.log.levels.INFO)
+    elseif problem.kind ~= "cancelled" then
+      util.notify(problem.message or vim.inspect(problem), vim.log.levels.WARN)
+    end
+  end)
+end
+
+function M.known_efforts()
+  return runtime.known_efforts(shows_draft())
+end
+
 ---@param options? { accounts?: boolean, created?: boolean } `created` if this made the session
 function M.choose_selection(options)
   selection_generation = selection_generation + 1

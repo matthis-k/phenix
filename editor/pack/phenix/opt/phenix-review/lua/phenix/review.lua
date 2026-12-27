@@ -687,7 +687,7 @@ end
 ---Let a session of its own explain or review the diff. The open chats stay as they
 ---are, and what is there stays until the new result is complete.
 ---@param kind "explain"|"review"
----@param options { model?: string, ask?: boolean, effort?: boolean } see `start_background` of the chat
+---@param options { model?: string, ask?: boolean } see `start_background` of the chat
 ---@param left_out string[] files that the agent does not get
 local function start_task(review, kind, options, left_out)
   local runtime = require("phenix_nvim.runtime")
@@ -727,7 +727,7 @@ local function ask_for(review, kind)
   if not review.chat then return warn("Only the Phenix chat plugin can " .. kind .. " a diff") end
   local running = pending[name_of(review.change, kind)]
   if running ~= nil then return say(running.state) end
-  local untracked, options = review.change.untracked or {}, { ask = true, effort = true }
+  local untracked, options = review.change.untracked or {}, { ask = true }
   if #untracked == 0 then return start_task(review, kind, options, {}) end
   vim.ui.select({ "Leave them out", "Share them, too" }, { prompt = "Not in Git: " .. some(untracked) },
     function(_, choice)

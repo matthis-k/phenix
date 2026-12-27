@@ -380,6 +380,9 @@ printf 'Reply with a short greeting.\n' | phenix-agent run --frontend terminal \
   --credential anonymous --database :memory:
 ```
 
+`--effort high` says how much a model thinks. It works with every remote provider
+whose model has such levels.
+
 For managed or Advanced ACP, grant each model you want to offer, for example
 `--grant-anonymous-model claude-code/local/claude-code/sonnet`. Model IDs are the
 aliases or full names that `claude --model` accepts. Grant
@@ -802,9 +805,11 @@ findings and why a turn failed.
 
 A client that sets `io.github.matthis-k.phenix-ai/managedSessions` in its
 capabilities receives `_phenix/session/changed` for every session, with `sessionId`,
-`parent`, `name`, `kind`, `model`, `account`, `state`, `blocked`, `last`, `asking`, `queued`,
+`parent`, `name`, `kind`, `model`, `account`, `selection`, `state`, `blocked`, `last`, `asking`, `queued`,
 `problem`, `tokens` and `published`. `last` tells how the last turn ended: `complete`, `stopped` or
-`failed`. `asking` is true while the running turn waits for an approval. The states are:
+`failed`. `asking` is true while the running turn waits for an approval. `selection` is what
+a client sends to choose the same model and effort again, without the `revision`.
+The states are:
 
 | State | Meaning |
 | --- | --- |

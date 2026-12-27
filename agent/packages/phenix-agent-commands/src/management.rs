@@ -113,6 +113,8 @@ pub struct Host {
     sessions: Option<Sessions>,
     project: Option<std::fs::File>,
     anonymous: Vec<Model>,
+    /// Levels of effort of anonymous models, by name, as far as a catalog told them.
+    efforts: BTreeMap<String, Vec<String>>,
     /// Anonymous connections of which every model is granted.
     open: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
@@ -592,6 +594,7 @@ impl Host {
             instances: BTreeMap::new(),
             leases: BTreeMap::new(),
             anonymous,
+            efforts: BTreeMap::new(),
             open,
         })
     }
@@ -1083,6 +1086,7 @@ impl Host {
                 let info = ModelInfo {
                     id: model_name(model),
                     label: self.offer_label(model, &model.model_id),
+                    efforts: (self.efforts.get(&model_name(model)).cloned()).unwrap_or_default(),
                 };
                 (info, anonymous_offer(model))
             })
@@ -1109,6 +1113,7 @@ impl Host {
                 let info = ModelInfo {
                     id: model_name(&model),
                     label: self.offer_label(&model, &text("label")),
+                    efforts: Vec::deserialize(&entry["efforts"]).unwrap_or_default(),
                 };
                 if offers.iter().any(|(other, _)| other.id == info.id) {
                     continue;
@@ -1124,14 +1129,17 @@ impl Host {
         offers
     }
 
+    fn offer(&mut self, name: &str) -> Result<(ModelInfo, Value), String> {
+        self.offers()
+            .into_iter()
+            .find(|(model, _)| model.id == name)
+            .ok_or_else(|| format!("unknown model {name:?}"))
+    }
+
     fn start(&mut self, id: &str, session: &NewSession) -> Result<Composed, String> {
-        let selected = match &session.model {
+        let mut selected = match &session.model {
             Some(name) => {
-                let (_, selection) = self
-                    .offers()
-                    .into_iter()
-                    .find(|(model, _)| model.id == *name)
-                    .ok_or_else(|| format!("unknown model {name:?}"))?;
+                let (_, selection) = self.offer(name)?;
                 self.select(selection).map_err(refused)?
             }
             None => {
@@ -1149,6 +1157,15 @@ impl Host {
                 }
             }
         };
+        if let Some(level) = &session.effort {
+            let name = model_name(&selected.model);
+            let known = self.offer(&name).map(|(model, _)| model.efforts);
+            match known.unwrap_or_default().as_slice() {
+                [] => return Err(format!("{name} has no levels of effort to choose from")),
+                levels if levels.contains(level) => selected.effort = Some(level.clone()),
+                levels => return Err(format!("the effort is one of {}", levels.join(", "))),
+            }
+        }
         let (mut binding, instance) = selected
             .bind(id, Path::new("."), self.project_access())
             .map_err(|error| error.to_string())?;
@@ -1207,6 +1224,15 @@ fn describe(id: &str, binding: &Binding) -> Info {
             Access::Account { profile_id, .. } => Some(profile_id.clone()),
         },
     });
+    let mut selection = json!(model);
+    match &binding.access {
+        Access::Anonymous => selection["anonymous"] = json!(true),
+        Access::Account { profile_id, .. } => selection["profile_id"] = json!(profile_id),
+    }
+    if let Some(level) = &binding.effort {
+        selection["effort"] = json!(level);
+    }
+    info.selection = Some(selection);
     if let Some(started) = &binding.started {
         info.parent = Some(started.parent.clone());
         info.name = Some(started.name.clone());
@@ -1625,6 +1651,9 @@ impl Management for Host {
                     model_id: id,
                     ..open.clone()
                 };
+                if let Some(levels) = efforts {
+                    self.efforts.insert(model_name(&model), levels);
+                }
                 if !self.anonymous.contains(&model) {
                     self.anonymous.push(model);
                 }

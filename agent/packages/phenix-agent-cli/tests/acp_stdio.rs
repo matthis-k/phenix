@@ -641,6 +641,7 @@ fn a_managed_session_continues_with_another_granted_model() {
     assert_eq!(agent["account"], expected, "{listed}");
     let chosen = json!("ovhcloud-anonymous / two (high)");
     assert_eq!(agent["model"], chosen, "{listed}");
+    assert_eq!(agent["selection"], leveled, "{listed}");
 
     // A second launcher works at the same time, but not on the same session.
     let (mut second, _) = start(&["two"]);

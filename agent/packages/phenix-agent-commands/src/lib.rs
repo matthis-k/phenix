@@ -435,12 +435,13 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         if args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
+            || args.effort.is_some()
             || args.credential.is_some()
             || args.database.is_some()
             || args.ephemeral
         {
             return Err(io::Error::other(
-                "--connection, --protocol, --model, --credential, --database and --ephemeral require --provider",
+                "--connection, --protocol, --model, --effort, --credential, --database and --ephemeral require --provider",
             )
             .into());
         }
@@ -559,6 +560,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         if args.connection.is_some()
             || args.protocol.is_some()
             || args.model.is_some()
+            || args.effort.is_some()
             || args.credential.is_some()
             || !args.provider_limits.is_empty()
         {
@@ -620,7 +622,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         plugins,
         instance: &instance,
         model: &model,
-        effort: None,
+        effort: args.effort.as_deref(),
         limits: provider_limits,
     };
     let show = match frontend {

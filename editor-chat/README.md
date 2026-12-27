@@ -125,6 +125,11 @@ Run `:Phenix model` at any time, with or without a chat. In an empty chat it set
 the model for the first prompt. In a running one it continues the chat with
 another model, whose provider then receives the chat history.
 
+`:Phenix effort` changes how much the model thinks, in the same way: for the running
+chat, or for the first prompt of an empty one. `:Phenix effort high` does it without a
+question, and `:Phenix effort default` leaves it to the model. The levels are the ones
+that the provider reports for this model. Some providers report none.
+
 `:Phenix auth` opens the same list at the accounts. You can sign in, sign out
 with `x`, and choose a model in either.
 
@@ -141,6 +146,7 @@ account does not work, its row says why. The colors repeat what the text says.
 | `l` | Open a folder |
 | `h` `Backspace` | Go back |
 | `/` | Filter; at the top this searches all folders |
+| `e` | Change how much the model thinks, if it has levels; `Ctrl-e` while you filter |
 | `r` | Load again |
 | `x` | Sign out of this account, after a question |
 | `q` `Esc` | Close and keep your draft |

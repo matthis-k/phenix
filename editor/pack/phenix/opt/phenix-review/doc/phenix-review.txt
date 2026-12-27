@@ -40,7 +40,7 @@ have all lines of the hunk. If the numbers of the lines are wrong, it stays whol
 is not explained.
 
                                                          *phenix-review-findings*
-An agent can review the change, too: `<leader>pr` asks for a model and its effort. Each
+An agent can review the change, too: `<leader>pr` asks for a model. Each
 finding stands below the hunk that it is about, with `!` at its lines, and the top of
 the page lists all of them. They are for you, and no other agent gets them by itself:
 `c` on a finding makes it your comment, which you can change before `S` sends it, and
@@ -66,7 +66,8 @@ whether an agent explains it:
   true     yes, with the model that a new chat would get
   "ChatGPT/gpt6.3-sol"
            yes, with this model, named like in the list of models. If there is no
-           such model or no access to it, the list opens
+           such model or no access to it, the list opens. An effort can follow,
+           such as "ChatGPT/gpt6.3-sol high"
   false    no, and `S` copies your comments
 
 The agent gets the diff, in a session of its own, so your open chat stays as it is.
@@ -109,8 +110,8 @@ KEYS                                                       *phenix-review-keys*
   X        discard: delete the branch, after a question
   <leader>pe
            choose a model that explains the change, also a second time. The old
-           explanation stays until the new one is complete. If the provider says
-           which levels of effort the model has, choose one of them, too
+           explanation stays until the new one is complete. In the list, `e`
+           changes how much the model thinks, if its provider reports levels
   <leader>pr
            the same for a review of the change, see |phenix-review-findings|. Both
            can run at the same time

@@ -16,6 +16,8 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field label string
 ---@field detail? string
 ---@field current? boolean marks the entry in use
+---@field setting? string its setting, shown behind the detail
+---@field adjust? fun() changes the setting; the picker stays open
 ---@field value any passed to `on_choose`
 ---@field run? fun() an action instead of a choice; the picker stays open
 
@@ -43,6 +45,7 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field on_choose fun(value: any)
 ---@field on_cancel fun()
 ---@field on_reload? fun(folder: PhenixTreeFolder?)
+---@field adjust? string what "e" changes about an entry
 ---@field remove? { label: string, run: fun(folder: PhenixTreeFolder) } what "x" does to a folder
 
 local function matches(text, words)
@@ -170,6 +173,10 @@ function M.open(options)
     end
     for _, row in ipairs(rows) do
       row.cells = row.cells or row.detail and { { { row.detail, colors.MUTED } } } or {}
+      local setting = row.entry and row.entry.setting
+      if setting then
+        row.cells = { row.cells[1] or {}, { { setting, "Special" } } }
+      end
       measure(0, row.label)
       for column, cell in ipairs(row.cells) do measure(column, plain(cell)) end
       if row.heading then
@@ -244,6 +251,8 @@ function M.open(options)
     vim.api.nvim_win_set_cursor(win, { placed, 0 })
     if target == 1 then show_top() end
     local footer = folder and "h back" or "l open"
+    local adjustable = vim.iter(rows):any(function(row) return row.entry and row.entry.adjust end)
+    if options.adjust and adjustable then footer = footer .. "   e " .. options.adjust end
     for _, candidate in ipairs(options.remove and (folder and { folder } or folders) or {}) do
       if candidate.removable then
         footer = footer .. "   x " .. options.remove.label
@@ -253,6 +262,7 @@ function M.open(options)
     vim.api.nvim_win_set_config(win, {
       title = " " .. options.title .. (folder and " / " .. folder.label or "") .. " ",
       footer = prompt and " Enter choose   ↑/↓ move   Esc clear filter "
+        .. (options.adjust and adjustable and "  Ctrl-e " .. options.adjust .. " " or "")
         or " Enter choose   " .. footer .. "   / filter   r reload   q close ",
       footer_pos = "left",
     })
@@ -324,6 +334,15 @@ function M.open(options)
     settle(function() options.on_choose(row.entry.value) end)
   end
 
+  local function adjust()
+    move(0)
+    local row = cursor_row()
+    if not row or not row.entry or not row.entry.adjust then return end
+    selected[view_key()] = row.key
+    row.entry.adjust()
+    render()
+  end
+
   local function map(target, mode, keys, action)
     for _, key in ipairs(keys) do
       vim.keymap.set(mode, key, action, { buffer = target, silent = true, nowait = true })
@@ -351,6 +370,7 @@ function M.open(options)
     -- TextChangedI waits until no more keys are pending, so a pasted or fast
     -- Enter comes first. Act on what was typed, not on the older list.
     map(input, { "i", "n" }, { "<CR>" }, function() apply() choose() end)
+    map(input, { "i", "n" }, { "<C-e>" }, function() apply() adjust() end)
     map(input, { "i", "n" }, { "<Down>", "<C-n>", "<C-j>" }, function() apply() move(1) end)
     map(input, { "i", "n" }, { "<Up>", "<C-p>", "<C-k>" }, function() apply() move(-1) end)
     map(input, { "i", "n" }, { "<Esc>", "<C-c>" }, function() query = "" close_prompt() render() end)
@@ -371,6 +391,7 @@ function M.open(options)
   map(buffer, "n", { "j", "<Down>", "<C-n>" }, function() move(vim.v.count1) end)
   map(buffer, "n", { "k", "<Up>", "<C-p>" }, function() move(-vim.v.count1) end)
   map(buffer, "n", { "/", "i" }, filter)
+  map(buffer, "n", { "e" }, adjust)
   map(buffer, "n", { "r" }, function() if options.on_reload then options.on_reload(folder) end end)
   map(buffer, "n", { "x" }, function()
     local row = cursor_row()

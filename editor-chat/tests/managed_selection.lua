@@ -379,25 +379,45 @@ tree.press("q")
 open()
 vim.api.nvim_win_close(0, true)
 assert(settled == 1 and failure.kind == "cancelled")
--- The effort is only a question if the provider reports levels, and it is part of the
--- selection only if the user chose one.
+-- "e" goes through the levels that a provider reports, without choosing yet.
 do
-  local select_one, asked, answer = vim.ui.select, 0, nil
-  vim.ui.select = function(items, _, done)
-    asked = asked + 1
-    done(items[answer], answer)
+  readiness["claude-code"] = { ready = true }
+  reported["claude-code"] = { { id = "opus", label = "Opus 5.6", efforts = { "low", "high" } },
+    { id = "haiku", label = "Haiku" } }
+  picker.forget(client)
+  open()
+  tree.press("h")
+  tree.enter("Claude plan")
+  local function on(label) vim.api.nvim_win_set_cursor(0, { vim.fn.search(label, "w"), 0 }) end
+  local function row() return vim.api.nvim_get_current_line() end
+  on("Haiku")
+  tree.press("e")
+  assert(not row():find("effort"), row())
+  on("Opus 5.6")
+  for _, level in ipairs({ "low", "high", "default", "low", "high" }) do
+    tree.press("e")
+    assert(row():find("Opus 5.6", 1, true) and row():find(level .. " effort", 1, true), row())
   end
-  local function choose(efforts, index)
-    answer = index
-    local got = {}
-    picker.choose_effort({ model_id = "m" }, "Model", efforts, function(...) got = { ... } end)
+  tree.press("<CR>")
+  assert(result.model_id == "opus" and result.effort == "high", vim.inspect(result))
+
+  local function find(name)
+    local got
+    picker.find(client, anonymous, name, function(found) got = found end)
     return got
   end
-  assert(vim.deep_equal(choose(nil), { { model_id = "m" }, "Model" }) and asked == 0)
-  assert(vim.deep_equal(choose({ "low", "high" }, 1), { { model_id = "m" }, "Model" }) and asked == 1)
-  assert(vim.deep_equal(choose({ "low", "high" }, 3), { { model_id = "m", effort = "high" }, "Model, high" }))
-  assert(choose({ "low" }, nil)[1] == nil)
-  vim.ui.select = select_one
+  local got = find("claude/opus5.6 high")
+  assert(#got == 1 and got[1].selection.effort == "high" and got[1].label == "Claude plan / Opus 5.6, high",
+    vim.inspect(got))
+  got = find("claude/opus")
+  assert(#got == 1 and got[1].selection.effort == nil, vim.inspect(got))
+  assert(#find("claude/opus max") == 0 and #find("claude/haiku high") == 0)
+
+  -- What a chat starts with keeps its effort.
+  local renewed
+  local wanted = vim.tbl_extend("force", offer("claude-code", "local", "opus"), { effort = "high" })
+  picker.renew(client, anonymous, wanted, function(value) renewed = value end)
+  assert(renewed.effort == "high" and anonymous[2].effort == nil)
 end
 
 print("Managed folder picker passes")

@@ -35,6 +35,9 @@ pub struct RunArgs {
     /// Exact remote model ID.
     #[arg(long)]
     pub model: Option<String>,
+    /// How much the model thinks, as a level that it has. Without it, its default.
+    #[arg(long, value_parser = effort)]
+    pub effort: Option<String>,
     /// Credential source, not a secret value.
     #[arg(long)]
     pub credential: Option<String>,
@@ -65,6 +68,14 @@ pub struct SessionIdentityArgs {
     /// Bind an older populated journal after verifying its original configuration.
     #[arg(long)]
     pub adopt_unbound_session: bool,
+}
+
+fn effort(level: &str) -> Result<String, String> {
+    if phenix_provider::valid_effort(level) {
+        Ok(level.into())
+    } else {
+        Err("expected a level such as low or high".into())
+    }
 }
 
 fn workspace_id(value: &str) -> Result<String, &'static str> {
@@ -288,6 +299,8 @@ mod tests {
             "terminal",
             "--model",
             "any-model",
+            "--effort",
+            "high",
             "--connection",
             "custom-connection",
             "--protocol",
@@ -298,6 +311,7 @@ mod tests {
         .unwrap();
         assert_eq!(args.provider.as_deref(), Some("custom-provider"));
         assert_eq!(args.protocol.as_deref(), Some("custom-protocol"));
+        assert_eq!(args.effort.as_deref(), Some("high"));
         let turn = TurnLimits::from(&args.turn);
         assert_eq!(turn.max_tool_calls, Some(0));
         assert_eq!(turn.max_jobs, None);
