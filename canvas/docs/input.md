@@ -8,6 +8,16 @@ Brushes consume normalized samples, never Android events or device names. The in
 
 Android translates AXIS_TILT and AXIS_ORIENTATION, including historical values, only when the input device advertises the relevant capabilities. Other backends (Qt/tablet, Windows Ink, browser PointerEvent, etc.) implement the same contract; they do not need a new brush implementation.
 
+## Pressure response
+
+Three brush settings turn stylus pressure into a mark. They are stored with each stroke, so later changes do not alter existing ink.
+
+1. **Pressure sensitivity** bends the raw pressure. 50% is linear, lower values need a firmer press, higher values react to a lighter one.
+2. **Pressure effect range** maps the result between two endpoints.
+3. **Pressure → width** sets how much of the ink pen's width follows pressure: 0% is constant, 100% starts at a hairline. **Pressure → opacity** does the same for opacity.
+
+Strokes saved without the first or third setting keep the earlier response: linear, from 10% to 100% of the size.
+
 ## Pen-size hover on Android
 
 The tablet's system pointer and Canvas's brush-size ring are independent.

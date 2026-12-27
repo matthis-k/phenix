@@ -744,7 +744,7 @@ fn start(
         };
         let info = service.start(&session).inspect_err(|_| {
             for started in &reviewers {
-                let _ = service.close_session(&started.id);
+                service.withdraw(&started.id);
             }
         })?;
         reviewers.push(info);
