@@ -124,11 +124,9 @@ ProcessBackendBase {
         };
         const children = entries.slice(0, root.shownEntries).map((entry, index) => {
             const node = root.nodeForPath(path.folder + entry.name, index, entry.name, "", entry.isFolder ? "folder" : "", entry.isFolder);
-            // Enter goes into a folder; its actions open it in the file manager.
-            if (entry.isFolder) {
-                node.meta.replaceQuery = path.typed + entry.name + "/";
-                node.meta.actionHint = qsTr("Browse");
-            }
+            // Enter opens; Tab writes the path, which goes into a folder.
+            node.meta.completion = path.typed + entry.name + (entry.isFolder ? "/" : "");
+            if (entry.isFolder) node.meta.completionHint = qsTr("Go into folder");
             return found(node, index);
         });
         const status = (id, label, options) => children.push(found(root.nodeDto(Object.assign(
@@ -211,11 +209,11 @@ ProcessBackendBase {
             usageCount: Math.max(0, root.maxResults - index),
             lastUsedDaysAgo: 9999,
             actionList: [
-                ...(isDir ? [] : [root.actionDto("open", qsTr("Open", "action: open file"), { path: path, actionId: "open" })]),
-                root.actionDto("open-folder", qsTr("Open Folder"), { path: path, actionId: "open-folder" }),
+                root.actionDto("open", qsTr("Open", "action: open file"), { path: path, actionId: "open" }),
+                ...(isDir ? [] : [root.actionDto("open-folder", qsTr("Open Folder"), { path: path, actionId: "open-folder" })]),
                 root.actionDto("copy-path", qsTr("Copy Path"), { path: path, actionId: "copy-path" })
             ],
-            meta: { path: path, isFolder: isDir === true }
+            meta: { path: path }
         };
         return root.nodeDto(opts);
     }
@@ -281,7 +279,7 @@ ProcessBackendBase {
         if (!action || action.id === "open") {
             root.launchApplication(["phenix-graphical-launch", "phenix-desktop-launch", "--open", path], "");
         } else if (action.id === "open-folder") {
-            const folder = metadata.isFolder ? path : path.slice(0, path.lastIndexOf("/")) || "/";
+            const folder = path.slice(0, path.lastIndexOf("/")) || "/";
             root.launchApplication(["phenix-graphical-launch", "phenix-desktop-launch", "--open", folder], "");
         } else if (action.id === "copy-path") {
             Quickshell.execDetached({ command: ["wl-copy", path] });

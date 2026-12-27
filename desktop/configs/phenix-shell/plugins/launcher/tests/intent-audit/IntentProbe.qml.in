@@ -245,10 +245,12 @@ TestCase {
             const folder = browse("~/", names);
             compare(folder.children.map(row => row.title), ["linked", "Photos", "a.txt", "b.txt"]);
             compare(folder.actions[0].payload.path, files.searchRoot + "/");
-            compare(folder.children[1].metadata.replaceQuery, "~/Photos/");
-            const recipe = row => L.RecipeResolver.effectiveRecipe(row, "activate", {}).map(step => step.kind);
-            compare(recipe(folder.children[1]), ["edit-query"]);
-            compare(recipe(folder.children[2]), ["activate", "close"]);
+            compare(folder.children[1].metadata.completion, "~/Photos/");
+            const recipe = (row, slot) => L.RecipeResolver.effectiveRecipe(row, slot, {}).map(step => step.kind);
+            for (const row of [folder.children[1], folder.children[2]]) {
+                compare(recipe(row, "activate"), ["activate", "close"]);
+                compare(recipe(row, "complete"), ["edit-query"]);
+            }
 
             // An exact name comes first, then a prefix, then a part of a name.
             compare(browse("/x/no", ["piano", "notes/", "no", ".no"]).children.map(row => row.title), ["no", "notes", "piano"]);
