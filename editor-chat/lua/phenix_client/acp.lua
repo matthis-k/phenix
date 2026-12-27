@@ -163,12 +163,20 @@ local function agent_info(value)
     published = type(value.published) == "table" and value.published or nil }
   info.queued = count(value.queued) and value.queued or 0
   info.tokens = count(value.tokens)
+  info.retry_at, info.instead_of = count(value.retry_at), text("instead_of")
   local account = value.account
   if type(account) == "table" and type(account.provider_id) == "string"
     and type(account.connection_id) == "string"
   then
     info.account = { provider_id = account.provider_id, connection_id = account.connection_id,
       profile_id = type(account.profile_id) == "string" and account.profile_id or nil }
+  end
+  -- Null stands for a part that does not apply.
+  if type(value.selection) == "table" and info.account and type(value.selection.model_id) == "string" then
+    info.selection = {}
+    for key, part in pairs(value.selection) do
+      if part ~= vim.NIL then info.selection[key] = part end
+    end
   end
   return info
 end
@@ -1084,6 +1092,9 @@ function Backend:call(op, args, callback)
     self:_request("session/close", { sessionId = args.session_id }, function(value, err)
       finish(callback, value and true or nil, err)
     end)
+  elseif op == "sessions.summarize" then
+    self:_request("_phenix/sessions/summarize", { sessionId = args.session_id, stop = args.stop },
+      function(value, err) finish(callback, value and true or nil, err) end)
   elseif op == "sessions.cancel" then
     for id, pending in pairs(self.permission_requests) do
       if pending.session_id == args.session_id then

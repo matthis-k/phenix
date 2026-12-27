@@ -26,6 +26,7 @@ local operations = {
   send = { permission = { "session_operations", "send" }, name = "sessions.send" },
   close_session = { permission = { "session_operations", "close" }, name = "sessions.close" },
   cancel = { permission = { "session_operations", "cancel" }, name = "sessions.cancel" },
+  summarize = { permission = { "session_operations", "managed" }, name = "sessions.summarize" },
 }
 
 local function finish(callback, value, err)
@@ -397,6 +398,13 @@ end
 function Client:cancel(session_id, callback)
   assert(type(session_id) == "string" and session_id ~= "")
   self:_call("cancel", { session_id = session_id }, callback)
+end
+
+-- Let another model write the state of a turn that waits for usage. With `stop`,
+-- the wait ends after that. The answer comes when the state is written.
+function Client:summarize(session_id, stop, callback)
+  assert(type(session_id) == "string" and session_id ~= "")
+  self:_call("summarize", { session_id = session_id, stop = stop == true }, callback)
 end
 
 -- Free what the runtime holds for a session. It stays stored.

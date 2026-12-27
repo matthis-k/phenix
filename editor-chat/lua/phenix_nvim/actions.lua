@@ -11,6 +11,7 @@ local sessions = require("phenix_nvim.sessions")
 local sidebar = require("phenix_nvim.sidebar")
 local state = require("phenix_nvim.state")
 local transcript = require("phenix_nvim.transcript.buffer")
+local waiting = require("phenix_nvim.waiting")
 local util = require("phenix_nvim.util")
 local auth_ui = require("phenix_nvim.ui.auth")
 
@@ -416,7 +417,12 @@ function M.logs(scope)
 end
 
 function M.cancel()
-  runtime.cancel_active()
+  local id = runtime.active_session()
+  if waiting.waits(id and runtime.agent(id)) then
+    waiting.choose(id)
+  else
+    runtime.cancel_active()
+  end
 end
 
 -- A chat without a session and a draft: the next session can take its place.
@@ -1477,6 +1483,43 @@ local function continue_provider_selection(provider, provider_name, generation)
     end
     choose_model(result, models, provider, provider_name, generation)
   end)
+end
+
+-- Never the model of another chat than the one that is shown.
+local function shows_draft()
+  local surface = sidebar.current_surface()
+  return surface ~= nil and surface.session_id == nil
+end
+
+---@param action? "summary"|"edit" choose a model for summaries, or open the lists
+function M.choose_alternative(action)
+  if action == "edit" then
+    vim.cmd.edit(vim.fn.fnameescape(require("phenix_nvim.alternatives").path()))
+    return
+  end
+  runtime.choose_alternative({ summary = action == "summary", draft = shows_draft() }, function(label, problem)
+    if label then
+      util.notify((action == "summary" and "%s writes summaries at a usage limit. "
+        or "%s goes on at a usage limit. "):format(label) .. ":Phenix alternatives edit shows the lists")
+    elseif problem and problem.kind ~= "cancelled" then
+      util.notify(problem.message or vim.inspect(problem), vim.log.levels.WARN)
+    end
+  end)
+end
+
+---@param level? string without it the user chooses
+function M.choose_effort(level)
+  runtime.choose_effort({ level = level, draft = shows_draft() }, function(selection, problem)
+    if selection then
+      util.notify("Phenix model: " .. selection.selected, vim.log.levels.INFO)
+    elseif problem.kind ~= "cancelled" then
+      util.notify(problem.message or vim.inspect(problem), vim.log.levels.WARN)
+    end
+  end)
+end
+
+function M.known_efforts()
+  return runtime.known_efforts(shows_draft())
 end
 
 ---@param options? { accounts?: boolean, created?: boolean } `created` if this made the session

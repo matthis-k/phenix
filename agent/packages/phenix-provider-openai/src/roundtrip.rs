@@ -301,6 +301,7 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                     "openai-model",
                     ModelProfile::new("openai", "fixture").capability("tools"),
                     move || Backend {
+                        effort: None,
                         protocol: match responses {
                             Some(plan) => super::Wire::Responses { plan },
                             None => super::Wire::Chat(protocol.clone()),
@@ -396,6 +397,7 @@ fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
     let mut codecs = Codecs::new();
     codecs.register(phenix_provider_json::text()).unwrap();
     let mut backend = Backend {
+        effort: None,
         protocol: Wire::Chat(ChatCompletions::default()),
         endpoint,
         authorize: fixture_authorize(Arc::new(MemorySecret::new(Zeroizing::new(
@@ -513,6 +515,7 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                 "openai-model",
                 ModelProfile::new("openai", "fixture"),
                 move || Backend {
+                    effort: None,
                     protocol: super::Wire::Chat(super::ChatCompletions::default()),
                     endpoint: endpoint.clone(),
                     authorize: fixture_authorize(credentials.clone()),

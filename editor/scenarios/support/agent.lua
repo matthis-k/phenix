@@ -43,7 +43,10 @@ local function describe(session)
   return { parent = session.parent or vim.NIL, name = session.name or vim.NIL,
     state = session.state, blocked = session.blocked, last = session.last, asking = session.asking,
     published = session.published,
-    model = "scripted", queued = 0 }
+    model = "scripted", queued = 0,
+    account = plan and { provider_id = "opencode-go", connection_id = "go", profile_id = vim.NIL } or nil,
+    selection = plan and { anonymous = true, provider_id = "opencode-go", connection_id = "go",
+      profile_id = vim.NIL, protocol_id = "openai", model_id = "glm-5.3-flash", effort = session.effort } or nil }
 end
 
 local function changed(session, state)
@@ -157,6 +160,17 @@ local function explain_greeting(diff)
     } }
 end
 
+-- For a diff with two hunks: one finding at a line, one about both, one with a wrong
+-- number.
+local function review_diff(session, diff)
+  return { diff = diff, overview = "I read both files, " .. (session.effort or "no") .. " effort.", findings = {
+    { hunk = 1, from = 3, to = 3, severity = "high", title = "Callers get a second value",
+      text = "`f(g())` passes it on. Return a table instead." },
+    { severity = "low", title = "No test", text = "Nothing checks the new value." },
+    { hunk = 2, from = 40, severity = "medium", title = "The name is misleading", text = "It is no list." },
+  } }
+end
+
 local function turn(session, prompt, answer, origin)
   session.blocked = nil
   changed(session, "running")
@@ -168,6 +182,7 @@ local function turn(session, prompt, answer, origin)
   if answer == nil then
     answer = ANSWER
     if #prompt > 1 then answer = "I see " .. (#prompt - 1) .. " pictures." end
+    if words:find("How much effort", 1, true) then answer = "I use " .. (session.effort or "my default") .. " effort." end
     if words:find("split", 1, true) then answer = "I started two sessions." end
   end
   local function say(text)
@@ -179,7 +194,12 @@ local function turn(session, prompt, answer, origin)
     end
   end
   local diff = words:match("Call diff%-explain with the name (%x+)")
-  if diff ~= nil then
+  local reviewed = words:match("call diff%-review with the name (%x+)")
+  if reviewed ~= nil then
+    call(session, "diff-review")
+    session.published = { reviewed = review_diff(session, reviewed) }
+    answer = "I reviewed it."
+  elseif diff ~= nil then
     call(session, "diff-explain")
     session.published = { explained = words:find("greeting", 1, true) and explain_greeting(diff) or { diff = diff, overview = "One line changes, says " .. session.id .. ".",
       segments = { { title = "What it returns", text = "Callers get a second value.\n\nNothing else uses it.", hunks = { 1 } } } } }
@@ -307,6 +327,11 @@ local function needs_user(session, prompt, id)
   return false
 end
 
+local function select_model(session, params)
+  local selection = (params._meta or {})[META .. "modelSelection"]
+  if selection then session.effort = selection.effort end
+end
+
 local methods = {
   initialize = function()
     local meta = { [META .. "managedSessions"] = true }
@@ -325,10 +350,20 @@ local methods = {
     return { revision = 1, providers = { { id = "opencode-go",
       connections = { { id = "go", label = "OpenCode Go" } } } } }
   end,
+  ["_phenix/providers/auth/status"] = function(params)
+    return { provider_id = params.provider_id, connection_id = params.connection_id, profiles = {},
+      readiness = { ready = true } }
+  end,
+  ["_phenix/providers/models"] = function(params)
+    return { profile_id = vim.NIL, revision = 1, models = { { id = "glm-5.3-flash", label = "GLM 5.3-Flash",
+      connection_id = params.connection_id, protocol_id = "openai", endpoint_id = "go", selectable = true,
+      origin = "Discovered", efforts = { "low", "high", "max" } } } }
+  end,
   ["_phenix/providers/usage"] = usage,
   ["session/new"] = function(params)
     local session = create(params.cwd)
     session.open = true
+    select_model(session, params)
     return { sessionId = session.id }
   end,
   ["session/list"] = function()
@@ -344,6 +379,7 @@ local methods = {
         _meta = { [META .. "replay"] = true, [META .. "time"] = entry.time } } })
     end
     session.open = true
+    select_model(session, params)
     return vim.empty_dict()
   end,
   ["session/prompt"] = function(params)

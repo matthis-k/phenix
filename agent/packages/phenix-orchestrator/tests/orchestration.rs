@@ -15,7 +15,7 @@ use phenix_plugin::PluginInstance;
 use phenix_provider_json::{Codecs, text, workspace};
 use phenix_sessions::{
     Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
-    NewSession, Origin, Outcome, Parts, Project, Service, Setup, State, Timed,
+    NewSession, Origin, Outcome, Parts, Project, Route, Service, Setup, State, Timed,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use serde_json::{Value, json};
@@ -155,6 +155,9 @@ struct Host {
     service: Mutex<Option<Service>>,
     script: Script,
     exchanges: Arc<Mutex<Vec<Exchange>>>,
+    /// Without one, a usage limit ends the turn.
+    route: Mutex<Option<Router>>,
+    summaries: Mutex<Vec<String>>,
 }
 
 impl Host {
@@ -235,6 +238,10 @@ impl Factory for Shared {
         let model = |id: &str| ModelInfo {
             id: id.into(),
             label: id.into(),
+            efforts: match id {
+                "test/two" => vec!["low".into(), "high".into()],
+                _ => Vec::new(),
+            },
         };
         Ok(vec![model("test/one"), model("test/two")])
     }
@@ -247,10 +254,43 @@ impl Factory for Shared {
         info.files = session.files.clone();
         let model = session.model.clone().unwrap_or("test/parent".into());
         let agent = self.0.compose(&info, &model);
-        info.model = Some(model);
+        info.model = Some(match &session.effort {
+            Some(level) => format!("{model} ({level})"),
+            None => model,
+        });
         Ok((agent, info))
     }
+
+    fn route(&self, session: &Info, refused: &[Value]) -> Option<Route> {
+        let next = (self.0.route.lock().unwrap().as_ref()?)(session, refused);
+        Some(match next {
+            Go::Same => Route::Same,
+            Go::To(model) => {
+                let mut info = session.clone();
+                info.model = Some(model.into());
+                info.selection = Some(json!(model));
+                Route::Other(Box::new((self.0.compose(&info, model), info)))
+            }
+            Go::WaitFor(ms) => Route::Wait {
+                until: Some(phenix_sessions::now() + ms),
+                maybe_sooner: false,
+            },
+        })
+    }
+
+    fn summarize(&self, request: &str, _: &dyn Fn() -> bool) -> Result<(String, String), String> {
+        self.0.summaries.lock().unwrap().push(request.into());
+        Ok(("test/short".into(), "half done".into()))
+    }
 }
+
+enum Go {
+    Same,
+    To(&'static str),
+    WaitFor(u64),
+}
+
+type Router = Box<dyn Fn(&Info, &[Value]) -> Go + Send>;
 
 /// Sends every turn start and end of the orchestrator to the test.
 struct Watch(
@@ -361,6 +401,8 @@ impl Test {
             service: Mutex::new(Some(service.clone())),
             script: Arc::new(script),
             exchanges: exchanges.clone(),
+            route: Mutex::default(),
+            summaries: Mutex::default(),
         });
         let (sender, turns) = mpsc::channel();
         service.listen(Arc::new(Watch(Mutex::new(sender), Mutex::default())));
@@ -381,6 +423,10 @@ impl Test {
         self.service
             .send(MAIN, Message::user(text), |_| {})
             .unwrap();
+    }
+
+    fn route(&self, route: impl Fn(&Info, &[Value]) -> Go + Send + 'static) {
+        *self.host.route.lock().unwrap() = Some(Box::new(route));
     }
 
     /// The messages and the answer of the orchestrator's next turn.
@@ -510,6 +556,251 @@ fn an_agent_reports_to_the_session_that_started_it_and_the_user_can_join() {
 }
 
 #[test]
+fn an_agent_gets_the_report_of_another_one_word_for_word() {
+    const REPORT: &str = "  1. ünsafe `x`\n\n\t- why: \\ \"quoted\"\n---\nend";
+    let test = Test::new("attach", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-start", json!({"name": "a", "task": "look"})),
+        (MAIN, "pass on") => Act::Call(
+            "agent-start",
+            json!({"name": "b", "task": "judge", "model": "one", "attach": ["a"]}),
+        ),
+        (MAIN, "more") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "again", "attach": ["a", "a"]}),
+        ),
+        (MAIN, "old") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "x", "attach": ["old"]}),
+        ),
+        (MAIN, "bare") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "see the attached report"}),
+        ),
+        (MAIN, "unknown") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "x", "attach": ["nobody"]}),
+        ),
+        (MAIN, "early") => Act::Call("agent-start", json!({"name": "slow", "task": "hang"})),
+        (MAIN, "too early") => Act::Call(
+            "agent-message",
+            json!({"name": "b", "text": "x", "attach": ["slow"]}),
+        ),
+        ("a", _) => say(REPORT),
+        ("slow", _) => Act::Hang,
+        (_, input) => Act::Say(format!("{session}: {input}")),
+    });
+    let ask = |text: &str| {
+        test.write(text);
+        test.turn().1
+    };
+    let last = |session: &str| test.exchanges(session).pop().unwrap().received;
+    ask("go");
+    test.turn();
+    // The journal keeps the text as the model wrote it; a report has no margin.
+    let report = REPORT.trim();
+    let attached = format!(
+        "\n\n---\nAttached by Phenix, word for word: the last report of agent a \
+         (test/parent)\n\n{report}"
+    );
+    let answer = ask("pass on");
+    assert!(answer.contains("\"reads_the_task\":\"now\""), "{answer}");
+    let told = json!({"report_of": "a", "model": "test/parent", "bytes": report.len()});
+    let told = format!("\"attached\":[{told}]");
+    assert!(answer.contains(&told), "{answer}");
+    test.turn();
+    assert_eq!(last("b"), format!("judge{attached}"));
+    let answer = ask("more");
+    assert!(answer.contains(&told), "{answer}");
+    test.turn();
+    assert_eq!(last("b"), format!("again{attached}"));
+
+    // Only Phenix can say that something is attached.
+    let answer = ask("bare");
+    assert!(answer.contains("\"attached\":[]"), "{answer}");
+    test.turn();
+    assert_eq!(last("b"), "see the attached report");
+
+    let before = test.exchanges("b").len();
+    assert!(ask("unknown").contains("no agent \"nobody\""));
+    ask("early");
+    let answer = ask("too early");
+    assert!(answer.contains("nothing was sent"), "{answer}");
+    assert_eq!(test.exchanges("b").len(), before);
+
+    // After a restart only the journal has the report. What the agent told the
+    // user is none.
+    let mut old = Info::new("s-old");
+    (old.parent, old.kind) = (Some(MAIN.into()), Some("agent".into()));
+    old.name = Some("old".into());
+    let agent = test.host.compose(&old, "test/one");
+    let turns = [
+        (Message::from_session(MAIN, "main", "look"), "old report"),
+        (Message::user("hi"), "hello"),
+    ];
+    for (message, answer) in turns {
+        let parts = Message::parts(std::slice::from_ref(&message));
+        let history = agent.history();
+        history
+            .answer(message.prompt, parts, answer.into())
+            .unwrap();
+    }
+    test.service.open(old, agent).unwrap();
+    ask("old");
+    test.turn();
+    assert!(last("b").ends_with("agent old (unknown model)\n\nold report"));
+
+    let main = &test.exchanges(MAIN)[0];
+    let instructions = &main.context.as_ref().unwrap().instructions;
+    assert!(
+        instructions.contains("run these checks: good"),
+        "{instructions}"
+    );
+}
+
+fn joint(models: &[&str]) -> Act {
+    Act::Call(
+        "joint-review",
+        json!({"name": "r", "goal": "is it sound?", "areas": ["errors", "speed"], "models": models}),
+    )
+}
+
+fn judged(finding: &str, verdict: &str, evidence: &str) -> Act {
+    let judgement = json!({"finding": finding, "verdict": verdict, "evidence": evidence});
+    Act::Call("judge-findings", json!({"judgements": [judgement]}))
+}
+
+#[test]
+fn reviewers_work_alone_and_then_check_each_other() {
+    let test = Test::new("joint", |session, input| match (session, input) {
+        (MAIN, "go") => joint(&["one", "two"]),
+        (MAIN, input) => Act::Say(format!("main: {input}")),
+        ("r-A", input) if input.starts_with("Goal of the review:") => Act::Call(
+            "report-findings",
+            json!({
+                "findings": [
+                    {"area": "errors", "severity": "low", "title": "ignored", "text": "readme:1 is ignored"},
+                    {"area": "errors", "severity": "low", "title": "wrong", "text": "readme:1 is wrong"},
+                ],
+                "areas": [{"area": "errors", "examined": "fully", "note": "read readme"}],
+            }),
+        ),
+        ("r-A", input) if input.starts_with("You did not say") => Act::Call(
+            "report-findings",
+            json!({"findings": [], "areas":
+                [{"area": "speed", "examined": "no", "note": "nothing to run"}]}),
+        ),
+        ("r-B", input) if input.starts_with("Goal of the review:") => Act::Call(
+            "report-findings",
+            json!({"findings": [], "areas": [
+                {"area": "errors", "examined": "fully", "note": "searched"},
+                {"area": "speed", "examined": "no", "note": "no benchmark"}]}),
+        ),
+        ("r-B", input) if input.starts_with("Now check") => judged("A1", "confirmed", "saw it"),
+        // It forgot the second one.
+        ("r-B", input) if input.starts_with("You did not judge A2") => {
+            judged("A2", "refuted", "it says hello")
+        }
+        ("r-A", input) if input.starts_with("These findings") => {
+            judged("A2", "confirmed", "hello is wrong")
+        }
+        ("r-B", input) if input.starts_with("These findings") => {
+            judged("A2", "refuted", "still fine")
+        }
+        (name, _) => Act::Say(format!("  words of {name}\n\tend")),
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert!(answer.contains("\"name\":\"r-B\""), "{answer}");
+    let (messages, _) = test.turn();
+    let result = &messages[0].prompt.text;
+    let part = |from: &str, to: &str| {
+        let rest = result
+            .split_once(from)
+            .unwrap_or_else(|| panic!("{result}"))
+            .1;
+        rest.split_once(to)
+            .unwrap_or_else(|| panic!("{result}"))
+            .0
+            .to_owned()
+    };
+    let agreed = part("## Agreed", "## Disputed");
+    assert!(
+        agreed.contains(": 1\n\nA1 [errors, low] ignored"),
+        "{result}"
+    );
+    assert!(
+        agreed.contains("B (test/two): confirmed. saw it"),
+        "{result}"
+    );
+    let disputed = part("## Disputed", "## Coverage");
+    assert!(disputed.contains("A2 [errors, low] wrong"), "{result}");
+    assert!(
+        disputed.contains("A (test/one): confirmed. hello is wrong"),
+        "{result}"
+    );
+    assert!(
+        disputed.contains("B (test/two): refuted. still fine"),
+        "{result}"
+    );
+    assert!(result.contains("speed: NOT COVERED"), "{result}");
+    assert!(result.contains("errors: covered by all"), "{result}");
+
+    // Nobody sees the other report before the own one is done.
+    let prompts = |name: &str| {
+        let all = test.exchanges(name).into_iter();
+        let own = all.filter(|exchange| exchange.context.is_some());
+        own.map(|exchange| exchange.received).collect::<Vec<_>>()
+    };
+    let [first, check, reminder, dispute] = <[_; 4]>::try_from(prompts("r-B")).unwrap();
+    assert!(!first.contains("words of"));
+    assert!(
+        check.contains("A1 [errors, low] ignored\nreadme:1 is ignored"),
+        "{check}"
+    );
+    assert!(check.ends_with("words of r-A\n\tend"), "{check}");
+    assert!(reminder.contains("A2"));
+    assert!(
+        dispute.contains("A (test/one)") && !dispute.contains("A1"),
+        "{dispute}"
+    );
+    // The first model had nothing to check, only its own finding to defend.
+    assert_eq!(prompts("r-A").len(), 3);
+    let first = test.exchanges("r-A").remove(0);
+    let tools = &first.context.as_ref().unwrap().tools;
+    assert!(tools.contains(&"code-search".into()) && tools.contains(&"code-size".into()));
+}
+
+#[test]
+fn a_joint_review_goes_on_without_a_reviewer_that_fails() {
+    let test = Test::new("joint-fail", |session, input| match (session, input) {
+        (MAIN, "go") => joint(&["one", "two"]),
+        (MAIN, "again") => joint(&["one"]),
+        ("r-A", input) if input.starts_with("Goal of the review:") => Act::Call(
+            "report-findings",
+            json!({
+                "findings": [{"area": "errors", "severity": "low", "title": "ignored", "text": "readme:1"}],
+                "areas": [
+                    {"area": "errors", "examined": "fully", "note": "read"},
+                    {"area": "speed", "examined": "fully", "note": "read"}],
+            }),
+        ),
+        ("r-B", _) => Act::Fail(ModelProblem::no_model("no such model")),
+        (_, input) => Act::Say(input.into()),
+    });
+    test.write("go");
+    test.turn();
+    let (messages, _) = test.turn();
+    let result = &messages[0].prompt.text;
+    assert!(result.contains("- B (test/two): failed: "), "{result}");
+    assert!(
+        result.contains("Not checked by anybody else: 1"),
+        "{result}"
+    );
+    test.write("again");
+    assert!(test.turn().1.contains("2 to 4 models"));
+}
+
+#[test]
 fn stopping_the_orchestrator_stops_its_agents_without_a_new_turn() {
     let test = Test::new("stop", |session, input| match (session, input) {
         (MAIN, "go") => Act::Call("agent-start", json!({"name": "slow", "task": "wait"})),
@@ -575,6 +866,7 @@ fn limits_apply_to_agents_and_not_to_the_user() {
         name: "two".into(),
         kind: None,
         model: None,
+        effort: None,
         files: Files::None,
     };
     let refused = test.service.start(&session).unwrap_err();
@@ -727,7 +1019,10 @@ fn models_receive_exactly_what_the_other_one_sent() {
         let seen = context(exchange);
         assert!(seen.instructions.contains("the orchestrator, started you"));
         assert!(!seen.instructions.contains("You can start agents"));
-        assert_eq!(seen.tools, ["run-check", CREATE, REMOVE]);
+        assert_eq!(
+            seen.tools,
+            ["code-search", "code-size", "run-check", CREATE, REMOVE]
+        );
         assert!(!format!("{exchange:?}").contains("private goal"));
     }
     let turn = |prompt: &str, answer: &str| (prompt.to_owned(), vec![], answer.to_owned());
@@ -990,6 +1285,104 @@ fn a_dispute_ends_at_the_round_limit_and_continues_with_a_decision() {
     assert!(messages[0].prompt.text.contains("after 4 rounds"));
 }
 
+/// The prompts of a session, without tool results.
+fn prompts(test: &Test, session: &str) -> Vec<String> {
+    let all = test.exchanges(session).into_iter();
+    let own = all.filter(|exchange| exchange.context.is_some());
+    own.map(|exchange| exchange.received).collect()
+}
+
+#[test]
+fn work_of_an_interrupted_writer_is_checked_and_reviewed() {
+    let test = Test::new("cut", |session, input| match (session, input) {
+        (MAIN, "go") => review("cut"),
+        (MAIN, text) if text.ends_with("again") => Act::Call(
+            "review-continue",
+            json!({"name": "cut", "decision": "keep it", "rounds": 1}),
+        ),
+        (MAIN, _) => say("ok"),
+        (_, text) if text.contains("The user decided") => {
+            Act::Call("review-verdict", json!({"approve": true}))
+        }
+        (_, text) if text.starts_with("Round 1: you write") => {
+            Act::Call(CREATE, json!({"path": "result", "text": "good\n"}))
+        }
+        (_, text) if text.starts_with("Created") => Act::Fail(ModelProblem::no_model("gone")),
+        _ => say("noted"),
+    });
+    test.write("go");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages[0].prompt.text;
+    assert!(
+        report.contains("failed after 0 complete rounds"),
+        "{report}"
+    );
+    assert!(report.contains("result | 1 +"), "{report}");
+    assert!(report.contains("The checks have not run"), "{report}");
+    let writer = test.child("cut-1-one").id;
+    // The block of a model that is gone ends with a message from the user.
+    let (sender, done) = mpsc::channel();
+    let send = move |_| sender.send(()).unwrap();
+    test.service
+        .send(&writer, Message::user("hi"), send)
+        .unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
+    test.write("again");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages.last().unwrap().prompt.text;
+    assert!(report.contains("both approve commit"), "{report}");
+    assert!(report.contains("Check good passed"), "{report}");
+    let prompt = prompts(&test, "cut-2-two").pop().unwrap();
+    assert!(prompt.contains("The user decided: keep it"), "{prompt}");
+    assert!(prompt.contains("+good"), "{prompt}");
+}
+
+#[test]
+fn checks_that_a_stop_interrupted_run_again() {
+    let check = "echo >> ../ran; if [ -e ../slow ]; then sleep 60; fi; true";
+    let test = Test::with_check("recheck", ("good", check), |session, input| {
+        match (session, input) {
+            (MAIN, "go") => review("again"),
+            (MAIN, "again") => Act::Call("review-continue", json!({"name": "again", "rounds": 1})),
+            (MAIN, _) => say("ok"),
+            (_, text) if text.starts_with("Round 1: you write") => {
+                Act::Call(CREATE, json!({"path": "result", "text": "good\n"}))
+            }
+            (_, text) if text.starts_with("Round") || text.starts_with("Created") => {
+                Act::Call("review-verdict", json!({"approve": true}))
+            }
+            // The file exists already.
+            (_, text) if text.starts_with("error: ") => {
+                Act::Call("review-verdict", json!({"approve": true}))
+            }
+            _ => say("noted"),
+        }
+    });
+    let trees = test.root.join("worktrees");
+    fs::create_dir_all(&trees).unwrap();
+    fs::write(trees.join("slow"), "").unwrap();
+    let ran = || fs::read(trees.join("ran")).map_or(0, |ran| ran.len());
+    test.write("go");
+    test.turn();
+    test.wait(|| ran() == 1);
+    test.service.stop(&test.child("again-1-one").id);
+    fs::remove_file(trees.join("slow")).unwrap();
+    test.wait(|| {
+        test.write("what happened");
+        let (messages, _) = test.turn();
+        messages.len() == 2 && messages[0].prompt.text.contains("was stopped after")
+    });
+    test.write("again");
+    test.turn();
+    let (messages, _) = test.turn();
+    let report = &messages[0].prompt.text;
+    assert!(report.contains("both approve commit"), "{report}");
+    assert!(report.contains("Check good passed"), "{report}");
+    assert_eq!(ran(), 2);
+}
+
 #[test]
 fn stopping_one_reviewer_ends_the_review() {
     let test = Test::new("halt", |session, input| match (session, input) {
@@ -1013,7 +1406,7 @@ fn stopping_one_reviewer_ends_the_review() {
     test.wait(|| {
         test.write("what happened");
         let (messages, _) = test.turn();
-        messages.len() == 2 && messages[0].prompt.text.contains("was stopped in round")
+        messages.len() == 2 && messages[0].prompt.text.contains("was stopped after")
     });
     assert!(!test.service.is_writer(&test.child("halt-1-one").id));
 }
@@ -1079,6 +1472,175 @@ fn a_stop_drops_the_messages_of_a_blocked_session_but_not_the_block() {
     test.service.stop(MAIN);
     assert_eq!(info().state, State::Blocked(Block::UsageLimit));
     assert_eq!(info().queued, 0);
+}
+
+/// Refuses until the flag is unset, and then answers with the input.
+fn limited(flag: &Arc<AtomicBool>) -> impl Fn(&str, &str) -> Act + Send + Sync + 'static {
+    let limited = flag.clone();
+    move |_, input| match limited.load(Ordering::Acquire) {
+        true => Act::Fail(LIMIT),
+        false => Act::Say(format!("answer: {input}")),
+    }
+}
+
+#[test]
+fn a_turn_goes_on_with_another_model_at_a_usage_limit() {
+    let test = Test::new("alternative", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-start", json!({"name": "helper", "task": "help"})),
+        ("helper", "help") => Act::Fail(LIMIT),
+        (_, input) => Act::Say(format!("answer: {input}")),
+    });
+    // The first alternative of the agent cannot answer either.
+    test.route(
+        |session, refused| match (session.name.as_deref(), refused.len()) {
+            (Some("helper"), 0) => Go::To("test/one"),
+            (Some("helper"), _) => Go::WaitFor(60_000),
+            _ => Go::Same,
+        },
+    );
+    test.write("go");
+    test.turn();
+    let helper = || test.child("helper");
+    test.wait(|| helper().state == State::Blocked(Block::UsageLimit));
+    let info = helper();
+    assert!(info.retry_at.unwrap() > phenix_sessions::now());
+    assert_eq!(info.model.as_deref(), Some("test/one"));
+    assert_eq!(info.instead_of.as_deref(), Some("test/parent"));
+    assert_eq!(info.problem.as_deref(), Some("no allowance is left"));
+    // Its report did not reach the orchestrator, which can still write to it.
+    assert!(test.turns.recv_timeout(Duration::from_millis(100)).is_err());
+    let more = Message::from_session(MAIN, "orchestrator", "more");
+    test.service.send(&info.id, more, |_| {}).unwrap();
+    assert_eq!(helper().queued, 1);
+    let models: Vec<_> = test
+        .exchanges("helper")
+        .into_iter()
+        .map(|e| e.model)
+        .collect();
+    assert_eq!(models, ["test/parent", "test/one"]);
+}
+
+#[test]
+fn a_turn_waits_for_usage_and_then_goes_on() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let test = Test::new("wait", limited(&flag));
+    let limit = flag.clone();
+    test.route(
+        move |_, refused| match (refused.is_empty(), limit.load(Ordering::Acquire)) {
+            (true, false) => Go::Same,
+            _ => Go::WaitFor(50),
+        },
+    );
+    let state = || test.service.info(MAIN).unwrap().state;
+    test.write("one");
+    test.wait(|| state() == State::Blocked(Block::UsageLimit));
+    test.write("two");
+    // The message made it try again, and the limit is still there.
+    test.wait(|| test.exchanges(MAIN).len() == 2);
+    assert!(test.turns.recv_timeout(Duration::from_millis(200)).is_err());
+    flag.store(false, Ordering::Release);
+    assert_eq!(
+        test.turn(),
+        (vec![Message::user("one")], "answer: one".into())
+    );
+    assert_eq!(
+        test.turn(),
+        (vec![Message::user("two")], "answer: two".into())
+    );
+    test.wait(|| state() == State::Idle);
+    let info = test.service.info(MAIN).unwrap();
+    assert_eq!((info.problem, info.retry_at), (None, None));
+    let history = test
+        .service
+        .replay(MAIN, |history, _| history.read_history().unwrap());
+    let history = history.unwrap();
+    // The refused tries left nothing behind.
+    assert_eq!((history.turns.len(), history.recoveries.len()), (2, 0));
+    assert_eq!(history.times[0].len(), 2);
+}
+
+#[test]
+fn the_user_can_read_the_state_of_a_waiting_task_and_stop_it() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let test = Test::new("summary", limited(&flag));
+    test.route(|_, _| Go::WaitFor(60_000));
+    let ask = |stop| {
+        let (sender, written) = mpsc::channel();
+        test.service
+            .summarize(MAIN, stop, move |result| sender.send(result).unwrap());
+        written.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    assert!(ask(false).is_err());
+    test.write("one");
+    let state = || test.service.info(MAIN).unwrap().state;
+    test.wait(|| state() == State::Blocked(Block::UsageLimit));
+    let report = Message::from_session("other", "helper", "found it");
+    test.service.send(MAIN, report, |_| {}).unwrap();
+
+    ask(false).unwrap();
+    assert_eq!(state(), State::Blocked(Block::UsageLimit));
+    let request = test.host.summaries.lock().unwrap()[0].clone();
+    assert!(request.contains("Message from the user, not answered yet\n\none"));
+    assert!(request.contains("Message from helper, not read yet\n\nfound it"));
+    let seen = |event: &Event| match event {
+        Event::Limited(limited) => Some(format!("{:?}", limited.next)),
+        Event::Summary { model, text } => Some(format!("{model}: {text}")),
+        _ => None,
+    };
+    let live = test.service.replay(MAIN, |_, live| {
+        let live = live.unwrap().iter();
+        live.filter_map(|timed| seen(&timed.event))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(live.unwrap(), ["Wait", "test/short: half done"]);
+
+    ask(true).unwrap();
+    test.turn();
+    test.wait(|| state() == State::Idle);
+    let info = test.service.info(MAIN).unwrap();
+    assert_eq!((info.queued, info.last), (0, Some(Last::Stopped)));
+    // The next turn, of any model, knows the state.
+    flag.store(false, Ordering::Release);
+    test.write("go on");
+    test.turn();
+    let context = test.exchanges(MAIN).pop().unwrap().context.unwrap();
+    let state = "State until now, written by test/short:\n\nhalf done";
+    assert_eq!(context.history, [("one".into(), Vec::new(), state.into())]);
+}
+
+#[test]
+fn a_waiting_turn_ends_with_a_stop_and_goes_on_with_a_switched_model() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let test = Test::new("wait-stop", limited(&flag));
+    test.route(|_, _| Go::WaitFor(60_000));
+    let info = || test.service.info(MAIN).unwrap();
+    let waits = || info().state == State::Blocked(Block::UsageLimit);
+    test.write("one");
+    test.wait(waits);
+    test.service.stop(MAIN);
+    test.turn();
+    test.wait(|| info().state == State::Idle);
+
+    test.write("two");
+    test.wait(waits);
+    flag.store(false, Ordering::Release);
+    let reservation = test.service.reserve(MAIN).unwrap();
+    let two = Info {
+        model: Some("test/two".into()),
+        ..info()
+    };
+    let agent = test.host.compose(&two, "test/two");
+    reservation.replace(agent, two, true);
+    drop(reservation);
+    assert_eq!(test.turn().1, "answer: two");
+    assert_eq!(test.exchanges(MAIN).pop().unwrap().model, "test/two");
+
+    flag.store(true, Ordering::Release);
+    test.wait(|| info().state == State::Idle);
+    test.write("three");
+    test.wait(waits);
+    test.service.close_session(MAIN).unwrap();
+    test.wait(|| test.service.info(MAIN).is_none());
 }
 
 #[test]
@@ -1244,4 +1806,78 @@ fn a_chat_explains_a_diff_from_the_message() {
     assert_eq!(explained["diff"], "d1");
     assert_eq!(explained["segments"][0]["hunks"], json!([2, 1]));
     assert_eq!(explained["segments"][0]["parts"][0]["to"], 9);
+}
+
+#[test]
+fn a_chat_reviews_a_diff_from_the_message() {
+    let finding = |severity: &str| {
+        json!([{"hunk": 1, "from": 2, "severity": severity, "title": "One", "text": "Breaks"},
+            {"severity": "low", "title": "Two", "text": "No test"}])
+    };
+    let test = Test::new("diff-review", move |session, input| {
+        match (session, input) {
+            (MAIN, "go") => Act::Call(
+                "diff-review",
+                json!({"diff": "d1", "overview": "All", "findings": finding("awful")}),
+            ),
+            (MAIN, text) if text.contains("high, medium or low") => Act::Call(
+                "diff-review",
+                json!({"diff": "d1", "overview": "All", "findings": finding("high")}),
+            ),
+            (_, input) => Act::Say(input.into()),
+        }
+    });
+    test.write("go");
+    let (_, answer) = test.turn();
+    assert_eq!(answer, "recorded");
+    let reviewed = &test.service.published(MAIN)["reviewed"];
+    assert_eq!(reviewed["diff"], "d1");
+    let first = json!({"hunk": 1, "from": 2, "severity": "high", "title": "One", "text": "Breaks"});
+    assert_eq!(reviewed["findings"][0], first);
+    assert!(reviewed["findings"][1].get("hunk").is_none());
+}
+
+#[test]
+fn agents_get_an_effort_that_their_model_has() {
+    let start = |name: &str, model: &str, effort: &str| {
+        let arguments = json!({"name": name, "task": "go", "model": model, "effort": effort});
+        Act::Call("agent-start", arguments)
+    };
+    let test = Test::new("effort", move |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("agent-models", json!({"search": ""})),
+        (MAIN, text) if text.contains("\"efforts\"") => {
+            assert!(text.contains("\"test/one\""), "{text}");
+            start("a", "test/two", "max")
+        }
+        (MAIN, text) if text.contains("is one of low, high") => start("a", "test/one", "high"),
+        (MAIN, text) if text.contains("test/one has no levels") => start("a", "test/two", "high"),
+        (_, input) => Act::Say(input.into()),
+    });
+    test.write("go");
+    test.turn();
+    let model = test.child("a").model;
+    assert_eq!(model.as_deref(), Some("test/two (high)"));
+}
+
+#[test]
+fn a_review_that_cannot_start_leaves_no_session_open() {
+    let test = Test::new("half", |session, input| match (session, input) {
+        (MAIN, "both write") => review("x"),
+        (MAIN, "both read") => joint(&["one", "two"]),
+        (_, input) => Act::Say(input.into()),
+    });
+    test.service.set_limits(Limits {
+        sessions: Some(1),
+        running: Some(1),
+        turns: Some(9),
+        tokens: Some(100_000),
+    });
+    for words in ["both write", "both read"] {
+        test.write(words);
+        let (_, answer) = test.turn();
+        assert!(answer.contains("limit of 1 agents"), "{answer}");
+        assert_eq!(test.service.children(MAIN).len(), 0);
+    }
+    let trees = fs::read_dir(test.root.join("worktrees")).unwrap();
+    assert_eq!(trees.count(), 0);
 }

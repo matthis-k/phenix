@@ -52,6 +52,10 @@ return scenario("choose the model that explains a diff", {
   review("true"),
   wait_for("says s-4"),
   keys("q"),
+  -- The name can end with an effort.
+  review('"opencode/glm5.3-flash high"'),
+  wait_for("says s-5"),
+  keys("q"),
   wait_for("1 new chat"),
 }, vim.tbl_deep_extend("force", chat.open, { files = {
   ["some.patch"] = "--- a/notes.lua\n+++ b/notes.lua\n@@ -1,2 +1,2 @@\n local a = 1\n-return a\n+return a, 2\n",

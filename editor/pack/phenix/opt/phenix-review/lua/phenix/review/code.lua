@@ -24,19 +24,25 @@ local views = {}
 
 local function warn(text) vim.notify(text, vim.log.levels.WARN, { title = "Review" }) end
 
--- Mark the lines that the user commented on.
+-- Mark the lines of comments and of findings that are open.
 local function decorate(view)
+  local record = view.review.record
   for side, buffer in pairs(view.files) do
     vim.api.nvim_buf_clear_namespace(buffer, namespace, 0, -1)
-    for _, note in ipairs(view.review.record.notes) do
-      for _, ref in ipairs(note.refs) do
-        if ref.first and ref.path == view.paths[side] and ref.side == side and ref.commit == view.review.change.commit then
-          for line = ref.first, math.min(ref.last, vim.api.nvim_buf_line_count(buffer)) do
-            vim.api.nvim_buf_set_extmark(buffer, namespace, line - 1, 0,
-              { sign_text = "●", sign_hl_group = "PhenixReviewNote" })
-          end
+    local function mark(ref, sign, highlight)
+      if ref.first and ref.path == view.paths[side] and ref.side == side and ref.commit == view.review.change.commit then
+        for line = ref.first, math.min(ref.last, vim.api.nvim_buf_line_count(buffer)) do
+          vim.api.nvim_buf_set_extmark(buffer, namespace, line - 1, 0, { sign_text = sign, sign_hl_group = highlight })
         end
       end
+    end
+    for _, remark in ipairs(record.review and record.review.remarks or {}) do
+      if remark.done == nil and remark.ref ~= nil and #remark.ref.code > 0 then
+        mark(remark.ref, "!", "PhenixReviewFinding")
+      end
+    end
+    for _, note in ipairs(record.notes) do
+      for _, ref in ipairs(note.refs) do mark(ref, "●", "PhenixReviewNote") end
     end
   end
 end

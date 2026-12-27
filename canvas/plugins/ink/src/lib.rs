@@ -27,14 +27,32 @@ pub struct Ink {
     #[serde(default)] pub uniform_coverage:bool,
     /// Map raw normalized pressure into the brush's effective pressure range.
     #[serde(default="full_pressure_range")] pub pressure_range:[f64;2],
+    /// Response between those endpoints: 0.5 is linear, lower needs a firmer
+    /// press, higher reacts to a lighter one. Older strokes are linear.
+    #[serde(default="linear_sensitivity")] pub pressure_sensitivity:f64,
+    /// Share of the width that pressure controls for pressure ink.
+    #[serde(default="legacy_pressure_width")] pub pressure_width:f64,
     #[serde(default = "opaque")] pub flow:f64,
     #[serde(default,skip_serializing_if="Option::is_none")] pub texture:Option<Texture>,
 }
 fn default_color()->[u8;3] { [39,72,108] }
 fn opaque()->f64 { 1. }
 fn full_pressure_range()->[f64;2]{[0.,1.]}
-fn map_pressure(p:f64,[lo,hi]:[f64;2])->f64{
-    lo+p.clamp(0.,1.)*(hi-lo)
+fn linear_sensitivity()->f64{0.5}
+/// Strokes saved before the setting existed varied between 10% and 100%.
+fn legacy_pressure_width()->f64{0.9}
+/// The thinnest line at zero pressure. A ribbon needs some width to draw.
+const MIN_PRESSURE_WIDTH:f64=0.02;
+fn map_pressure(p:f64,sensitivity:f64,[lo,hi]:[f64;2])->f64{
+    // Exponents 4 to 1/4, symmetric around the linear middle.
+    let exponent=4_f64.powf(1.-2.*sensitivity);
+    lo+p.clamp(0.,1.).powf(exponent)*(hi-lo)
+}
+fn pressure_width_factor(effect:f64,pressure:f64)->f64{
+    (1.-effect*(1.-pressure)).max(MIN_PRESSURE_WIDTH)
+}
+impl Ink{
+    fn effective_pressure(&self,raw:f64)->f64{map_pressure(raw,self.pressure_sensitivity,self.pressure_range)}
 }
 fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
@@ -48,6 +66,7 @@ fn validate_ink(ink:&Ink)->Result<()>{
     if ink.samples.is_empty() || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     let [lo,hi]=ink.pressure_range;
     if !(0. ..=1.).contains(&lo)||!(lo..=1.).contains(&hi){return Err("invalid pressure range".into());}
+    if !(0. ..=1.).contains(&ink.pressure_sensitivity)||!(0. ..=1.).contains(&ink.pressure_width){return Err("invalid pressure response".into());}
     if ink.uniform_coverage&&(ink.texture.is_some()||ink.pressure||ink.pressure_opacity!=0.){return Err("uniform coverage requires constant-width, constant-opacity ink".into());}
     if ink.secondary_color.is_some()&&(!ink.pressure||ink.texture.is_some()){
         return Err("split nib requires untextured pressure ink".into());
@@ -87,7 +106,7 @@ impl ObjectType for InkType {
         let first=ink.samples[0];
         let last=*ink.samples.last().unwrap();
         let style=InkStyle{ink:&ink,profile:None};
-        let cap_diameter=|s:Sample|style.contact_width((s.position,map_pressure(s.pressure,ink.pressure_range)));
+        let cap_diameter=|s:Sample|style.contact_width((s.position,ink.effective_pressure(s.pressure)));
         // Close only under overlapping endpoint caps, never merely
         // because a touch radius or zoom makes an open gap look small.
         let reach=(cap_diameter(first)+cap_diameter(last))*0.45;
@@ -158,7 +177,7 @@ impl InkStyle<'_>{
     fn value(&self,key:&str,p:Point,base:f64)->f64{self.profile.map_or(base,|f|f.value(key,p.x,base))}
     fn width(&self,p:Point)->f64{self.value("width",p,self.ink.width)}
     fn contact_width(&self,(p,pressure):(Point,f64))->f64{
-        self.width(p)*if self.ink.pressure{0.1+0.9*pressure}else{1.}
+        self.width(p)*if self.ink.pressure{pressure_width_factor(self.value("pressure_width",p,self.ink.pressure_width),pressure)}else{1.}
     }
     fn alpha(&self,(p,pressure):(Point,f64))->f64{
         let response=self.value("pressure_opacity",p,self.ink.pressure_opacity);
@@ -184,7 +203,7 @@ type GpuPolylineCache=canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<S
 type GpuContactCache=canvas_core::LocalSequence<Sample,Option<canvas_render::textured::Contact>>;
 struct InkGeometry {
     smoothing:f64,
-    pressure_range:[f64;2],
+    pressure_response:(f64,[f64;2]),
     samples:canvas_core::LocalSequence<Sample,Sample>,
     segments:canvas_core::LocalSequence<Sample,PathCommand>,
     width:f64,
@@ -192,7 +211,8 @@ struct InkGeometry {
     flow_ink:bool,
     width_pressures:Option<canvas_core::LocalSequence<Sample,f64>>,
     flattened:Option<canvas_core::LocalSequence<RibbonPiece,std::sync::Arc<Vec<CenterPoint>>>>,
-    ribbon_style:(f64,bool,f64,f64,f64,f64),
+    pressure_width:f64,
+    ribbon_style:(f64,bool,f64,f64,f64,f64,f64),
     ribbon_history:Option<std::sync::Arc<RibbonHistory>>,
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
@@ -205,10 +225,11 @@ impl InkGeometry{
     fn update(ink:&Ink,previous:Option<&Self>)->Self{Self::update_profile(ink,previous,None)}
     fn update_profile(ink:&Ink,previous:Option<&Self>,profile:Option<&ParameterProfile<'_>>)->Self{
         let style=InkStyle{ink,profile};
-        let previous=previous.filter(|p|profile.is_none()&&p.smoothing==ink.smoothing&&p.pressure_range==ink.pressure_range);
+        let previous=previous.filter(|p|profile.is_none()&&p.smoothing==ink.smoothing&&p.pressure_response==(ink.pressure_sensitivity,ink.pressure_range));
         let samples=canvas_core::LocalSequence::update(previous.map(|p|&p.samples),&ink.samples,ink.samples.len(),1,|i|{
             let mut sample=smooth_at(&ink.samples,i,style.smoothing(ink.samples[i].position));
-            sample.pressure=map_pressure(sample.pressure,ink.pressure_range);
+            let sensitivity=style.value("pressure_sensitivity",ink.samples[i].position,ink.pressure_sensitivity);
+            sample.pressure=map_pressure(sample.pressure,sensitivity,ink.pressure_range);
             sample
         });
         let points=samples.values();
@@ -218,7 +239,7 @@ impl InkGeometry{
             |i|segment(points,i,style.smoothing(points[i].position),flow_ink));
         let has_base=ink.texture.map_or(1.,Texture::base_factor)>0.||profile.is_some_and(|p|p.parameter.key=="base");
         let varying=has_base&&points.len()>1&&(ink.secondary_color.is_some()||profile.is_some()||(ink.pressure||ink.pressure_opacity!=0.)&&points.iter().any(|p|p.pressure!=points[0].pressure));
-        let same_width=same_policy.filter(|p|p.width==ink.width&&p.pressure==ink.pressure);
+        let same_width=same_policy.filter(|p|p.width==ink.width&&p.pressure==ink.pressure&&p.pressure_width==ink.pressure_width);
         let width_pressures=(varying&&flow_ink).then(||{
             canvas_core::LocalSequence::update(same_width.and_then(|p|p.width_pressures.as_ref()),points,points.len(),WIDTH_NEIGHBORS,|i|{
                 let p=points[i].position;
@@ -232,7 +253,7 @@ impl InkGeometry{
             }).collect();
             let previous=same_width.and_then(|p|p.flattened.as_ref());
             Some(canvas_core::LocalSequence::update_independent(previous,&pieces,pieces.len(),0,|i|{
-                let width=|p:f64|if ink.pressure{ink.width*(0.1+0.9*p)}else{ink.width};
+                let width=|p:f64|if ink.pressure{ink.width*pressure_width_factor(ink.pressure_width,p)}else{ink.width};
                 std::sync::Arc::new(flatten_piece(&pieces[i],width))
             }))
         }else{None};
@@ -241,9 +262,9 @@ impl InkGeometry{
         let gpu_polyline=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_polyline.clone());
         let gpu_flattened=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_flattened.clone());
         let gpu_contacts=previous.filter(|p|p.texture_style==texture_style&&p.gpu_color==ink.color).and_then(|p|p.gpu_contacts.clone());
-        let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
+        let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.pressure_width,ink.texture.map_or(1.,Texture::base_factor));
         let ribbon_history=same_policy.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
-        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flow_ink,width_pressures,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_flattened,gpu_contacts,gpu_color:ink.color}
+        Self{smoothing:ink.smoothing,pressure_response:(ink.pressure_sensitivity,ink.pressure_range),pressure_width:ink.pressure_width,samples,segments,width:ink.width,pressure:ink.pressure,flow_ink,width_pressures,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_flattened,gpu_contacts,gpu_color:ink.color}
     }
 }
 fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
@@ -464,6 +485,10 @@ pub struct InkBrush{
     opacity:f64,smoothing:f64,pressure:bool,pressure_opacity:f64,flow:f64,
     texture:Option<Texture>,
 }
+/// Fountain-pen contrast: light strokes at 4% of the size, about 1:25.
+const PEN_PRESSURE_WIDTH:f64=0.96;
+/// Slightly firm, so ordinary writing stays thin and a press stands out.
+const PEN_PRESSURE_SENSITIVITY:f64=0.35;
 const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 8 17 Q 8.9 14.7 8.6 11.2 L 12 6.4 L 18 2.6 L 22.5 7.1 L 18.7 13.1 L 13.9 16.5 Q 10.6 16.2 8 17 Z M 12 6.4 L 18.7 13.1 M 8 17 L 11.9 13.1 M 12 11.3 Q 13 10.3 14 11.3 Q 15 12.3 14 13.3 Q 13 14.3 12 13.3 Q 11 12.3 12 11.3 Z",color_sample:"M 8.2 16.7 C 7.8 18 6.7 16.8 5.6 18.4 C 4.3 20.2 6.1 21.3 8 20.1 C 9.2 19.4 10.1 19 11.6 19.4 C 10.1 19.5 9.7 20 8.7 20.8 C 5.4 23.3 1.8 21.8 3.5 19 C 4.6 17.1 6.9 17.8 8.2 16.7 Z",width:4.,color:[39,72,108],opacity:1.,smoothing:0.75,pressure:true,pressure_opacity:0.,flow:1.,texture:None};
 const SPLIT_NIB:InkBrush=InkBrush{id:SPLIT,label:"Split nib",width:12.,color:[40,119,197],
     icon:"M 5 19 L 6 13 L 15 3 L 21 9 L 12 19 Z M 5 19 L 15.5 8.5 M 10 14 L 13 17 M 13 11 L 16 14",..PEN};
@@ -601,8 +626,18 @@ impl Brush for InkBrush{
                 let range=Parameter::range("pressure_range","Pressure effect range",[0.,1.],0.,1.).percent().describe("Map physical pressure into these effective endpoints. Equal endpoints give constant pressure. Affects only pressure-driven brush properties.");
                 if self.pressure||self.pressure_opacity>0.||self.texture.is_some(){range.quick("M 4 12 H 20 M 8 8 V 16 M 16 8 V 16")}else{range.advanced()}
             },
+            {
+                let sensitivity=Parameter::number("pressure_sensitivity","Pressure sensitivity",if self.pressure{PEN_PRESSURE_SENSITIVITY}else{linear_sensitivity()},0.,1.,&[0.,0.25,0.5,0.75,1.]).percent()
+                    .marks(&[(0.,"Firm"),(0.5,"Linear"),(1.,"Light")]).describe("How hard to press for a strong mark. Firm keeps light strokes thin until you press down; Light reaches full strength early.");
+                if self.pressure||self.texture.is_some(){sensitivity}else{sensitivity.advanced()}
+            },
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly effective stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
+        if self.pressure{
+            // Next to the other pressure settings, before pressure opacity.
+            values.insert(values.len()-1,Parameter::number("pressure_width","Pressure → width",PEN_PRESSURE_WIDTH,0.,1.,&[0.,0.5,0.9,1.]).percent()
+                .describe("How much pressure changes the line width. 0% keeps the full size; 100% goes from a hairline to the full size."));
+        }
         if self.id==SPLIT{
             values.insert(2,Parameter::color("secondary_color","Secondary",SPLIT_SECONDARY)
                 .describe("Pigment on the other side of the split nib.")
@@ -615,7 +650,7 @@ impl Brush for InkBrush{
         values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,stops).percent().quick("M 4 16 C 7 16 7.5 8 11 8 C 14.5 8 15.5 16 19.5 11 L 20 10.5").describe(help));
         if self.id==HIGHLIGHT{
             // Highlighters have constant coverage, independently of stylus force.
-            values.retain(|p|!matches!(p.key,"pressure_range"|"pressure_opacity"));
+            values.retain(|p|!matches!(p.key,"pressure_range"|"pressure_sensitivity"|"pressure_opacity"));
             values.push(Parameter::toggle("uniform_coverage","Uniform overlap",true).advanced().describe("Keep same-color overlaps at the strongest opacity instead of accumulating darkness. Different colors still mix."));
         }
         if let Some(t)=self.texture{
@@ -647,7 +682,7 @@ impl Brush for InkBrush{
         // the next stroke. Show the maximum configured contact footprint.
         sample.pressure=1.;
         let ink=self.ink(&[sample],settings)?;
-        sample.pressure=map_pressure(sample.pressure,ink.pressure_range);
+        sample.pressure=ink.effective_pressure(sample.pressure);
         let style=InkStyle{ink:&ink,profile:None};
         let width=style.contact_width((sample.position,sample.pressure));
         let (major,minor)=ink.texture.map_or((width,width),|texture|texture.contact_axes(width,sample));
@@ -699,7 +734,7 @@ impl Brush for InkBrush{
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
         let key=parameter.key;
-        if !matches!(key,"width"|"opacity"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"pressure_width"|"accumulation"|"hardness"){return Ok(None);}
+        if !matches!(key,"width"|"opacity"|"pressure_opacity"|"pressure_sensitivity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"pressure_width"|"accumulation"|"hardness"){return Ok(None);}
         // The help sample is freehand even when guide following is enabled.
         let mut sample_settings=settings.clone();
         sample_settings["follow_guides"]=Value::Bool(false);
@@ -717,7 +752,7 @@ impl Brush for InkBrush{
             let along=if key=="accumulation"{1.-(2.*t-1.).abs()}else{t};
             let x=along*(length+2.*margin)-margin;
             let y=if key=="smoothing"{center+((i as f64*2.1).sin()*2.+(t*std::f64::consts::TAU).sin()*2.)/scale}else{center};
-            let mut s=PointerSample::new(Point::new(x,y),if matches!(key,"pressure_opacity"|"pressure_width"){0.35}else{0.75});
+            let mut s=PointerSample::new(Point::new(x,y),if matches!(key,"pressure_opacity"|"pressure_width"|"pressure_sensitivity"){0.35}else{0.75});
             s.time_ms=Some(i as f64*8.);
             if tilt>0.{s.tilt=Some(PenTilt{inclination:tilt,azimuth:Some(0.6)});}
             s
@@ -777,6 +812,8 @@ impl InkBrush{
             color_slot:settings["color_slot"].as_str().filter(|key|!key.is_empty()).map(str::to_owned),
             opacity:number("opacity")?,flow:1.,pressure:self.pressure,
             pressure_range:settings.get("pressure_range").map(|v|serde_json::from_value(v.clone())).transpose()?.unwrap_or_else(full_pressure_range),
+            pressure_sensitivity:settings["pressure_sensitivity"].as_f64().unwrap_or_else(linear_sensitivity),
+            pressure_width:if self.pressure{number("pressure_width")?}else{legacy_pressure_width()},
             uniform_coverage:self.uniform_coverage(settings),
             pressure_opacity:if self.id==HIGHLIGHT{0.}else{number("pressure_opacity")?},smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
         validate_ink(&ink)?;
@@ -933,10 +970,10 @@ mod typed_preview_tests{
 
     #[test]
     fn pressure_range_maps_raw_input_and_preserves_stored_samples()->Result<()>{
-        assert_eq!(map_pressure(0.,[0.2,0.8]),0.2);
-        assert_eq!(map_pressure(1.,[0.2,0.8]),0.8);
-        assert!((map_pressure(0.5,[0.2,0.8])-0.5).abs()<1e-12);
-        assert_eq!(map_pressure(0.9,[0.4,0.4]),0.4);
+        assert_eq!(map_pressure(0.,0.5,[0.2,0.8]),0.2);
+        assert_eq!(map_pressure(1.,0.5,[0.2,0.8]),0.8);
+        assert!((map_pressure(0.5,0.5,[0.2,0.8])-0.5).abs()<1e-12);
+        assert_eq!(map_pressure(0.9,0.5,[0.4,0.4]),0.4);
         let samples=[Sample::new(Point::new(0.,0.),0.1),Sample::new(Point::new(20.,20.),0.9)];
         let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
         let original=PEN.ink(&samples,&settings)?;
@@ -955,6 +992,67 @@ mod typed_preview_tests{
         let mut stored=serde_json::to_value(&original)?;
         stored.as_object_mut().unwrap().remove("pressure_range");
         assert_eq!(decode(1,&stored)?.pressure_range,[0.,1.]);
+        Ok(())
+    }
+    fn ribbon_widths(ink:Ink)->Result<Vec<f64>>{
+        let ink_end=ink.samples[ink.samples.len()-1].position.x;
+        let mut out=vec![];render_ink(ink,&mut out)?;
+        let [Primitive::Ribbon{sections,..}]=out.as_slice()else{return Err("expected a ribbon".into());};
+        // Leave out the rounded caps, which taper to a point.
+        Ok(sections.iter().filter(|s|{let x=(s.left.x+s.right.x)/2.;x>1.&&x<ink_end-1.})
+            .map(|s|(s.left.x-s.right.x).hypot(s.left.y-s.right.y)).collect())
+    }
+    #[test]
+    fn strokes_saved_before_the_pressure_response_keep_their_look()->Result<()>{
+        let samples:Vec<_>=(0..=10).map(|i|Sample::new(Point::new(i as f64*20.,0.),i as f64/10.)).collect();
+        let settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        let mut stored=serde_json::to_value(PEN.ink(&samples,&settings)?)?;
+        let fields=stored.as_object_mut().unwrap();
+        fields.remove("pressure_sensitivity");fields.remove("pressure_width");
+        let old=decode(1,&stored)?;
+        let style=InkStyle{ink:&old,profile:None};
+        for s in &samples{
+            let width=style.contact_width((s.position,old.effective_pressure(s.pressure)));
+            assert!((width-old.width*(0.1+0.9*s.pressure)).abs()<1e-9);
+        }
+        Ok(())
+    }
+    #[test]
+    fn sensitivity_bends_the_response_but_keeps_its_ends()->Result<()>{
+        for sensitivity in [0.,0.25,0.5,0.75,1.]{
+            assert_eq!(map_pressure(0.,sensitivity,[0.2,0.8]),0.2);
+            assert!((map_pressure(1.,sensitivity,[0.2,0.8])-0.8).abs()<1e-12);
+        }
+        let middle=|s|map_pressure(0.5,s,[0.,1.]);
+        assert!(middle(0.)<middle(0.25)&&middle(0.25)<0.5&&middle(0.5)==0.5&&0.5<middle(0.75)&&middle(0.75)<middle(1.));
+        // Changing it mid-preview must not reuse the previous geometry.
+        let samples=[Sample::new(Point::new(0.,0.),0.1),Sample::new(Point::new(20.,20.),0.9)];
+        for (key,value) in [("pressure_sensitivity",0.1),("pressure_width",0.3)]{
+            let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+            let mut geometry=InkGeometry::update(&PEN.ink(&samples,&settings)?,None);
+            render_geometry(&PEN.ink(&samples,&settings)?,&mut geometry,true,&mut vec![])?;
+            settings[key]=serde_json::json!(value);
+            let ink=PEN.ink(&samples,&settings)?;
+            let mut next=InkGeometry::update(&ink,Some(&geometry));
+            let mut actual=vec![];render_geometry(&ink,&mut next,true,&mut actual)?;
+            let mut full=vec![];render_ink(ink,&mut full)?;
+            assert_eq!(actual,full,"{key}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn pen_goes_from_a_hairline_to_the_full_size_and_can_be_constant()->Result<()>{
+        let samples:Vec<_>=(0..=20).map(|i|Sample::new(Point::new(i as f64*20.,0.),i as f64/20.)).collect();
+        let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        settings["width"]=serde_json::json!(20.);
+        settings["smoothing"]=serde_json::json!(0.);
+        for (effect,thinnest) in [(PEN_PRESSURE_WIDTH,0.8),(1.,20.*MIN_PRESSURE_WIDTH),(0.,20.)]{
+            settings["pressure_width"]=serde_json::json!(effect);
+            let widths=ribbon_widths(PEN.ink(&samples,&settings)?)?;
+            let (min,max)=widths.iter().fold((f64::INFINITY,0_f64),|(lo,hi),w|(lo.min(*w),hi.max(*w)));
+            assert!(min>=thinnest-1e-6&&min<thinnest+1.1,"{effect}: {min}");
+            assert!(max>18.&&max<=20.+1e-6,"{effect}: {max}");
+        }
         Ok(())
     }
     #[test]
@@ -1101,7 +1199,7 @@ mod spatial_profile_tests{
         for x in [0.,25.,50.,75.,100.]{
             let point=Point::new(x,20.);
             let expected=descriptor.sweep_value(x/100.).unwrap();
-            assert!((style.contact_width((point,0.75))-expected*0.775).abs()<1e-9);
+            assert!((style.contact_width((point,0.75))-expected*(1.-PEN_PRESSURE_WIDTH*0.25)).abs()<1e-9);
             assert_eq!(style.alpha((point,0.75)),ink.opacity*ink.flow);
         }
         Ok(())
@@ -1206,7 +1304,7 @@ pub fn textured_contact_mesh(schema:u32,payload:&Value)->Result<Option<Vec<canva
 fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
     let mut samples=vec![Sample::new(Point::new(10.,20.),0.2),Sample::new(Point::new(110.,20.),0.8)];
     let t=GRAPHITE.texture.unwrap();
-    let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,secondary_color:None,color_slot:None,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:Some(t)};
+    let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,secondary_color:None,color_slot:None,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],pressure_sensitivity:0.5,pressure_width:0.9,flow:GRAPHITE.flow,texture:Some(t)};
     let original_contacts=contacts_for_ink(&ink).unwrap().unwrap();
     let original=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
     // A pressure ramp requires more than one contact even on a straight
@@ -1227,7 +1325,7 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
 #[cfg(test)]
 #[test]
 fn gpu_preview_retains_subdivision_and_matches_full_rebuild()->Result<()>{
-    let mut ink=Ink{samples:(0..64).map(|i|Sample::new(Point::new(i as f64*2.,(i as f64*0.2).sin()*20.),0.2+i as f64/100.)).collect(),width:20.,smoothing:0.75,color:GRAPHITE.color,secondary_color:None,color_slot:None,opacity:GRAPHITE.opacity,pressure:true,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:GRAPHITE.texture};
+    let mut ink=Ink{samples:(0..64).map(|i|Sample::new(Point::new(i as f64*2.,(i as f64*0.2).sin()*20.),0.2+i as f64/100.)).collect(),width:20.,smoothing:0.75,color:GRAPHITE.color,secondary_color:None,color_slot:None,opacity:GRAPHITE.opacity,pressure:true,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],pressure_sensitivity:0.5,pressure_width:0.9,flow:GRAPHITE.flow,texture:GRAPHITE.texture};
     let mut previous=None;
     for step in 0..6{
         let mut geometry=InkGeometry::update(&ink,previous.as_ref());
@@ -1310,6 +1408,7 @@ mod flowing_outline_tests{
     #[test]
     fn broad_held_contact_marks_a_single_round_peak_for_pressure_changes()->Result<()>{
         let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        settings["pressure_sensitivity"]=serde_json::json!(0.5);
         settings["width"]=serde_json::json!(100.);
         settings["smoothing"]=serde_json::json!(0.75);
         let samples=[Sample::new(Point::new(50.,50.),0.1),Sample::new(Point::new(50.7,51.2),0.9),
@@ -1318,7 +1417,7 @@ mod flowing_outline_tests{
         let mut out=vec![];render_ink(ink,&mut out)?;
         let [Primitive::Path{commands,stroke:Some(stroke),..}]=out.as_slice()else{panic!("expected one round native contact");};
         assert_eq!(commands.as_slice(),&[PathCommand::Move(samples[0].position),PathCommand::Line(Point::new(50.001,50.))]);
-        assert!((stroke.width-91.).abs()<1e-10);
+        assert!((stroke.width-(100.-PEN_PRESSURE_WIDTH*10.)).abs()<1e-10);
         Ok(())
     }
     #[test]
@@ -1326,6 +1425,7 @@ mod flowing_outline_tests{
         let control=PEN.parameters().into_iter().find(|p|p.key=="smoothing").unwrap();
         assert!(matches!(control.kind,canvas_core::ParameterKind::Number{choices,..} if choices.is_empty()));
         let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        settings["pressure_sensitivity"]=serde_json::json!(0.5);
         settings["width"]=serde_json::json!(100.);
         settings["pressure_opacity"]=serde_json::json!(0.8);
         let samples:Vec<_>=(0..9).map(|i|Sample::new(Point::new(i as f64*1.1,0.),if i==4{0.95}else{0.3})).collect();

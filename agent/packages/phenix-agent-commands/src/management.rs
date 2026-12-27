@@ -3,7 +3,9 @@
 use crate::{
     ChatModel,
     binding::{self, Access, Binding, Model, ProjectAccess, Started, StartedFiles},
-    chat_kernel, credentials, open_history, project, providers, session_database,
+    chat_kernel, credentials, open_history, project, providers,
+    routing::{Classes, Entry, Left, Reports, wait},
+    session_database,
 };
 use credentials::AccountStore;
 use phenix_agent::{
@@ -16,17 +18,18 @@ use phenix_launcher::Plugins;
 use phenix_provider::{
     AccountId, AccountIdentity, CredentialVerification, Limits, ProviderFactory, ProviderInstance,
     sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
+    valid_effort,
 };
 use phenix_sessions::{
     Account, AccountSelector, Agent, Composed, Consent, Factory, FileAccess, FileTools, Info,
-    Management, ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction,
-    StoredSessions, UsageQuery,
+    Management, Message, ModelInfo, NewSession, Parts, Project, Refusal, Route, Service,
+    SessionAction, StoredSessions, UsageQuery,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     error::Error,
     fs, io,
     sync::{Arc, Mutex, MutexGuard, Weak},
@@ -99,6 +102,8 @@ pub struct Sessions {
     pub limits: TurnLimits,
     pub service: Service,
     pub project: Option<Project>,
+    /// The models that may stand in for each other.
+    pub classes: Option<Classes>,
 }
 
 pub struct Host {
@@ -112,6 +117,10 @@ pub struct Host {
     sessions: Option<Sessions>,
     project: Option<project::ProjectDirectory>,
     anonymous: Vec<Model>,
+    /// Levels of effort of anonymous models, by name, as far as a catalog told them.
+    efforts: BTreeMap<String, Vec<String>>,
+    /// Connections whose models were listed, so that their efforts are known.
+    listed: BTreeSet<(String, String)>,
     /// Anonymous connections of which every model is granted.
     open: Vec<Model>,
     instances: BTreeMap<String, ProviderInstance>,
@@ -591,6 +600,8 @@ impl Host {
             instances: BTreeMap::new(),
             leases: BTreeMap::new(),
             anonymous,
+            efforts: BTreeMap::new(),
+            listed: BTreeSet::new(),
             open,
         })
     }
@@ -817,7 +828,26 @@ impl Host {
         })
     }
 
-    fn select(&self, selection: Value) -> Granted<(Model, Access, ProviderInstance)> {
+    fn select(&self, mut selection: Value) -> Granted<Selected> {
+        let effort = match selection
+            .as_object_mut()
+            .and_then(|fields| fields.remove("effort"))
+        {
+            None => None,
+            // A provider refuses a level that its model does not have.
+            Some(Value::String(level)) if valid_effort(&level) => Some(level),
+            Some(_) => return Err(denied()),
+        };
+        let (model, access, instance) = self.select_model(selection)?;
+        Ok(Selected {
+            model,
+            effort,
+            access,
+            instance,
+        })
+    }
+
+    fn select_model(&self, selection: Value) -> Granted<(Model, Access, ProviderInstance)> {
         if selection.get("anonymous").is_none() {
             return self.select_account(selection);
         }
@@ -958,6 +988,7 @@ impl Host {
                 plugins: self.plugins,
                 instance: &instance.for_conversation(id),
                 model,
+                effort: binding.effort.as_deref(),
                 limits: self.limits,
             },
             local,
@@ -974,6 +1005,32 @@ impl Host {
             None => agent,
         };
         Ok((agent, info))
+    }
+
+    /// A model without tools for one answer. Nothing is stored.
+    fn writer(&self, selection: Value) -> Granted<(Agent, ProviderInstance)> {
+        let failed = |_| unavailable();
+        let selected = self.select(selection)?;
+        let (_, conversation) = open_history(":memory:").map_err(failed)?;
+        let composition = Composition {
+            extensions: vec![conversation.extension()],
+            ..Default::default()
+        };
+        let kernel = chat_kernel(
+            ChatModel {
+                plugins: self.plugins,
+                instance: &selected.instance,
+                model: &selected.model,
+                effort: selected.effort.as_deref(),
+                limits: self.limits,
+            },
+            Environment::new(),
+            BTreeMap::new(),
+            composition,
+        )
+        .map_err(failed)?;
+        let agent = Agent::new(kernel, conversation, TurnLimits::default());
+        Ok((agent, selected.instance))
     }
 
     /// Store a new session and compose it.
@@ -1060,6 +1117,14 @@ impl Host {
     /// Every model of every usable account, with the selection a client would
     /// send for it.
     fn offers(&mut self) -> Vec<(ModelInfo, Value)> {
+        // Only a list says which efforts a model has, and no client may have
+        // asked for it yet.
+        for open in self.open.clone() {
+            let connection = (open.provider_id, open.connection_id);
+            if !self.listed.contains(&connection) {
+                let _ = self.anonymous_catalog(&connection.0, &connection.1, None);
+            }
+        }
         let mut offers: Vec<_> = self
             .anonymous
             .iter()
@@ -1067,6 +1132,7 @@ impl Host {
                 let info = ModelInfo {
                     id: model_name(model),
                     label: self.offer_label(model, &model.model_id),
+                    efforts: (self.efforts.get(&model_name(model)).cloned()).unwrap_or_default(),
                 };
                 (info, anonymous_offer(model))
             })
@@ -1093,6 +1159,7 @@ impl Host {
                 let info = ModelInfo {
                     id: model_name(&model),
                     label: self.offer_label(&model, &text("label")),
+                    efforts: Vec::deserialize(&entry["efforts"]).unwrap_or_default(),
                 };
                 if offers.iter().any(|(other, _)| other.id == info.id) {
                     continue;
@@ -1108,14 +1175,53 @@ impl Host {
         offers
     }
 
+    fn offer(&mut self, name: &str) -> Result<(ModelInfo, Value), String> {
+        self.offers()
+            .into_iter()
+            .find(|(model, _)| model.id == name)
+            .ok_or_else(|| format!("unknown model {name:?}"))
+    }
+
+    /// The selection for an entry of the user's lists, if an account or a grant
+    /// covers it. The effort is the entry's, or the `usual` one if the model has it.
+    fn listed(&mut self, entry: &Entry, usual: Option<&str>) -> Option<(Model, Value)> {
+        let open = self
+            .open
+            .iter()
+            .find(|open| entry.of(&open.provider_id, &open.connection_id))
+            .map(|open| Model {
+                model_id: entry.model_of(&open.protocol_id).into(),
+                ..open.clone()
+            });
+        let (model, mut selection, efforts) = match open {
+            Some(model) => {
+                let efforts = self.efforts.get(&model_name(&model)).cloned();
+                let selection = anonymous_offer(&model);
+                (model, selection, efforts.unwrap_or_default())
+            }
+            None => self.offers().into_iter().find_map(|(info, selection)| {
+                let model = selected_model(&selection)?;
+                let named = entry.names(&model);
+                named.then_some((model, selection, info.efforts))
+            })?,
+        };
+        let known = |level: &&str| efforts.iter().any(|known| known == level);
+        let usual = usual.filter(known).map(str::to_owned);
+        if let Some(level) = entry
+            .effort
+            .clone()
+            .filter(|level| efforts.is_empty() || known(&level.as_str()))
+            .or(usual)
+        {
+            selection["effort"] = level.into();
+        }
+        Some((model, selection))
+    }
+
     fn start(&mut self, id: &str, session: &NewSession) -> Result<Composed, String> {
-        let (model, access, instance) = match &session.model {
+        let mut selected = match &session.model {
             Some(name) => {
-                let (_, selection) = self
-                    .offers()
-                    .into_iter()
-                    .find(|(model, _)| model.id == *name)
-                    .ok_or_else(|| format!("unknown model {name:?}"))?;
+                let (_, selection) = self.offer(name)?;
                 self.select(selection).map_err(refused)?
             }
             None => {
@@ -1125,10 +1231,25 @@ impl Host {
                     .map_err(|_| "the parent session is not stored")?
                     .ok_or("the parent session has no model")?;
                 let instance = self.bound_instance(&stored).map_err(refused)?;
-                (stored.model, stored.access, instance)
+                Selected {
+                    model: stored.model,
+                    effort: stored.effort,
+                    access: stored.access,
+                    instance,
+                }
             }
         };
-        let mut binding = Binding::new(id, Path::new("."), model, access, self.project_access())
+        if let Some(level) = &session.effort {
+            let name = model_name(&selected.model);
+            let known = self.offer(&name).map(|(model, _)| model.efforts);
+            match known.unwrap_or_default().as_slice() {
+                [] => return Err(format!("{name} has no levels of effort to choose from")),
+                levels if levels.contains(level) => selected.effort = Some(level.clone()),
+                levels => return Err(format!("the effort is one of {}", levels.join(", "))),
+            }
+        }
+        let (mut binding, instance) = selected
+            .bind(id, Path::new("."), self.project_access())
             .map_err(|error| error.to_string())?;
         binding.started = Some(Started {
             parent: session.parent.clone(),
@@ -1141,6 +1262,26 @@ impl Host {
     }
 }
 
+/// What a client chose, authorized.
+struct Selected {
+    model: Model,
+    effort: Option<String>,
+    access: Access,
+    instance: ProviderInstance,
+}
+
+impl Selected {
+    fn bind(
+        self,
+        id: &str,
+        cwd: &Path,
+        project: Option<ProjectAccess>,
+    ) -> io::Result<(Binding, ProviderInstance)> {
+        let binding = Binding::new(id, cwd, self.model, self.effort, self.access, project)?;
+        Ok((binding, self.instance))
+    }
+}
+
 /// Names a model for a plugin. The connection tells what it draws from.
 fn model_name(model: &Model) -> String {
     format!(
@@ -1149,11 +1290,29 @@ fn model_name(model: &Model) -> String {
     )
 }
 
+fn describe_model(model: &Model, effort: Option<&str>) -> String {
+    match effort {
+        Some(level) => format!("{} / {} ({level})", model.provider_id, model.model_id),
+        None => format!("{} / {}", model.provider_id, model.model_id),
+    }
+}
+
+/// The model of a selection, without the account.
+fn selected_model(selection: &Value) -> Option<Model> {
+    let text = |key: &str| selection[key].as_str().map(str::to_owned);
+    Some(Model {
+        provider_id: text("provider_id")?,
+        connection_id: text("connection_id")?,
+        protocol_id: text("protocol_id")?,
+        model_id: text("model_id")?,
+    })
+}
+
 /// A stored session, which is not running.
 fn describe(id: &str, binding: &Binding) -> Info {
     let mut info = Info::new(id);
     let model = &binding.model;
-    info.model = Some(format!("{} / {}", model.provider_id, model.model_id));
+    info.model = Some(describe_model(model, binding.effort.as_deref()));
     info.account = Some(Account {
         provider_id: model.provider_id.clone(),
         connection_id: model.connection_id.clone(),
@@ -1162,6 +1321,15 @@ fn describe(id: &str, binding: &Binding) -> Info {
             Access::Account { profile_id, .. } => Some(profile_id.clone()),
         },
     });
+    let mut selection = json!(model);
+    match &binding.access {
+        Access::Anonymous => selection["anonymous"] = json!(true),
+        Access::Account { profile_id, .. } => selection["profile_id"] = json!(profile_id),
+    }
+    if let Some(level) = &binding.effort {
+        selection["effort"] = json!(level);
+    }
+    info.selection = Some(selection);
     if let Some(started) = &binding.started {
         info.parent = Some(started.parent.clone());
         info.name = Some(started.name.clone());
@@ -1232,6 +1400,21 @@ impl Starter {
     fn host(&self) -> Result<MutexGuard<'_, Host>, String> {
         self.0.lock().map_err(|_| "the host failed".to_owned())
     }
+
+    fn classes(&self) -> Option<Classes> {
+        self.host().ok()?.sessions.as_ref()?.classes.clone()
+    }
+
+    /// Ask what is left for a model. A slow provider does not hold up the host.
+    fn left(&self, reports: &mut Reports, model: &Model, selection: &Value) -> Left {
+        let account = Account {
+            provider_id: model.provider_id.clone(),
+            connection_id: model.connection_id.clone(),
+            profile_id: selection["profile_id"].as_str().map(str::to_owned),
+        };
+        let query = || self.host().ok()?.usage(&account).ok();
+        reports.left(&account, &model.model_id, query)
+    }
 }
 
 impl Factory for Starter {
@@ -1260,6 +1443,76 @@ impl Factory for Starter {
     fn load(&self, id: &str) -> Result<(Agent, Info), String> {
         let loaded = self.host()?.load_session(id, Path::new("."));
         loaded.map_err(refused)
+    }
+
+    fn route(&self, session: &Info, tried: &[Value]) -> Option<Route> {
+        let selection = session.selection.as_ref()?;
+        let current = selected_model(selection)?;
+        let tried: Vec<_> = tried.iter().filter_map(selected_model).collect();
+        let classes = self.classes();
+        let entries = classes.map_or_else(Vec::new, |classes| classes.with(&current));
+        let effort = selection["effort"].as_str();
+        let mut models: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match entry.names(&current) {
+                true => Some((current.clone(), selection.clone())),
+                false => self.host().ok()?.listed(entry, effort),
+            })
+            .collect();
+        if models.is_empty() {
+            models.push((current.clone(), selection.clone()));
+        }
+        let mut reports = Reports::default();
+        let mut spent = Vec::new();
+        for (model, selection) in models {
+            let left = self.left(&mut reports, &model, &selection);
+            if left != Left::Maybe || tried.contains(&model) {
+                spent.push(left);
+                continue;
+            }
+            if model == current {
+                return Some(Route::Same);
+            }
+            let mut host = self.host().ok()?;
+            if let Ok(composed) = host.switch_session(&session.id, Path::new("."), selection) {
+                return Some(Route::Other(Box::new(composed)));
+            }
+        }
+        Some(wait(&spent))
+    }
+
+    fn summarize(
+        &self,
+        request: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, String), String> {
+        let entries = self.classes().map(|classes| classes.summary());
+        let entries = entries.unwrap_or_default();
+        if entries.is_empty() {
+            return Err("the model classes have no \"summary\" class".into());
+        }
+        let mut reports = Reports::default();
+        for entry in entries {
+            if cancelled() {
+                break;
+            }
+            let Some((model, selection)) = self.host()?.listed(&entry, None) else {
+                continue;
+            };
+            if self.left(&mut reports, &model, &selection) != Left::Maybe {
+                continue;
+            }
+            let composed = self.host()?.writer(selection);
+            let Ok((mut agent, instance)) = composed else {
+                continue;
+            };
+            let answer = agent.answer(Message::user(request), cancelled);
+            instance.revoke();
+            if let Some(answer) = answer {
+                return Ok((describe_model(&model, None), answer));
+            }
+        }
+        Err("no model of the \"summary\" class could answer".into())
     }
 }
 
@@ -1468,6 +1721,7 @@ impl Management for Host {
                             "id": model,
                             "label": catalog.labels.get(&model).unwrap_or(&model),
                             "images": catalog.images.get(&model),
+                            "efforts": catalog.efforts.get(&model),
                             "connection_id": account.connection_id,
                             "protocol_id": protocol,
                             "endpoint_id": account.connection_id,
@@ -1550,7 +1804,8 @@ impl Management for Host {
                 .map(|id| {
                     let label = catalog.labels.get(&id).cloned();
                     let images = catalog.images.get(&id).copied();
-                    (id, label, images)
+                    let efforts = catalog.efforts.get(&id).cloned();
+                    (id, label, images, efforts)
                 })
                 .collect();
             let added = unlisted
@@ -1559,13 +1814,14 @@ impl Management for Host {
                     model.protocol_id == open.protocol_id
                         && !listed.iter().any(|(id, ..)| *id == model.id)
                 })
-                .map(|model| (model.id.clone(), model.label.clone(), None))
+                .map(|model| (model.id.clone(), model.label.clone(), None, None))
                 .collect::<Vec<_>>();
-            for (id, label, images) in listed.into_iter().chain(added) {
+            for (id, label, images, efforts) in listed.into_iter().chain(added) {
                 models.push(json!({
                     "id": id,
                     "label": label.as_deref().unwrap_or(&id),
                     "images": images,
+                    "efforts": efforts,
                     "connection_id": connection,
                     "protocol_id": open.protocol_id,
                     "endpoint_id": connection,
@@ -1577,11 +1833,15 @@ impl Management for Host {
                     model_id: id,
                     ..open.clone()
                 };
+                if let Some(levels) = efforts {
+                    self.efforts.insert(model_name(&model), levels);
+                }
                 if !self.anonymous.contains(&model) {
                     self.anonymous.push(model);
                 }
             }
         }
+        self.listed.insert((provider.into(), connection.into()));
         Ok(
             json!({"profile_id": null, "revision": 0, "models": models, "next_cursor": null,
             "unlisted_example": example}),
@@ -1622,9 +1882,10 @@ impl Management for Host {
     }
 
     fn create_session(&mut self, id: &str, cwd: &Path, selection: Value) -> Granted<Composed> {
-        let (model, access, instance) = self.select(selection)?;
-        let binding =
-            Binding::new(id, cwd, model, access, self.project_access()).map_err(|_| denied())?;
+        let (binding, instance) = self
+            .select(selection)?
+            .bind(id, cwd, self.project_access())
+            .map_err(|_| denied())?;
         self.create(id, &binding, instance)
     }
 
@@ -1731,8 +1992,13 @@ impl Management for Host {
             .map_err(|_| denied())?
             .filter(|stored| stored.binding().matches(id, cwd, self.project_access()))
             .ok_or_else(denied)?;
-        let (model, access, instance) = self.select(selection)?;
-        let binding = stored.rebound(model, access);
+        let Selected {
+            model,
+            effort,
+            access,
+            instance,
+        } = self.select(selection)?;
+        let binding = stored.rebound(model, effort, access);
         // A failure up to the stored change leaves the old model usable.
         let composed = self.build(id, conversation, &binding, &instance, lease)?;
         stored.store(&binding).map_err(|_| unavailable())?;
@@ -1959,6 +2225,15 @@ fn a_grant_of_every_model_covers_its_connection_only() {
     let new = offer("anonymous", "new");
     assert!(open.select(new.clone()).is_ok());
     assert!(one.select(new.clone()).is_err());
+    let mut leveled = new.clone();
+    leveled["effort"] = json!("high");
+    let effort = |selection: Value| open.select(selection).ok().and_then(|found| found.effort);
+    assert_eq!(effort(leveled.clone()).as_deref(), Some("high"));
+    assert_eq!(effort(new.clone()), None);
+    for bad in [json!("--resume"), json!(""), json!(3), json!(null)] {
+        leveled["effort"] = bad;
+        assert!(open.select(leveled.clone()).is_err());
+    }
     assert!(one.anonymous_catalog("anonymous", "api", None).is_err());
     assert!(
         open.anonymous_catalog("claude-code", "local", None)
@@ -2029,6 +2304,7 @@ fn a_confirmed_model_stays_in_the_catalog() {
             limits: TurnLimits::default(),
             service: Service::default(),
             project: None,
+            classes: None,
         };
         host.enable_sessions(sessions, None);
         host
@@ -2053,5 +2329,10 @@ fn a_confirmed_model_stays_in_the_catalog() {
         ids(host().anonymous_catalog("known", "api", None).unwrap()),
         ["new", "Old"]
     );
+    // An agent can use them, and their efforts, before any client asks for the list.
+    let offers = host().offers();
+    let offered: Vec<_> = offers.iter().map(|(model, _)| model.id.as_str()).collect();
+    let name = |id: &str| format!("known/api/chat-completions/{id}");
+    assert_eq!(offered, [name("new"), name("old-1")]);
     fs::remove_dir_all(&root).unwrap();
 }

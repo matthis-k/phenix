@@ -109,10 +109,42 @@ they reset.
 
 Only providers that report their usage appear here: Claude Code (plan limits),
 OpenCode Go (subscription limits) and OpenRouter (budgets of the key). ChatGPT
-offers no such report, so the row says only "Usage limit reached" after ChatGPT
-refuses a prompt, without a reset time.
+offers no such report, so Phenix learns about its limit only when ChatGPT refuses a
+prompt, without a reset time.
 Phenix reads the numbers when a chat or the list of accounts opens and after an
 answer, at most once a minute. `r` in the list reads them again.
+
+### When a model reaches its limit
+
+A turn does not end at a usage limit, neither in your chat nor in an agent:
+
+1. The first model from your list of alternatives that has usage left goes on.
+2. If there is none, Phenix tells you, waits until there is usage again, and goes on.
+
+Nothing changes the model unless you listed another one. `:Phenix alternatives` adds a
+model to the list of the chat's model. `:Phenix alternatives edit` opens the file, which
+is `phenix/model-classes.json` in your configuration directory:
+
+```json
+{
+  "large": ["claude-code/local/claude-opus-5-5 high", "openai/chatgpt/gpt-5.6"],
+  "summary": ["claude-code/local/claude-haiku-4-5"]
+}
+```
+
+The order is yours. Only models of accounts that you signed in to are used. The model that
+goes on receives the whole conversation, so list only providers that may see it. The chat
+keeps this model until you switch back with `:Phenix model`.
+
+While a chat waits, `:Phenix cancel` asks how to go on: stop, stop with a summary of the
+state until now, or get that summary and keep waiting. A model from the list `summary`
+writes it, without going on with the work; `:Phenix alternatives summary` adds one. A
+message, or another model, makes Phenix try again at once. For an agent, `x` in the list of agents
+offers the same choices.
+
+Phenix tries again at the reset time. ChatGPT tells none, so there Phenix tries after 5, 15
+and 30 minutes and then every hour. The wait ends when you close Neovim; the prompt stays
+in the chat, and you can send it again.
 
 ## Models and accounts
 
@@ -124,6 +156,11 @@ its account cannot use it now. Nothing else is needed to open a chat.
 Run `:Phenix model` at any time, with or without a chat. In an empty chat it sets
 the model for the first prompt. In a running one it continues the chat with
 another model, whose provider then receives the chat history.
+
+`:Phenix effort` changes how much the model thinks, in the same way: for the running
+chat, or for the first prompt of an empty one. `:Phenix effort high` does it without a
+question, and `:Phenix effort default` leaves it to the model. The levels are the ones
+that the provider reports for this model. Some providers report none.
 
 `:Phenix auth` opens the same list at the accounts. You can sign in, sign out
 with `x`, and choose a model in either.
@@ -137,8 +174,8 @@ account does not work, its row says why. The colors repeat what the text says.
 | Key | Action |
 | --- | --- |
 | `j` `k` | Move |
-| `Enter` | Open a folder, choose a model, start a sign-in, or unlock the keyring |
-| `l` | Open a folder |
+| `Enter` | Open a folder, choose a model or an effort, start a sign-in, or unlock the keyring |
+| `l` | Open a folder, or the levels of effort of a model that has them |
 | `h` `Backspace` | Go back |
 | `/` | Filter; at the top this searches all folders |
 | `r` | Load again |

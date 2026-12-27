@@ -59,6 +59,7 @@ local phenix_maps = {
   { "n", "<leader>pd", "<cmd>PhenixReview<cr>", "Phenix: review a change" },
   { "n", "<leader>pa", "<cmd>Phenix auth<cr>", "Phenix: accounts" },
   { "n", "<leader>pm", "<cmd>Phenix model<cr>", "Phenix: choose model" },
+  { "n", "<leader>pE", "<cmd>Phenix effort<cr>", "Phenix: choose effort" },
   { "n", "<leader>pi", "<cmd>Phenix image<cr>", "Phenix: attach image" },
 }
 

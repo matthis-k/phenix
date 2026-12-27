@@ -32,8 +32,35 @@ pub enum Event {
         outcome: ToolOutcome,
     },
     Report(ProviderReport),
+    /// The model reached a usage limit. The turn goes on later or elsewhere, and
+    /// its answer starts again.
+    Limited(Limited),
+    /// The state of the task, which the user asked for while the turn waits.
+    Summary {
+        model: String,
+        text: String,
+    },
     /// The turn is over and, if it completed, stored.
     Ended(TurnResult),
+}
+
+/// Why a turn starts its answer again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limited {
+    /// The model that reached the limit, and what it reported.
+    pub model: Option<String>,
+    pub problem: String,
+    pub next: Next,
+    /// The turn waited before and was told of it then.
+    pub repeated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The turn goes on now, with this model.
+    Model(Option<String>),
+    /// The turn waits.
+    Wait,
 }
 
 /// An event and when it began, in milliseconds since 1970.
@@ -51,13 +78,19 @@ pub fn now() -> u64 {
 }
 
 /// The times that belong to the journal's record of a turn: a run of text counts
-/// once, and what the journal does not keep is left out.
+/// once, and what the journal does not keep is left out. After a usage limit the
+/// journal starts a new record for the same messages.
 fn times(events: &[Timed]) -> Vec<u64> {
     let mut times = Vec::new();
     let mut in_text = false;
-    for Timed { at, event } in events {
+    let limited = |timed: &Timed| matches!(timed.event, Event::Limited(_));
+    let begin = events.iter().rposition(limited).map_or(0, |last| last + 1);
+    let started = events.first().filter(|_| begin > 0);
+    for Timed { at, event } in started.into_iter().chain(&events[begin..]) {
         let is_text = match event {
-            Event::Report(_) | Event::Ended(_) => continue,
+            Event::Report(_) | Event::Limited(_) | Event::Summary { .. } | Event::Ended(_) => {
+                continue;
+            }
             Event::Text(text) if text.is_empty() => continue,
             Event::Text(_) => true,
             Event::Started(_) | Event::Tool { .. } | Event::ToolFinished { .. } => false,
@@ -178,6 +211,11 @@ impl Feed {
         self.publish(&mut self.lock(), Event::Ended(result.clone()));
     }
 
+    /// Report something about the unfinished turn that its model did not do.
+    pub(crate) fn note(&self, event: Event) {
+        self.publish(&mut self.lock(), event);
+    }
+
     fn publish(&self, live: &mut Live, event: Event) {
         (self.notify)(&event);
         let at = now();
@@ -281,8 +319,35 @@ impl Agent {
         cancelled: &dyn Fn() -> bool,
         ask: approval::Ask,
     ) -> TurnResult {
+        self.attempt(messages, false, worker, feed, cancelled, ask)
+    }
+
+    /// Ask one question outside of any session. `None` if there is no answer.
+    pub fn answer(&mut self, question: Message, cancelled: &dyn Fn() -> bool) -> Option<String> {
+        let mut worker = JobWorker::new().ok()?;
+        let feed = Feed::new(|_| {});
+        let deny: approval::Ask = &mut |_| approval::Answer::Deny;
+        let result = self.turn(vec![question], &mut worker, &feed, cancelled, deny);
+        let complete = result.outcome == Outcome::Complete && !result.answer.is_empty();
+        complete.then_some(result.answer)
+    }
+
+    /// Run a turn, or run it `again` after a failure that [`Feed::end`] did not
+    /// report. Listeners see one turn.
+    pub(crate) fn attempt(
+        &mut self,
+        messages: Vec<Message>,
+        again: bool,
+        worker: &mut JobWorker,
+        feed: &Feed,
+        cancelled: &dyn Fn() -> bool,
+        ask: approval::Ask,
+    ) -> TurnResult {
         let began = Instant::now();
-        let mut progress = Progress::default();
+        let mut progress = Progress {
+            again,
+            ..Progress::default()
+        };
         let outcome = self
             .drive(messages, worker, feed, cancelled, ask, &mut progress)
             .unwrap_or_else(Outcome::Failed);
@@ -355,7 +420,9 @@ impl Agent {
                 turn.record_parts(parts)
                     .map_err(|_| internal("could not store who wrote the prompt"))?;
             }
-            feed.publish(&mut live, Event::Started(messages));
+            if !progress.again {
+                feed.publish(&mut live, Event::Started(messages));
+            }
             turn
         };
         let mut pending: Option<String> = None;
@@ -455,6 +522,8 @@ impl Agent {
 
 #[derive(Default)]
 struct Progress {
+    /// Listeners know about this turn from an earlier try.
+    again: bool,
     text: String,
     after_tools: usize,
     calls: u64,
@@ -525,6 +594,26 @@ fn cause<'a>(mut error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_that_started_again_counts_the_times_of_its_last_record() {
+        let limited = Event::Limited(Limited {
+            model: None,
+            problem: String::new(),
+            next: Next::Wait,
+            repeated: false,
+        });
+        let events = [
+            Event::Started(Vec::new()),
+            Event::Text("lost".into()),
+            limited,
+            Event::Text("kept".into()),
+        ];
+        let timed = |(at, event)| Timed { at, event };
+        let events: Vec<_> = (1..).zip(events).map(timed).collect();
+        assert_eq!(times(&events), [1, 4]);
+        assert_eq!(times(&events[..2]), [1, 2]);
+    }
 
     #[test]
     fn a_failed_turn_names_its_cause_but_no_outside_text() {

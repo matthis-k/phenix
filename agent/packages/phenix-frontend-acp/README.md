@@ -61,7 +61,8 @@ timing. Replay tool IDs are deterministic within replay and have a separate
 namespace from live IDs. Interrupted attempts retain the last durable tool
 boundary. Each recovery summary has a separate ACP message ID and carries
 `_meta["io.github.matthis-k.phenix-ai/recovery"] = true`. Display it as a
-journal notice, separate from the model's answer.
+journal notice, separate from the model's answer. A notice about a usage limit in the
+running turn has the same mark.
 Inspect tool-bearing interruptions with `phenix-agent recovery list --database PATH`
 and acknowledge the inspected revision before sending a new prompt.
 

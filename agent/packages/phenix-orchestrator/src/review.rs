@@ -7,34 +7,35 @@
 //! decides when it is over; no model can.
 use crate::{
     NO_PROJECT,
-    agents::{WORKTREES, orchestrator},
+    agents::WORKTREES,
+    ask::{self, Answer, Broke},
     changes::{self, Change, Reply},
     checks::{self, Check},
+    code,
     git::{self, Worktree},
-    tools::{offer, pick_model, shorten, text, texts, valid_name},
+    joint::{self, Joints},
+    tools::{offer, pick_effort, pick_model, shorten, text, texts, valid_name},
 };
 use phenix_agent::model::context::Skill;
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
 use phenix_sessions::{
-    Context, Files, Finished, Message, NewSession, Outcome, Parts, ProblemKind, Project, Service,
-    SessionPlugin, TurnResult,
+    Context, Files, Finished, Message, NewSession, Parts, Project, Service, SessionPlugin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const KIND: &str = "review";
 const VERDICT: &str = "review-verdict";
 const PATCH: usize = 64 * 1024;
 const ASSESSMENT: usize = 16 * 1024;
-const RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +50,7 @@ pub struct Reviews {
     options: Options,
     /// By ID of the parent and name.
     runs: Runs,
+    joints: Joints,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -84,13 +86,21 @@ struct Progress {
     round: usize,
     limit: Option<usize>,
     findings: Vec<Finding>,
-    /// The last verdict of the turn that runs now.
+    /// The model whose turn runs now. Only its verdict counts.
+    asked: Option<usize>,
+    /// The last verdict of that turn.
     verdict: Option<bool>,
     changes: Changes,
     /// The commit each model approved.
     approved: [Option<String>; 2],
     commit: String,
+    /// The commit each model has seen: it wrote or reviewed it to the end.
+    seen: [String; 2],
     checks: Vec<Check>,
+    /// The commit that the checks are about.
+    checked: Option<String>,
+    /// What the user decided since the review began.
+    decisions: Vec<String>,
     assessments: [String; 2],
     stops: Stops,
 }
@@ -120,6 +130,15 @@ enum End {
     Undecided,
     Stopped,
     Failed(String),
+}
+
+impl From<Broke> for End {
+    fn from(broke: Broke) -> Self {
+        match broke {
+            Broke::Stopped => Self::Stopped,
+            Broke::Failed(reason) => Self::Failed(reason),
+        }
+    }
 }
 
 impl From<String> for End {
@@ -163,6 +182,8 @@ struct Start {
     task: String,
     #[serde(default)]
     models: Vec<String>,
+    #[serde(default)]
+    efforts: Vec<String>,
     #[serde(default)]
     checks: Vec<String>,
     #[serde(default)]
@@ -229,6 +250,12 @@ impl Progress {
             .filter(|finding| finding.open && finding.by == by)
             .map(|finding| finding.id.as_str())
             .collect();
+        if self.asked != Some(by) {
+            return Ok(json!({
+                "recorded": true, "your_open_findings": own,
+                "approve": "not counted: it is not your turn",
+            }));
+        }
         if verdict.approve && !own.is_empty() {
             self.verdict = Some(false);
             return Err(format!(
@@ -251,7 +278,9 @@ impl Progress {
     /// Both approve the current commit, and nothing failed on it.
     fn agreed(&self) -> bool {
         let approved = |commit: &Option<String>| commit.as_ref() == Some(&self.commit);
-        self.approved.iter().all(approved) && self.checks.iter().all(|check| check.passed)
+        self.approved.iter().all(approved)
+            && approved(&self.checked)
+            && self.checks.iter().all(|check| check.passed)
     }
 }
 
@@ -281,47 +310,19 @@ impl Run {
         self.service.is_closed() || self.progress().stops != self.stops()
     }
 
-    fn send(&self, model: usize, text: &str) -> Result<mpsc::Receiver<TurnResult>, End> {
+    fn send(&self, model: usize, text: &str) -> Result<Answer, End> {
         if self.stopped() {
             return Err(End::Stopped);
         }
-        let (sender, receiver) = mpsc::channel();
-        let from = orchestrator(&self.service, &self.parent);
-        let message = Message::from_session(&self.parent, &from, text);
-        self.service
-            .send(&self.sessions[model], message, move |result| {
-                let _ = sender.send(result);
-            })?;
-        Ok(receiver)
+        let session = &self.sessions[model];
+        Ok(ask::send(&self.service, &self.parent, session, text)?)
     }
 
-    /// Wait for the answer. A provider that is briefly unavailable gets another
-    /// chance.
-    fn answer(
-        &self,
-        model: usize,
-        text: &str,
-        mut receiver: mpsc::Receiver<TurnResult>,
-    ) -> Result<String, End> {
-        let mut retries = RETRIES.iter();
-        loop {
-            let result = receiver.recv().map_err(|_| End::Stopped)?;
-            match result.outcome {
-                Outcome::Complete => return Ok(result.answer),
-                Outcome::Cancelled => return Err(End::Stopped),
-                Outcome::Failed(problem) => {
-                    if problem.kind == ProblemKind::Unavailable
-                        && let Some(delay) = retries.next()
-                    {
-                        thread::sleep(*delay);
-                        receiver = self.send(model, text)?;
-                        continue;
-                    }
-                    let name = &self.names[model];
-                    return Err(End::Failed(format!("{name}: {}", problem.message)));
-                }
-            }
-        }
+    fn answer(&self, model: usize, text: &str, answer: Answer) -> Result<String, End> {
+        ask::wait(answer, || self.send(model, text)).map_err(|end| match end {
+            End::Failed(reason) => End::Failed(format!("{}: {reason}", self.names[model])),
+            end => end,
+        })
     }
 
     fn ask(&self, model: usize, text: &str) -> Result<String, End> {
@@ -339,7 +340,16 @@ impl Run {
 
     /// Ask for a turn that ends with a verdict.
     fn judged(&self, model: usize, text: &str) -> Result<bool, End> {
-        self.progress().verdict = None;
+        {
+            let mut progress = self.progress();
+            (progress.asked, progress.verdict) = (Some(model), None);
+        }
+        let judged = self.verdict(model, text);
+        self.progress().asked = None;
+        judged
+    }
+
+    fn verdict(&self, model: usize, text: &str) -> Result<bool, End> {
         self.ask(model, text)?;
         if self.progress().verdict.is_none() {
             let reminder = format!("You did not call {VERDICT}. Call it now for this commit.");
@@ -396,18 +406,26 @@ impl Run {
         }
         let progress = self.progress();
         let checks: Vec<_> = progress.checks.iter().map(Check::describe).collect();
-        if checks.is_empty() {
+        if !self.checks.is_empty() && progress.checked.as_ref() != Some(&progress.commit) {
+            format!("Open findings:{text}\n\nThe checks have not run on the last commit.")
+        } else if checks.is_empty() {
             format!("Open findings:{text}")
         } else {
             format!("Open findings:{text}\n\n{}", checks.join("\n"))
         }
     }
 
-    fn write_prompt(&self, writer: usize, round: usize, decision: Option<&str>) -> String {
-        let mut text = format!("Round {round}: you write.");
-        if let Some(decision) = decision {
-            let _ = write!(text, "\n\nThe user decided: {decision}");
-        }
+    /// The user's decisions, which hold for both models until the end.
+    fn decisions(&self) -> String {
+        let progress = self.progress();
+        let decided = progress.decisions.iter();
+        decided
+            .map(|decision| format!("\n\nThe user decided: {decision}"))
+            .collect()
+    }
+
+    fn write_prompt(&self, writer: usize, round: usize) -> String {
+        let mut text = format!("Round {round}: you write.{}", self.decisions());
         if round == 1 {
             let other = shorten(&self.progress().assessments[1 - writer], ASSESSMENT);
             let _ = write!(
@@ -429,10 +447,14 @@ impl Run {
         text
     }
 
-    fn review_prompt(&self, round: usize, before: &str, changed: bool) -> Result<String, String> {
-        let commit = self.progress().commit.clone();
-        let patch = if changed {
-            let patch = self.tree.patch(before, &commit)?;
+    fn review_prompt(&self, reviewer: usize, round: usize) -> Result<String, String> {
+        let (seen, commit) = {
+            let progress = self.progress();
+            (progress.seen[reviewer].clone(), progress.commit.clone())
+        };
+        // Includes what an interrupted turn left.
+        let mut patch = if seen != commit {
+            let patch = self.tree.patch(&seen, &commit)?;
             format!(
                 "The other model wrote this change. Read the files for the rest.\n\n{}",
                 shorten(&patch, PATCH)
@@ -440,17 +462,32 @@ impl Run {
         } else {
             "The other model changed no file in this round.".into()
         };
+        if let Some(left_out) = checks::left_out(&self.tree) {
+            let _ = write!(patch, "\n\n{left_out}");
+        }
+        let decisions = self.decisions();
         Ok(format!(
-            "Round {round}: you review.\n\n{patch}\n\n{}\n\nJudge the whole work for the task, not \
+            "Round {round}: you review.{decisions}\n\n{patch}\n\n{}\n\nJudge the whole work for the task, not \
              only this change. Then call {VERDICT}. If you do not approve, you write next.",
             self.open_points()
         ))
     }
 
-    fn check(&self) {
+    /// Run the checks, unless they are about this commit already.
+    fn check(&self) -> Result<(), End> {
+        let commit = self.progress().commit.clone();
+        if self.progress().checked.as_ref() == Some(&commit) {
+            return Ok(());
+        }
         self.enter("the checks run".into());
         let checks = checks::run(&self.project, &self.tree, &self.checks, &|| self.stopped());
-        self.progress().checks = checks;
+        if self.stopped() {
+            // A check that was interrupted says nothing. Continuing runs them.
+            return Err(End::Stopped);
+        }
+        let mut progress = self.progress();
+        (progress.checks, progress.checked) = (checks, Some(commit));
+        Ok(())
     }
 
     fn tokens(&self) -> u64 {
@@ -458,7 +495,7 @@ impl Run {
         self.sessions.iter().map(tokens).sum()
     }
 
-    fn round(&self, round: usize, decision: Option<&str>) -> Result<(), End> {
+    fn round(&self, round: usize) -> Result<(), End> {
         let (began, tokens) = (Instant::now(), self.tokens());
         let writer = (round - 1) % 2;
         let reviewer = 1 - writer;
@@ -467,29 +504,35 @@ impl Run {
 
         self.enter(format!("round {round}: {} writes", self.names[writer]));
         self.service.set_writer(&self.sessions[writer], true);
-        let written = self.judged(writer, &self.write_prompt(writer, round, decision));
+        // The other model may run a check for the user. It ends now.
+        drop(checks::quiet(&self.tree));
+        let written = self.judged(writer, &self.write_prompt(writer, round));
         self.service.set_writer(&self.sessions[writer], false);
         let author = &self.models[writer];
         let message = format!("{}: round {round}\n\nWritten by {author}\n", self.name);
         // Keep the work of an interrupted turn, too.
+        let quiet = checks::quiet(&self.tree);
         let commit = self.tree.commit(author, &message)?;
-        let satisfied = written?;
+        drop(quiet);
         let changed = commit.is_some();
         if let Some(commit) = commit {
             let mut progress = self.progress();
             progress.approved = [None, None];
             progress.commit = commit;
+            progress.checks.clear();
         }
-        if changed || round == 1 {
-            self.check();
-        }
+        let satisfied = written?;
         let commit = self.progress().commit.clone();
+        self.progress().seen[writer] = commit.clone();
+        self.check()?;
         self.progress().approved[writer] = satisfied.then(|| commit.clone());
 
         if !self.progress().agreed() {
             self.enter(format!("round {round}: {} reviews", self.names[reviewer]));
-            let approved = self.judged(reviewer, &self.review_prompt(round, &before, changed)?)?;
-            self.progress().approved[reviewer] = approved.then(|| commit.clone());
+            let approved = self.judged(reviewer, &self.review_prompt(reviewer, round)?)?;
+            let mut progress = self.progress();
+            progress.approved[reviewer] = approved.then(|| commit.clone());
+            progress.seen[reviewer] = commit.clone();
         }
 
         let change = self.tree.change(&self.base, &before, &commit, author)?;
@@ -553,8 +596,8 @@ impl Run {
         change.publish(&self.service, &self.sessions[0]);
     }
 
-    fn drive(&self, mut decision: Option<String>) -> End {
-        let mut run = || -> Result<End, End> {
+    fn drive(&self) -> End {
+        let run = || -> Result<End, End> {
             if self.progress().assessments.iter().all(String::is_empty) {
                 self.assess()?;
             }
@@ -567,7 +610,7 @@ impl Run {
                     progress.round += 1;
                     progress.round
                 };
-                if let Err(end) = self.round(round, decision.take().as_deref()) {
+                if let Err(end) = self.round(round) {
                     // Continuing repeats the round.
                     self.progress().round -= 1;
                     return Err(end);
@@ -583,11 +626,15 @@ impl Run {
     /// Run in the background until the end, then report to the parent.
     fn launch(self: Arc<Self>, decision: Option<String>) {
         let stops = self.stops();
-        self.progress().stops = stops;
+        {
+            let mut progress = self.progress();
+            progress.stops = stops;
+            progress.decisions.extend(decision);
+        }
         thread::spawn(move || {
             let began = Instant::now();
             self.publish(None);
-            let end = self.drive(decision);
+            let end = self.drive();
             self.publish(None);
             let (phase, detail) = match &end {
                 End::Agreed => ("agreed", None),
@@ -641,9 +688,9 @@ impl Run {
                  on each open point and ask for a decision. Do not decide yourself. Then use \
                  review-continue."
             ),
-            End::Stopped => format!("Review {name} was stopped in round {round}."),
+            End::Stopped => format!("Review {name} was stopped after {round} complete rounds."),
             End::Failed(reason) => format!(
-                "Review {name} failed in round {round}: {reason}\nreview-continue tries again."
+                "Review {name} failed after {round} complete rounds: {reason}\nreview-continue tries again."
             ),
         };
         if commit == self.base {
@@ -658,6 +705,9 @@ impl Run {
             );
         }
         let _ = write!(text, "\n\n{}", self.open_points());
+        if let Some(left_out) = checks::left_out(&self.tree) {
+            let _ = write!(text, "\n\n{left_out}");
+        }
         // Otherwise the reader would think that nobody found anything.
         let closed = self.findings(false);
         if !closed.is_empty() {
@@ -705,6 +755,7 @@ impl Reviews {
         Self {
             options,
             runs: Runs::default(),
+            joints: Joints::default(),
         }
     }
 }
@@ -730,6 +781,14 @@ fn start(
         return Err("a review needs exactly two models".into());
     };
     let picked = [pick_model(service, first)?, pick_model(service, second)?];
+    let efforts = match arguments.efforts.as_slice() {
+        [] => [None, None],
+        [first, second] => [
+            pick_effort(Some(&picked[0]), first)?,
+            pick_effort(Some(&picked[1]), second)?,
+        ],
+        _ => return Err("give one effort for each of the two models, or none".into()),
+    };
     let checks = if arguments.checks.is_empty() {
         project.checks.keys().cloned().collect()
     } else {
@@ -748,21 +807,23 @@ fn start(
     let trees = service.directory().ok_or("no directory")?.join(WORKTREES);
     let tree = Worktree::create(&project.path, &trees, &arguments.name, base)?;
     let commit = tree.head()?;
-    let mut started = Vec::new();
-    for (index, model) in picked.iter().enumerate() {
+    let mut started: Vec<phenix_sessions::Info> = Vec::new();
+    for (index, (model, effort)) in picked.iter().zip(efforts).enumerate() {
         let session = NewSession {
             parent: parent.into(),
             name: format!("{}-{}-{}", arguments.name, index + 1, short(&model.id)),
             kind: Some(KIND.into()),
             model: Some(model.id.clone()),
+            effort,
             files: Files::Worktree(tree.path.clone()),
         };
         match service.start(&session) {
             Ok(info) => started.push(info),
             Err(error) => {
-                if started.is_empty() {
-                    tree.discard();
+                for info in &started {
+                    service.withdraw(&info.id);
                 }
+                tree.discard();
                 return Err(error);
             }
         }
@@ -788,11 +849,15 @@ fn start(
             round: 0,
             limit,
             findings: Vec::new(),
+            asked: None,
             verdict: None,
             changes: Changes::default(),
             approved: [None, None],
+            seen: [commit.clone(), commit.clone()],
             commit,
             checks: Vec::new(),
+            checked: None,
+            decisions: Vec::new(),
             assessments: Default::default(),
             stops: [None, None],
         }),
@@ -829,8 +894,10 @@ impl SessionPlugin for Reviews {
         let id = context.session.id.clone();
         let runs = self.runs.clone();
         if context.session.parent.is_some() {
-            if context.session.kind.as_deref() != Some(KIND) {
-                return Ok(parts);
+            match context.session.kind.as_deref() {
+                Some(KIND) => {}
+                Some(joint::KIND) => return joint::equip(context, &self.joints, parts),
+                _ => return Ok(parts),
             }
             parts.skills.push(Skill {
                 id: KIND.into(),
@@ -838,6 +905,7 @@ impl SessionPlugin for Reviews {
                 instructions: REVIEWER.into(),
             });
             parts = checks::offer_checks(context, parts)?;
+            parts = code::offer_code(context, parts)?;
             return offer(
                 parts,
                 VERDICT,
@@ -881,6 +949,7 @@ impl SessionPlugin for Reviews {
                 },
             );
         }
+        parts = joint::offer_start(context, &self.joints, parts)?;
         // Without a project there is nothing to review, but a stored
         // conversation may still contain these calls.
         let name = || ("name", text("Name of the review"), true);
@@ -904,6 +973,14 @@ impl SessionPlugin for Reviews {
                     "models",
                     texts("Two model IDs from agent-models. The first one writes first"),
                     true,
+                ),
+                (
+                    "efforts",
+                    texts(
+                        "How much each of the two models thinks: one of its efforts in \
+                         agent-models, or \"\" for its default. Empty: both defaults",
+                    ),
+                    false,
                 ),
                 (
                     "checks",
@@ -970,7 +1047,7 @@ impl SessionPlugin for Reviews {
 
     fn finished(&self, context: &Context, turn: &Finished) {
         let session = context.session;
-        let (Some(KIND), Some(parent), Some(words)) =
+        let (Some(KIND | joint::KIND), Some(parent), Some(words)) =
             (session.kind.as_deref(), &session.parent, &turn.from_user)
         else {
             return;
@@ -996,11 +1073,15 @@ mod tests {
             round: 1,
             limit: Some(1),
             findings: Vec::new(),
+            asked: None,
             verdict: None,
             changes: Changes::default(),
             approved: [None, None],
+            seen: Default::default(),
             commit: "c".into(),
             checks: Vec::new(),
+            checked: Some("c".into()),
+            decisions: Vec::new(),
             assessments: Default::default(),
             stops: [None, None],
         }
@@ -1019,6 +1100,7 @@ mod tests {
     #[test]
     fn an_approval_needs_the_own_findings_closed() {
         let mut progress = progress();
+        progress.asked = Some(0);
         assert!(
             progress
                 .judge(0, verdict(true, &["broken"], &[], &[]))
@@ -1028,7 +1110,15 @@ mod tests {
         assert!(progress.judge(0, verdict(true, &[], &[], &[])).is_err());
         assert!(progress.judge(0, verdict(true, &[], &["F9"], &[])).is_err());
         // The other model may approve although it does not share the finding.
-        progress.judge(1, verdict(true, &[], &[], &[])).unwrap();
+        let answer = progress.judge(1, verdict(true, &[], &[], &[])).unwrap();
+        // But only in its own turn.
+        assert!(
+            answer["approve"]
+                .as_str()
+                .unwrap()
+                .contains("not your turn")
+        );
+        assert_eq!(progress.verdict, Some(false));
         progress.judge(1, verdict(true, &[], &["F1"], &[])).unwrap();
         progress
             .judge(0, verdict(false, &[], &[], &["F1"]))
@@ -1047,10 +1137,13 @@ mod tests {
         assert!(!progress.agreed());
         progress.approved[1] = Some("c".into());
         assert!(progress.agreed());
+        progress.checked = Some("b".into());
+        assert!(!progress.agreed());
+        progress.checked = Some("c".into());
         progress.checks.push(Check {
             name: "test".into(),
             passed: false,
-            elapsed: Duration::ZERO,
+            elapsed: std::time::Duration::ZERO,
             output: String::new(),
         });
         assert!(!progress.agreed());

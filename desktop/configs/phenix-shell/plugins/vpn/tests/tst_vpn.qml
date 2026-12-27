@@ -73,6 +73,14 @@ Item {
             compare(Fixture.calls.length, 0);
         }
 
+        function test_snapshot_that_lasts_until_the_next_change_does_not_expire() {
+            NordVPN.acceptSnapshot(JSON.stringify({revision: "initial", enabled: true, target: "Germany",
+                phase: "connected", untilChange: true, publishedMs: Date.now() - 3600000,
+                details: "Status: Connected\nCity: Berlin\nCountry: Germany"}));
+            verify(NordVPN.snapshotLive);
+            verify(VpnService.connected);
+        }
+
         function test_stale_snapshot_and_pending_command_cannot_restore_connection() {
             const data = {revision: "initial", enabled: true, target: "Germany", phase: "connected",
                 publishedMs: Date.now() - 36000, details: "Status: Connected"};

@@ -44,6 +44,7 @@ pub fn parse_models(body: &[u8], protocol: &str) -> Result<Vec<ModelListing>, Fa
             id: id.to_owned(),
             label: label.map(str::to_owned),
             images: images(entry),
+            efforts: efforts(entry),
         });
     }
     Ok(models)
@@ -81,6 +82,42 @@ fn images(entry: &Value) -> Option<bool> {
         .find_map(Value::as_array)
         .map(|inputs| inputs.iter().any(is_image))
     })
+}
+
+/// The levels of effort that a request may name, from low to high.
+fn efforts(entry: &Value) -> Vec<String> {
+    let texts = |levels: &Value| -> Option<Vec<String>> {
+        let levels = levels.as_array()?.iter();
+        Some(levels.filter_map(Value::as_str).map(Into::into).collect())
+    };
+    let capabilities = &entry["capabilities"];
+    // OpenCode: a list.
+    if let Some(levels) = texts(&capabilities["reasoning"]["effort"]) {
+        return levels;
+    }
+    // Anthropic: one entry for each level.
+    if capabilities["effort"]["supported"] == true {
+        return ["low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .filter(|level| capabilities["effort"][level]["supported"] == true)
+            .map(Into::into)
+            .collect();
+    }
+    // OpenRouter: a list from high to low, or null if every level works.
+    // <https://openrouter.ai/docs/guides/best-practices/reasoning-tokens>
+    let reasoning = &entry["reasoning"];
+    let mut levels = match reasoning.get("supported_efforts") {
+        None => Vec::new(),
+        Some(Value::Null) => ["max", "xhigh", "high", "medium", "low", "minimal", "none"]
+            .map(Into::into)
+            .into(),
+        Some(levels) => texts(levels).unwrap_or_default(),
+    };
+    if reasoning["mandatory"] == true {
+        levels.retain(|level| level != "none");
+    }
+    levels.reverse();
+    levels
 }
 
 /// A general type, or a media type such as `image/png`.
@@ -141,6 +178,38 @@ mod tests {
             ["bare"]
         );
         assert!(ids(json!({"data": []}), "any").is_empty());
+    }
+
+    #[test]
+    fn levels_of_effort_come_from_the_list() {
+        let yes = json!({"supported": true});
+        let list = json!({"data": [
+            {"id": "opencode", "capabilities": {"reasoning": {"effort": ["low", "max"]}}},
+            {"id": "anthropic", "capabilities": {"effort": {
+                "supported": true, "low": yes, "high": yes, "max": {"supported": false}, "xhigh": null}}},
+            {"id": "old", "capabilities": {"effort": {"supported": false, "low": yes}}},
+            {"id": "openrouter", "reasoning": {"supported_efforts": ["high", "low", "none"], "mandatory": true}},
+            {"id": "any", "reasoning": {"supported_efforts": null, "mandatory": false}},
+            {"id": "fixed", "reasoning": {"mandatory": false}},
+            {"id": "silent"},
+        ]});
+        let found: Vec<_> = parse_models(list.to_string().as_bytes(), "any")
+            .unwrap()
+            .into_iter()
+            .map(|model| model.efforts.join(" "))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "low max",
+                "low high",
+                "",
+                "low high",
+                "none minimal low medium high xhigh max",
+                "",
+                "",
+            ]
+        );
     }
 
     #[test]

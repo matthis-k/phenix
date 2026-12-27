@@ -1,6 +1,6 @@
 -- A picker that works like choosing a file in a set of folders: aligned
--- folders at the top, entries inside, one key to go in, one to go back and one
--- to filter.
+-- folders at the top, entries inside, one key to go in, one to go back, one to
+-- accept and one to filter. An entry can be accepted as it is or opened, too.
 -- Folder contents may arrive later. It knows nothing about models or accounts.
 local surface = require("phenix_nvim.ui.auth").surface
 
@@ -16,6 +16,8 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field label string
 ---@field detail? string
 ---@field current? boolean marks the entry in use
+---@field setting? string its setting, shown behind the detail
+---@field variants? PhenixTreeEntry[] the same with each setting, one level below
 ---@field value any passed to `on_choose`
 ---@field run? fun() an action instead of a choice; the picker stays open
 
@@ -43,6 +45,7 @@ local namespace = vim.api.nvim_create_namespace("phenix-tree")
 ---@field on_choose fun(value: any)
 ---@field on_cancel fun()
 ---@field on_reload? fun(folder: PhenixTreeFolder?)
+---@field variants? string what the variants of an entry differ in
 ---@field remove? { label: string, run: fun(folder: PhenixTreeFolder) } what "x" does to a folder
 
 local function matches(text, words)
@@ -84,7 +87,7 @@ function M.open(options)
           and matches(label .. " " .. (entry.detail or ""), words)
         then
           result[#result + 1] = { key = parent.id .. "\0" .. entry.label .. "\0" .. index,
-            label = label, detail = entry.detail, current = entry.current, entry = entry }
+            label = label, detail = entry.detail, current = entry.current, entry = entry, parent = parent }
         end
       end
     end
@@ -170,6 +173,12 @@ function M.open(options)
     end
     for _, row in ipairs(rows) do
       row.cells = row.cells or row.detail and { { { row.detail, colors.MUTED } } } or {}
+      local setting = row.entry and row.entry.setting
+      if setting then
+        row.cells = { row.cells[1] or {}, { { setting, "Special" } } }
+      elseif row.entry and row.entry.variants then
+        row.cells = { row.cells[1] or {}, { { options.variants .. " ›", colors.MUTED } } }
+      end
       measure(0, row.label)
       for column, cell in ipairs(row.cells) do measure(column, plain(cell)) end
       if row.heading then
@@ -244,6 +253,9 @@ function M.open(options)
     vim.api.nvim_win_set_cursor(win, { placed, 0 })
     if target == 1 then show_top() end
     local footer = folder and "h back" or "l open"
+    if folder and vim.iter(rows):any(function(row) return row.entry and row.entry.variants end) then
+      footer = footer .. "   l " .. options.variants
+    end
     for _, candidate in ipairs(options.remove and (folder and { folder } or folders) or {}) do
       if candidate.removable then
         footer = footer .. "   x " .. options.remove.label
@@ -251,7 +263,8 @@ function M.open(options)
       end
     end
     vim.api.nvim_win_set_config(win, {
-      title = " " .. options.title .. (folder and " / " .. folder.label or "") .. " ",
+      title = " " .. options.title .. (folder and folder.parent and " / " .. folder.parent.label or "")
+        .. (folder and " / " .. folder.label or "") .. " ",
       footer = prompt and " Enter choose   ↑/↓ move   Esc clear filter "
         or " Enter choose   " .. footer .. "   / filter   r reload   q close ",
       footer_pos = "left",
@@ -283,7 +296,7 @@ function M.open(options)
 
   local function enter(target)
     remember()
-    if target then selected["\0"] = target.id end
+    if target and not target.parent then selected["\0"] = target.id end
     folder, query = target, ""
     close_prompt()
     render()
@@ -291,7 +304,7 @@ function M.open(options)
 
   local function back()
     if query ~= "" then query = "" render() return end
-    if folder then enter(nil) end
+    if folder then enter(folder.parent) end
   end
 
   local function move(step)
@@ -320,6 +333,14 @@ function M.open(options)
     if row.up then back() return end
     if row.run and not inside then remember() row.run() return end
     if row.folder then enter(row.folder) return end
+    if inside then
+      -- Going in never accepts anything.
+      if row.entry.variants then
+        enter({ id = row.key, label = row.entry.label, entries = row.entry.variants,
+          parent = row.parent, bar = row.parent.bar })
+      end
+      return
+    end
     if row.entry.run then row.entry.run() return end
     settle(function() options.on_choose(row.entry.value) end)
   end
@@ -371,7 +392,7 @@ function M.open(options)
   map(buffer, "n", { "j", "<Down>", "<C-n>" }, function() move(vim.v.count1) end)
   map(buffer, "n", { "k", "<Up>", "<C-p>" }, function() move(-vim.v.count1) end)
   map(buffer, "n", { "/", "i" }, filter)
-  map(buffer, "n", { "r" }, function() if options.on_reload then options.on_reload(folder) end end)
+  map(buffer, "n", { "r" }, function() if options.on_reload then options.on_reload(folder and folder.parent or folder) end end)
   map(buffer, "n", { "x" }, function()
     local row = cursor_row()
     local target = folder or row and row.folder

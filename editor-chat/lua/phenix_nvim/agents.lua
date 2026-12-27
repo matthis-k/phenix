@@ -2,6 +2,7 @@
 -- and the status line all say it with these words.
 local model = require("phenix_nvim.transcript.model")
 local runtime = require("phenix_nvim.runtime")
+local waiting = require("phenix_nvim.waiting")
 local tool_view = require("phenix_nvim.transcript.tool_view")
 require("phenix_nvim.transcript.views")
 
@@ -30,6 +31,8 @@ local function activity(agent, step)
   local state = agent.state
   if agent.asking then
     return "asks", "needs permission"
+  elseif waiting.waits(agent) then
+    return "blocked", "waits for usage, tries again at " .. waiting.next_try(agent)
   elseif state == "blocked" then
     return "blocked", BLOCKED[agent.blocked] or agent.problem or "blocked"
   elseif state == "running" then

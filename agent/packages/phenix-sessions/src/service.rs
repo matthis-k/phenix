@@ -1,7 +1,8 @@
 //! The open sessions of one process, their queues and their limits.
 use crate::{
-    Account, Agent, Answer, Composed, Context, Event, Feed, Finished, Outcome, Parts, Problem,
-    ProblemKind, Question, SessionPlugin, Timed, TurnResult, turn::tokens,
+    Account, Agent, Answer, Composed, Context, Event, Feed, Finished, Limited, Next, Outcome,
+    Parts, Problem, ProblemKind, Question, SessionPlugin, Timed, TurnResult, now, summary,
+    turn::tokens,
 };
 use phenix_agent::{
     UserPrompt,
@@ -20,7 +21,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Who wrote a message.
@@ -84,7 +85,7 @@ impl Message {
 
     /// What [`Message::split`] needs to undo `join`. Nothing for one message of
     /// the user.
-    pub(crate) fn parts(messages: &[Self]) -> Vec<PromptPart> {
+    pub fn parts(messages: &[Self]) -> Vec<PromptPart> {
         if let [message] = messages
             && message.origin == Origin::User
         {
@@ -149,7 +150,8 @@ pub enum State {
     Running,
     /// Was told to stop and has not ended yet.
     Stopping,
-    /// Cannot go on without the user. Waiting messages are kept.
+    /// Cannot go on now. Waiting messages are kept. Only a usage limit with
+    /// [`Info::retry_at`] can end without the user.
     Blocked(Block),
     /// The host composes it again, for example with another model.
     Switching,
@@ -243,12 +245,21 @@ pub struct Info {
     pub model: Option<String>,
     /// Whose usage limits apply.
     pub account: Option<Account>,
+    /// What a client would send to select the same model and effort, except the
+    /// revision of a catalog.
+    pub selection: Option<serde_json::Value>,
     pub files: Files,
     pub state: State,
     /// How the last turn in this process ended.
     pub last: Option<Last>,
     /// Why the session is blocked, or why the last turn failed.
     pub problem: Option<String>,
+    /// When a session that reached a usage limit tries again by itself, in
+    /// milliseconds since 1970.
+    pub retry_at: Option<u64>,
+    /// The model that reached a usage limit, if this session went on with
+    /// another one because of it.
+    pub instead_of: Option<String>,
     /// The running turn waits until the user allows or denies a tool.
     pub asking: bool,
     /// Messages that wait for a turn.
@@ -273,10 +284,13 @@ impl Info {
             kind: None,
             model: None,
             account: None,
+            selection: None,
             files: Files::None,
             state: State::Stored,
             last: None,
             problem: None,
+            retry_at: None,
+            instead_of: None,
             asking: false,
             queued: 0,
             tokens: 0,
@@ -309,6 +323,9 @@ pub struct Limits {
 pub struct ModelInfo {
     pub id: String,
     pub label: String,
+    /// Levels of effort to choose from, from low to high. Empty if the provider
+    /// reports none.
+    pub efforts: Vec<String>,
 }
 
 /// Which files a started session may use.
@@ -330,7 +347,24 @@ pub struct NewSession {
     pub kind: Option<String>,
     /// `None` uses the parent's model.
     pub model: Option<String>,
+    /// `None` uses the model's default, or the parent's effort with its model.
+    pub effort: Option<String>,
     pub files: Files,
+}
+
+/// How a turn goes on after its model reached a usage limit.
+pub enum Route {
+    /// With the model that the session has.
+    Same,
+    /// With another model, already bound to the session.
+    Other(Box<Composed>),
+    /// No allowed model has usage left.
+    Wait {
+        /// When a provider says that this changes, in milliseconds since 1970.
+        until: Option<u64>,
+        /// Another model may have usage earlier, but its provider does not say when.
+        maybe_sooner: bool,
+    },
 }
 
 /// The host's side of starting sessions. It decides which accounts, models and
@@ -346,6 +380,21 @@ pub trait Factory: Send + Sync {
     /// Compose a stored session again.
     fn load(&self, _id: &str) -> Result<(Agent, Info), String> {
         Err("this program cannot open stored sessions".into())
+    }
+    /// Choose the model that goes on with a turn of this session. `refused` are
+    /// the selections that reached a limit since the last wait. `None` ends the
+    /// turn, and the session is blocked until the user acts.
+    fn route(&self, _session: &Info, _refused: &[serde_json::Value]) -> Option<Route> {
+        None
+    }
+    /// Let a model that the user chose for this write about a task that waits for
+    /// usage. Returns the name of the model and its text.
+    fn summarize(
+        &self,
+        _request: &str,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, String), String> {
+        Err("this program has no model for summaries".into())
     }
 }
 
@@ -397,6 +446,32 @@ struct Queued {
     done: Option<Done>,
 }
 
+/// The tries of one turn.
+#[derive(Default)]
+struct Trial {
+    /// The selections that were refused since the last wait.
+    refused: Vec<serde_json::Value>,
+    /// The model that reached the limit, and what it reported.
+    limited: Option<(Option<String>, String)>,
+    /// The turn runs on a model that the user did not choose for it.
+    moved: bool,
+    waits: usize,
+}
+
+struct Wanted {
+    stop: bool,
+    done: Box<dyn FnOnce(Result<(), String>) + Send>,
+}
+
+/// Why a wait for usage is over.
+#[derive(PartialEq, Eq)]
+enum Resume {
+    Time,
+    /// The user switched the model or wrote a message.
+    Unblocked,
+    Stopped,
+}
+
 const RUN: u8 = 0;
 const CANCEL: u8 = 1;
 const OVER_BUDGET: u8 = 2;
@@ -412,6 +487,10 @@ struct Entry {
     /// Leaves the table when its turn has ended.
     closing: bool,
     block: Option<Block>,
+    /// The session's thread holds a turn that waits for usage.
+    paused: bool,
+    /// The user wants to read the state of the task that waits.
+    wanted: Option<Wanted>,
     /// Counts stops, so that a start in progress can notice one.
     stops: u64,
     /// Turns that the user did not start.
@@ -450,12 +529,26 @@ impl Entry {
 
     fn block(&mut self, block: Block, problem: String) {
         self.block = Some(block);
+        self.info.retry_at = None;
         self.info.problem = Some(problem);
     }
 
     fn unblock(&mut self) {
         if self.block.take().is_some() {
             self.info.problem = None;
+            self.info.retry_at = None;
+        }
+    }
+
+    /// Use another composition of the same journal.
+    fn adopt(&mut self, agent: Agent, info: Info) {
+        self.history = agent.history().clone();
+        self.kernel = Arc::downgrade(agent.kernel());
+        *lock(&self.agent) = agent;
+        if info.model.is_some() {
+            self.info.model = info.model;
+            self.info.account = info.account;
+            self.info.selection = info.selection;
         }
     }
 
@@ -551,6 +644,13 @@ impl Default for Service {
     }
 }
 
+/// Between two tries of a turn that waits for usage, unless a provider says when
+/// it has some again. The last one repeats.
+const WAIT_MINUTES: [u64; 4] = [5, 15, 30, 60];
+/// How often a wait looks at the clock. A computer that slept stops the timer of
+/// a thread, not the clock.
+const CLOCK: Duration = Duration::from_secs(20);
+
 /// Keeps an idle session from starting a turn.
 pub struct Reservation {
     service: Service,
@@ -564,12 +664,9 @@ impl Reservation {
     pub fn replace(&self, agent: Agent, info: Info, switched: bool) {
         let mut table = lock(&self.service.0.table);
         if let Some(entry) = table.sessions.get_mut(&self.id) {
-            entry.history = agent.history().clone();
-            entry.kernel = Arc::downgrade(agent.kernel());
-            *lock(&entry.agent) = agent;
-            if info.model.is_some() {
-                entry.info.model = info.model;
-                entry.info.account = info.account;
+            entry.adopt(agent, info);
+            if switched {
+                entry.info.instead_of = None;
             }
             let solved = match entry.block {
                 Some(Block::SignIn) => true,
@@ -850,6 +947,8 @@ impl Service {
                 reserved: false,
                 closing: false,
                 block: None,
+                paused: false,
+                wanted: None,
                 stops: 0,
                 turns: 0,
                 history: agent.history().clone(),
@@ -926,10 +1025,7 @@ impl Service {
             table.sessions.get(parent).is_none_or(|e| e.stops != stops)
         };
         if stopped && started.is_ok() {
-            self.stop(&id);
-            if self.info(parent).is_none() {
-                let _ = self.close_session(&id);
-            }
+            self.withdraw(&id);
             return Err("the parent session was stopped".into());
         }
         started
@@ -960,7 +1056,7 @@ impl Service {
             let by_user = message.origin == Origin::User;
             // Whoever started the session could wait forever. A report to the
             // user's own session waits with the other messages.
-            if entry.block.is_some() && !by_user && entry.info.parent.is_some() {
+            if entry.block.is_some() && !entry.paused && !by_user && entry.info.parent.is_some() {
                 let problem = entry.info.problem.as_deref().unwrap_or_default();
                 return Err(format!(
                     "the session is blocked until the user acts: {problem}"
@@ -1023,6 +1119,32 @@ impl Service {
         }
     }
 
+    /// Let another model write the state of a task that waits for usage, and then
+    /// `stop` it or let it wait on. If nothing could be written, it waits on.
+    /// `done` runs once.
+    pub fn summarize(
+        &self,
+        id: &str,
+        stop: bool,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let refused = {
+            let mut table = lock(&self.0.table);
+            match table.sessions.get_mut(id) {
+                Some(entry) if entry.paused && entry.wanted.is_none() => {
+                    let done = Box::new(done);
+                    entry.wanted = Some(Wanted { stop, done });
+                    None
+                }
+                _ => Some(done),
+            }
+        };
+        match refused {
+            Some(done) => done(Err("the session does not wait for usage".into())),
+            None => self.0.wake.notify_all(),
+        }
+    }
+
     /// Block a session whose account is gone. Its turn fails with `problem`,
     /// and its messages wait.
     pub fn sign_out(&self, id: &str, problem: &str) {
@@ -1060,13 +1182,26 @@ impl Service {
     /// cannot be opened again. Returns the IDs. A started session closes only
     /// with its parent, which may wait for its report.
     pub fn close_session(&self, id: &str) -> Result<Vec<String>, String> {
-        let ids: Vec<_> = {
-            let mut table = lock(&self.0.table);
+        {
+            let table = lock(&self.0.table);
             let entry = table.sessions.get(id).ok_or("unknown session")?;
             let parent = entry.info.parent.as_ref();
             if parent.is_some_and(|parent| table.sessions.contains_key(parent)) {
                 return Err("close the session that started this one".into());
             }
+        }
+        Ok(self.remove(id))
+    }
+
+    /// Close a session that [`Self::start`] returned but that nobody will use,
+    /// for example because another one that it needs could not start.
+    pub fn withdraw(&self, id: &str) {
+        self.remove(id);
+    }
+
+    fn remove(&self, id: &str) -> Vec<String> {
+        let ids: Vec<_> = {
+            let mut table = lock(&self.0.table);
             let ids: Vec<_> = std::iter::once(id.to_owned())
                 .chain(table.children(id).map(|entry| entry.info.id.clone()))
                 .collect();
@@ -1081,7 +1216,7 @@ impl Service {
         for id in &ids {
             self.forget(id);
         }
-        Ok(ids)
+        ids
     }
 
     /// Whether the session was closed but its turn has not ended.
@@ -1098,7 +1233,7 @@ impl Service {
             table
                 .sessions
                 .extract_if(id.to_owned()..=id.to_owned(), |_, entry| {
-                    entry.closing && entry.running.is_none()
+                    entry.closing && entry.running.is_none() && !entry.paused
                 })
                 .next()
         };
@@ -1276,11 +1411,242 @@ impl Service {
         self.announce(id);
     }
 
+    /// Say why a turn was stopped if it was not the user who did it.
+    fn explain_stop(&self, id: &str, signal: &AtomicU8, mut result: TurnResult) -> TurnResult {
+        if result.outcome != Outcome::Cancelled {
+            return result;
+        }
+        let problem = match signal.load(Ordering::Acquire) {
+            OVER_BUDGET => self
+                .limits()
+                .and_then(|limits| limits.tokens)
+                .map(|limit| Problem::new(ProblemKind::Limit, budget_reached(limit))),
+            SIGNED_OUT => self.info(id).and_then(|info| {
+                let kind = ProblemKind::Model(Some(Need::SignIn));
+                Some(Problem::new(kind, info.problem?))
+            }),
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            result.outcome = Outcome::Failed(problem);
+        }
+        result
+    }
+
+    /// After a usage limit, find a model that can go on, or wait until there is
+    /// one. `true`: run the same messages again.
+    fn goes_on(
+        &self,
+        id: &str,
+        turn: &[Message],
+        feed: &Feed,
+        signal: &Arc<AtomicU8>,
+        result: &mut TurnResult,
+        trial: &mut Trial,
+    ) -> bool {
+        let Outcome::Failed(problem) = &result.outcome else {
+            return false;
+        };
+        match problem.kind {
+            ProblemKind::Model(Some(Need::Allowance)) => {}
+            // The user did not choose this model for the turn, so it is no
+            // reason to end it.
+            ProblemKind::Model(Some(_)) if trial.moved => {}
+            _ => return false,
+        }
+        let (Some(setup), Some(mut session)) = (self.setup(), self.info(id)) else {
+            return false;
+        };
+        trial.refused.extend(session.selection.clone());
+        if !trial.moved || trial.limited.is_none() {
+            trial.limited = Some((session.model.clone(), problem.message.clone()));
+        }
+        let (model, problem) = trial.limited.clone().expect("set above");
+        let limited = |next, repeated| {
+            Event::Limited(Limited {
+                model: model.clone(),
+                problem: problem.clone(),
+                next,
+                repeated,
+            })
+        };
+        while signal.load(Ordering::Acquire) == RUN {
+            let (until, maybe_sooner) = match setup.factory.route(&session, &trial.refused) {
+                None => return false,
+                Some(Route::Same) if trial.refused.is_empty() => return true,
+                Some(Route::Same) => (None, true),
+                Some(Route::Other(composed)) => {
+                    let (agent, info) = *composed;
+                    let next = Next::Model(info.model.clone());
+                    self.go_on_with(id, agent, info, model.clone());
+                    feed.note(limited(next, false));
+                    self.announce(id);
+                    trial.moved = true;
+                    return true;
+                }
+                Some(Route::Wait {
+                    until,
+                    maybe_sooner,
+                }) => (until, maybe_sooner),
+            };
+            feed.note(limited(Next::Wait, trial.waits > 0));
+            let minutes = WAIT_MINUTES[trial.waits.min(WAIT_MINUTES.len() - 1)];
+            trial.waits += 1;
+            let guess = now() + minutes * 60_000;
+            let at = match until {
+                Some(until) if maybe_sooner => until.min(guess),
+                Some(until) => until,
+                None => guess,
+            };
+            trial.refused.clear();
+            trial.moved = false;
+            match self.pause(id, turn, feed, signal, &problem, at) {
+                Resume::Stopped => break,
+                Resume::Unblocked => return true,
+                Resume::Time => {}
+            }
+            let Some(info) = self.info(id) else { break };
+            session = info;
+        }
+        signal.store(CANCEL, Ordering::Release);
+        result.outcome = Outcome::Cancelled;
+        false
+    }
+
+    /// Write the state of a waiting task, and stop it if the user wants that.
+    fn write_state(
+        &self,
+        id: &str,
+        turn: &[Message],
+        feed: &Feed,
+        wanted: Wanted,
+        cancelled: &dyn Fn() -> bool,
+    ) {
+        let written = (|| {
+            let (history, unread) = {
+                let table = lock(&self.0.table);
+                let entry = table.sessions.get(id).ok_or("unknown session")?;
+                let unread = entry.queue.iter().map(|queued| queued.message.clone());
+                (entry.history.clone(), unread.collect::<Vec<_>>())
+            };
+            let request = summary::request(&history, turn, &unread, &self.children(id));
+            let setup = self.setup().ok_or("this program cannot start sessions")?;
+            let (model, text) = setup.factory.summarize(&request, cancelled)?;
+            if cancelled() {
+                return Err("the session was stopped".into());
+            }
+            if wanted.stop {
+                // The turn has no other answer. Without a place in the journal
+                // the user can still read this one now.
+                let answer = format!("State until now, written by {model}:\n\n{text}");
+                let _ = history.answer(Message::join(turn), Message::parts(turn), answer);
+            }
+            feed.note(Event::Summary { model, text });
+            Ok(())
+        })();
+        if written.is_ok() && wanted.stop {
+            self.stop(id);
+        }
+        (wanted.done)(written);
+    }
+
+    /// Give the running session a composition with another model.
+    fn go_on_with(&self, id: &str, agent: Agent, info: Info, limited: Option<String>) {
+        if let Some(entry) = lock(&self.0.table).sessions.get_mut(id) {
+            // Back to the model that the user chose.
+            let back = entry.info.instead_of == info.model;
+            entry.info.instead_of = limited.filter(|_| !back);
+            entry.adopt(agent, info);
+        }
+    }
+
+    /// Let the turn wait at a usage limit. Until then the user can switch the
+    /// model, send a message to try again at once, or stop it.
+    fn pause(
+        &self,
+        id: &str,
+        turn: &[Message],
+        feed: &Feed,
+        signal: &Arc<AtomicU8>,
+        problem: &str,
+        at: u64,
+    ) -> Resume {
+        let mut table = lock(&self.0.table);
+        let Some(entry) = table.sessions.get_mut(id) else {
+            return Resume::Stopped;
+        };
+        if signal.load(Ordering::Acquire) != RUN {
+            return Resume::Stopped;
+        }
+        let stops = entry.stops;
+        entry.running = None;
+        entry.paused = true;
+        entry.block(Block::UsageLimit, problem.into());
+        entry.info.retry_at = Some(at);
+        drop(table);
+        self.0.wake.notify_all();
+        self.announce(id);
+        let mut table = lock(&self.0.table);
+        let ended = |entry: Option<&Entry>| {
+            let closed = self.0.closed.load(Ordering::Acquire);
+            closed || entry.is_none_or(|entry| entry.closing || entry.stops != stops)
+        };
+        let resume = loop {
+            let Some(entry) = table
+                .sessions
+                .get_mut(id)
+                .filter(|entry| !ended(Some(entry)))
+            else {
+                break Resume::Stopped;
+            };
+            if let Some(wanted) = entry.wanted.take() {
+                drop(table);
+                let cancelled = || ended(lock(&self.0.table).sessions.get(id));
+                self.write_state(id, turn, feed, wanted, &cancelled);
+                table = lock(&self.0.table);
+                continue;
+            }
+            let left = at.saturating_sub(now());
+            match entry.block {
+                _ if entry.reserved => {}
+                None => break Resume::Unblocked,
+                Some(Block::UsageLimit) if left == 0 => break Resume::Time,
+                Some(_) => {}
+            }
+            // A sign-in may take longer than the wait.
+            let nap = match left {
+                0 => CLOCK,
+                left => CLOCK.min(Duration::from_millis(left)),
+            };
+            table = self
+                .0
+                .wake
+                .wait_timeout(table, nap)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        };
+        let mut unwanted = None;
+        if let Some(entry) = table.sessions.get_mut(id) {
+            if entry.block == Some(Block::UsageLimit) {
+                entry.unblock();
+            }
+            entry.paused = false;
+            entry.running = Some(signal.clone());
+            unwanted = entry.wanted.take();
+        }
+        drop(table);
+        if let Some(wanted) = unwanted {
+            (wanted.done)(Err("the session does not wait any more".into()));
+        }
+        self.announce(id);
+        resume
+    }
+
     fn drive(&self, id: &str, feed: &Arc<Feed>, mut worker: JobWorker) {
         while let Some((batch, signal)) = self.next_turn(id, feed) {
             self.announce(id);
             let agent = lock(&self.0.table).sessions[id].agent.clone();
-            let messages = batch.iter().map(|q| q.message.clone()).collect();
+            let messages: Vec<_> = batch.iter().map(|q| q.message.clone()).collect();
             let cancelled = || signal.load(Ordering::Acquire) != RUN;
             let mut ask = |question: &Question| {
                 self.asking(id, true);
@@ -1291,23 +1657,21 @@ impl Service {
                 self.asking(id, false);
                 answer.unwrap_or(Answer::Deny)
             };
-            let mut result = lock(&agent).turn(messages, &mut worker, feed, &cancelled, &mut ask);
-            if result.outcome == Outcome::Cancelled {
-                let problem = match signal.load(Ordering::Acquire) {
-                    OVER_BUDGET => self
-                        .limits()
-                        .and_then(|limits| limits.tokens)
-                        .map(|limit| Problem::new(ProblemKind::Limit, budget_reached(limit))),
-                    SIGNED_OUT => self.info(id).and_then(|info| {
-                        let kind = ProblemKind::Model(Some(Need::SignIn));
-                        Some(Problem::new(kind, info.problem?))
-                    }),
-                    _ => None,
-                };
-                if let Some(problem) = problem {
-                    result.outcome = Outcome::Failed(problem);
+            let mut trial = Trial::default();
+            let result = loop {
+                let again = trial.limited.is_some();
+                let mut result = lock(&agent).attempt(
+                    messages.clone(),
+                    again,
+                    &mut worker,
+                    feed,
+                    &cancelled,
+                    &mut ask,
+                );
+                if !self.goes_on(id, &messages, feed, &signal, &mut result, &mut trial) {
+                    break self.explain_stop(id, &signal, result);
                 }
-            }
+            };
             feed.end(&result);
             self.finished(id, &batch, &result, &cancelled);
             let review = match result.outcome {

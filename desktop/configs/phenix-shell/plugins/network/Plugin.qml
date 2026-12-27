@@ -25,6 +25,12 @@ ShellPlugin {
         links: Shell.contributions("network.links")
     }
 
+    NetworkSignIn {
+        connectivity: model.connectivity
+        networkName: model.wifi.connectedSsid
+        waiting: model.links.find(link => link.checked && !link.connected)?.label ?? ""
+    }
+
     NetworkActions {
         id: actions
         network: model

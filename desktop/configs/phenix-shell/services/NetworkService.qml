@@ -32,7 +32,6 @@ Singleton {
     property string wifiDeviceName: ""
     property bool hasWiredConnection: false
     property string wiredDeviceName: ""
-    property string wiredAddress: ""
 
     readonly property bool available: wifiHardwareEnabled || hasWiredConnection
     readonly property bool connected: connectedSsid !== "" || hasWiredConnection
@@ -344,7 +343,6 @@ Singleton {
             root.hasWiredConnection = state.hasWiredConnection;
             root.wifiDeviceName = state.wifiDeviceName;
             root.wiredDeviceName = state.wiredDeviceName;
-            root.wiredAddress = state.wiredAddress;
             root.tracer.debug("wiredOutputParsed", function() { return { hasWired: state.hasWiredConnection, wifiDevice: state.wifiDeviceName } });
         }
         onOperationFinished: function(kind, success, message) {

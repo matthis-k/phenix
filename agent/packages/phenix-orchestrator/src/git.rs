@@ -1,11 +1,12 @@
 //! Private Git worktrees. The user's checkout and branches never change: a
 //! worktree has a detached HEAD, and its commits appear on a branch
-//! `phenix/<name>` that the user can merge.
+//! `phenix/<name>` that the user can merge. If the user has that one checked out
+//! or moved it, the next commits appear on `phenix/<name>-2`, and so on.
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -53,6 +54,94 @@ fn run(command: &mut Command, input: Option<&str>) -> Result<String, String> {
         return Err(format!("git: {}", error.trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The files that Git knows or would add, in the project or in a worktree of it.
+pub enum Files {
+    Project(PathBuf),
+    Worktree(Worktree),
+}
+
+impl Files {
+    pub fn of(project: &Path, worktree: Option<&Path>) -> Result<Self, String> {
+        Ok(match worktree {
+            Some(path) => Self::Worktree(Worktree::open(project, path)?),
+            None => Self::Project(project.into()),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        match self {
+            Self::Project(path) => path,
+            Self::Worktree(tree) => &tree.path,
+        }
+    }
+
+    fn git(&self) -> Command {
+        let mut command = match self {
+            Self::Project(path) => git(path),
+            Self::Worktree(tree) => tree.git(),
+        };
+        // A path from a model is a path and no pattern.
+        command.arg("--literal-pathspecs");
+        command
+    }
+
+    pub fn list(&self, path: &str) -> Result<Vec<String>, String> {
+        let options = ["--cached", "--others", "--exclude-standard", "-z", "--"];
+        let names = run(self.git().arg("ls-files").args(options).arg(path), None)?;
+        Ok(names.split_terminator('\0').map(Into::into).collect())
+    }
+
+    /// Matching lines up to `limit` bytes, and whether there are more.
+    pub fn search(
+        &self,
+        pattern: &str,
+        path: &str,
+        limit: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, bool), String> {
+        let failed = |error: io::Error| format!("git: {error}");
+        let options = ["-nIE", "--untracked", "--no-color", "--no-textconv"];
+        let mut child = self
+            .git()
+            .arg("grep")
+            .args(options)
+            .args(["-e", pattern, "--", path])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let mut found = Vec::new();
+        let mut output = child.stdout.take().expect("piped");
+        let mut buffer = [0; 8192];
+        while found.len() <= limit && !cancelled() {
+            match output.read(&mut buffer).map_err(failed)? {
+                0 => break,
+                read => found.extend_from_slice(&buffer[..read]),
+            }
+        }
+        if found.len() > limit {
+            // Only whole lines, unless the first one is too long already.
+            let end = found[..limit].iter().rposition(|byte| *byte == b'\n');
+            found.truncate(end.map_or(limit, |end| end + 1));
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok((String::from_utf8_lossy(&found).into_owned(), true));
+        }
+        if cancelled() {
+            let _ = child.kill();
+        }
+        drop(output);
+        let output = child.wait_with_output().map_err(failed)?;
+        // 1 means that nothing was found.
+        if !matches!(output.status.code(), Some(0 | 1)) {
+            let error = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("git: {}", error.trim()));
+        }
+        Ok((String::from_utf8_lossy(&found).into_owned(), false))
+    }
 }
 
 /// What one commit changed.
@@ -142,8 +231,72 @@ impl Worktree {
         command
     }
 
+    /// The first branch and those that take over when the user has one in use.
+    fn branches(&self) -> impl Iterator<Item = String> {
+        let first = format!("{PREFIX}{}", self.name);
+        let more = (2..).map({
+            let first = first.clone();
+            move |number| format!("{first}-{number}")
+        });
+        std::iter::once(first).chain(more)
+    }
+
+    fn tip(&self, branch: &str) -> Option<String> {
+        let name = format!("refs/heads/{branch}");
+        let found = run(
+            self.git().args(["rev-parse", "--verify", "--quiet", &name]),
+            None,
+        );
+        found.ok().map(|commit| commit.trim().to_owned())
+    }
+
+    /// The branch that has the last commit.
     pub fn branch(&self) -> String {
-        format!("{PREFIX}{}", self.name)
+        let head = self.head().ok();
+        let mut existing = self
+            .branches()
+            .map_while(|branch| Some((self.tip(&branch)?, branch)));
+        let current = existing.find(|(tip, _)| Some(tip) == head.as_ref());
+        current.map_or_else(|| format!("{PREFIX}{}", self.name), |(_, branch)| branch)
+    }
+
+    /// Put a commit on a branch. One that the user moved or has checked out stays
+    /// as it is, and another one takes over.
+    fn advance(&self, before: &str, commit: &str) -> Result<(), String> {
+        let trees = run(
+            git(&self.project).args(["worktree", "list", "--porcelain"]),
+            None,
+        )?;
+        let free = |branch: &str, tip: Option<&str>| match tip {
+            None => true,
+            Some(tip) => {
+                let used = format!("branch refs/heads/{branch}");
+                tip == before && !trees.lines().any(|line| line == used)
+            }
+        };
+        for branch in self.branches() {
+            let tip = self.tip(&branch);
+            if free(&branch, tip.as_deref()) {
+                // Git refuses if the user moved it in the meantime.
+                let name = format!("refs/heads/{branch}");
+                let old = tip.unwrap_or_else(|| "0".repeat(commit.len()));
+                return run(self.git().args(["update-ref", &name, commit, &old]), None).map(drop);
+            }
+        }
+        unreachable!("there is always a next name")
+    }
+
+    /// What Git ignores in the worktree. A directory of only such files is one entry.
+    pub fn ignored(&self) -> Result<Vec<String>, String> {
+        let options = [
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ];
+        let names = run(self.git().arg("ls-files").args(options), None)?;
+        Ok(names.split_terminator('\0').map(Into::into).collect())
     }
 
     pub fn head(&self) -> Result<String, String> {
@@ -176,16 +329,7 @@ impl Worktree {
             Some(message),
         )?;
         let commit = self.head()?;
-        let branch = format!("refs/heads/{}", self.branch());
-        // Do not move a branch that the user changed.
-        let old = run(
-            self.git()
-                .args(["rev-parse", "--verify", "--quiet", &branch]),
-            None,
-        );
-        if old.map_or(true, |old| old.trim() == before) {
-            run(self.git().args(["update-ref", &branch, &commit]), None)?;
-        }
+        self.advance(&before, &commit)?;
         Ok(Some(commit))
     }
 
@@ -208,6 +352,9 @@ impl Worktree {
             self.git()
                 .args(["diff", "--no-color", "--no-ext-diff", "--no-textconv"])
                 .args(["--no-renames", "--ignore-submodules=all"])
+                // The user's settings must not change what is parsed here.
+                .args(["--src-prefix=a/", "--dst-prefix=b/"])
+                .arg("--inter-hunk-context=0")
                 .args(options)
                 .args([from, to]),
             None,
@@ -233,7 +380,11 @@ impl Worktree {
     pub fn change(&self, base: &str, from: &str, to: &str, author: &str) -> Result<Change, String> {
         let mut change = Change::default();
         let range = format!("{base}..{from}");
-        let log = run(self.git().args(["log", "--format=%H%x09%an", &range]), None)?;
+        let log = run(
+            self.git()
+                .args(["log", "--no-show-signature", "--format=%H%x09%an", &range]),
+            None,
+        )?;
         let authors: BTreeMap<_, _> = log.lines().filter_map(|l| l.split_once('\t')).collect();
         let patch = self.diff(&["--unified=0"], from, to)?;
         let mut removed: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -387,6 +538,10 @@ pub(crate) mod tests {
     #[test]
     fn a_worktree_measures_who_rewrote_whom_and_leaves_the_checkout_alone() {
         let (project, trees) = project("churn");
+        for setting in ["diff.noprefix=true", "diff.interHunkContext=9"] {
+            let (name, value) = setting.split_once('=').unwrap();
+            run(git(&project).args(["config", name, value]), None).unwrap();
+        }
         let tree = Worktree::create(&project, &trees, "work", "HEAD").unwrap();
         let base = tree.head().unwrap();
         assert_eq!(tree.commit("a", "nothing").unwrap(), None);
@@ -420,6 +575,34 @@ pub(crate) mod tests {
         let again = Worktree::open(&project, &tree.path).unwrap();
         assert_eq!(again.head().unwrap(), third);
         assert!(Worktree::create(&project, &trees, "x", "--help").is_err());
+        fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_branch_that_the_user_has_in_use_stays_as_it_is() {
+        let (project, trees) = project("branches");
+        let tree = Worktree::create(&project, &trees, "work", "HEAD").unwrap();
+        let commit = |text: &str| {
+            fs::write(tree.path.join("file"), text).unwrap();
+            let commit = tree.commit("a", text).unwrap().unwrap();
+            assert_eq!(tree.tip(&tree.branch()), Some(commit.clone()));
+            (tree.branch(), commit)
+        };
+        let (first, one) = commit("1");
+        run(git(&project).args(["checkout", "--quiet", &first]), None).unwrap();
+        let (second, _) = commit("2");
+        assert_eq!(second, format!("{first}-2"));
+        assert_eq!(tree.tip(&first), Some(one.clone()));
+        assert!(!has_changes(&project));
+        assert_eq!(commit("3").0, second);
+        // The user goes back to an earlier state.
+        run(
+            git(&project).args(["branch", "--force", &second, &one]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(commit("4").0, format!("{first}-3"));
+        assert_eq!(tree.tip(&second), Some(one));
         fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 

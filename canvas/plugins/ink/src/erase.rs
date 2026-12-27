@@ -15,7 +15,7 @@ fn contact_radius(ink:&Ink,scale:f64,a:Sample,b:Sample)->f64{
         let tilt=|s:Sample|s.tilt.map_or(0.,|t|t.inclination.sin().powi(2));
         ink.width*(1.+texture.tilt_gain*tilt(a).max(tilt(b)))
     }else if ink.pressure{
-        ink.width*(0.1+0.9*super::map_pressure(a.pressure.max(b.pressure),ink.pressure_range))
+        ink.width*super::pressure_width_factor(ink.pressure_width,ink.effective_pressure(a.pressure.max(b.pressure)))
     }else{ink.width};
     width*scale/2.
 }
@@ -51,7 +51,7 @@ pub(super) fn split(ink:&Ink,transform:Transform,sweep:&[Point],radius:f64)->Opt
             // for every emitted fragment.
             let piece=Ink{samples:std::mem::take(current),width:ink.width,smoothing:ink.smoothing,color:ink.color,secondary_color:ink.secondary_color,color_slot:ink.color_slot.clone(),opacity:ink.opacity,
                 pressure:ink.pressure,pressure_opacity:ink.pressure_opacity,uniform_coverage:ink.uniform_coverage,
-                pressure_range:ink.pressure_range,flow:ink.flow,texture:ink.texture};
+                pressure_range:ink.pressure_range,pressure_sensitivity:ink.pressure_sensitivity,pressure_width:ink.pressure_width,flow:ink.flow,texture:ink.texture};
             result.push(piece);
         }
     };
@@ -101,7 +101,7 @@ mod tests{
     }
     #[test]fn split_preserves_prefix_and_metadata_after_late_cut(){
         let samples:Vec<_>=(0..=1000).map(|i|Sample::new(Point::new(i as f64,0.),0.6)).collect();
-        let ink=Ink{samples,width:2.,smoothing:0.75,color:[25,40,55],secondary_color:None,color_slot:Some("Ink".into()),opacity:0.8,pressure:false,pressure_opacity:0.,uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
+        let ink=Ink{samples,width:2.,smoothing:0.75,color:[25,40,55],secondary_color:None,color_slot:Some("Ink".into()),opacity:0.8,pressure:false,pressure_opacity:0.,uniform_coverage:false,pressure_range:[0.,1.],pressure_sensitivity:0.5,pressure_width:0.9,flow:0.7,texture:None};
         let transform=Transform::default();
         assert!(split(&ink,transform,&[Point::new(950.,100.)],3.).is_none());
         let result=split(&ink,transform,&[Point::new(950.,-10.),Point::new(950.,10.)],3.5).unwrap();

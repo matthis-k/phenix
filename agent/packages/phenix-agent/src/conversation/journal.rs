@@ -440,6 +440,58 @@ impl Conversation {
         Ok(())
     }
 
+    /// Store a completed turn without tools that no model of this conversation
+    /// answered.
+    pub fn answer(
+        &self,
+        prompt: UserPrompt,
+        parts: Vec<PromptPart>,
+        assistant: String,
+    ) -> Result<()> {
+        let next = self.next_recovered_index()?;
+        let (index, previous) = self.place(next, &prompt.text)?;
+        let record = TurnAttempt {
+            prompt: prompt.text,
+            assistant,
+            tools: Vec::new(),
+            complete: true,
+            review: None,
+        };
+        self.validate_attempt(&record)?;
+        self.store_images(index, &prompt.images)?;
+        self.session.compare_exchange(
+            &self.address,
+            &index.to_string(),
+            previous.as_ref(),
+            &record,
+            &ConversationCodec,
+        )?;
+        match &self.parts {
+            Some(address) if !parts.is_empty() => {
+                let parts = PromptParts { parts };
+                self.session
+                    .put(address, &index.to_string(), &parts, &PartsCodec)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Where the next attempt goes. It takes the place of the last one if that has
+    /// the same prompt and did nothing, so that repeated tries leave one record.
+    fn place(&self, next: usize, prompt: &str) -> Result<(usize, Option<Revision>)> {
+        if let Some(last) = next.checked_sub(1)
+            && let Some(stored) =
+                self.session
+                    .get_revisioned(&self.address, &last.to_string(), &ConversationCodec)?
+            && !stored.value.complete
+            && stored.value.tools.is_empty()
+            && stored.value.prompt == prompt
+        {
+            return Ok((last, Some(stored.revision)));
+        }
+        Ok((next, None))
+    }
+
     pub(super) fn start_attempt(
         &self,
         prompt: UserPrompt,
@@ -449,7 +501,8 @@ impl Conversation {
         if slot.upgrade().is_some() {
             return Err(invalid("conversation driver is still active"));
         }
-        let index = self.next_recovered_index()?;
+        let next = self.next_recovered_index()?;
+        let (index, previous) = self.place(next, &prompt.text)?;
         if self.max_turns.is_some_and(|max| index >= max) {
             return Err(invalid("conversation capacity exhausted"));
         }
@@ -467,7 +520,7 @@ impl Conversation {
         let revision = self.session.compare_exchange(
             &self.address,
             &index.to_string(),
-            None,
+            previous.as_ref(),
             &record,
             &ConversationCodec,
         )?;
@@ -617,7 +670,11 @@ impl Active {
             return Err(invalid("journal tool feedback mismatch"));
         }
         tool.outcome = Some(result.outcome().clone());
-        state.record.review = Some("Interrupted with the outcome of every tool known.".into());
+        state.record.review = Some(
+            "Interrupted with the outcome of every tool known. If the same prompt follows, \
+             go on from here and do not repeat these calls."
+                .into(),
+        );
         self.save(&mut state)
     }
     pub(super) fn complete(&self) -> Result<()> {

@@ -14,6 +14,7 @@ const NAMESPACE: &str = "phenix";
 
 pub(super) fn request(
     model: &str,
+    effort: Option<&str>,
     turn: &Turn,
     limits: Limits,
     plan: bool,
@@ -46,6 +47,9 @@ pub(super) fn request(
         }
     }
     let mut body = json!({"model":model,"store":false,"stream":true,"input":input});
+    if let Some(level) = effort {
+        body["reasoning"] = json!({"effort": level});
+    }
     if let Some(tokens) = limits.completion_tokens {
         body["max_output_tokens"] = json!(tokens);
     }

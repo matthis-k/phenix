@@ -48,6 +48,13 @@ fn in_git_project(directory: &Path, home: Option<&Path>) -> bool {
 /// Whether the name of a file or of a directory above it suggests a secret.
 /// Secrets in ordinary files are not recognized.
 fn looks_secret(path: &str) -> bool {
+    // What follows a colon, such as the lines to read, does not hide a name.
+    if path
+        .rsplit_once(':')
+        .is_some_and(|(path, _)| looks_secret(path))
+    {
+        return true;
+    }
     const DIRECTORIES: [&str; 9] = [
         ".aws",
         ".azure",
@@ -210,6 +217,8 @@ fn names_of_likely_secrets_are_recognized() {
         ".credentials.json",
         ".git/config",
         ".npmrc",
+        ".env:1-20",
+        "tls/server.key:1-5",
     ] {
         assert!(looks_secret(path), "{path}");
     }
@@ -224,6 +233,7 @@ fn names_of_likely_secrets_are_recognized() {
         "src/key.rs",
         ".git/HEAD",
         "config/app.toml",
+        "src/lib.rs:1-20",
     ] {
         assert!(!looks_secret(path), "{path}");
     }

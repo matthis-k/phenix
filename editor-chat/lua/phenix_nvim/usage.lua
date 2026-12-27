@@ -28,7 +28,8 @@ end
 ---@field windows phenix.UsageWindow[]
 ---@field refused? boolean the last prompt to the account failed because of a usage limit
 
-local function reset_text(time, now)
+---A time as short as it stays clear: "15:30", "Sat 05:00" or "02 Jan".
+function M.reset_text(time, now)
   if os.date("%F", time) == os.date("%F", now) then return os.date("%H:%M", time) end
   return os.date(time - now < 6 * 86400 and "%a %H:%M" or "%d %b", time)
 end
@@ -99,7 +100,7 @@ function M.summary(usage, model, now)
     label = window.label,
     left = part == 0 and "0% left" or left(window),
     share = part ~= math.huge and math.min(part, 1) or nil,
-    reset = window.resets_at and reset_text(window.resets_at, now),
+    reset = window.resets_at and M.reset_text(window.resets_at, now),
   }
 end
 
@@ -141,7 +142,7 @@ function M.bar(usage, now)
       local level = M.LEVELS[level_of(part)]
       if part == 0 then
         parts[#parts + 1] = { "limit reached"
-          .. (window.resets_at and " until " .. reset_text(window.resets_at, now) or ""), level }
+          .. (window.resets_at and " until " .. M.reset_text(window.resets_at, now) or ""), level }
       else
         parts[#parts + 1] = { (left(window):gsub(" left$", "")), level }
         last = #parts
@@ -176,12 +177,12 @@ function M.lines(usage, model, now)
         text = text .. " (" .. amount(window, window.remaining) .. " of "
           .. amount(window, window.limit) .. ")"
       end
-      if window.resets_at then text = text .. ", resets " .. reset_text(window.resets_at, now) end
+      if window.resets_at then text = text .. ", resets " .. M.reset_text(window.resets_at, now) end
     end
     lines[#lines + 1] = text
   end
   if #lines > 0 and usage and usage.observed_at and #usage.windows > 0 then
-    lines[#lines + 1] = "As of " .. reset_text(usage.observed_at, now)
+    lines[#lines + 1] = "As of " .. M.reset_text(usage.observed_at, now)
   end
   return lines
 end

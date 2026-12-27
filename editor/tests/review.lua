@@ -3,10 +3,12 @@ local explain = require("phenix.review.explain")
 local git = require("phenix.review.git")
 local guide = require("phenix.review.guide")
 local comment = require("phenix.review.comment")
+local message = require("phenix.review.message")
 local page = require("phenix.review.page")
 local paint = require("phenix.review.paint")
 local patch = require("phenix.review.patch")
 local record = require("phenix.review.record")
+local remarks = require("phenix.review.remarks")
 local sides = require("phenix.review.sides")
 local sources = require("phenix.review.sources")
 
@@ -317,7 +319,7 @@ local block
 for _, hunk in ipairs(many) do block = hunk.path == "block" and hunk or block end
 equal(#git.code(block), 9)
 local function explained_by(...)
-  local published = { diff = explain.id({ base = before, commit = after }), segments = {} }
+  local published = { diff = message.id({ base = before, commit = after }), segments = {} }
   for index, item in ipairs({ ... }) do published.segments[index] = vim.tbl_extend("force", { title = "", text = "" }, item) end
   local made_of = assert(explain.guide({ base = before, commit = after }, { block }, published, {}))
   -- The page reads it from a file later.
@@ -377,10 +379,10 @@ assert(found.context == "ask" and found.state:find("^applies"), "a new file fits
 equal(state(), held)
 -- A chat explains hunks by number. Wrong numbers and other diffs change nothing.
 local prompt = explain.prompt(found, found.hunks or hunks(found.base, found.commit), {})
-assert(prompt:find(explain.id(found), 1, true) and prompt:find("[1] a new, new file\n```diff\n", 1, true), prompt)
+assert(prompt:find(message.id(found), 1, true) and prompt:find("[1] a new, new file\n```diff\n", 1, true), prompt)
 local secret = explain.prompt(found, hunks(found.base, found.commit), { "a new" })
 assert(secret:find("do not share these files with you", 1, true) and secret:find("[not shared]", 1, true) and prompt:find("+x", 1, true) and not secret:find("+x", 1, true), secret)
-local answer = { diff = explain.id(found), segments = { { title = "One", text = "Text", hunks = { 7, 1 } } } }
+local answer = { diff = message.id(found), segments = { { title = "One", text = "Text", hunks = { 7, 1 } } } }
 local told = explain.guide(found, hunks(found.base, found.commit), answer, {})
 equal(told.segments[1].hunks, { { path = "a new", old = { 0, 0 }, new = { 1, 1 } } })
 -- Equal files, but another base: the diff may differ.
@@ -395,6 +397,40 @@ local long = patch.parse("--- a/x\n+++ b/x\n@@ -0,0 +1,21 @@\n" .. ("+same\n"):r
 prompt = explain.prompt(found, long, {})
 assert(prompt:find("\n@@ -0,0 +1,21 @@\n1 +same\n2 +same\n", 1, true) and prompt:find("\n21 +same\n\\ No newline", 1, true), prompt)
 assert(prompt:find("first and last numbers", 1, true) and not secret:find("first and last numbers", 1, true))
+
+-- A review names lines of any hunk by number. The page has every finding, also with
+-- wrong numbers, and says so.
+local asked, shortened = remarks.prompt(found, { block }, {})
+assert(asked:find("\n1  k\n2 -1\n3 +x\n", 1, true) and #shortened == 0, asked)
+equal(select(2, remarks.prompt(found, { huge, huge }, {})), { "x" })
+local function reviewed(...)
+  local list = {}
+  for _, item in ipairs({ ... }) do list[#list + 1] = vim.tbl_extend("keep", item, { title = "T", text = "X", severity = "low" }) end
+  return assert(remarks.read(found, { block }, vim.json.decode(vim.json.encode(
+    { diff = message.id(found), overview = "", findings = list })))).remarks
+end
+local function placed(item)
+  local remark = reviewed(item)[1]
+  return (remark.ref and comment.place(remark.ref) or "-") .. (remark.lost and " lost" or "")
+end
+equal(git.code(block)[2].sign .. git.code(block)[3].sign, "-+")
+local only_old, only_new = git.code(block)[2].old, git.code(block)[3].new
+equal(placed({ hunk = 1, from = 2, to = 2 }), ("block:%d (before)"):format(only_old))
+equal(placed({ hunk = 1, from = 3 }), "block:" .. only_new)
+equal(placed({ hunk = 1, from = 2, to = 3 }), "block:" .. only_new)
+local all_of_it = ("block:%d-%d"):format(block.new[1], block.new[1] + block.new[2] - 1)
+equal(placed({ hunk = 1 }), all_of_it)
+for _, wrong in ipairs({ { 0, 3 }, { 4, 10 }, { 5, 4 }, { 1.5, 3 }, { "1", 3 }, { nil, 3 } }) do
+  equal(placed({ hunk = 1, from = wrong[1], to = wrong[2] }), all_of_it .. " lost")
+end
+equal({ placed({}), placed({ hunk = 7 }), placed({ hunk = "1" }) }, { "-", "- lost", "- lost" })
+equal(#reviewed(), 0)
+assert(remarks.read(found, { block }, { diff = "other", findings = {} }) == nil)
+equal(reviewed({ severity = "awful" })[1].severity, "medium")
+-- Its lines are still named in the comment that the user makes of it, so they are sent.
+local taken = reviewed({ hunk = 1, from = 3 })[1]
+equal(remarks.comment(taken), ("block:%d T\nX"):format(only_new))
+equal(taken.ref.code, { "x" })
 
 -- A renamed file shows its edits, and its old lines have the old name.
 write("ünï", ("same\n"):rep(12) .. "old\n")
