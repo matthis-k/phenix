@@ -18,9 +18,9 @@ use phenix_provider::{
     sign_in::{AccountSession, PendingSignIn, Progress, SignIn},
 };
 use phenix_sessions::{
-    Account, AccountSelector, Agent, Composed, Factory, FileAccess, FileTools, Info, Management,
-    ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction, StoredSessions,
-    UsageQuery,
+    Account, AccountSelector, Agent, Composed, Consent, Factory, FileAccess, FileTools, Info,
+    Management, ModelInfo, NewSession, Parts, Project, Refusal, Service, SessionAction,
+    StoredSessions, UsageQuery,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,7 +110,7 @@ pub struct Host {
     revision: u64,
     catalogs: BTreeMap<String, Catalog>,
     sessions: Option<Sessions>,
-    project: Option<std::fs::File>,
+    project: Option<project::ProjectDirectory>,
     anonymous: Vec<Model>,
     /// Anonymous connections of which every model is granted.
     open: Vec<Model>,
@@ -595,8 +595,12 @@ impl Host {
         })
     }
 
-    /// The user's chats can ask to read `project`.
-    pub fn enable_sessions(&mut self, sessions: Sessions, project: Option<std::fs::File>) {
+    /// The user's chats can read `project`, with the consent that it needs.
+    pub fn enable_sessions(
+        &mut self,
+        sessions: Sessions,
+        project: Option<project::ProjectDirectory>,
+    ) {
         self.project = project;
         self.sessions = Some(sessions);
     }
@@ -922,9 +926,10 @@ impl Host {
         if let Some(started) = &binding.started {
             local =
                 agent_files(local, self.plugins, sessions, id, &started.files).map_err(failed)?;
-        } else if let Some(root) = &self.project {
+        } else if let Some(project) = &self.project {
             let destination = format!("{} / {}", model.provider_id, model.model_id);
-            let (tools, gate) = project::tools(self.plugins, root, &destination).map_err(failed)?;
+            let (tools, gate) =
+                project::tools(self.plugins, project, &destination).map_err(failed)?;
             additional.insert(project::PROJECT.into(), tools);
             approval = Some(gate);
         }
@@ -1608,8 +1613,8 @@ impl Management for Host {
         }
     }
 
-    fn asks_for_project(&self) -> bool {
-        self.project.is_some()
+    fn project_reads(&self) -> Option<Consent> {
+        self.project.as_ref().map(|project| project.reads)
     }
 
     fn anonymous_models(&self) -> Vec<Value> {
@@ -1848,7 +1853,11 @@ fn project_access_keeps_granted_authentication_and_rejects_key_import_for_browse
     .unwrap();
     let before = host.providers().unwrap();
     let capabilities = host.capabilities().unwrap();
-    host.project = Some(std::fs::File::open(".").unwrap());
+    let grants = crate::fixture_grants(&[
+        "--workspace",
+        std::env::current_dir().unwrap().to_str().unwrap(),
+    ]);
+    host.project = Some(project::directory(&grants, true).unwrap());
     assert_eq!(host.providers().unwrap(), before);
     assert_eq!(host.capabilities().unwrap(), capabilities);
     let account = host.grants[1].selector.clone();

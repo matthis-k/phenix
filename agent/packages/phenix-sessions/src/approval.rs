@@ -1,24 +1,68 @@
-//! A host can require one decision by the user before a particular
-//! environment's tool may use its resource. No client option creates a grant.
+//! A host can require consent before a particular environment's tool may use
+//! its resource. The host decides which calls need the user; no client option
+//! creates a grant.
 use phenix_agent::{ToolCall, ToolOutcome, conversation::Conversation};
 use phenix_kernel::CallbackError;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
-/// Shows a question to the user. The arguments are the call's ID and a title.
-pub type Ask<'a> = &'a mut dyn FnMut(&str, &str) -> bool;
+/// A question to the user about one call.
+pub struct Question<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    /// Whether [`Answer::AllowInChat`] is a choice.
+    pub offer_chat: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Deny,
+    AllowOnce,
+    /// Also allow later calls whose consent is [`Consent::Chat`].
+    AllowInChat,
+}
+
+/// Shows a question to the user.
+pub type Ask<'a> = &'a mut dyn FnMut(&Question) -> Answer;
+
+/// What a call needs before it may use the resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consent {
+    /// The user already gave it, for example by opening the project.
+    Given,
+    /// The user decides, and can decide for the rest of the chat.
+    Chat,
+    /// The user decides about every call.
+    EachCall,
+}
+
+type Policy = dyn Fn(&str) -> Consent + Send + Sync;
 
 #[derive(Clone)]
 pub struct ToolApproval {
     environment: String,
     destination: String,
+    policy: Arc<Policy>,
+    /// The user allowed the rest of the chat. Lives as long as this
+    /// composition: a restart or another model asks again.
+    chat: Arc<AtomicBool>,
     allowed: Arc<Mutex<Option<ToolCall>>>,
 }
 
 impl ToolApproval {
-    pub fn new(environment: impl Into<String>, destination: impl Into<String>) -> Self {
+    /// `policy` receives the argument of a call.
+    pub fn new(
+        environment: impl Into<String>,
+        destination: impl Into<String>,
+        policy: impl Fn(&str) -> Consent + Send + Sync + 'static,
+    ) -> Self {
         Self {
             environment: environment.into(),
             destination: destination.into(),
+            policy: Arc::new(policy),
+            chat: Arc::default(),
             allowed: Arc::default(),
         }
     }
@@ -54,11 +98,26 @@ impl ToolApproval {
         if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
             return;
         }
-        let title = format!(
-            "Share with {} · {} / {} · {value:?}",
-            self.destination, self.environment, call.name
-        );
-        if ask(id, &title)
+        let consent = (self.policy)(value);
+        let offer_chat = consent == Consent::Chat;
+        let given = consent == Consent::Given || offer_chat && self.chat.load(Ordering::Acquire);
+        let answer = if given {
+            Answer::AllowOnce
+        } else {
+            let title = format!(
+                "Share with {} · {} / {} · {value:?}",
+                self.destination, self.environment, call.name
+            );
+            ask(&Question {
+                id,
+                title: &title,
+                offer_chat,
+            })
+        };
+        if answer == Answer::AllowInChat && offer_chat {
+            self.chat.store(true, Ordering::Release);
+        }
+        if answer != Answer::Deny
             && let Ok(mut slot) = self.allowed.lock()
         {
             *slot = Some(call.clone());
@@ -111,7 +170,12 @@ impl ToolApproval {
                         .unwrap_or("structured argument")
                 ));
             }
-            if !ask(&format!("review-{}", record.index), &title) || cancelled() {
+            let answer = ask(&Question {
+                id: &format!("review-{}", record.index),
+                title: &title,
+                offer_chat: false,
+            });
+            if answer == Answer::Deny || cancelled() {
                 break;
             }
             history.acknowledge(
@@ -126,15 +190,20 @@ impl ToolApproval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn exact_single_use_permits_do_not_survive_turns() {
-        let gate = ToolApproval::new("project", "provider");
-        let call = ToolCall {
+
+    fn read(path: &str) -> ToolCall {
+        ToolCall {
             environment: "project".into(),
             name: "read".into(),
-            arguments: "path".to_owned().into(),
-        };
-        let issue = || gate.request("id", &call, &mut |_, _| true);
+            arguments: path.to_owned().into(),
+        }
+    }
+
+    #[test]
+    fn exact_single_use_permits_do_not_survive_turns() {
+        let gate = ToolApproval::new("project", "provider", |_| Consent::EachCall);
+        let call = read("path");
+        let issue = || gate.request("id", &call, &mut |_| Answer::AllowOnce);
         issue();
         assert!(!gate.consume("read", "different"));
         assert!(!gate.consume("read", "path"));
@@ -146,5 +215,33 @@ mod tests {
         issue();
         drop(TurnGuard(Some(gate.clone())));
         assert!(!gate.consume("read", "path"));
+    }
+
+    #[test]
+    fn a_chat_is_allowed_only_for_calls_that_offer_it() {
+        let gate = ToolApproval::new("project", "provider", |path| match path {
+            "given" => Consent::Given,
+            "secret" => Consent::EachCall,
+            _ => Consent::Chat,
+        });
+        // Whether the user was asked, and whether the call may run.
+        let attempt = |path: &str, answer: Answer| {
+            let mut asked = false;
+            gate.request("id", &read(path), &mut |question| {
+                asked = true;
+                assert_eq!(question.offer_chat, path != "secret");
+                answer
+            });
+            (asked, gate.consume("read", path))
+        };
+        assert_eq!(attempt("given", Answer::Deny), (false, true));
+        assert_eq!(attempt("a", Answer::AllowOnce), (true, true));
+        assert_eq!(attempt("a", Answer::Deny), (true, false));
+        // An answer that was not offered allows this call at most.
+        assert_eq!(attempt("secret", Answer::AllowInChat), (true, true));
+        assert_eq!(attempt("a", Answer::AllowInChat), (true, true));
+        drop(TurnGuard(Some(gate.clone())));
+        assert_eq!(attempt("b", Answer::Deny), (false, true));
+        assert_eq!(attempt("secret", Answer::Deny), (true, false));
     }
 }

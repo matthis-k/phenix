@@ -447,7 +447,7 @@ local function choose_managed(client, session_id, options, callback)
   local model = LastModel.get()
   if session_id then model = state.models[session_id] end
   require("phenix_nvim.managed_selection").choose(client, vim.tbl_extend("force", {
-    anonymous = management.anonymous_models, project_reads_ask = management.project_reads_ask,
+    anonymous = management.anonymous_models, project_reads = management.project_reads,
     continues = session_id ~= nil, current = model and model.selection,
     authenticate = function(method, done)
       require("phenix_nvim.actions").authenticate_method(method, done)

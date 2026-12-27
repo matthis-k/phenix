@@ -1,7 +1,7 @@
 //! The open sessions of one process, their queues and their limits.
 use crate::{
-    Account, Agent, Composed, Context, Event, Feed, Finished, Outcome, Parts, Problem, ProblemKind,
-    SessionPlugin, Timed, TurnResult, turn::tokens,
+    Account, Agent, Answer, Composed, Context, Event, Feed, Finished, Outcome, Parts, Problem,
+    ProblemKind, Question, SessionPlugin, Timed, TurnResult, turn::tokens,
 };
 use phenix_agent::{
     UserPrompt,
@@ -381,10 +381,9 @@ pub trait Listener: Send + Sync {
     fn ask(
         &self,
         _session: &str,
-        _call: &str,
-        _title: &str,
+        _question: &Question,
         _cancelled: &dyn Fn() -> bool,
-    ) -> Option<bool> {
+    ) -> Option<Answer> {
         None
     }
 }
@@ -1279,14 +1278,14 @@ impl Service {
             let agent = lock(&self.0.table).sessions[id].agent.clone();
             let messages = batch.iter().map(|q| q.message.clone()).collect();
             let cancelled = || signal.load(Ordering::Acquire) != RUN;
-            let mut ask = |call: &str, title: &str| {
+            let mut ask = |question: &Question| {
                 self.asking(id, true);
                 let answer = self
                     .listeners()
                     .iter()
-                    .find_map(|listener| listener.ask(id, call, title, &cancelled));
+                    .find_map(|listener| listener.ask(id, question, &cancelled));
                 self.asking(id, false);
-                answer.unwrap_or(false)
+                answer.unwrap_or(Answer::Deny)
             };
             let mut result = lock(&agent).turn(messages, &mut worker, feed, &cancelled, &mut ask);
             if result.outcome == Outcome::Cancelled {

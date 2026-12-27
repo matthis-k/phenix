@@ -806,7 +806,8 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
             &grant,
         ];
         if project {
-            args.extend(["--workspace", cwd.to_str().unwrap()]);
+            // The test may run in a Git checkout.
+            args.extend(["--workspace", cwd.to_str().unwrap(), "--ask-every-read"]);
         }
         let mut client = Client::with_args(&args);
         let (init, _) = client.request(
@@ -963,7 +964,69 @@ fn managed_anonymous_sessions_require_an_exact_grant_on_create_and_every_load() 
 
 #[test]
 #[cfg(target_os = "linux")]
-fn advanced_authorizes_one_project_call_at_a_time() {
+fn a_git_project_is_read_without_asking_except_for_secrets() {
+    let dir = std::env::temp_dir().join(format!("phenix-git-reads-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join("sample.txt"), "unique-project-bytes").unwrap();
+    std::fs::write(dir.join(".env"), "unique-secret-bytes").unwrap();
+    // The number of choices of each question that the prompts caused.
+    let questions = |strict: bool, prompts: &[(&str, &str)]| -> Vec<usize> {
+        let mut args = vec![
+            "run",
+            "--frontend",
+            "acp",
+            "--provider",
+            "fake",
+            "--ephemeral",
+            "--workspace",
+            dir.to_str().unwrap(),
+        ];
+        args.extend(strict.then_some("--ask-every-read"));
+        let mut client = Client::in_dir(&args, &dir);
+        client.request(
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        );
+        let (new, _) = client.request(2, "session/new", json!({"cwd":dir,"mcpServers":[]}));
+        let session = &new["result"]["sessionId"];
+        let mut asked = Vec::new();
+        for (id, (text, expected)) in (3..).zip(prompts) {
+            let (response, events) = client.respond(
+                id,
+                "session/prompt",
+                json!({"sessionId":session,"prompt":[{"type":"text","text":text}]}),
+                |params| {
+                    asked.push(params["options"].as_array().unwrap().len());
+                    json!({"outcome":{"outcome":"selected","optionId":"deny"}})
+                },
+            );
+            assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+            let events = format!("{events:?}");
+            assert!(events.contains(expected), "{text}: {events}");
+            assert!(!events.contains("unique-secret-bytes"));
+        }
+        asked
+    };
+    let bytes = "unique-project-bytes";
+    assert_eq!(
+        questions(false, &[("read", bytes), ("list", "sample.txt")]),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        questions(false, &[("secret", "denied"), ("read", bytes)]),
+        [2]
+    );
+    assert_eq!(
+        questions(true, &[("read", "denied"), ("read", "denied")]),
+        [2, 2]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_directory_that_is_no_git_project_is_read_with_permission() {
     let dir = std::env::temp_dir().join(format!("phenix-project-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("sample.txt"), "unique-project-bytes").unwrap();
@@ -1007,6 +1070,7 @@ fn advanced_authorizes_one_project_call_at_a_time() {
                 assert_eq!(params["sessionId"], *session);
                 assert_eq!(params["options"][0]["kind"], "reject_once");
                 assert_eq!(params["options"][1]["kind"], "allow_once");
+                assert_eq!(params["options"][2]["kind"], "allow_always");
                 let title = params["toolCall"]["title"].as_str().unwrap();
                 assert!(title.contains("offline fixture") && title.contains("workspace-"));
                 requested = Some(params["toolCall"]["toolCallId"].clone());
@@ -1044,6 +1108,20 @@ fn advanced_authorizes_one_project_call_at_a_time() {
         if failed != 0 {
             assert!(!format!("{events:?}").contains("unique-project-bytes"))
         }
+    }
+    // One decision for the chat covers its later reads.
+    for (id, may_ask) in [(20, true), (21, false)] {
+        let (response, events) = client.respond(
+            id,
+            "session/prompt",
+            json!({"sessionId":session,"prompt":[{"type":"text","text":"read"}]}),
+            |_| {
+                assert!(may_ask);
+                json!({"outcome":{"outcome":"selected","optionId":"allow-chat"}})
+            },
+        );
+        assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+        assert!(format!("{events:?}").contains("unique-project-bytes"));
     }
     // Cancellation before dispatch creates no interrupted tool to review.
     let (response, _) = client.request(

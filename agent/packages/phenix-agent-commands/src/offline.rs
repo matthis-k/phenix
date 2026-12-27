@@ -16,7 +16,7 @@ use phenix_agent::{
 use phenix_kernel::Kernel;
 use phenix_plugin::PluginSet;
 use phenix_sessions::{Agent, Context, Grants, Info, Parts, Service, Source};
-use std::{collections::BTreeMap, fs::File, path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub fn model() -> super::binding::Model {
     super::binding::Model {
@@ -84,11 +84,12 @@ pub fn host_files(
     serve: HostedRun,
     plugins: &PluginSet,
     grants: Grants,
+    ask_every_read: bool,
     limits: TurnLimits,
 ) -> Result<(), LaunchError> {
     let service = Service::new();
     let directory = match grants.directory() {
-        Some(_) => Some(project::directory(&grants)?),
+        Some(_) => Some(project::directory(&grants, ask_every_read)?),
         None => None,
     };
     serve(
@@ -110,17 +111,17 @@ pub fn host_files(
     )
 }
 
-/// The prompts `read`, `link` and `list` ask to use the project, and `recall`
+/// The prompts `read`, `secret`, `link` and `list` use the project, and `recall`
 /// searches the chat.
 fn project_chat(
     service: &Service,
     plugins: &PluginSet,
-    root: &File,
+    project: &project::ProjectDirectory,
     id: &str,
     conversation: Conversation,
     limits: TurnLimits,
 ) -> Result<Agent, CallbackError> {
-    let (files, approval) = project::tools(plugins, root, "offline fixture")?;
+    let (files, approval) = project::tools(plugins, project, "offline fixture")?;
     let info = Info::new(id);
     let context = Context {
         service,
@@ -139,6 +140,7 @@ fn project_chat(
     let local = parts.compose(&mut composition);
     let script = [
         ("read", "workspace-read", "sample.txt"),
+        ("secret", "workspace-read", ".env"),
         ("link", "workspace-read", "link.txt"),
         ("list", "workspace-list", "."),
         ("recall", "history-search", "read"),

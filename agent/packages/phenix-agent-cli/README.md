@@ -244,7 +244,7 @@ permission. A stored session only opens again with the same permissions.
 `tools.files` adds `--workspace`, `--workspace-write` and `--file`.
 `tools.commands` adds `--command` and requires `tools.files`. Without them, the
 agent has neither the options nor the code behind them. Sessions started by
-other sessions, and chats that ask before each read, use the file tools of
+other sessions, and chats that read the project, use the file tools of
 `tools.files`, so `run` refuses them without it.
 
 ### Add tools to sessions
@@ -691,7 +691,7 @@ receives your prompts and chat history.
 
 ### Project files in chats
 
-On Linux, `--workspace` without `--provider` lets your chats ask to read the
+On Linux, `--workspace` without `--provider` lets your chats read the
 project. Launch from the project directory. Keep session storage private and
 outside the project. Select a model with tool calling support in the ACP client.
 
@@ -705,14 +705,19 @@ phenix-agent run --frontend acp --workspace "$(pwd -P)" \
 Actual tool use depends on the selected model. The provider request gets these
 tools in the environment `project`:
 
-| Tool | You approve |
+| Tool | Result |
 | --- | --- |
 | `workspace-list` | One directory listing, up to 512 names |
 | `workspace-read` | One UTF-8 file, up to 128 KiB |
 
+In a Git project, these tools do not ask. A repository at your home directory or
+above it does not count. Elsewhere each use asks, and you can allow the reads of
+the open chat. Files whose names suggest secrets, such as `.env` and private keys,
+always ask. `--ask-every-read` asks every time.
+
 Review the provider, root and relative path before allowing a request.
-Approval shares that result with the provider and saves it in plaintext in
-the conversation. The result can remain in future context. Denying a new
+Results go to the provider and are saved in plaintext in
+the conversation. They can remain in future context. Denying a new
 read does not remove previously shared content. Project reads reject links
 and mount crossings. Without `--provider`, `run` refuses command and write
 grants, because nothing would ask you before each use.

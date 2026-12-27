@@ -6,6 +6,7 @@
 //! its checks pass, or at a round limit. This program passes everything on and
 //! decides when it is over; no model can.
 use crate::{
+    NO_PROJECT,
     agents::{WORKTREES, orchestrator},
     changes::{self, Change, Reply},
     checks::{self, Check},
@@ -724,9 +725,7 @@ fn start(
     if lock(runs).contains_key(&key) {
         return Err("a review with this name exists; use another name".into());
     }
-    let project = service
-        .project()
-        .ok_or("the user did not give agents a project")?;
+    let project = service.project().ok_or(NO_PROJECT)?;
     let [first, second] = arguments.models.as_slice() else {
         return Err("a review needs exactly two models".into());
     };

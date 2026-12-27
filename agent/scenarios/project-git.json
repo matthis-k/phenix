@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "project-git",
+  "description": "In a Git project, files are read without asking, except likely secrets",
+  "start": {"files": {".git/HEAD": "ref: refs/heads/main", "sample.txt": "unique-project-bytes", ".env": "unique-secret-bytes"}},
+  "steps": [
+    {"do": "prompt", "text": "read", "permission": "deny"},
+    {"do": "expect", "note": "an ordinary file needs no permission", "state": {"permissions": [], "tools.0.status": "completed", "answer": {"contains": "unique-project-bytes"}}},
+    {"do": "prompt", "text": "secret", "permission": "deny"},
+    {"do": "expect", "note": "a likely secret does", "state": {"permissions.0.decision": "deny", "tools.0.status": "failed", "answer": {"not": {"contains": "unique-secret-bytes"}}}}
+  ]
+}

@@ -3,7 +3,7 @@ use crate::{Projection, approval, internal, invalid, key};
 use acp::schema::v1::SessionNotification;
 use agent_client_protocol::{self as acp, Client as ClientRole, ConnectionTo};
 use phenix_agent::conversation::Conversation;
-use phenix_sessions::{Block, Event, Info, Last, Listener, Timed, now};
+use phenix_sessions::{Answer, Block, Event, Info, Last, Listener, Question, Timed, now};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -139,11 +139,10 @@ impl Listener for Client {
     fn ask(
         &self,
         session: &str,
-        call: &str,
-        title: &str,
+        question: &Question,
         cancelled: &dyn Fn() -> bool,
-    ) -> Option<bool> {
+    ) -> Option<Answer> {
         let peer = self.peer.get()?;
-        Some(approval::ask(peer, session, call, title, cancelled))
+        Some(approval::ask(peer, session, question, cancelled))
     }
 }

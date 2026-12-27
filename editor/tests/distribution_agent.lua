@@ -42,7 +42,7 @@ end
 local caps = await(runtime.capabilities)
 assert(caps.session_operations.list and caps.session_operations.load)
 assert(caps.management.managed_session_selection)
-assert(caps.management.project_reads_ask)
+assert(caps.management.project_reads == "ask")
 -- Choose with the picker's own keys: enter the folder, then its only model.
 local function enter(label)
   local row

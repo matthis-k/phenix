@@ -453,7 +453,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
             )
             .into());
         } else {
-            Some(project::directory(&grants)?)
+            Some(project::directory(&grants, args.ask_every_read)?)
         };
         let mut accounts = args.grant_account;
         // A rotating browser registration requires one stable, locked owner.
@@ -566,7 +566,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         }
         let show = match frontend {
             Run::Hosting(serve) if !grants.is_empty() && args.ephemeral => {
-                return offline::host_files(serve, plugins, grants, limits);
+                return offline::host_files(serve, plugins, grants, args.ask_every_read, limits);
             }
             _ if !grants.is_empty() => {
                 return Err(io::Error::other(

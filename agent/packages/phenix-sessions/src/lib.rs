@@ -15,7 +15,7 @@ mod service;
 mod tools;
 mod turn;
 
-pub use approval::ToolApproval;
+pub use approval::{Answer, Consent, Question, ToolApproval};
 pub use frontend::{Frontend, Run, frontends};
 pub use host::{
     Account, AccountSelector, Compose, Composed, Management, Refusal, RefusalKind, SessionAction,

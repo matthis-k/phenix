@@ -87,7 +87,7 @@ impl From<&StartedFiles> for Files {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectAccess {
-    /// Every read asks the user. The name is part of stored sessions.
+    /// The launcher decides which reads ask. The name is part of stored sessions.
     #[serde(rename = "AdvancedProjectV1")]
     ApprovedReads,
 }

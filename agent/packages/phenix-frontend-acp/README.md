@@ -19,9 +19,11 @@ The default fixture has in-memory history; persistent fixtures support session/l
 The working directory identifies the workspace. It does not grant filesystem access.
 
 A host whose chats can [read the project](../phenix-agent-cli/README.md#project-files-in-chats)
-sets `agentCapabilities._meta["io.github.matthis-k.phenix-ai/projectReads"]` to `"ask"`.
-The host requests a one-time decision through `session/request_permission`
-before a project tool can open its target. Dismissal, timeout and unknown
+sets `agentCapabilities._meta["io.github.matthis-k.phenix-ai/projectReads"]` to `"allow"`
+if ordinary files need no decision, and to `"ask"` otherwise. If one is needed, the
+host requests it through `session/request_permission` before a project tool can
+open its target. The option `allow-chat` (kind `allow_always`) covers later reads in the
+open chat; it is not offered for likely secrets. Dismissal, timeout and unknown
 choices grant nothing. A separate review of an interrupted read-only turn
 can authorize continuation without repeating the call.
 

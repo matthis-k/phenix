@@ -464,8 +464,8 @@ function Backend:start(callback)
         managed_session_selection = managed, session_model_switch = switchable,
         usage_reports = managed and meta["io.github.matthis-k.phenix-ai/usageReports"] == true,
         anonymous_models = vim.deepcopy(anonymous),
-        -- Chats can read the project, and each read asks the user.
-        project_reads_ask = managed and meta["io.github.matthis-k.phenix-ai/projectReads"] == "ask" },
+        -- "ask" or "allow" if chats can read the project.
+        project_reads = managed and meta["io.github.matthis-k.phenix-ai/projectReads"] or nil },
     }
     self.state = "ready"
     local waiting = self.waiting

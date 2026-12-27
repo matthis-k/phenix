@@ -42,7 +42,7 @@ nix run .#phenix-ai-inspect -- --agent agent/target/debug/phenix-agent
 }
 ```
 
-Steps are `prompt` (`text`, `permission`: `deny`, `allow` or `cancel`),
+Steps are `prompt` (`text`, `permission`: `deny`, `allow`, `allow_chat` or `cancel`),
 `restart`, which kills the process and needs `"durable": true`, and `expect`.
 Any step takes a `note`. Unknown fields are errors, and a file needs at least
 one `expect`.

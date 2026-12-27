@@ -21,6 +21,10 @@ use phenix_launcher::Error;
 use phenix_plugin::{Failure, PluginInstance, Registrar};
 use phenix_sessions::SessionExtension;
 
+/// The user must fix this, so it says how.
+const NO_PROJECT: &str = "the user did not give agents a project: \
+start Phenix with --agent-project PATH, or set PHENIX_AGENT_PROJECT before starting Neovim";
+
 pub fn agents(options: &str) -> Result<impl PluginInstance + use<>, Error> {
     let plugin = agents::Agents::new(serde_json::from_str(options)?);
     Ok(SessionExtension::new("agents", plugin))

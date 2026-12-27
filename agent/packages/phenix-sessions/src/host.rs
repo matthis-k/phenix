@@ -1,5 +1,5 @@
 //! What `run` lends a front end that opens its own sessions.
-use crate::{Agent, Info};
+use crate::{Agent, Consent, Info};
 use phenix_kernel::CallbackError;
 use serde_json::Value;
 use std::{
@@ -186,9 +186,9 @@ pub trait Management {
         Err(Refusal::unsupported())
     }
 
-    /// Whether chats can ask the user to read files of the project.
-    fn asks_for_project(&self) -> bool {
-        false
+    /// What chats need to read ordinary files of the project, if they can.
+    fn project_reads(&self) -> Option<Consent> {
+        None
     }
 
     /// Whether sessions can start others that the client may open.

@@ -265,7 +265,7 @@ end
 
 ---@class PhenixManagedChoice
 ---@field anonymous? table[] keyless offers from the runtime
----@field project_reads_ask? boolean whether chats can ask to read the project
+---@field project_reads? "ask"|"allow" whether chats can read the project, and if they ask first
 ---@field continues? boolean whether an existing conversation gets the model
 ---@field current? table the selection in use, if known
 ---@field accounts? boolean start with the accounts instead of the current model
@@ -592,7 +592,7 @@ function M.choose(client, choice, callback)
         return a.id < b.id
       end)
 
-      local note = choice.project_reads_ask and "Project reads ask first" or nil
+      local note = ({ ask = "Project reads ask first", allow = "Can read this project" })[choice.project_reads]
       if choice.continues then
         note = "A new provider gets this chat's history"
       end
