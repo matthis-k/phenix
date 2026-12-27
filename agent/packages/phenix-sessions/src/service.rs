@@ -1021,10 +1021,7 @@ impl Service {
             table.sessions.get(parent).is_none_or(|e| e.stops != stops)
         };
         if stopped && started.is_ok() {
-            self.stop(&id);
-            if self.info(parent).is_none() {
-                let _ = self.close_session(&id);
-            }
+            self.withdraw(&id);
             return Err("the parent session was stopped".into());
         }
         started
@@ -1181,13 +1178,26 @@ impl Service {
     /// cannot be opened again. Returns the IDs. A started session closes only
     /// with its parent, which may wait for its report.
     pub fn close_session(&self, id: &str) -> Result<Vec<String>, String> {
-        let ids: Vec<_> = {
-            let mut table = lock(&self.0.table);
+        {
+            let table = lock(&self.0.table);
             let entry = table.sessions.get(id).ok_or("unknown session")?;
             let parent = entry.info.parent.as_ref();
             if parent.is_some_and(|parent| table.sessions.contains_key(parent)) {
                 return Err("close the session that started this one".into());
             }
+        }
+        Ok(self.remove(id))
+    }
+
+    /// Close a session that [`Self::start`] returned but that nobody will use,
+    /// for example because another one that it needs could not start.
+    pub fn withdraw(&self, id: &str) {
+        self.remove(id);
+    }
+
+    fn remove(&self, id: &str) -> Vec<String> {
+        let ids: Vec<_> = {
+            let mut table = lock(&self.0.table);
             let ids: Vec<_> = std::iter::once(id.to_owned())
                 .chain(table.children(id).map(|entry| entry.info.id.clone()))
                 .collect();
@@ -1202,7 +1212,7 @@ impl Service {
         for id in &ids {
             self.forget(id);
         }
-        Ok(ids)
+        ids
     }
 
     /// Whether the session was closed but its turn has not ended.

@@ -1852,3 +1852,26 @@ fn agents_get_an_effort_that_their_model_has() {
     let model = test.child("a").model;
     assert_eq!(model.as_deref(), Some("test/two (high)"));
 }
+
+#[test]
+fn a_review_that_cannot_start_leaves_no_session_open() {
+    let test = Test::new("half", |session, input| match (session, input) {
+        (MAIN, "both write") => review("x"),
+        (MAIN, "both read") => joint(&["one", "two"]),
+        (_, input) => Act::Say(input.into()),
+    });
+    test.service.set_limits(Limits {
+        sessions: 1,
+        running: 1,
+        turns: 9,
+        tokens: 100_000,
+    });
+    for words in ["both write", "both read"] {
+        test.write(words);
+        let (_, answer) = test.turn();
+        assert!(answer.contains("limit of 1 agents"), "{answer}");
+        assert_eq!(test.service.children(MAIN).len(), 0);
+    }
+    let trees = fs::read_dir(test.root.join("worktrees")).unwrap();
+    assert_eq!(trees.count(), 0);
+}
