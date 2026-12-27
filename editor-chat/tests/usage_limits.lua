@@ -79,6 +79,22 @@ local function start(value)
   tree.pick("Claude plan", "sonnet")
   shows("sonnet")
 end
+-- The bar, in one or two rows, starts in the same column as the prompt's text.
+local function aligned(rows)
+  local win = require("phenix_nvim.sidebar").current_surface().compose_win
+  assert((vim.api.nvim_win_get_config(win).title and 2 or 1) == rows, bar())
+  local buffer = vim.api.nvim_win_get_buf(win)
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "will " .. ("x"):rep(200) })
+  -- The first one places the windows, the second one draws them there.
+  vim.cmd("redraw! | redraw!")
+  local text = vim.fn.screenpos(win, 1, 1)
+  assert(vim.fn.screenstring(text.row, text.col) == "w")
+  for row = text.row - rows, text.row + 1 do
+    assert(vim.fn.screenstring(row, text.col - 1) == " " and vim.fn.screenstring(row, text.col) ~= " ",
+      ("row %d from the text"):format(row - text.row))
+  end
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {})
+end
 local function resize(width)
   local surface = require("phenix_nvim.sidebar").current_surface()
   vim.api.nvim_win_call(surface.host_win, function() vim.cmd("vertical resize " .. width) end)
@@ -162,6 +178,7 @@ require("phenix_nvim").new_session()
 assert(vim.wait(1000, function() return runtime.status().session_id == "s-1" end, 5))
 vim.wait(50)
 assert(not bar():find("left", 1, true) and not bar():find("limit", 1, true), bar())
+aligned(1)
 handlers["session/prompt"] = function()
   return nil, { code = -32603, message = "Internal error", data = { usage_limit = true,
     format = "phenix.basic.error.v1", code = "ModelFailed", message = "A limit" } }
@@ -237,6 +254,7 @@ start({ reported = true, observed_at = now, windows = { percent("week", 0, 86400
 shows("limit reached")
 assert(resize(100):find("\n week limit reached · resets " .. os.date("%a %H:%M", now + 86400 * 2)
   .. " · :Phenix model to switch", 1, true), bar())
+aligned(2)
 assert(resize(25):find("\n limit until", 1, true), bar())
 -- The next chat draws from the same account, so it says so before it is used.
 resize(100)
