@@ -9,7 +9,6 @@ use phenix_agent::model::status::Usage;
 use phenix_graph::Failure;
 use phenix_provider::Limits;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 const NAMESPACE: &str = "phenix";
 
@@ -18,8 +17,7 @@ pub(super) fn request(
     effort: Option<&str>,
     turn: &Turn,
     limits: Limits,
-    // The conversation, for ChatGPT accounts.
-    plan: Option<Uuid>,
+    plan: bool,
 ) -> Result<Vec<u8>, Failure> {
     let mut input = Vec::new();
     for message in &turn.messages {
@@ -36,7 +34,7 @@ pub(super) fn request(
                         let function = &call["function"];
                         let mut item = json!({"type":"function_call","call_id":call["id"],
                             "name":function["name"],"arguments":function["arguments"]});
-                        if plan.is_some() {
+                        if plan {
                             item["namespace"] = json!(NAMESPACE);
                         }
                         input.push(item);
@@ -49,11 +47,6 @@ pub(super) fn request(
         }
     }
     let mut body = json!({"model":model,"store":false,"stream":true,"input":input});
-    if let Some(conversation) = plan {
-        // Requests with one key go where the start of the conversation is cached.
-        // <https://developers.openai.com/api/docs/guides/prompt-caching>
-        body["prompt_cache_key"] = json!(conversation.as_simple().to_string());
-    }
     if let Some(level) = effort {
         body["reasoning"] = json!({"effort": level});
     }
@@ -72,7 +65,7 @@ pub(super) fn request(
         .collect();
     if !declarations.is_empty() {
         // Only OpenAI's own models know namespaces.
-        body["tools"] = if plan.is_some() {
+        body["tools"] = if plan {
             json!([{"type":"namespace","name":NAMESPACE,
                 "description":"Tools selected by the Phenix host","tools":declarations}])
         } else {

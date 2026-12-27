@@ -309,7 +309,6 @@ fn streamed_tool_roundtrip_runs_native_tool_in_basic_and_extended_harnesses() {
                         },
                         codecs: codecs.clone(),
                         mark_reasoning: Default::default(),
-                        conversation: Default::default(),
                         carried: Default::default(),
                         turn: None,
                     },
@@ -410,7 +409,6 @@ fn a_turn_survives_wrong_and_simultaneous_tool_calls() {
         },
         codecs,
         mark_reasoning: Default::default(),
-        conversation: Default::default(),
         carried: Default::default(),
         turn: None,
     };
@@ -555,7 +553,6 @@ fn cancelling_a_stalled_provider_retires_its_owned_stream() {
                     },
                     codecs: Codecs::new(),
                     mark_reasoning: Default::default(),
-                    conversation: Default::default(),
                     carried: Default::default(),
                     turn: None,
                 },

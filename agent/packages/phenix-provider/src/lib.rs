@@ -323,8 +323,6 @@ pub struct ModelBuild {
     /// How much the model should think, as one of [`ModelListing::efforts`].
     /// `None` keeps the model's default.
     pub effort: Option<String>,
-    /// A pseudonym of the conversation; see [`ProviderInstance::for_conversation`].
-    pub conversation: Uuid,
     pub authority: RequestAuthority,
     pub codecs: Codecs,
     pub limits: Limits,
@@ -1160,7 +1158,6 @@ impl ProviderInstance {
                 provider: self.factory.provider.clone(),
                 model: model.into(),
                 effort: effort.map(str::to_owned),
-                conversation: self.conversation,
                 authority,
                 codecs,
                 limits,
