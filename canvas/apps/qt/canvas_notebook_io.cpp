@@ -328,6 +328,11 @@ bool CanvasItem::exportPages(const QUrl &url,const QString &kind,const QStringLi
     const auto active=m_pages.value("active").toString();
     QSet<QString> selected(ids.cbegin(),ids.cend());
     if(selected.isEmpty())selected.insert(active);
+    for(const auto &row:m_pages.value("pages").toList()){
+        const auto page=row.toMap();
+        if(page.value("hidden").toBool())selected.remove(page.value("id").toString());
+    }
+    if(selected.isEmpty())return fail(tr("No visible pages selected for export."));
     if((format!=Format::Pdf||!region.isNull())&&(selected.size()!=1||!selected.contains(active)))
         return fail(tr("Image and region export use the current page."));
     std::vector<std::pair<QString,PageOutput>> snapshots;

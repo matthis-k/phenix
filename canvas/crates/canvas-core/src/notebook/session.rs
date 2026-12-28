@@ -98,11 +98,28 @@ impl Notebook {
         }
     }
 
+    /// Copy operations must see the editor's exact revision, not a peer's edits.
+    pub(super) fn read_current<T>(&self, action: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        if let Some(editor) = &self.editor {
+            let mut file = editor.lock().map_err(|_| "notebook lock poisoned")?;
+            file.check_path(&self.path)?;
+            let version = file.version;
+            let tx = file.db.transaction()?;
+            active_id(&tx)?;
+            require_revision(&tx, version)?;
+            action(&tx)
+        } else {
+            self.read(action)
+        }
+    }
+
     pub fn open_editor(path: &Path) -> Result<(Self, Page)> {
         let mut book = Self { path: path.into(), editor: None };
         let mut file = EditorFile::open(&book, Identity::from_path(path)?)?;
         let tx = file.db.transaction()?;
-        let page = read_page(&tx, active_id(&tx)?)?;
+        let id = active_id(&tx)?;
+        require_visible_page(&tx, id)?;
+        let page = read_page(&tx, id)?;
         let version = data_version(&tx)?;
         tx.commit()?;
         file.version = version;
@@ -141,6 +158,7 @@ impl Notebook {
         }, |copy| copy.write(|tx| {
             let info=read_page(tx,page)?.info;
             tx.save_page(page,doc)?;
+            store_page_hidden(tx, page, false)?;
             tx.select(&Page{info,document:doc.clone()})
         }))
     }

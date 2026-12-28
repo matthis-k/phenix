@@ -367,7 +367,7 @@ private:
         for(auto *child:item->childItems())visible(child,visit);
     }
     void click(const QJsonObject &command){
-        onlyFields(command,{"control","at","button","with"});
+        onlyFields(command,{"control","at","button","with","hold_ms"});
         QPointF where;
         if(command.contains(QStringLiteral("at")))where=point(command.value(QStringLiteral("at")));
         else{
@@ -383,9 +383,10 @@ private:
         const QJsonArray here{QJsonArray{where.x(),where.y()}};
         QJsonObject ignored;
         const auto with=command.value(QStringLiteral("with")).toString(QStringLiteral("mouse"));
-        if(with==QStringLiteral("mouse"))mouse({{"points",here},{"button",command.value(QStringLiteral("button")).toString(QStringLiteral("left"))}},ignored);
-        else if(with==QStringLiteral("pen"))pen({{"points",here}},ignored);
-        else if(with==QStringLiteral("touch"))touch({{"fingers",QJsonArray{here}}},ignored);
+        const auto hold=number(command,"hold_ms",0,0,maxDuration);
+        if(with==QStringLiteral("mouse"))mouse({{"points",here},{"button",command.value(QStringLiteral("button")).toString(QStringLiteral("left"))},{"hold_ms",hold}},ignored);
+        else if(with==QStringLiteral("pen"))pen({{"points",here},{"hold_ms",hold}},ignored);
+        else if(with==QStringLiteral("touch"))touch({{"fingers",QJsonArray{here}},{"hold_ms",hold}},ignored);
         else fail(QStringLiteral("`with` is mouse, pen or touch"));
     }
     QJsonArray controls()const{

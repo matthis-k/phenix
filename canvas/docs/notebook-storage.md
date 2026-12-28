@@ -43,7 +43,7 @@ retry **Save**. Recreating it from only the visible page would lose other pages.
 | Table | One row per | Holds |
 | --- | --- | --- |
 | `notebook` | file | ID, title, open page |
-| `page` | page | position, title, bookmark, layout, and as JSON the layers, measurement and palettes |
+| `page` | page | position, title, bookmark, hidden flag, layout, and as JSON the layers, measurement and palettes |
 | `object` | object | page, ID, position, type, version, and the rest as JSON |
 | `asset` | asset of a page | page, ID, media type, content |
 | `resource` | notebook resource | name, media type, address or content |
@@ -59,10 +59,12 @@ writes only the rows that differ, in one transaction. Positions have gaps, so
 inserting or moving an object does not renumber the others.
 
 The file is marked with SQLite's `application_id` (`Phnx`) and `user_version`
-(the format number, now 1). Canvas checks both before it reads or writes
-anything else. It refuses notebooks from older versions, from newer versions,
-and other files, each with its own message, and leaves the file unchanged.
-There is no migration.
+(the format number, now 2). Canvas checks both before it reads or writes
+anything else. Version 1 notebooks remain editable without conversion until
+the first hide operation, when the hidden column is added in the same
+transaction. Older Canvas builds refuse version 2 rather than silently
+rendering hidden pages. Unsupported versions and other file formats are
+left unchanged.
 
 Limits: 10,000 pages, 64 MiB per row, 128 MiB per asset and 256 MiB of assets
 per page. Only the open page is read, so a damaged page does not affect the page
@@ -72,8 +74,11 @@ nothing to write.
 
 ## Qt page workflow
 
-Open **Notebook** to see a single page list with rendered thumbnails and the
-active page highlighted. Tap a thumbnail to open it. Use the drag grips (or
+Open **Notebook** and use the same outer sidebar grip as the tool panel.
+The narrow rail offers page turns, the quick strip has current-page paper
+appearance and add matching at the bottom, and the expanded panel has
+rendered thumbnails and page management. The title opens notebook actions.
+In the expanded list the active page is highlighted. Tap a thumbnail to open it. Use the drag grips (or
 Up/Down on a focused grip) to reorder pages, and **Bookmarks** to filter them.
 On a wide display, **Keep open** leaves the list visible while you switch
 pages. **Add matching** inserts a blank page after the current one with the same
@@ -93,6 +98,25 @@ the return button takes you back to the original page even after reordering.
 For fixed-size pages, **Fit page** shows the whole sheet upright; **Fit width**
 fills the available canvas width and starts at the top if the sheet is taller
 than the screen. These only change that page's local view, not its contents.
+Long-press a management row to select; a subsequent tap toggles selection.
+Grip drags alone reorder rows. Copy takes a notebook-local snapshot (including
+unsaved current ink), and paste inserts visible, unbookmarked copies with fresh
+IDs. The clipboard is bounded to 256 MiB of serialized documents and assets,
+and cleared on switching notebooks. Cut does not delete anything: paste after
+a non-selected anchor moves the original IDs in their existing catalog order.
+Clearing cut leaves the original order untouched. Links in a copied page still
+point to their original notebook-local targets.
+
+Hidden rows stay in management and editable notebook copies, but ordinary
+navigation and rendered export omit them. Hiding or deleting the active page
+chooses the next visible page, or the preceding one if no next page remains.
+At least one visible page must remain. Delete requires confirmation and is not
+part of drawing undo; all storage edits and replacement-editor preparation are
+transactional, so a failed operation leaves pages and the live editor intact.
+A link or saved view whose target was deleted stays addressed to that ID;
+the target is unavailable, rather than silently redirecting to a different
+page.
+
 Duplication keeps the original content but produces a new page ID and
 independent page data. **Page size** changes the current page; a page is
 either infinite or a sheet with exact physical dimensions. Choose DIN A0–A10 and its orientation

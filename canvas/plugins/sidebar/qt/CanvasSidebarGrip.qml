@@ -15,7 +15,7 @@ MouseArea {
     property bool moved:false
     property real lastX:0
     property real markerOffset:0
-    readonly property real cueExtent:adaptive.sidebarResizing && !adaptive.sidebarUtility ? adaptive.sidebarSnapWidth : adaptive.sidebarExtent
+    readonly property real cueExtent:adaptive.sidebarResizing && (!adaptive.sidebarUtility||adaptive.sidebarUtility.responsiveResize) ? adaptive.sidebarSnapWidth : adaptive.sidebarExtent
     readonly property bool canGrow: !!adjacent(1,cueExtent)
     readonly property bool canShrink: !!adjacent(-1,cueExtent)
     // Keep visual meaning and hit availability separate: a grab is still
@@ -34,7 +34,7 @@ MouseArea {
     activeFocusOnTab:true
     Accessible.role:Accessible.Slider
     Accessible.name:action
-    readonly property var tapTarget:!adaptive.sidebarUtility ? adjacent(1) || adjacent(-1) : null
+    readonly property var tapTarget:(!adaptive.sidebarUtility||adaptive.sidebarUtility.responsiveResize) ? adjacent(1) || adjacent(-1) : null
     readonly property string tapHint:tapTarget
         ? qsTr("Tap for %1. Drag to resize.").arg(SidebarLayout.caption(tapTarget,adaptive.sidebarLayouts))
         : qsTr("Drag to resize.")

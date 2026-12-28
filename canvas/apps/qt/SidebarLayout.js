@@ -36,6 +36,9 @@ function caption(layout, variants) {
     case "family": return qsTr("Tool picker")
     case "quick": return qsTr("Quick settings")
     case "full": return qsTr("Full settings")
+    case "notebook-narrow": return qsTr("Notebook rail")
+    case "notebook-quick": return qsTr("Quick page controls")
+    case "notebook-expanded": return qsTr("Manage pages")
     case "utility": return layout.minimum===variants[1]?.minimum && variants.length>2
         ? qsTr("Compact panel") : qsTr("Panel")
     }
