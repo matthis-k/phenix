@@ -1,10 +1,11 @@
-//! One supervised `claude -p` process, which lasts for one turn.
+//! One supervised `claude -p` process. It answers one turn, and the turns that
+//! directly follow it.
 use crate::{
-    Paused, fail, pause, prompt,
+    Waiting, fail, pause, prompt,
     stream::{Decoder, Item, NOT_INSTALLED},
     tools::{self, Server, ToolRequest},
 };
-use phenix_agent::{ToolCall, ToolResult, model::ModelOutput};
+use phenix_agent::{PromptImage, ToolCall, ToolResult, model::ModelOutput};
 use phenix_graph::{Failure, process::Cancellation};
 use phenix_provider::Limits;
 use phenix_provider_json::{Binding, Codecs};
@@ -13,8 +14,11 @@ use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -22,6 +26,7 @@ use tokio::sync::oneshot;
 
 pub(crate) const ARGUMENTS: &[&str] = &[
     "-p",
+    "--input-format=stream-json",
     "--output-format=stream-json",
     "--verbose",
     "--include-partial-messages",
@@ -35,8 +40,14 @@ pub(crate) const ARGUMENTS: &[&str] = &[
     "--disable-slash-commands",
 ];
 
+/// How long a process waits for another turn. It takes a few hundred megabytes of
+/// memory. Without it, the next turn sends the previous one again, once.
+const IDLE: Duration = Duration::from_secs(15 * 60);
+
 pub(crate) struct Session {
     child: Child,
+    /// Claude Code ends when this closes.
+    stdin: Arc<Mutex<ChildStdin>>,
     threads: Vec<JoinHandle<()>>,
     lines: Option<Receiver<Result<Vec<u8>, Failure>>>,
     decoder: Decoder,
@@ -45,6 +56,7 @@ pub(crate) struct Session {
     pending: Option<(ToolCall, oneshot::Sender<CallToolResult>)>,
     limits: Limits,
     sent: usize,
+    pictures: usize,
 }
 
 impl Session {
@@ -68,9 +80,6 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if prompt.streamed {
-            command.arg("--input-format=stream-json");
-        }
         let server = if bindings.is_empty() {
             None
         } else {
@@ -78,16 +87,19 @@ impl Session {
             server.configure(&mut command);
             Some(server)
         };
-        let child = match command.spawn() {
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(NOT_INSTALLED.into());
             }
             Err(error) => return Err(Failure::external("Claude Code could not start", error)),
         };
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
         // Owns the child from here on, so every early return stops and reaps it.
         let mut session = Self {
             child,
+            stdin: Arc::new(Mutex::new(stdin)),
             threads: Vec::new(),
             lines: None,
             decoder: Decoder::new(server.is_some().then_some(tools::SERVER)),
@@ -96,15 +108,11 @@ impl Session {
             pending: None,
             limits,
             sent: 0,
+            pictures: 0,
         };
-        session.count_request(prompt.bytes.len())?;
-        let mut stdin = session.child.stdin.take().expect("piped stdin");
-        let stdout = session.child.stdout.take().expect("piped stdout");
+        session.send(prompt)?;
         let (sender, lines) = sync_channel(8);
         session.lines = Some(lines);
-        // Separate threads, so a full pipe in one direction cannot block the other.
-        // A write error means that Claude Code exited; its output says why.
-        session.spawn(move || drop(stdin.write_all(prompt.bytes.as_bytes())))?;
         let longest = limits.response_bytes.unwrap_or(usize::MAX);
         session.spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -130,7 +138,32 @@ impl Session {
         Ok(session)
     }
 
+    /// Whether the process can take another turn.
+    pub(crate) fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Ask the next question of the conversation that this process has.
+    pub(crate) fn follow(&mut self, text: &str, images: &[PromptImage]) -> Result<(), Failure> {
+        self.decoder.next_turn();
+        self.send(prompt::follow(text, images, self.pictures))
+    }
+
+    fn send(&mut self, prompt: prompt::Input) -> Result<(), Failure> {
+        self.count_request(prompt.line.len())?;
+        self.pictures = prompt.pictures;
+        let stdin = self.stdin.clone();
+        // A separate thread, so a full pipe in one direction cannot block the other.
+        // A write error means that Claude Code exited; its output says why.
+        self.spawn(move || {
+            let mut stdin = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+            let sent = stdin.write_all(prompt.line.as_bytes());
+            drop(sent.and_then(|()| stdin.flush()));
+        })
+    }
+
     fn spawn(&mut self, work: impl FnOnce() + Send + 'static) -> Result<(), Failure> {
+        self.threads.retain(|thread| !thread.is_finished());
         let thread = thread::Builder::new()
             .name("claude-code".into())
             .spawn(work)
@@ -139,7 +172,7 @@ impl Session {
         Ok(())
     }
 
-    /// Everything Phenix sent in this turn is part of each later request.
+    /// Everything Phenix sent to this process is part of each later request.
     fn count_request(&mut self, bytes: usize) -> Result<(), Failure> {
         self.sent += bytes;
         if self.limits.request_bytes.is_some_and(|max| self.sent > max) {
@@ -180,7 +213,7 @@ impl Session {
             return Err(fail("Claude Code tool feedback mismatch"));
         }
         let outcome = result.outcome();
-        let text = codecs.outcome(&call, outcome)?.to_string();
+        let text = codecs.answer(&call, outcome)?;
         self.count_request(text.len())?;
         let content = vec![ContentBlock::text(text)];
         // If Claude Code gave up on the call, its output says why.
@@ -194,13 +227,13 @@ impl Session {
 
     /// Read until the turn ends or needs a tool. The time and response limits
     /// start again here, so waiting for approval does not consume them.
-    pub(crate) fn respond(self, paused: Paused, activation: Option<Cancellation>) -> Response {
+    pub(crate) fn respond(self, waiting: Waiting, activation: Option<Cancellation>) -> Response {
         Response {
             activation,
             deadline: self.limits.timeout.map(|timeout| Instant::now() + timeout),
             remaining: self.limits.response_bytes.unwrap_or(usize::MAX),
             session: Some(self),
-            paused,
+            waiting,
             ready: VecDeque::from([Ok(ModelOutput::Info)]),
         }
     }
@@ -226,7 +259,7 @@ fn too_long() -> Failure {
 pub(crate) struct Response {
     /// Absent once the response has ended.
     session: Option<Session>,
-    paused: Paused,
+    waiting: Waiting,
     activation: Option<Cancellation>,
     deadline: Option<Instant>,
     remaining: usize,
@@ -287,8 +320,15 @@ impl Iterator for Response {
         }
         let item = self.ready.pop_front()?;
         match item {
-            Ok(ModelOutput::Tool(_)) => drop(pause(&self.paused, self.session.take())),
-            Ok(ModelOutput::Complete) | Err(_) => {
+            Ok(ModelOutput::Tool(_)) => drop(pause(&self.waiting.paused, self.session.take())),
+            Ok(ModelOutput::Complete) => {
+                let session = self.session.take();
+                if let (Some(session), Some(prompt)) = (session, self.waiting.prompt.take()) {
+                    self.waiting.carried.keep_for(IDLE, prompt, session);
+                }
+                self.ready.clear();
+            }
+            Err(_) => {
                 self.session = None;
                 self.ready.clear();
             }
@@ -301,8 +341,16 @@ impl Iterator for Response {
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
-    use crate::stream::{NO_TOOLS, SIGNED_OUT};
-    use phenix_agent::{ToolInvocation, ToolOutcome, model::ModelProblem, tools::ToolDescriptor};
+    use crate::{
+        Backend,
+        stream::{NO_TOOLS, SIGNED_OUT},
+    };
+    use phenix_agent::{
+        ModelInput, ToolInvocation, ToolOutcome, TurnPrompt,
+        conversation::TurnRecord,
+        model::{ModelBackend, ModelProblem, ModelProfile, context::ModelContext},
+        tools::ToolDescriptor,
+    };
     use phenix_graph::ContractValue;
     use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -333,12 +381,12 @@ pub(crate) mod tests {
                 &self.0.join("claude"),
                 "sonnet",
                 Some("max"),
-                prompt.into(),
+                prompt::follow(prompt, &[], 0),
                 vec![],
                 limits,
             )
             .unwrap()
-            .respond(Paused::default(), None)
+            .respond(Waiting::default(), None)
             .collect()
         }
     }
@@ -371,7 +419,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello","us
     #[test]
     fn streams_text_and_reports_usage() {
         let items =
-            Fake::new("hello", &format!("cat >/dev/null\n{HELLO}")).run("x", Limits::default());
+            Fake::new("hello", &format!("read -r line\n{HELLO}")).run("x", Limits::default());
         assert_eq!(text(&items), "Hello");
         let [
             ..,
@@ -393,13 +441,16 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello","us
         let fake = Fake::new(
             "arguments",
             &format!(
-                "cd \"$(dirname \"$0\")\"\ncat > stdin\nprintf '%s\\n' \"$@\" > arguments\n{HELLO}"
+                "cd \"$(dirname \"$0\")\"\nread -r line; printf '%s\\n' \"$line\" > stdin\nprintf '%s\\n' \"$@\" > arguments\n{HELLO}"
             ),
         );
         // Larger than a pipe buffer in both directions.
         let prompt = "p".repeat(300 * 1024);
         fake.run(&prompt, Limits::default());
-        assert_eq!(fs::read_to_string(fake.0.join("stdin")).unwrap(), prompt);
+        assert_eq!(
+            fs::read_to_string(fake.0.join("stdin")).unwrap(),
+            prompt::follow(&prompt, &[], 0).line
+        );
         let arguments = fs::read_to_string(fake.0.join("arguments")).unwrap();
         for expected in [
             "--tools=",
@@ -419,7 +470,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello","us
     fn errors_say_what_to_do_without_relaying_provider_text() {
         let items = Fake::new(
             "signed-out",
-            r#"cat >/dev/null
+            r#"read -r line
 echo '{"type":"assistant","message":{},"error":"authentication_failed"}'
 echo '{"type":"result","subtype":"success","is_error":true,"result":"provider detail"}'
 exit 1"#,
@@ -438,7 +489,7 @@ exit 1"#,
             Path::new("/nonexistent/claude"),
             "sonnet",
             None,
-            "".into(),
+            prompt::follow("", &[], 0),
             vec![],
             Limits::default(),
         );
@@ -487,7 +538,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"b"}'"#,
 
     /// Reports a connected server and one tool request, then waits for `go`.
     const CALLS: &str = r#"cd "$(dirname "$0")"
-cat >/dev/null
+read -r line
 printf '%s\n' "$@" > arguments
 printf '%s' "$PHENIX_CLAUDE_CODE_MCP_TOKEN" > token
 echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"phenix","status":"connected"}]}'
@@ -571,12 +622,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'"#;
             &fake.0.join("claude"),
             "sonnet",
             None,
-            "x".into(),
+            prompt::follow("x", &[], 0),
             bindings,
             Limits::default(),
         )
         .unwrap();
-        let paused = Paused::default();
+        let waiting = Waiting::default();
         thread::scope(|scope| {
             let client = scope.spawn(|| {
                 wait_for(&fake.0.join("started"));
@@ -586,7 +637,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'"#;
                 assert!(malformed.contains("only `value`"), "{malformed}");
                 fake.call(&fake.read("token"), serde_json::json!({"value": "a.txt"}))
             });
-            let items: Vec<_> = session.respond(paused.clone(), None).collect();
+            let items: Vec<_> = session.respond(waiting.clone(), None).collect();
             // The text arrives before the request that follows it.
             assert_eq!(text(&items), "Looking.");
             let Some(Ok(ModelOutput::Tool(call))) = items.last() else {
@@ -596,7 +647,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'"#;
             assert_eq!(call.arguments.as_text(), Some("a.txt"));
             assert!(!client.is_finished(), "the call must wait for Phenix");
 
-            let mut session = pause(&paused, None).unwrap();
+            let mut session = pause(&waiting.paused, None).unwrap();
             let denied = ToolInvocation::new(call.clone()).complete(ToolOutcome::Failed {
                 output: None,
                 reason: "declined".into(),
@@ -606,17 +657,66 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'"#;
             let response = client.join().unwrap();
             assert!(response.contains("declined") && response.contains(r#""isError":true"#));
             fs::write(fake.0.join("go"), "").unwrap();
-            let items: Vec<_> = session.respond(paused.clone(), None).collect();
+            let items: Vec<_> = session.respond(waiting.clone(), None).collect();
             assert_eq!(text(&items), "Done");
             assert!(matches!(items.last(), Some(Ok(ModelOutput::Complete))));
         });
     }
 
     #[test]
+    fn the_next_turn_continues_in_the_same_process() {
+        let answer = r#"echo '{"type":"system","subtype":"init","tools":[]}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'"#;
+        let script = format!(
+            "cd \"$(dirname \"$0\")\"\necho >> starts\nwhile read -r line; do\n\
+             printf '%s\\n' \"$line\" >> lines\n{answer}\ndone"
+        );
+        let fake = Fake::new("follow", &script);
+        let profile = ModelProfile::new("claude-code", "sonnet");
+        let mut backend = Backend {
+            executable: fake.0.join("claude"),
+            effort: None,
+            codecs: Codecs::new(),
+            limits: Limits::default(),
+            waiting: Waiting::default(),
+        };
+        let mut context = ModelContext::default();
+        let mut ask = |text: &str, context: &ModelContext| {
+            let prompt = TurnPrompt {
+                text: text.into(),
+                images: vec![],
+                context: context.clone().into(),
+            };
+            let items = backend.respond(ModelInput::Prompt(prompt), &profile, None);
+            assert_eq!(self::text(&items.unwrap().collect::<Vec<_>>()), "ok");
+        };
+        for text in ["a", "b"] {
+            ask(text, &context);
+            context.history.push(TurnRecord {
+                prompt: text.into(),
+                images: vec![],
+                assistant: "ok".into(),
+                tools: vec![],
+            });
+        }
+        assert_eq!(fake.read("starts").lines().count(), 1);
+        let second = prompt::follow("b", &[], 0).line;
+        assert_eq!(fake.read("lines").lines().nth(1), Some(second.trim_end()));
+        // Another history needs another process, which gets all of it.
+        context.history.remove(0);
+        ask("c", &context);
+        assert_eq!(fake.read("starts").lines().count(), 2);
+        let rendered = prompt::render("c", &[], &context, &Codecs::new()).unwrap();
+        let lines = fake.read("lines");
+        assert_eq!(lines.lines().nth(2), Some(rendered.line.trim_end()));
+    }
+
+    #[test]
     fn a_turn_without_its_offered_tools_fails() {
         let fake = Fake::new(
             "no-tools",
-            r#"cat >/dev/null
+            r#"read -r line
 echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"phenix","status":"failed"}]}'
 exec sleep 30"#,
         );
@@ -625,12 +725,12 @@ exec sleep 30"#,
             &fake.0.join("claude"),
             "sonnet",
             None,
-            "x".into(),
+            prompt::follow("x", &[], 0),
             bindings,
             Limits::default(),
         )
         .unwrap();
-        let Some(Err(error)) = session.respond(Paused::default(), None).last() else {
+        let Some(Err(error)) = session.respond(Waiting::default(), None).last() else {
             panic!("expected a failure");
         };
         assert_eq!(ModelProblem::from_error(&error), Some(&NO_TOOLS));

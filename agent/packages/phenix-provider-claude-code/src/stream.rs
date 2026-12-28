@@ -48,6 +48,11 @@ impl Decoder {
         }
     }
 
+    /// Forget the previous turn. The same process answers the next one.
+    pub(crate) fn next_turn(&mut self) {
+        *self = Self::new(self.server);
+    }
+
     pub(crate) fn line(&mut self, line: &[u8]) -> Result<Vec<Item>, Failure> {
         if line.iter().all(u8::is_ascii_whitespace) {
             return Ok(vec![]);
@@ -135,15 +140,16 @@ impl Decoder {
         let usage = &event["usage"];
         let count = |key: &str| usage[key].as_u64();
         let cached = count("cache_read_input_tokens");
+        let written = count("cache_creation_input_tokens");
         // Anthropic counts cached input separately; Phenix includes it.
-        let input = count("input_tokens").map(|tokens| {
-            tokens + cached.unwrap_or(0) + count("cache_creation_input_tokens").unwrap_or(0)
-        });
+        let input =
+            count("input_tokens").map(|tokens| tokens + cached.unwrap_or(0) + written.unwrap_or(0));
         items.push(Ok(ModelOutput::Status(ProviderStatus {
             usage: usage.is_object().then(|| Usage {
                 input_tokens: input,
                 output_tokens: count("output_tokens"),
                 cached_input_tokens: cached,
+                cache_write_tokens: written,
                 reasoning_tokens: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
             }),
             ..Default::default()

@@ -171,7 +171,7 @@ its requests, and `catalog`, the route of the provider's model list:
 
 | Protocol | Offered by | Also takes |
 | --- | --- | --- |
-| `chat-completions` | `protocols.basic` | `parallel_tool_calls_parameter`: `false` if the endpoint rejects that field |
+| `chat-completions` | `protocols.basic` | |
 | `responses` | `protocols.basic` | Without options it is the variant of ChatGPT accounts |
 | `messages` | `protocols.messages` | |
 
@@ -283,8 +283,9 @@ mkPhenixAgent {
 fields as an entry there, without `requires`. The build fails and names the
 plugin if one it requires is not listed, or if a plugin is listed twice. A
 package from this repository needs no `src`. The `phenix-agent` package is
-`mkPhenixAgent` with every plugin of `plugins.json`. To leave some out, override
-its list:
+`mkPhenixAgent` with every plugin of `plugins.json`. `phenix-agent-full` adds or
+replaces those of [`plugins.full.json`](plugins.full.json), which aim at the same quality for
+fewer tokens. To leave some out, override its list:
 
 ```nix
 phenix-agent.override (agent: {
@@ -367,8 +368,9 @@ phenix-agent run --frontend terminal --provider anthropic \
 
 ### Claude through Claude Code
 
-The `claude-code` provider runs your installed Claude Code (`claude -p`) once per
-turn. Claude Code signs in and contacts Anthropic itself. Phenix never sees
+The `claude-code` provider runs your installed Claude Code (`claude -p`). The
+process answers a turn and waits up to 15 minutes for the next one, so that the
+conversation is not sent again. Claude Code signs in and contacts Anthropic itself. Phenix never sees
 the credential, so the connection counts as anonymous. Install Claude Code and run
 `claude auth login` in a terminal first. Managed clients learn from
 `claude auth status` whether that is done. Phenix does not offer that sign-in:
@@ -714,7 +716,7 @@ tools in the environment `project`:
 | Tool | You approve |
 | --- | --- |
 | `workspace-list` | One directory listing, up to 512 names |
-| `workspace-read` | One UTF-8 file, up to 128 KiB |
+| `workspace-read` | One UTF-8 file, up to 128 KiB, or some of its lines: `PATH:FIRST-LAST`. Every tenth line starts with its number, such as `40|` |
 
 Review the provider, root and relative path before allowing a request.
 Approval shares that result with the provider and saves it in plaintext in
@@ -735,7 +737,7 @@ the project, and the reverse.
 
 | Plugin | Effect |
 | --- | --- |
-| `session.recent-turns` | The model receives only the chat since your 12th latest message (`turns`), and reviewed interruptions. Turns that only agents caused do not count. You still see the full chat |
+| `session.recent-turns` | The model receives only your 12 to 23 latest messages with what followed them, and reviewed interruptions. `turns` sets the lower number; that many leave at once, so that the start of the chat stays cached. Turns that only agents caused do not count. You still see the full chat. With `results`, long tool results from before the latest turn also leave, together once they exceed that many bytes. The model sees a note with an ID and can ask for the result again with `history-result`. `results_uncached` is the limit for a chat in which less than a fifth of the input came from the provider's cache, measured from 50,000 input tokens on. `phenix-agent-full` sets 100,000 and 20,000 |
 | `session.history-search` | The model can search the completed messages of the same chat, up to six excerpts |
 
 They apply to chats that you open without `--provider`, not to agents. Leave them
@@ -752,11 +754,14 @@ You talk to the chat you opened, and it reports what the agents found.
 | `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` and `diff-review` |
 | `session.review` | Tools to let two models work on one change until both approve it, and to let several models review the project together |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
+| `session.project-map` | A map of the `--agent-project`: its folders, their size, what they are and use. Only in `phenix-agent-full` |
+| `session.chat-search` | The agents' tools `code-search` and `code-size` in the chat itself, for the `--agent-project`. Only in `phenix-agent-full` |
 
 Remove an entry from `plugins.json` to remove the feature. `options` of
 `session.agents` limits what one chat can start: `sessions` in total, `running` at
 the same time, `turns` that you did not start for each agent, and `tokens` of all
-agents together, without cached input. `rounds` of `session.review` is the default
+agents together, without cached input. The model is told to start agents only when you
+ask for them; `"start": "free"` lets it decide. `rounds` of `session.review` is the default
 round limit. Your own messages are never limited, and `--max-tool-calls` and similar
 options do not apply to agents.
 
@@ -783,6 +788,9 @@ phenix-agent run --frontend acp --session-root /private/session-root \
 
 - `--agent-project` lets agents read the project **without asking you for each
   file**, and send its content to their provider. This includes untracked files.
+  With `session.project-map`, the chat itself also gets the map.
+  With `session.chat-search`, it can also search the project **without asking you**. A search
+  leaves out files whose name suggests a secret, such as `.env` or private keys.
 - Agents write only in private worktrees below the session root (Linux). They start
   from the last commit, so uncommitted changes are missing. The host commits their
   work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout

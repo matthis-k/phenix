@@ -2,7 +2,7 @@
 //! may request several. The agent loop runs one at a time, so the rest wait.
 use crate::{Binding, fail};
 use phenix_agent::{ToolCall, ToolResult, model::ModelProblem};
-use phenix_graph::Failure;
+use phenix_graph::{ContractValue, Failure};
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -119,7 +119,12 @@ impl Calls {
             .arguments
             .as_ref()
             .ok_or_else(|| "the arguments are not valid JSON".to_owned())
-            .and_then(|arguments| binding.call(arguments).map_err(|error| error.to_string()))
+            .and_then(|arguments| {
+                let text = binding.descriptor().arguments == String::schema();
+                let once = text.then(|| wrapped_twice(arguments)).flatten();
+                let arguments = once.as_ref().unwrap_or(arguments);
+                binding.call(arguments).map_err(|error| error.to_string())
+            })
             .map_err(|error| {
                 format!(
                     "The tool did not run: {error}. Its arguments must match this JSON schema: {}",
@@ -135,4 +140,12 @@ impl Calls {
         });
         names.collect::<Vec<_>>().join(", ")
     }
+}
+/// Some models put the arguments of a text tool into their own text:
+/// `{"value": "{\"value\": \"src\"}"}`. Returns the inner arguments.
+fn wrapped_twice(arguments: &Value) -> Option<Value> {
+    let text = arguments.get("value")?.as_str()?;
+    let inner: Value = serde_json::from_str(text).ok()?;
+    let one = inner.as_object()?.len() == 1;
+    (one && inner["value"].is_string()).then_some(inner)
 }

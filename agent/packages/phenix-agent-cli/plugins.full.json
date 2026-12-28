@@ -1,0 +1,28 @@
+{
+  "session.project-map": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::project_map",
+    "requires": [
+      "command.run"
+    ]
+  },
+  "session.chat-search": {
+    "package": "phenix-orchestrator",
+    "entry": "phenix_orchestrator::chat_search",
+    "requires": [
+      "command.run"
+    ]
+  },
+  "session.recent-turns": {
+    "package": "phenix-history",
+    "entry": "phenix_history::recent",
+    "requires": [
+      "command.run"
+    ],
+    "options": {
+      "turns": 12,
+      "results": 100000,
+      "results_uncached": 20000
+    }
+  }
+}
