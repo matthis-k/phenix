@@ -91,7 +91,7 @@ end
 ---@return string line
 ---@return table<string, integer> columns of the shown pictures
 local function title_line(document, view, images, previews)
-  local cells, total = {}, 1
+  local cells, total = {}, 0
   for index, item in ipairs(images) do
     local marker = reference.marker(item)
     -- Cells are not twice as high as wide in every font.
@@ -102,7 +102,7 @@ local function title_line(document, view, images, previews)
     total = total + cells[index].wide + GAP
   end
   local narrow = total - GAP > view.width
-  local line, column, shown = " ", 1, {}
+  local line, column, shown = "", 0, {}
   for index, cell in ipairs(cells) do
     local size = narrow and cell.least or cell.wide
     local left = #cells - index
@@ -133,8 +133,8 @@ function M.render(document, width, previews)
   end
   for _, item in ipairs(references) do
     local marker = reference.marker(item)
-    local line = shorten(" " .. marker .. " " .. reference.label(reference.from_item(item)), width)
-    view.titles[item.id] = { row = #lines, first = 1, last = #line, marker = 1 + #marker }
+    local line = shorten(marker .. " " .. reference.label(reference.from_item(item)), width)
+    view.titles[item.id] = { row = #lines, first = 0, last = #line, marker = #marker }
     lines[#lines + 1] = line
   end
   vim.bo[buffer].modifiable = true

@@ -96,7 +96,7 @@ cursor(0)
 host.eventually(function() return highlighted() == "1. Keep it. It is\n   simple." end, highlighted())
 -- What the markers mean stands above the text.
 assert(vim.deep_equal(host.lines(host.surface().attachments_win),
-  { " [1] “1. Keep it. It is simple.”", " [2] “replace”" }))
+  { "[1] “1. Keep it. It is simple.”", "[2] “replace”" }))
 -- `gd` goes there.
 host.press("gd")
 assert(vim.api.nvim_get_current_win() == host.surface().transcript_win)
