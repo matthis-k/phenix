@@ -282,6 +282,36 @@ TestCase {
         } finally { files.stopListing(); files.lastListed = null; }
     }
 
+    function test_file_actions() {
+        const strip = row => row.actions.filter(action => action.strip).map(action => action.label);
+        try {
+            const folder = browse("~/", ["Photos/", "a.tar.gz", ".git/"]);
+            compare(strip(folder), ["Open", "Paste", "New folder", "Details"]);
+            const [photos, archive] = folder.children;
+            for (const row of [photos, archive])
+                compare(strip(row), ["Open", "Copy", "Cut", "Rename", "Delete", "Details"]);
+            // Only the name is selected, not the ending. A folder has none.
+            compare(archive.actions.find(action => action.label === "Rename").ask, { text:"a.tar.gz", selected:5 });
+            compare(photos.actions.find(action => action.label === "Rename").ask, { text:"Photos", selected:6 });
+            // Only opening closes the launcher.
+            for (const action of archive.actions.filter(action => action.strip)) {
+                const steps = L.RecipeResolver.actionRecipe(archive, action).map(step => step.kind);
+                compare(steps.includes("close"), action.id === "open", action.label);
+            }
+            const deleted = files.searchRoot + "/a.tar.gz";
+            files.notes = { [deleted]: { text:"In the trash", undo:["restore", "record", deleted] } };
+            const row = search("~/").rows[0].children[1];
+            compare(strip(row), ["Undo"]);
+            compare(row.subtitle, "In the trash");
+            compare(files.uri("/a b/100%#?.txt"), "file:///a%20b/100%25%23%3F.txt");
+
+            // A file that was just made shows although the folder is long.
+            const names = Array.from({ length: 40 }, (_, index) => "f" + String(index).padStart(2, "0"));
+            files.revealed = "/x/f39";
+            compare(browse("/x/", names).children[files.pageSize - 1].title, "f39");
+        } finally { files.stopListing(); files.lastListed = null; files.notes = {}; files.revealed = ""; }
+    }
+
     function test_web_cue_is_not_scope_and_address_opens() {
         const blended = search("web firefox").rows;
         compare(blended.map(row => row.source).sort(), ["desktop", "web"]);

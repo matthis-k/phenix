@@ -60,6 +60,8 @@ ProcessBackendBase {
     }
 
     function resultsAsync(query, callback) {
+        root.notes = {};
+        root.revealed = "";
         root.stopListing();
         const intent = FileIntent.request(query, root.searchRoot, root.exactAppNames);
         if (!intent) {
@@ -94,19 +96,168 @@ ProcessBackendBase {
     function listFolder(query, callback) {
         const path = FileIntent.browse(query, root.searchRoot);
         if (!path) return false;
-        const next = root.listingComponent.createObject(root, { query, folder: path.folder, filter: path.filter });
-        next.updated.connect(() => {
-            if (root.listing === next) callback({ op: "reset", items: [], partial: !next.complete });
-        });
-        root.listing = next;
         root.shownEntries = root.pageSize;
-        next.start();
+        root.startListing(query, path, listing => callback({ op: "reset", items: [], partial: !listing.complete }));
         return true;
     }
 
+    function startListing(query, path, onUpdated) {
+        const next = root.listingComponent.createObject(root, { query, folder: path.folder, filter: path.filter });
+        next.updated.connect(() => { if (root.listing === next) onUpdated(next); });
+        root.listing = next;
+        next.start();
+    }
+
+    function refresh() { root.controller.searchRequested(root.controller.query, root.controller.generation); }
+
     function showMore() {
         root.shownEntries += 2 * root.pageSize;
-        root.controller.searchRequested(root.controller.query, root.controller.generation);
+        root.refresh();
+    }
+
+    // The folder changed. The names that are already shown stay until the new
+    // ones are there.
+    function reload() {
+        const query = root.listing?.query || "";
+        const path = FileIntent.browse(query, root.searchRoot);
+        root.stopListing();
+        if (path && query === root.controller.query) root.startListing(query, path, () => root.refresh());
+        root.refresh();
+    }
+
+    // What an action did, by path, until the text changes: { text, undo }.
+    property var notes: ({})
+    // A path that was just made here, which shows even in a long folder.
+    property string revealed: ""
+    property string cutUri: ""
+    property Component operationComponent: Component { FileOperation {} }
+
+    function note(path, text, undo) {
+        root.notes = Object.assign({}, root.notes, { [path]: { text, undo: undo || null } });
+        root.refresh();
+    }
+
+    // Run one of file-actions.sh. A problem shows at the path, or as a
+    // notification if the launcher has moved on.
+    function run(path, args, done) {
+        const query = root.controller.query;
+        root.operationComponent.createObject(root, {
+            args,
+            onDone: (output, problem) => {
+                const here = root.controller.query === query;
+                if (problem && here) root.note(path, problem);
+                else if (problem) Quickshell.execDetached({ command: ["notify-send", "--app-name", root.name, root.displayPath(path), problem] });
+                else done(output, here);
+            }
+        });
+    }
+
+    function reveal(path) {
+        root.revealed = path;
+        root.controller.navigation?.expectSelection("row:file:" + path);
+        root.reload();
+    }
+
+    function details(text) {
+        const [size, modified, access, owner, more] = text.split("\t");
+        const when = new Date(Number(modified) * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat);
+        const what = access.startsWith("l") ? qsTr("Link to %1").arg(more)
+            : access.startsWith("d") ? (more === "1" ? qsTr("1 item") : qsTr("%1 items").arg(more))
+            : Qt.locale().formattedDataSize(Number(size));
+        return [what, when, access.slice(1) + " " + owner].join(" · ");
+    }
+
+    function uri(path) { return "file://" + path.split("/").map(encodeURIComponent).join("/"); }
+
+    function putOnClipboard(path, cut) {
+        root.cutUri = cut ? root.uri(path) : "";
+        Quickshell.execDetached({ command: ["wl-copy", "--type", "text/uri-list", root.uri(path) + "\r\n"] });
+        root.note(path, cut ? qsTr("Cut, ready to paste") : qsTr("Copied, ready to paste"));
+    }
+
+    // False if the action is not one of these.
+    function changeFile(id, path, payload) {
+        const folder = path.slice(0, path.lastIndexOf("/") + 1);
+        if (id === "copy-file" || id === "cut-file") {
+            root.putOnClipboard(path, id === "cut-file");
+        } else if (id === "delete-file") {
+            root.run(path, ["trash", path], (record, here) => {
+                if (here) root.note(path, qsTr("In the trash"), record ? ["restore", record, path] : null);
+            });
+        } else if (id === "undo-file") {
+            root.run(path, root.notes[path].undo, (output, here) => {
+                if (!here) return;
+                root.notes = Object.assign({}, root.notes, { [path]: undefined });
+                root.reload();
+            });
+        } else if (id === "rename-file") {
+            const target = folder + payload.answer;
+            if (target === path) return true;
+            root.run(path, ["rename", path, payload.answer], (output, here) => {
+                if (!here) return;
+                // A search does not run again, so its row says what happened.
+                if (root.listing) root.reveal(target);
+                else root.note(path, qsTr("Renamed to “%1”").arg(payload.answer), ["rename", target, path.slice(folder.length)]);
+            });
+        } else if (id === "new-folder") {
+            root.run(path, ["new-folder", path, payload.answer], (output, here) => {
+                if (here) root.controller.queryReplacementRequested(payload.typed + payload.answer + "/");
+            });
+        } else if (id === "paste-files") {
+            root.note(path, qsTr("Pasting…"));
+            root.run(path, ["paste", path, root.cutUri], (name, here) => {
+                if (!here) return;
+                root.note(path, "");
+                root.reveal(path + name);
+            });
+        } else if (id === "file-details") {
+            root.run(path, ["details", path], (output, here) => { if (here) root.note(path, root.details(output)); });
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // An action with an icon stands in the strip of the selected row.
+    function stripAction(id, label, icon, path, options) {
+        const action = root.actionDto(id, label, { path, actionId: id });
+        action.icon = icon;
+        action.strip = true;
+        if (id !== "open") action.dismiss = "keep";
+        return Object.assign(action, options);
+    }
+
+    function openAction(path) { return root.stripAction("open", qsTr("Open", "action: open file"), "document-open-symbolic", path); }
+
+    function fileActions(path, label, isFolder) {
+        const act = root.stripAction;
+        const undo = root.notes[path]?.undo;
+        if (undo) return [act("undo-file", qsTr("Undo"), "edit-undo-symbolic", path)];
+        const stem = isFolder ? -1 : label.lastIndexOf(".");
+        return [
+            root.openAction(path),
+            act("copy-file", qsTr("Copy"), "edit-copy-symbolic", path, { role: "copy-file", shortcut: "Alt+C" }),
+            act("cut-file", qsTr("Cut"), "edit-cut-symbolic", path, { shortcut: "Alt+X" }),
+            act("rename-file", qsTr("Rename"), "document-edit-symbolic", path,
+                { shortcut: "Alt+R", ask: { text: label, selected: stem > 0 ? stem : label.length } }),
+            act("delete-file", qsTr("Delete"), "user-trash-symbolic", path, { destructive: true }),
+            act("file-details", qsTr("Details"), "dialog-information-symbolic", path, { shortcut: "Alt+I" }),
+            ...(isFolder ? [] : [root.actionDto("open-folder", qsTr("Open Folder"), { path: path, actionId: "open-folder" })]),
+            root.actionDto("copy-path", qsTr("Copy Path"), { path: path, actionId: "copy-path" })
+        ];
+    }
+
+    function currentFolderActions(path) {
+        const act = root.stripAction;
+        const create = act("new-folder", qsTr("New folder"), "folder-new-symbolic", path.folder,
+            { shortcut: "Alt+N", ask: { text: "", hint: qsTr("Name of the new folder") } });
+        create.payload.typed = path.typed;
+        return [
+            Object.assign(root.openAction(path.folder), { default: true }),
+            act("paste-files", qsTr("Paste"), "edit-paste-symbolic", path.folder, { shortcut: "Alt+V" }),
+            create,
+            act("file-details", qsTr("Details"), "dialog-information-symbolic", path.folder, { shortcut: "Alt+I" })
+        ];
     }
 
     function folderResults(path, rawQuery) {
@@ -122,7 +273,10 @@ ProcessBackendBase {
             node.meta.discovery = { request: rawQuery, score: 0.98 - index * 0.001 };
             return node;
         };
-        const children = entries.slice(0, root.shownEntries).map((entry, index) => {
+        const shown = entries.slice(0, root.shownEntries);
+        const made = root.revealed ? entries.find(entry => path.folder + entry.name === root.revealed) : null;
+        if (made && !shown.includes(made)) shown[shown.length - 1] = made;
+        const children = shown.map((entry, index) => {
             const node = root.nodeForPath(path.folder + entry.name, index, entry.name, "", entry.isFolder ? "folder" : "", entry.isFolder);
             // Enter opens; Tab writes the path, which goes into a folder.
             node.meta.completion = path.typed + entry.name + (entry.isFolder ? "/" : "");
@@ -146,13 +300,14 @@ ProcessBackendBase {
             if (next) status("file:" + path.folder + next.name, label, { actionList: [more] });
             else status("file:folder-status", qsTr("%1. Type a name to find them.").arg(label), { behavior: { selectable: false } });
         }
+        const note = root.notes[path.folder]?.text || "";
+        const group = root.discoveryGroupDto(rawQuery, "file:folder:" + path.folder,
+            root.displayPath(path.folder.replace(/(.)\/$/, "$1")), children, 0.99, null, "folder-open",
+            { maxChildren: children.length, subtitle: note, showSubtitle: !!note,
+                meta: { path: path.folder, partial: !current?.complete } });
         // With a filter, Enter is meant for the first match, not the folder.
-        const open = path.filter ? null
-            : root.actionDto("open", qsTr("Open", "action: open file"), { path: path.folder, actionId: "open" });
-        if (open) open.default = true;
-        return root.backendRootDto([root.discoveryGroupDto(rawQuery, "file:folder:" + path.folder,
-            root.displayPath(path.folder.replace(/(.)\/$/, "$1")), children, 0.99, open, "folder-open",
-            { maxChildren: children.length, meta: { path: path.folder, partial: !current?.complete } })], { behavior: { providerDiscovery: true } });
+        if (!path.filter) group.actionList = root.currentFolderActions(path);
+        return root.backendRootDto([group], { behavior: { providerDiscovery: true } });
     }
 
     function pendingExactFileCheck(rawQuery) {
@@ -201,19 +356,15 @@ ProcessBackendBase {
             id: "file:" + path,
             kind: isDir ? "directory-result" : "file-result",
             label: label,
-            subtitle: subtitle ?? displayPath(path),
+            subtitle: root.notes[path]?.text || (subtitle ?? displayPath(path)),
             icon: icon || iconForPath(path),
             path: path,
             keywords: [path, label],
             showWhenQueryEmpty: true,
             usageCount: Math.max(0, root.maxResults - index),
             lastUsedDaysAgo: 9999,
-            actionList: [
-                root.actionDto("open", qsTr("Open", "action: open file"), { path: path, actionId: "open" }),
-                ...(isDir ? [] : [root.actionDto("open-folder", qsTr("Open Folder"), { path: path, actionId: "open-folder" })]),
-                root.actionDto("copy-path", qsTr("Copy Path"), { path: path, actionId: "copy-path" })
-            ],
-            meta: { path: path }
+            actionList: root.fileActions(path, label, !!isDir),
+            meta: { path: path, showSubtitle: !!root.notes[path]?.text }
         };
         return root.nodeDto(opts);
     }
@@ -266,6 +417,7 @@ ProcessBackendBase {
             root.showMore();
             return;
         }
+        if (action && root.changeFile(action.id, action.payload?.path || result?.metadata?.path, action.payload)) return;
         if (TestMode.isActive) {
             print("FILES BACKEND: test mode, skipping file activation");
             return;

@@ -181,6 +181,7 @@
       shellRuntimeCommands = [
         "annotate"
         "awk"
+        "bash"
         "brightnessctl"
         "busctl"
         "cat"

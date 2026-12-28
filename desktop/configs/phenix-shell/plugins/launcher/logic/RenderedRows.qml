@@ -445,6 +445,9 @@ Singleton {
             dismiss: a.dismiss !== undefined ? a.dismiss : a.dismissal,
             keepOpen: a.keepOpen,
             indicator: a.indicator,
+            strip: !!a.strip,
+            destructive: !!a.destructive,
+            ask: a.ask || null,
             recipe: a.recipe ? a.recipe.map(function(command) { return copyPayload(command); }) : null
         };
     }
