@@ -370,8 +370,6 @@ function M.attach_window(document, win)
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
   vim.wo[win].foldcolumn = "0"
-  -- The bar above begins one cell in, and Neovim can't put a title further left.
-  vim.wo[win].statuscolumn = " "
   vim.wo[win].winfixheight = true
   -- Markdown would hide the brackets of a marker.
   vim.wo[win].conceallevel = 0

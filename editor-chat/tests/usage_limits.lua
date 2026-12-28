@@ -62,7 +62,9 @@ local function session_bar()
 end
 local function bar()
   local win = require("phenix_nvim.sidebar").current_surface().compose_win
-  local title = vim.tbl_map(function(part) return part[1] end, vim.api.nvim_win_get_config(win).title or {})
+  local config = vim.api.nvim_win_get_config(win)
+  local title = vim.tbl_map(function(part) return part[1] end, config.title or {})
+  if config.title then table.insert(title, 1, config.border[2][1]) end
   return table.concat(title) .. "\n" .. vim.api.nvim_eval_statusline(vim.wo[win].winbar, { winid = win, use_winbar = true }).str
 end
 local function shows(text)
@@ -79,20 +81,24 @@ local function start(value)
   tree.pick("Claude plan", "sonnet")
   shows("sonnet")
 end
--- The bar, in one or two rows, starts in the same column as the prompt's text.
-local function aligned(rows)
-  local win = require("phenix_nvim.sidebar").current_surface().compose_win
+-- Every line of a chat starts at the left edge, with one row above the prompt and with two.
+local function flush(rows)
+  local surface = require("phenix_nvim.sidebar").current_surface()
+  local win = surface.compose_win
   assert((vim.api.nvim_win_get_config(win).title and 2 or 1) == rows, bar())
   local buffer = vim.api.nvim_win_get_buf(win)
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "will " .. ("x"):rep(200) })
   -- The first one places the windows, the second one draws them there.
   vim.cmd("redraw! | redraw!")
   local text = vim.fn.screenpos(win, 1, 1)
-  assert(vim.fn.screenstring(text.row, text.col) == "w")
+  local column = vim.fn.win_screenpos(surface.host_win)[2]
+  assert(text.col == column and vim.fn.screenstring(text.row, column) == "w")
   for row = text.row - rows, text.row + 1 do
-    assert(vim.fn.screenstring(row, text.col - 1) == " " and vim.fn.screenstring(row, text.col) ~= " ",
-      ("row %d from the text"):format(row - text.row))
+    assert(vim.fn.screenstring(row, column) ~= " ", ("row %d from the text"):format(row - text.row))
   end
+  assert(vim.fn.screenstring(text.row - rows, column) == "s", "the model's first letter")
+  assert(vim.fn.screenstring(text.row - rows, column + 1) == "o", "the model's second letter")
+  assert(vim.fn.screenstring(vim.fn.win_screenpos(surface.transcript_win)[1], column) == "1", "the first tab")
   vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {})
 end
 local function resize(width)
@@ -178,7 +184,7 @@ require("phenix_nvim").new_session()
 assert(vim.wait(1000, function() return runtime.status().session_id == "s-1" end, 5))
 vim.wait(50)
 assert(not bar():find("left", 1, true) and not bar():find("limit", 1, true), bar())
-aligned(1)
+flush(1)
 handlers["session/prompt"] = function()
   return nil, { code = -32603, message = "Internal error", data = { usage_limit = true,
     format = "phenix.basic.error.v1", code = "ModelFailed", message = "A limit" } }
@@ -252,10 +258,10 @@ shows("week 99% left")
 -- At the limit a line above the prompt says so, also in a narrow window.
 start({ reported = true, observed_at = now, windows = { percent("week", 0, 86400 * 2) } })
 shows("limit reached")
-assert(resize(100):find("\n week limit reached · resets " .. os.date("%a %H:%M", now + 86400 * 2)
+assert(resize(100):find("\nweek limit reached · resets " .. os.date("%a %H:%M", now + 86400 * 2)
   .. " · :Phenix model to switch", 1, true), bar())
-aligned(2)
-assert(resize(25):find("\n limit until", 1, true), bar())
+flush(2)
+assert(resize(25):find("\nlimit until", 1, true), bar())
 -- The next chat draws from the same account, so it says so before it is used.
 resize(100)
 vim.cmd("Phenix session new")
