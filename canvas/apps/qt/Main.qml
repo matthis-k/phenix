@@ -2676,7 +2676,7 @@ ApplicationWindow {
             width:ListView.view.width
             height:Math.max(root.touchTarget,implicitHeight)
             highlighted:selected||modelData.id===canvas.notebookPages.active
-            opacity:cut?.55:1
+            opacity:cut ? .55 : 1
             Accessible.name:qsTr("Page %1").arg(pageNumber)+(modelData.title?", "+modelData.title:"")+", "+pagePicker.sheetLabel(modelData)
             Accessible.description:[modelData.bookmarked?qsTr("Bookmarked"):"",
                 modelData.hidden?qsTr("Hidden from navigation and export"):"",cut?qsTr("Pending cut"):""].filter(Boolean).join(", ")
@@ -2941,12 +2941,17 @@ ApplicationWindow {
             section="notebookMore"
             root.resizeSidebar(expandedWidth)
         }
-        onExpandedChanged:if(opened&&!root.sidebarResizing&&section==="notebook"&&!expanded)notebookTabs.currentIndex=0
+        onExpandedChanged:if(opened&&!root.sidebarResizing&&section==="notebook"){
+            if(!expanded){notebookTabs.currentIndex=0;pagePicker.clearSelection()}
+            else Qt.callLater(()=>pagePicker.revealActivePage())
+        }
         Connections{
             target:root
             function onSidebarResizingChanged(){
-                if(fileMenu.opened&&!root.sidebarResizing&&fileMenu.section==="notebook"&&!fileMenu.expanded)
-                    notebookTabs.currentIndex=0
+                if(fileMenu.opened&&!root.sidebarResizing&&fileMenu.section==="notebook"){
+                    if(!fileMenu.expanded){notebookTabs.currentIndex=0;pagePicker.clearSelection()}
+                    else Qt.callLater(()=>pagePicker.revealActivePage())
+                }
             }
         }
         readonly property bool notebookHome:section==="notebook"&&(notebookTabs.currentIndex===0||narrow||quick)
@@ -3018,7 +3023,7 @@ ApplicationWindow {
             TabBar {
                 id:notebookTabs
                 objectName:"notebookTabs"
-                visible:fileMenu.notebookSection&&!fileMenu.narrow&&!fileMenu.quick
+                visible:fileMenu.notebookSection&&!fileMenu.narrow&&!fileMenu.quick&&!pagePicker.selectionMode
                 Layout.fillWidth:true
                 onCurrentIndexChanged:fileMenu.showNotebookTab()
                 TabButton{objectName:"notebookPagesTab";text:qsTr("Pages");onClicked:fileMenu.showNotebookTab()}
@@ -3026,7 +3031,7 @@ ApplicationWindow {
                 TabButton{objectName:"notebookResourcesTab";text:qsTr("Resources");onClicked:fileMenu.showNotebookTab()}
             }
             RowLayout {
-                visible:fileMenu.notebookHome&&fileMenu.expanded
+                visible:fileMenu.notebookHome&&fileMenu.expanded&&!pagePicker.selectionMode
                 Layout.fillWidth:true
                 spacing:0
                 IconButton{
@@ -3053,7 +3058,7 @@ ApplicationWindow {
                 Item{Layout.fillWidth:true}
             }
             ColumnLayout {
-                visible:fileMenu.notebookHome&&!fileMenu.narrow
+                visible:fileMenu.notebookHome&&!fileMenu.narrow&&(!fileMenu.expanded||!pagePicker.selectionMode)
                 Layout.fillWidth:true
                 spacing:2
                 Button {
@@ -3224,6 +3229,7 @@ ApplicationWindow {
                     spacing:2
                     IconButton{
                         objectName:"copySelectedNotebookPages"
+                        visible:pagePicker.selectionMode
                         glyph:"M 8 8 H 20 V 20 H 8 Z M 4 16 V 4 H 16"
                         label:qsTr("Copy selected pages")
                         enabled:pagePicker.canManage&&pagePicker.selectionMode
@@ -3231,6 +3237,7 @@ ApplicationWindow {
                     }
                     IconButton{
                         objectName:"cutSelectedNotebookPages"
+                        visible:pagePicker.selectionMode
                         glyph:"M 6 4 A 3 3 0 1 0 6 10 A 3 3 0 1 0 6 4 M 6 14 A 3 3 0 1 0 6 20 A 3 3 0 1 0 6 14 M 8 9 L 21 20 M 8 15 L 21 4"
                         label:qsTr("Cut selected pages (move on paste)")
                         enabled:pagePicker.canManage&&pagePicker.selectionMode&&pagePicker.selectedIds.length<pagePicker.allPages.length
@@ -3252,6 +3259,7 @@ ApplicationWindow {
                     Item{Layout.fillWidth:true}
                     Button{
                         objectName:"deleteSelectedNotebookPages"
+                        visible:pagePicker.selectionMode
                         text:qsTr("Delete")
                         palette.buttonText:"#b3261e"
                         enabled:pagePicker.canManage&&pagePicker.canRemoveSelected
@@ -3283,7 +3291,7 @@ ApplicationWindow {
                     color:root.uiOnSurfaceVariant
                 }
                 RowLayout {
-                    visible:fileMenu.expanded
+                    visible:fileMenu.expanded&&!pagePicker.selectionMode
                     Layout.fillWidth:true
                     CheckBox {
                         objectName:"showBookmarkedPages"
@@ -3352,7 +3360,7 @@ ApplicationWindow {
                             implicitHeight:root.touchTarget
                             text:qsTr("Page color")
                             enabled:pagePicker.canManage
-                            onClicked:paperSettings.begin()
+                            onClicked:paperSettings.begin(true)
                             contentItem:RowLayout{
                                 Rectangle{color:canvas.effectivePaperColor;radius:4;width:24;height:24;border.color:root.uiOutline}
                                 Label{text:qsTr("Page color");Layout.fillWidth:true;elide:Text.ElideRight}
@@ -3406,7 +3414,7 @@ ApplicationWindow {
                 }
                 Item{visible:fileMenu.narrow;Layout.fillHeight:true}
                 RowLayout {
-                    visible:!fileMenu.narrow
+                    visible:!fileMenu.narrow&&(fileMenu.quick||!pagePicker.selectionMode)
                     Layout.fillWidth:true
                     Button {
                         objectName:"quickNotebookPage"
@@ -3450,7 +3458,7 @@ ApplicationWindow {
                     }
                 }
                 RowLayout {
-                    visible:!fileMenu.narrow
+                    visible:!fileMenu.narrow&&(fileMenu.quick||!pagePicker.selectionMode)
                     Layout.fillWidth:true
                     IconButton{
                         objectName:"previousNotebookPage";glyph:glyphs.chevronLeft;label:qsTr("Previous page")
@@ -3482,7 +3490,7 @@ ApplicationWindow {
                     }
                 }
                 RowLayout {
-                    visible:pagePicker.enteringPage&&!fileMenu.narrow
+                    visible:pagePicker.enteringPage&&!fileMenu.narrow&&!pagePicker.selectionMode
                     Layout.fillWidth:true
                     TextField{
                         id:pageNumberInput
@@ -3514,7 +3522,7 @@ ApplicationWindow {
                 }
                 Button{
                     objectName:"returnFromPageJump"
-                    visible:!fileMenu.narrow&&!pagePicker.enteringPage&&pagePicker.returnPageIndex>=0&&pagePicker.returnPageIndex!==pagePicker.index
+                    visible:!fileMenu.narrow&&(fileMenu.quick||!pagePicker.selectionMode)&&!pagePicker.enteringPage&&pagePicker.returnPageIndex>=0&&pagePicker.returnPageIndex!==pagePicker.index
                     text:qsTr("Back to page %1").arg(pagePicker.returnPageIndex+1)
                     Layout.fillWidth:true
                     implicitHeight:root.touchTarget
@@ -3522,7 +3530,7 @@ ApplicationWindow {
                     onClicked:pagePicker.returnFromJump()
                 }
                 RowLayout {
-                    visible:!fileMenu.narrow&&pagePicker.boundedPage&&!pagePicker.enteringPage
+                    visible:!fileMenu.narrow&&(fileMenu.quick||!pagePicker.selectionMode)&&pagePicker.boundedPage&&!pagePicker.enteringPage
                     enabled:!canvas.diagnosticRecording&&!canvas.fileImportBusy&&!canvas.pageExportBusy
                     Layout.fillWidth:true
                     Button {
@@ -3543,7 +3551,7 @@ ApplicationWindow {
                     }
                 }
                 RowLayout {
-                    visible:fileMenu.expanded
+                    visible:fileMenu.expanded&&!pagePicker.selectionMode
                     Layout.fillWidth:true
                     Button{objectName:"renamePageButton";text:qsTr("Rename");Layout.fillWidth:true;implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:renamePage.begin(false)}
                     Button{objectName:"editNotebookPageButton";text:qsTr("Size");Layout.fillWidth:true;Accessible.name:qsTr("Page size");implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:pageSize.begin(false)}
@@ -5148,12 +5156,14 @@ ApplicationWindow {
     DockUtilityPanel {
         id:paperSettings
         objectName:"paperSettings"
-        title:"Canvas paper"
+        title:pageColorOnly?qsTr("Page color"):qsTr("Canvas paper")
+        property bool pageColorOnly:false
         property bool documentColor:false
         property string slot:""
         property real originalX:32
         property real originalY:32
-        function begin(){
+        function begin(colorOnly=false){
+            pageColorOnly=!!colorOnly
             originalX=root.paperStyle.x;originalY=root.paperStyle.y
             paperPattern.currentIndex=root.paperStyle.pattern
             customPaper.checked=root.paperStyle.customColor
@@ -5166,7 +5176,14 @@ ApplicationWindow {
             open()
         }
         desiredWidth:380
-        onClosed:canvas.forceActiveFocus()
+        onClosed:{
+            const reopen=pageColorOnly
+            pageColorOnly=false
+            canvas.forceActiveFocus()
+            if(reopen)Qt.callLater(()=>{
+                if(!root.sidebarUtility){fileMenu.openSection("notebook");root.requestSidebar("notebook-quick")}
+            })
+        }
         contentItem:SidebarScrollView {
             id:paperSettingsScroll
             contentWidth:availableWidth
@@ -5174,18 +5191,19 @@ ApplicationWindow {
                 width:paperSettingsScroll.availableWidth
                 spacing:SettingGap.related
                 Label{text:paperSettings.title;font.pixelSize:22;Layout.fillWidth:true}
-                Label{ text:"Paper is only visible on the canvas. Spacing is in canvas units."; wrapMode:Text.WordWrap; Layout.fillWidth:true; Layout.bottomMargin:SettingGap.setting }
-                UtilitySection {text:qsTr("PATTERN");Layout.leftMargin:0}
+                Label{visible:!paperSettings.pageColorOnly;text:qsTr("Spacing is in canvas units.");wrapMode:Text.WordWrap;Layout.fillWidth:true;Layout.bottomMargin:SettingGap.setting}
+                UtilitySection {visible:!paperSettings.pageColorOnly;text:qsTr("PATTERN");Layout.leftMargin:0}
                 ComboBox {
                     id:paperPattern
                     objectName:"paperPattern"
+                    visible:!paperSettings.pageColorOnly
                     Accessible.name:"Paper pattern"
                     Layout.fillWidth:true
                     model:["Plain","Ruled","Rectangular grid","Hexagonal grid","Dot grid"]
                 }
                 GridLayout {
                     columns:2
-                    visible:paperPattern.currentIndex>0
+                    visible:!paperSettings.pageColorOnly&&paperPattern.currentIndex>0
                     Label {
                         visible:paperX.visible
                         text:paperPattern.currentIndex===3?"Hex side length":"Horizontal spacing"
@@ -5227,11 +5245,11 @@ ApplicationWindow {
                     Layout.fillWidth:true;wrapMode:Text.WordWrap
                     text:"This palette lacks the selected Paper key. Using the saved fallback instead."
                 }
-                CheckBox{id:customPaper;objectName:"customPaper";visible:!paperSettings.documentColor;text:"Custom device color"}
+                CheckBox{id:customPaper;objectName:"customPaper";visible:!paperSettings.pageColorOnly&&!paperSettings.documentColor;text:"Custom device color"}
                 SettingField {
                     id:paperColor
                     objectName:"paperColor"
-                    visible:paperSettings.documentColor||customPaper.checked
+                    visible:paperSettings.documentColor||(!paperSettings.pageColorOnly&&customPaper.checked)
                     Accessible.name:paperSettings.slot?"Paper fallback RGB hex":"Paper RGB hex"
                     placeholderText:"#faf9f4"
                     widthSample:"#WWWWWW"
@@ -5246,7 +5264,7 @@ ApplicationWindow {
                         id:commitPaperStyle
                         objectName:"applyPaperSettings"
                         text:"Apply"
-                        enabled:(!paperSettings.documentColor&&!customPaper.checked)||paperColor.acceptableInput
+                        enabled:(!paperSettings.documentColor&&(paperSettings.pageColorOnly||!customPaper.checked))||paperColor.acceptableInput
                         implicitHeight:root.touchTarget
                         background:Rectangle{radius:16;color:commitPaperStyle.enabled?root.uiPrimary:root.uiContainer}
                         contentItem:Label{text:commitPaperStyle.text;color:commitPaperStyle.enabled?"white":root.uiOnSurface;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
@@ -5257,7 +5275,7 @@ ApplicationWindow {
                                 draft.paper=paper
                                 if(!canvas.setDocumentPaint(draft))return
                             }
-                            if(!root.applyPaperStyle({pattern:paperPattern.currentIndex,
+                            if(!paperSettings.pageColorOnly&&!root.applyPaperStyle({pattern:paperPattern.currentIndex,
                                 customColor:paperSettings.documentColor?root.paperStyle.customColor:customPaper.checked,
                                 color:paperSettings.documentColor?root.paperStyle.color:paperColor.text,
                                 x:paperX.value===Math.round(paperSettings.originalX)?paperSettings.originalX:paperX.value,
@@ -5300,9 +5318,11 @@ ApplicationWindow {
             pagePicker.index===pagePicker.pages.length-1?qsTr("Add page"):qsTr("Insert after current page")
         property bool adding:true
         property bool returnToNotebook:false
+        property string returnNotebookMode:"notebook-expanded"
         desiredWidth:390
         function begin(add) {
             returnToNotebook=pagePicker.opened
+            returnNotebookMode=root.sidebarPresentation.mode
             if(returnToNotebook)fileMenu.close()
             adding=add
             const current=(canvas.notebookPages.pages||[]).find(p=>p.id===canvas.notebookPages.active)
@@ -5314,10 +5334,10 @@ ApplicationWindow {
         }
         function finish(){close()}
         onClosed:{
-            const reopen=returnToNotebook
+            const reopen=returnToNotebook,mode=returnNotebookMode
             returnToNotebook=false
             if(reopen)Qt.callLater(()=>{
-                if(!root.sidebarUtility)fileMenu.openSection("notebook")
+                if(!root.sidebarUtility){fileMenu.openSection("notebook");root.requestSidebar(mode)}
             })
         }
         contentItem:SidebarScrollView {
