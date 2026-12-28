@@ -251,7 +251,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(bool viewZoomGestureActive READ viewZoomGestureActive NOTIFY viewZoomGestureChanged)
     Q_PROPERTY(QPointF viewZoomGestureCenter READ viewZoomGestureCenter NOTIFY viewZoomGestureChanged)
     Q_PROPERTY(double viewGuideRadius READ viewGuideRadius NOTIFY viewZoomGestureChanged)
-    Q_PROPERTY(double viewGuideAngle READ viewGuideAngle NOTIFY viewZoomGestureChanged)
+    Q_PROPERTY(bool viewZoomGestureMoved READ viewZoomGestureMoved NOTIFY viewZoomGestureChanged)
     Q_PROPERTY(bool viewZoomSnapLatched READ viewZoomSnapLatched NOTIFY viewZoomGestureChanged)
     Q_PROPERTY(QVariantList viewZoomGuides READ viewZoomGuides CONSTANT)
     Q_PROPERTY(bool rotationEnabled READ rotationEnabled WRITE setRotationEnabled NOTIFY rotationEnabledChanged)
@@ -1001,8 +1001,11 @@ public:
     }
     bool viewZoomGestureActive()const{return m_zoomGestureActive;}
     QPointF viewZoomGestureCenter()const{return m_zoomGestureCenter;}
+    // Half the finger distance at the start, scaled by the zoom that is applied.
+    // It rests with the page while a snap or a limit holds the zoom.
     double viewGuideRadius()const{return m_viewGuideRadius;}
-    double viewGuideAngle()const{return m_viewGuideAngle;}
+    // False while two fingers only pan or twist.
+    bool viewZoomGestureMoved()const{return m_zoomGestureMoved;}
     bool viewZoomSnapLatched()const{return m_zoomGestureLatched;}
     QVariantList viewZoomGuides()const{
         QVariantList values;
@@ -1544,11 +1547,11 @@ protected:
         // Native trace replay and recording remain independent of local settings.
         return m_snapViewZoom&&!m_nativeReplay&&!m_diagnosticRecording;
     }
-    void showZoomGesture(QPointF center,double radius=44.,double angle=0.){
+    void showZoomGesture(QPointF center,double radius=44.,bool moved=true){
         const bool latched=m_zoomMagnet.latched();
         const double stop=latched?viewScale():0.;
-        if(m_zoomGestureActive&&m_zoomGestureCenter==center&&m_zoomGestureStop==stop&&m_viewGuideRadius==radius&&m_viewGuideAngle==angle)return;
-        m_viewGuideRadius=radius;m_viewGuideAngle=angle;
+        if(m_zoomGestureActive&&m_zoomGestureCenter==center&&m_zoomGestureStop==stop&&m_viewGuideRadius==radius&&m_zoomGestureMoved==moved)return;
+        m_viewGuideRadius=radius;m_zoomGestureMoved=moved;
         m_zoomGestureStop=stop;
         m_zoomGestureActive=true;m_zoomGestureCenter=center;m_zoomGestureLatched=latched;
         emit viewZoomGestureChanged();
@@ -4154,7 +4157,8 @@ private:
     bool m_rotationEnabled=true,m_snapViewRotation=true,m_navRotationAcquired=false,m_navZoomAcquired=false;
     quint64 m_navSampleTime=0;
     double m_navLastSpan=1.,m_navLastAngle=0.;
-    double m_viewGuideRadius=44.,m_viewGuideAngle=0.;
+    double m_viewGuideRadius=44.;
+    bool m_zoomGestureMoved=false;
     QElapsedTimer m_rotationVelocityClock,m_zoomVelocityClock;
     quint64 m_rotationSampleTime=0,m_zoomSampleTime=0,m_nativeBeginTime=0;
     std::optional<double> m_nativeRawRotation;
@@ -4165,7 +4169,7 @@ private:
     QElapsedTimer m_panVelocityClock;
     quint64 m_panSampleTime=0;
     QPointF m_navLastCenter;
-    double m_navRawRotation=0.;
+    double m_navRawRotation=0.,m_navTwistOffset=0.;
     canvas_zoom::Magnet m_zoomMagnet;
     ZoomInput m_zoomInput=ZoomInput::None;
     QPointF m_zoomGestureCenter;

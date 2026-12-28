@@ -38,6 +38,8 @@ inline bool slowEnough(double velocity,bool latched,double acquire,double releas
 struct Tuning { double acquire, release, fullSpeed, acquireSpeed, releaseSpeed; };
 inline constexpr Tuning zoomTuning{.020,.035,.03,.25,.45};
 inline constexpr double degree=3.14159265358979323846/180.;
+// Twist that two fingers must make before the page starts to turn.
+inline constexpr double twistThreshold=5.*degree;
 inline constexpr Tuning rotationTuning{4.5*degree,7.*degree,5.*degree,45.*degree,70.*degree};
 inline constexpr Tuning diagonalRotationTuning{2.*degree,3.5*degree,5.*degree,45.*degree,70.*degree};
 inline constexpr Tuning panTuning{6.,10.,10.,100.,180.};

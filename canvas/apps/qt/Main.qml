@@ -1742,7 +1742,7 @@ ApplicationWindow {
             color:root.uiSurface;radius:12;border.color:root.uiOutline
         }
     }
-    // Alignment feedback is independent of the finger-anchored radial guide.
+    // Page alignment lines are independent of the two-finger guide.
     Repeater {
         model:canvas.viewPanGuides
         delegate:Rectangle {
@@ -1759,271 +1759,19 @@ ApplicationWindow {
     function zoomPercent(scale) {
         return qsTr("%1%").arg(Number((scale*100).toFixed(scale<0.1?2:1)))
     }
-    // Only the landmark geometry spans the page. The blue contact HUD
-    // stays a compact texture and its scale comes from the actual fingers.
-    Item {
-        id:zoomLandmarksCanvas
-        objectName:"viewportZoomLandmarksCanvas"
+    ViewportGuide {
+        id:viewportGuide
+        objectName:"viewportGuide"
         readonly property rect area:root.visibleViewArea()
         x:area.x;y:area.y;width:area.width;height:area.height
-        z:5.5;clip:true;enabled:false;visible:viewportFeedback.zooming
-        readonly property point center:Qt.point(viewportFeedback.pivot.x-x,viewportFeedback.pivot.y-y)
-        readonly property real farRadius:Math.hypot(Math.max(Math.abs(center.x),Math.abs(width-center.x)),
-                                                   Math.max(Math.abs(center.y),Math.abs(height-center.y)))
-        readonly property real nearRadius:Math.hypot(Math.max(0,-center.x,center.x-width),
-                                                    Math.max(0,-center.y,center.y-height))
-        readonly property real currentZoom:viewportFeedback.currentZoom
-        readonly property var stops:canvas.viewZoomGuides
-        readonly property real below:{
-            for(let i=stops.length-1;i>=0;--i)if(stops[i]<currentZoom*(1-1e-8))return stops[i]
-            return 0
-        }
-        readonly property real above:{
-            for(let i=0;i<stops.length;++i)if(stops[i]>currentZoom*(1+1e-8))return stops[i]
-            return 0
-        }
-        function smoothFade(from, to, value) {
-            const t=Math.max(0,Math.min(1,(value-from)/(to-from)))
-            return t*t*(3-2*t)
-        }
-        function majorStop(stop) { return [.25,.5,1,2,4,8].includes(stop) }
-        function detailOpacity(stop, radius) {
-            // Fade by separation on the screen, not by zoom ratio alone.
-            // Keep a quiet major scaffold and preserve the adjacent stops.
-            const gap=Math.abs(radius-viewportFeedback.activeRadius)
-            if(stop===below||stop===above)
-                return .76-.44*smoothFade(30,156,gap)
-            if(majorStop(stop))
-                return .18+.42*(1-smoothFade(34,160,gap))
-            const scaleGap=Math.abs(Math.log2(stop/currentZoom))
-            return .52*smoothFade(8,21,gap)*(1-smoothFade(38,90,gap))*
-                (1-smoothFade(.45,1.05,scaleGap))
-        }
-        function labelOpacity(stop, radius) {
-            const gap=Math.abs(radius-viewportFeedback.activeRadius)
-            if(stop===below||stop===above)
-                return smoothFade(0.9,6,gap)*(1-smoothFade(68,120,gap))
-            if(majorStop(stop))
-                return .84*smoothFade(16,28,gap)*(1-smoothFade(60,106,gap))
-            return .55*smoothFade(14,24,gap)*(1-smoothFade(32,56,gap))
-        }
-        function ringOpacity(r) {
-            // Clip to the actual viewport, not a circle near the fingers.
-            // Suppress sub-pixel strokes and the landmark under the blue ring.
-            return Math.max(0,Math.min(1,(r-1)/5,(farRadius+4-r)/8,(r-nearRadius+4)/8,
-                (Math.abs(r-viewportFeedback.activeRadius)-0.75)/6))
-        }
-        Repeater {
-            model:canvas.viewZoomGuides
-            delegate:Item {
-                id:zoomGuide
-                required property int index
-                required property real modelData
-                readonly property real ringRadius:viewportFeedback.zooming?viewportFeedback.ringRadius(modelData):0
-                opacity:zoomLandmarksCanvas.ringOpacity(ringRadius)*zoomLandmarksCanvas.detailOpacity(modelData,ringRadius)
-                visible:opacity>0
-                anchors.fill:parent
-                Rectangle {
-                    objectName:"viewportZoomGuide-"+zoomGuide.modelData
-                    x:zoomLandmarksCanvas.center.x-zoomGuide.ringRadius
-                    y:zoomLandmarksCanvas.center.y-zoomGuide.ringRadius
-                    width:zoomGuide.visible?2*zoomGuide.ringRadius:0
-                    height:width;radius:width/2
-                    color:"transparent";border.color:root.uiOnSurfaceVariant
-                    border.width:1;opacity:0.64
-                }
-                Label {
-                    id:guideLabel
-                    objectName:"viewportZoomGuideLabel-"+zoomGuide.modelData
-                    text:root.zoomPercent(zoomGuide.modelData)
-                    padding:1;leftPadding:4;rightPadding:4
-                    color:root.uiOnSurfaceVariant;font.pixelSize:11
-                    background:Rectangle {radius:5;color:root.uiSurface;opacity:.72}
-                    // Alternate between four slots, stable for each landmark.
-                    // Solve for the farthest corner of the entire pill to
-                    // sit just inside its own ring, even for long labels.
-                    readonly property real angle:{
-                        const slot=[-2.20,0.94,-0.94,2.20][zoomGuide.index%4]
-                        const vertical=slot<0?-Math.PI/2:Math.PI/2
-                        const t=Math.max(0,Math.min(1,(zoomGuide.ringRadius-32)/26))
-                        return vertical+t*(slot-vertical)
-                    }
-                    readonly property real dx:Math.cos(angle)
-                    readonly property real dy:Math.sin(angle)
-                    readonly property real projection:Math.abs(dx)*width/2+Math.abs(dy)*height/2
-                    readonly property real labelRadius:Math.max(0,Math.sqrt(Math.max(0,
-                        Math.pow(zoomGuide.ringRadius-2,2)-width*width/4-height*height/4+
-                        projection*projection))-projection)
-                    x:zoomLandmarksCanvas.center.x+dx*labelRadius-width/2
-                    y:zoomLandmarksCanvas.center.y+dy*labelRadius-height/2
-                    // A clipped or crowded label cannot hide its ring.
-                    opacity:zoomLandmarksCanvas.labelOpacity(zoomGuide.modelData,zoomGuide.ringRadius)*
-                        Math.max(0,Math.min(1,(Math.abs(dy*labelRadius)
-                        -(height+zoomValue.height)/2+2)/5,
-                        (x-2)/6,(y-2)/6,(parent.width-x-width-2)/6,
-                        (parent.height-y-height-2)/6))
-                    visible:opacity>0
-                }
-            }
-        }
-    }
-    Item {
-        id:viewportFeedback
-        objectName:"viewportFeedback"
         z:6
-        enabled:false // Navigation retains ownership of its contacts.
-        readonly property bool zooming:canvas.viewZoomGestureActive
-        readonly property bool rotating:canvas.viewRotationGestureActive
-        visible:zooming||rotating
-        width:2*Math.max(100,activeRadius+24)
-        height:width
-        readonly property point pivot:canvas.mapToItem(root.contentItem,
-            zooming?canvas.viewZoomGestureCenter:canvas.viewRotationGestureCenter)
-        readonly property real currentZoom:canvas.viewScale
-        readonly property real activeRadius:zooming?canvas.viewGuideRadius:44
-        // Blend finger-following and camera-relative motion in log space.
-        // Equal zoom still meets the blue ring; higher stops remain outside.
-        function ringRadius(ratio) { return activeRadius*Math.sqrt(ratio/currentZoom) }
-        x:pivot.x-width/2
-        y:pivot.y-height/2
-        Item {
-            id:zoomRings
-            objectName:"viewportZoomRings"
-            visible:viewportFeedback.visible
-            anchors.centerIn:parent
-            width:parent.width;height:parent.height
-            Canvas {
-                objectName:"viewportContactAxis"
-                anchors.fill:parent
-                z:1
-                readonly property real extension:12
-                readonly property bool withContacts:viewportFeedback.zooming
-                readonly property real angle:withContacts?canvas.viewGuideAngle:canvas.viewRotation
-                readonly property real radius:viewportFeedback.activeRadius
-                readonly property real orientation:canvas.viewRotation
-                readonly property color ink:root.uiOnSurfaceVariant
-                readonly property color accent:root.uiPrimary
-                readonly property color keyline:root.uiSurface
-                readonly property bool rotationSnap:canvas.viewRotationSnapLatched
-                onWithContactsChanged:requestPaint()
-                onAngleChanged:requestPaint()
-                onRadiusChanged:requestPaint()
-                onOrientationChanged:requestPaint()
-                onInkChanged:requestPaint()
-                onAccentChanged:requestPaint()
-                onKeylineChanged:requestPaint()
-                onRotationSnapChanged:requestPaint()
-                onWidthChanged:requestPaint()
-                onHeightChanged:requestPaint()
-                onVisibleChanged:if(visible)requestPaint()
-                onPaint:{
-                    const c=getContext("2d"), x=width/2, y=height/2, r=radius
-                    c.clearRect(0,0,width,height)
-                    if(r<=0)return
-                    c.save();c.translate(x,y)
-                    c.strokeStyle=ink.toString()
-                    // Use a screen-fixed protractor: 0° points right and
-                    // clockwise-positive angles match the camera.
-                    const step=r<55?45:15
-                    for(let degrees=0;degrees<360;degrees+=step){
-                        const cardinal=degrees%90===0
-                        const diagonal=!cardinal&&degrees%45===0
-                        const a=degrees*Math.PI/180
-                        const inner=Math.max(0,r-(cardinal?7:diagonal?5:3))
-                        c.beginPath();c.moveTo(Math.cos(a)*inner,Math.sin(a)*inner)
-                        c.lineTo(Math.cos(a)*r,Math.sin(a)*r)
-                        c.globalAlpha=cardinal?.88:diagonal?.65:.40
-                        c.lineWidth=cardinal?1.5:1;c.stroke()
-                        if(cardinal&&r>=65){
-                            const at=r+13
-                            c.fillStyle=ink.toString();c.font="10px sans-serif"
-                            c.textAlign="center";c.textBaseline="middle"
-                            c.fillText(degrees+"°",Math.cos(a)*at,Math.sin(a)*at)
-                        }
-                    }
-                    // Draw a dotted line on the raw contact axis. A fine
-                    // keyline keeps it legible where it crosses dense artwork.
-                    c.save();c.rotate(angle);c.lineCap="round"
-                    c.setLineDash([1,5]);c.beginPath()
-                    c.moveTo(-r-extension,0);c.lineTo(r+extension,0)
-                    c.globalAlpha=.78;c.strokeStyle=keyline.toString();c.lineWidth=3.5;c.stroke()
-                    c.globalAlpha=.92;c.strokeStyle=ink.toString();c.lineWidth=1.5;c.stroke()
-                    c.setLineDash([])
-                    if(withContacts&&r>=8) {
-                        for(const end of [-r,r]) {
-                            c.beginPath();c.arc(end,0,3.8,0,2*Math.PI)
-                            c.globalAlpha=.98;c.fillStyle=keyline.toString();c.fill()
-                            c.strokeStyle=accent.toString();c.lineWidth=1.5;c.stroke()
-                        }
-                    }
-                    c.restore()
-                    // Applied camera orientation is distinct from the raw
-                    // input. Highlight only the locked angular stop.
-                    c.save();c.rotate(orientation)
-                    if(rotationSnap) {
-                        c.globalAlpha=.95;c.strokeStyle=accent.toString();c.lineWidth=3
-                        c.beginPath();c.arc(0,0,r,-.09,.09);c.stroke()
-                    }
-                    c.globalAlpha=1;c.strokeStyle=accent.toString();c.lineWidth=rotationSnap?3:2
-                    c.beginPath();c.moveTo(Math.max(0,r-10),0);c.lineTo(r+4,0);c.stroke()
-                    c.restore()
-                    c.restore()
-                }
-            }
-            Rectangle {
-                anchors.centerIn:parent
-                width:2*viewportFeedback.activeRadius+2;height:width;radius:width/2
-                color:"transparent";border.color:root.uiSurface;border.width:4;opacity:.70
-            }
-            Rectangle {
-                objectName:"viewportZoomActiveRing"
-                anchors.centerIn:parent
-                width:2*viewportFeedback.activeRadius;height:width;radius:width/2
-                color:"transparent";border.color:root.uiPrimary
-                border.width:canvas.viewZoomSnapLatched||canvas.viewRotationSnapLatched?3:2
-            }
-            Rectangle {
-                id:zoomSnapCue
-                objectName:"viewportZoomSnapCue"
-                anchors.centerIn:parent
-                property real expansion:0
-                width:2*(viewportFeedback.activeRadius+expansion)
-                height:width;radius:width/2;opacity:0
-                color:"transparent";border.color:root.uiPrimary;border.width:1
-                ParallelAnimation {
-                    id:zoomSnapPulse
-                    NumberAnimation { target:zoomSnapCue;property:"expansion";from:0;to:6;duration:180;easing.type:Easing.OutCubic }
-                    NumberAnimation { target:zoomSnapCue;property:"opacity";from:0.72;to:0;duration:180;easing.type:Easing.OutQuad }
-                }
-                Connections {
-                    target:canvas
-                    function onViewZoomGestureChanged() {
-                        const latched=viewportFeedback.zooming&&canvas.viewZoomSnapLatched
-                        if(latched&&(!zoomSnapCue.wasLatched||zoomSnapCue.lastStop!==canvas.viewScale))
-                            zoomSnapPulse.restart()
-                        else if(!latched) {
-                            zoomSnapPulse.stop()
-                            zoomSnapCue.opacity=0
-                        }
-                        zoomSnapCue.wasLatched=latched
-                        zoomSnapCue.lastStop=canvas.viewScale
-                    }
-                }
-                property bool wasLatched:false
-                property real lastStop:0
-            }
-            Label {
-                anchors.centerIn:parent
-                id:zoomValue
-                z:2
-                objectName:"viewportZoomCenterValue"
-                text:viewportFeedback.zooming?root.zoomPercent(canvas.viewScale):rotationReadout.degrees+"°"
-                color:canvas.viewZoomSnapLatched||canvas.viewRotationSnapLatched?root.uiPrimary:root.uiOnSurface
-                font.pixelSize:18;font.bold:true
-                padding:3
-                style:Text.Outline
-                styleColor:Qt.rgba(root.uiSurface.r,root.uiSurface.g,root.uiSurface.b,.72)
-            }
+        surface:canvas
+        zoomText:root.zoomPercent
+        // The theme variant that reads well on this paper, whatever the chrome uses.
+        theme:{
+            const paper=canvas.effectivePaperColor
+            const variants=root.currentThemePalette?root.currentThemePalette.appearance:Colors
+            return .2126*paper.r+.7152*paper.g+.0722*paper.b>.5?variants.light:variants.dark
         }
     }
     readonly property bool canFinishAdjustment:!!canvas.interaction.accept_adjustment
@@ -2038,6 +1786,9 @@ ApplicationWindow {
         id:interactionStrip
         objectName:"interactionStatusStrip"
         z:6
+        // Angle marks pass along the top edge while the page turns.
+        opacity:viewportGuide.rotating?0:1
+        Behavior on opacity { NumberAnimation { duration:120 } }
         readonly property bool inUse:root.paperSnapModes.length>1||canvas.diagnosticRecording||root.hasToolGuidance||
             root.hasViewportRotation||root.hasViewportZoom||inlineText.editing
         readonly property bool showTip:root.firstDrawing && !inUse && sidebarHost.hasToolLayouts &&
@@ -2178,8 +1929,8 @@ ApplicationWindow {
                 id:rotationReadout
                 objectName:"viewportRotationReadout"
                 visible:root.hasViewportRotation
-                readonly property real degrees:Number(((canvas.viewRotation*180/Math.PI+360)%360).toFixed(2))%360
-                text:"↶ "+degrees+"°"
+                readonly property real degrees:viewportGuide.signedDegrees(canvas.viewRotation,2)
+                text:viewportGuide.degreeText(degrees)
                 Accessible.name:qsTr("Canvas rotation %1 degrees. Reset rotation").arg(degrees)
                 ToolTip.visible:hovered
                 ToolTip.text:qsTr("Reset canvas rotation")

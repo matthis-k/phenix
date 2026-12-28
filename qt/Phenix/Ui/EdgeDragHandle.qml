@@ -86,13 +86,9 @@ Item {
                     p.lineTo(4, 10);
                 } else {
                     const right = root.cue === "right";
-                    const x = v => right ? v : 8 - v;
-                    for (const [i, point] of [[1, 1], [7, 6], [1, 11], [1, 8], [4, 6], [1, 4]].entries()) {
-                        if (i === 0)
-                            p.moveTo(x(point[0]), point[1]);
-                        else
-                            p.lineTo(x(point[0]), point[1]);
-                    }
+                    p.moveTo(right ? 1 : 7, 1);
+                    p.lineTo(right ? 7 : 1, 6);
+                    p.lineTo(right ? 1 : 7, 11);
                 }
                 p.closePath();
                 p.fill();

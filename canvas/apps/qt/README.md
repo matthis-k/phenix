@@ -241,11 +241,14 @@ geometry after drag and two-point capture across mouse, pen, trackpad and
 touch, and checks selection/deletion through each adapter. Device-scoped
 keyboard modifiers include trackpad and touch with a connected keyboard.
 
-Pinch, native trackpad zoom and wheel zoom show nearby ratio rings around
-the gesture center, together with the live percentage. All ring radii are
-proportional to their zoom ratios; for example, the 100% guide has twice
-the 50% radius. Only guides that fit in the indicator are labeled. With
-rotation the same indicator carries the current horizon. **Settings → Snap to common
+Pinch, native trackpad zoom and wheel zoom show a circle around the gesture
+center with the live percentage, and the next zoom level below and above as
+rings. Radii are proportional to their zoom; the 100% ring is twice as wide
+as the 50% ring. With two fingers the circle starts at their distance and then
+follows the applied zoom, so it rests while a snap or a limit holds the page.
+A touch twist turns the page after its first 5 degrees. Marks at the screen
+edge then show true page angles and turn with the page, while the horizontal
+line stays level and reads the page angle, positive when clockwise. **Settings → Snap to common
 zoom levels** controls the soft stops, independently of quarter-turn
 snapping. The gesture retains its raw zoom while a guide is held, so
 continuing to pinch or scroll leaves the guide. The percentage in the

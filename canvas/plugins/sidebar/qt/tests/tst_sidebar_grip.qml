@@ -87,6 +87,29 @@ Item {
             api.sidebarCapacity=40
             compare(grip.tapTarget,null)
         }
+        function test_onlyFingersReachPastTheStrip() {
+            for(const side of [0,1]){
+                const beside=side?-25:45
+                api.dockX=side
+                api.sidebarExtent=68
+                const tap=(x,y)=>{
+                    touchEvent(grip).press(0,grip,x,y).commit()
+                    touchEvent(grip).release(0,grip,x,y).commit()
+                    return api.sidebarExtent
+                }
+                mouseClick(view,grip.x+beside,240)
+                compare(api.sidebarExtent,68,"the mouse keeps the narrow strip")
+                compare(tap(side?45:-25,240),68,"nothing extra over the sidebar")
+                compare(tap(beside,340),68,"only next to the pill")
+                compare(tap(beside,240),120,"a finger may land beside the pill")
+                const sign=side?-1:1
+                touchEvent(grip).press(0,grip,beside,240).commit()
+                touchEvent(grip).move(0,grip,beside+sign*150,240).commit()
+                touchEvent(grip).move(0,grip,beside+sign*268,240).commit()
+                touchEvent(grip).release(0,grip,beside+sign*268,240).commit()
+                compare(api.sidebarExtent,388,"and drag from there")
+            }
+        }
         function test_dragBackAndCancelAreNotTaps() {
             mousePress(grip,10,240)
             mouseMove(grip,110,240)

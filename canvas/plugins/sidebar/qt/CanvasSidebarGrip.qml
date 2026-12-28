@@ -113,14 +113,30 @@ MouseArea {
     onPositionChanged:mouse=>{if(pressed)advance(mouse.x,mouse.y)}
     onReleased:mouse=>end(mouse.x,mouse.y)
     onCanceled:cancel()
+    // The pen and mouse keep the narrow strip, so ink works right beside it.
+    // A finger may also land next to the pill, on the page side only.
+    readonly property real fingerReach:32
+    readonly property real fingerReachHeight:72
     MultiPointTouchArea {
-        anchors.fill:parent
-        containmentMask:grip.containmentMask
+        id:fingers
+        readonly property real pageSide:grip.adaptive.dockX>0.5?grip.fingerReach:0
+        x:-pageSide
+        width:grip.width+grip.fingerReach
+        height:grip.height
+        containmentMask:QtObject {
+            function contains(point:point):bool {
+                const x=point.x-fingers.pageSide
+                if(point.y<0||point.y>grip.height)return false
+                if(x>=0&&x<=grip.width)return true
+                return x>=-fingers.pageSide&&x<=fingers.width-fingers.pageSide&&
+                    Math.abs(point.y-grip.height/2)<=grip.fingerReachHeight/2
+            }
+        }
         mouseEnabled:false
         maximumTouchPoints:1
-        onPressed:points=>{if(points.length)grip.begin(points[0].x,points[0].y)}
-        onUpdated:points=>{if(points.length)grip.advance(points[0].x,points[0].y)}
-        onReleased:points=>{if(points.length)grip.end(points[0].x,points[0].y)}
+        onPressed:points=>{if(points.length)grip.begin(points[0].x-pageSide,points[0].y)}
+        onUpdated:points=>{if(points.length)grip.advance(points[0].x-pageSide,points[0].y)}
+        onReleased:points=>{if(points.length)grip.end(points[0].x-pageSide,points[0].y)}
         onCanceled:grip.cancel()
         onGestureStarted:gesture=>gesture.grab()
     }
