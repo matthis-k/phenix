@@ -17,11 +17,11 @@ See [device test checklist](docs/user-test.md) for the current tool maturity lev
 
 ## Android downloads
 
-[Download the latest APK directly](https://github.com/matthis-k/phenix-canvas/releases/latest/download/phenix-canvas.apk) · [All development releases](https://github.com/matthis-k/phenix-canvas/releases)
+[Download the latest APK directly](https://github.com/matthis-k/phenix/releases/latest/download/phenix-canvas.apk) · [All development releases](https://github.com/matthis-k/phenix/releases)
 
-Main-branch builds are published as GitHub Release assets only after the tests and Android emulator smoke check pass. The latest link stays on the last verified release. This private repository requires GitHub access. An unsigned APK and SHA-256 checksums are also published.
+The [Canvas product workflow](../.github/workflows/canvas-product.yml) automatically builds the installed Linux Nix package and the ARM64 tablet and x86-64 emulator APKs on affected pull requests and pushes to `main`. It can also be started manually. PR builds provide APK artifacts; the release job publishes the ARM64 APK on `main` only after desktop verification, the installed Linux package check and both Android emulator smoke checks pass. The latest release includes the APK, its SHA-256 checksum and build notes.
 
-For update-safe signing, configure repository Actions secrets `CANVAS_SIGNING_KEY_B64` (base64 of a persistent PKCS#12 key with alias `phenix-canvas`) and `CANVAS_SIGNING_PASSWORD` (its store/key password). Keep a secure offline backup. Signing occurs outside Nix. Without those secrets, releases use the temporary development signature and may require a fresh install. Export notebooks before uninstalling any older app; Android deletes app-private data on uninstall.
+The APK currently uses a development signature, not a persistent release key. For update-safe local testing, use the `canvas-sign` application below. Export notebooks before uninstalling an older app; Android deletes app-private data on uninstall.
 
 ### Qt Android preview
 

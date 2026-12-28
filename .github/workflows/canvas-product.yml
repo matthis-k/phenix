@@ -8,7 +8,12 @@ on:
     paths: &paths
       - canvas/**
       - qt/**
+      - flake.nix
       - flake.lock
+      - nix/outputs.nix
+      - nix/programs.nix
+      - nix/load-program.nix
+      - nix/plugin-list.nix
       - .github/workflows/canvas-product.yml
   pull_request:
     paths: *paths
@@ -380,7 +385,8 @@ jobs:
           path: canvas/qt-android-*.png
           if-no-files-found: ignore
   publish-apk:
-    needs: [qt-android, qt-android-smoke]
+    # Do not publish a release claiming desktop verification before those jobs pass.
+    needs: [qt, qt-package, qt-android, qt-android-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -402,7 +408,7 @@ jobs:
           tag="dev-${GITHUB_SHA:0:12}"
           cd release-apk
           test -f phenix-canvas.apk
-          printf 'Automated development build of %s. Rust, input-routing, Qt desktop and Android smoke tests passed. The Qt Android package is the same application implementation as desktop; the development signature is not persistent. Export notebooks before uninstalling any incompatible older installation.\n' "$GITHUB_SHA" > notes.md
+          printf 'Automated development build of %s. Qt desktop verification, installed Linux package checks and Android smoke tests passed. The Qt Android package is the same application implementation as desktop; the development signature is not persistent. Export notebooks before uninstalling any incompatible older installation.\n' "$GITHUB_SHA" > notes.md
           sha256sum phenix-canvas.apk > SHA256SUMS
           if gh release view "$tag" >/dev/null 2>&1; then
             if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]]; then
