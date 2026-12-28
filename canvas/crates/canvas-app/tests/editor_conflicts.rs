@@ -109,6 +109,14 @@ fn competing_edits_and_export_revision() -> Result<()> {
     if let Some(mode) = std::env::var_os("CANVAS_CONFLICT_PEER") {
         let path = std::env::var_os("CANVAS_CONFLICT_PATH").unwrap();
         open(Path::new(&path));
+        if mode == "delete" {
+            let action = CString::new(json!({"action":"delete_pages","ids":["1"]}).to_string())?;
+            assert!(unsafe {
+                // SAFETY: The action CString is valid throughout the call.
+                canvas_app::canvas_notebook_page_action(action.as_ptr())
+            });
+            return Ok(());
+        }
         if mode == "both" {
             draw(125.);
             assert!(canvas_app::canvas_save());
@@ -189,5 +197,18 @@ fn competing_edits_and_export_revision() -> Result<()> {
     assert!(!canvas_app::canvas_save());
     assert!(replacement.load_page(first)?.document.objects().is_empty());
     verify_copy("recovered-after-replacement.canvas")?;
+
+    let deleted = dir.0.join("recovered-after-replacement.canvas");
+    open(&deleted);
+    draw(210.);
+    write_in_peer("delete", &deleted);
+    assert!(!canvas_app::canvas_save());
+    let destination = dir.0.join("recovered-deleted-page.canvas");
+    recover(&destination);
+    let saved = Notebook::open(destination)?;
+    assert_eq!(saved.catalog()?.active, first);
+    assert_eq!(saved.active_page()?.document.objects().len(), 4);
+    assert_eq!(saved.load_page(second)?.document.objects().len(), 5);
+    assert!(Notebook::open(deleted)?.load_page(first).is_err());
     Ok(())
 }

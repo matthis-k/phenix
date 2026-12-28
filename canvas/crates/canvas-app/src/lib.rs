@@ -2245,7 +2245,7 @@ pub unsafe extern "C" fn canvas_recover_notebook(path:*const c_char)->bool {
             string(path)
         }?);
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
-        let (book,label,page,document)=session(|s|Ok((s.notebook.clone(),s.label.clone(),s.page.id,s.editor.document().clone())))?;
+        let (book,label,page,document)=session(|s|Ok((s.notebook.clone(),s.label.clone(),s.page,s.editor.document().clone())))?;
         if let Some(book)=book{book.recovery_copy(&path,page,&document)?;}else{Notebook::first_editor_save(&path,&label,&document)?;}
         Ok(true)
     })

@@ -4487,6 +4487,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                                !check(resizeTo("narrowWidth")&&panel->property("narrow").toBool()&&
                                       visible("narrowNotebookPosition")&&image(right?"qt-notebook-narrow-right":"qt-notebook-narrow-left"),
                                       "the rail retains page position and does not show the list")||
+                               !check(penClick("narrowNextNotebookPage")&&active()=="3"&&inkCount()==0&&
+                                      penClick("narrowPreviousNotebookPage")&&active()=="2"&&inkCount()==0,
+                                      "both narrow page turns accept pen without marking paper")||
                                !check(resizeTo("expandedWidth")&&panel->property("expanded").toBool()&&
                                       visible("notebookPageList"),"the same grip restores management"))return 8;
                             if(!check(longPress("notebookPage-1")&&visible("hideSelectedNotebookPages")&&

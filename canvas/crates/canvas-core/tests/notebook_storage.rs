@@ -684,3 +684,30 @@ fn clipboard_refuses_mixed_editor_and_peer_revisions() -> Result<()> {
     assert!(editor.copy_pages(second, Some(&artwork("live", 1)), &[first,second]).is_err());
     Ok(())
 }
+
+#[test]
+fn separate_recovery_restores_a_page_deleted_by_a_peer() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let paper = layout(PageSize::iso_a(3, false).unwrap(), PaperPattern::Grid, PaperSnap::Both);
+    let peer = Notebook::create(&path, paper)?;
+    let first = PageId::FIRST;
+    let second = peer.append_page(first, None, PageLayout::default())?.info.id;
+    peer.switch_page(second, None, first)?;
+    let (editor, page) = Notebook::open_editor(&path)?;
+    let ink = artwork("unsaved ink", 42);
+    peer.delete_pages_prepared(first, &[first], Ok)?;
+    assert!(editor.save_active(first, &ink).is_err());
+    let destination = case.0.join("recovery.canvas");
+    editor.recovery_copy(&destination, page.info, &ink)?;
+    let recovered = Notebook::open(&destination)?;
+    assert_eq!(recovered.label()?.id, peer.label()?.id);
+    assert_eq!(recovered.catalog()?.active, first);
+    assert_eq!(recovered.active_page()?.info.layout, paper);
+    assert_eq!(recovered.active_page()?.document, ink);
+    assert_eq!(recovered.catalog()?.pages.iter().map(|p| p.id).collect::<Vec<_>>(), [second, first]);
+    assert!(peer.load_page(first).is_err());
+    assert_eq!(peer.catalog()?.active, second);
+    recovered.validate_pages()?;
+    Ok(())
+}

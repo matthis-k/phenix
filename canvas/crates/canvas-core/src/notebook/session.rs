@@ -150,15 +150,31 @@ impl Notebook {
     }
     /// Copy the originally opened file, including inactive pages. Overlay the
     /// pending page on the copy, even if the primary moved or a peer changed it.
-    pub fn recovery_copy(&self, path: &Path, page: PageId, doc: &Document) -> Result<()> {
+    /// If a peer deleted the page, restore its identity in the copy only.
+    pub fn recovery_copy(&self, path: &Path, page: PageInfo, doc: &Document) -> Result<()> {
+        doc.validate()?;
         let editor = self.editor.as_ref().ok_or("missing editor file")?;
         Self::copy_database(path, |output| {
             let file = editor.lock().map_err(|_| "notebook lock poisoned")?;
             Self::backup_to(&file.db, output)
         }, |copy| copy.write(|tx| {
-            let info=read_page(tx,page)?.info;
-            tx.save_page(page,doc)?;
-            store_page_hidden(tx, page, false)?;
+            let catalog = read_catalog(tx)?;
+            let info = if let Some(entry) = catalog.pages.iter().find(|entry| entry.id == page.id) {
+                PageInfo { id: entry.id, layout: entry.layout }
+            } else {
+                if catalog.pages.len() >= MAX_PAGES {
+                    return Err("notebook page count exceeds limit".into());
+                }
+                // Restore this logical page (not a new copy of another page).
+                // Its original ID keeps notebook-local links meaningful.
+                tx.execute(
+                    "INSERT INTO page (id,position,title,layout,data) VALUES (?1,?2,'',?3,'')",
+                    params![page.id.0, catalog.pages.len(), encode_layout(page.layout)?],
+                )?;
+                page
+            };
+            tx.save_page(info.id,doc)?;
+            store_page_hidden(tx, info.id, false)?;
             tx.select(&Page{info,document:doc.clone()})
         }))
     }

@@ -174,8 +174,10 @@ Use **Notebook → Share / Export → Save editable copy…** to make a standalo
 notebook. Canvas flushes current edits and copies the opened database on a
 worker. If its path was replaced or another writer committed changes, Canvas
 makes a separate recovery copy from the original database and overlays the
-active page as seen in the editor. The copy keeps the page order,
-titles, bookmarks, layouts, active page, and embedded assets. View settings stay
+active page as seen in the editor. If a peer deleted that page, recovery
+restores it at the end of the copy, with its original page ID, live layout
+and drawing. The original file is not modified. Other pages keep their order,
+titles, bookmarks, layouts and embedded assets. View settings stay
 on the device. Unlike PDF or image export, the
 copy remains editable. Open it via **Notebook → Open notebook → Browse
 files…**. Canvas checks every page in the staged copy before publishing it;

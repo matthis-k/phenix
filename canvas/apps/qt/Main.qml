@@ -933,6 +933,25 @@ ApplicationWindow {
 
     component IconButton: CanvasRailButton { services:root }
 
+    // Tablet input is not guaranteed to produce a synthetic mouse click.
+    // Own the native pen tap explicitly; mouse/touch and keyboard still use
+    // the button's ordinary activation, and a canceled tap does not turn.
+    component NotebookTurnButton: IconButton {
+        id:turnButton
+        required property int delta
+        glyph:delta<0?glyphs.chevronLeft:glyphs.chevronRight
+        label:delta<0?qsTr("Previous page"):qsTr("Next page")
+        enabled:pagePicker.canJump&&(delta<0?pagePicker.index>0:pagePicker.index+1<pagePicker.pages.length)
+        onClicked:pagePicker.step(delta)
+        TapHandler {
+            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+            gesturePolicy:TapHandler.ReleaseWithinBounds
+            enabled:turnButton.enabled
+            onTapped:turnButton.clicked()
+        }
+    }
+
     property var quickMenu: ({})
     readonly property var quickValues: quickMenu.panel?.values ?? ({})
     property var quickParameters: []
@@ -3107,7 +3126,7 @@ ApplicationWindow {
                 readonly property bool selectedHidden:allPages.some(p=>selectedIds.includes(p.id)&&p.hidden)
                 readonly property bool selectedVisible:allPages.some(p=>selectedIds.includes(p.id)&&!p.hidden)
                 readonly property bool canRemoveSelected:selectionMode&&pages.some(p=>!selectedIds.includes(p.id))
-                readonly property string pasteAnchor:selectedIds.length===1?selectedIds[0]:canvas.notebookPages.active
+                readonly property string pasteAnchor:selectedIds.length===1?selectedIds[0]:(canvas.notebookPages.active||"")
                 function toggleSelection(id){
                     if(!fileMenu.expanded||!canManage)return
                     selectedIds=selectedIds.includes(id)?selectedIds.filter(value=>value!==id):selectedIds.concat([id])
@@ -3441,9 +3460,9 @@ ApplicationWindow {
                         Layout.alignment:Qt.AlignHCenter;glyph:glyphs.add;label:qsTr("Add matching page")
                         enabled:pagePicker.canManage;onClicked:canvas.continueNotebook()
                     }
-                    IconButton{
-                        Layout.alignment:Qt.AlignHCenter;glyph:glyphs.chevronLeft;label:qsTr("Previous page")
-                        enabled:pagePicker.canJump&&pagePicker.index>0;onClicked:pagePicker.step(-1)
+                    NotebookTurnButton{
+                        objectName:"narrowPreviousNotebookPage"
+                        Layout.alignment:Qt.AlignHCenter;delta:-1
                     }
                     Button{
                         objectName:"narrowNotebookPosition"
@@ -3452,17 +3471,16 @@ ApplicationWindow {
                         Accessible.name:pagePicker.positionLabel
                         onClicked:root.requestSidebar("notebook-quick")
                     }
-                    IconButton{
-                        Layout.alignment:Qt.AlignHCenter;glyph:glyphs.chevronRight;label:qsTr("Next page")
-                        enabled:pagePicker.canJump&&pagePicker.index+1<pagePicker.pages.length;onClicked:pagePicker.step(1)
+                    NotebookTurnButton{
+                        objectName:"narrowNextNotebookPage"
+                        Layout.alignment:Qt.AlignHCenter;delta:1
                     }
                 }
                 RowLayout {
                     visible:!fileMenu.narrow&&(fileMenu.quick||!pagePicker.selectionMode)
                     Layout.fillWidth:true
-                    IconButton{
-                        objectName:"previousNotebookPage";glyph:glyphs.chevronLeft;label:qsTr("Previous page")
-                        enabled:pagePicker.canJump&&pagePicker.index>0;onClicked:pagePicker.step(-1)
+                    NotebookTurnButton{
+                        objectName:"previousNotebookPage";delta:-1
                     }
                     ColumnLayout {
                         Layout.fillWidth:true
@@ -3484,9 +3502,8 @@ ApplicationWindow {
                             Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;color:root.uiOnSurfaceVariant
                         }
                     }
-                    IconButton{
-                        objectName:"nextNotebookPage";glyph:glyphs.chevronRight;label:qsTr("Next page")
-                        enabled:pagePicker.canJump&&pagePicker.index+1<pagePicker.pages.length;onClicked:pagePicker.step(1)
+                    NotebookTurnButton{
+                        objectName:"nextNotebookPage";delta:1
                     }
                 }
                 RowLayout {
