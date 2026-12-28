@@ -10,4 +10,4 @@
 
 <!-- Release PRs only. Compare the candidate and final pins. Record evidence, decisions
 and follow-ups for affected IS, OUGHT and FUTURE claims.
-https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#reconcile-documentation -->
+https://github.com/matthis-k/phenix/blob/main/CONTRIBUTING.md#reconcile-documentation -->
