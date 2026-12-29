@@ -4517,11 +4517,27 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             const auto rows=canvas->notebookPages().value("pages").toList();
                             if(!check(rows[0].toMap().value("id")=="2"&&rows[1].toMap().value("id")=="1"&&
                                       rows[2].toMap().value("id")=="3","cut preserves ordered identities"))return 8;
+                            // The cut reordered the model while the active editor stayed
+                            // on its first row. The compact viewport can virtualize the
+                            // moved delegate until the list is scrolled to its new index.
+                            // Position the viewport, then exercise the actual pointer and
+                            // confirmation controls rather than invoking page commands.
+                            auto *list=qobject_cast<QQuickItem*>(findUi("notebookPageList"));
+                            if(!list||!list->isVisible()||list->height()<=0)return 8;
+                            QQmlExpression reveal(qmlContext(list),list,
+                                QStringLiteral("forceLayout(); positionViewAtIndex(1,ListView.Center)"));
+                            reveal.evaluate();
+                            settle();
+                            if(!check(!reveal.hasError()&&point("notebookPage-1").x()>=0,
+                                      "the reordered page is reachable in the compact list"))return 8;
                             if(!check(longPress("notebookPage-1")&&image(right?"qt-page-management-right":"qt-page-management-left")&&
-                                      click("deleteSelectedNotebookPages")&&click("cancelDeleteNotebookPages")&&pageCount()==3,
+                                      click("deleteSelectedNotebookPages")&&click("cancelDeleteNotebookPages")&&
+                                      canvas->notebookPages().value("pages").toList()==rows&&active()=="2",
                                       "cancelled delete preserves every page")||
                                !check(click("deleteSelectedNotebookPages")&&click("confirmDeleteNotebookPages")&&
-                                      pageCount()==2&&active()=="2","confirmed delete preserves the remaining active page")||
+                                      pageCount()==2&&active()=="2"&&
+                                      canvas->notebookPages().value("pages").toList()[1].toMap().value("id")=="3",
+                                      "confirmed delete preserves the remaining active page")||
                                !invoke("notebookSidebar","close"))return 8;
                         }
                         return 0;
