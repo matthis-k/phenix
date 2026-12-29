@@ -13,7 +13,7 @@ The demo produces demo.canvas (SQLite document) and demo.svg (rendered view) whe
 
 ## User test build
 
-See [device test checklist](docs/user-test.md) for the current tool maturity levels and suggested test journeys. Tool discovery is independent of the shortcut packs; choose Tools to find and pin additional contributions.
+See [device test checklist](docs/user-test.md) for the current tool maturity levels and suggested test journeys. The shipped composition starts with ink tools and their sidebar/wheel UI; other tool families are retained in the development build until individually reviewed. The [release allowlist](plugins/release.json) controls the desktop package and APK. Choose Tools to find and pin contributions in the current composition.
 
 ## Android downloads
 
@@ -29,7 +29,7 @@ Use matching Qt 6.10.3 host and Android kits with `QT_HOST_PATH` and
 `QT_ANDROID_PATH`, then build with:
 
 ```sh
-nix develop .#canvas-qt-android --command bash nix/build-qt-android.sh arm64-v8a
+nix run .#canvas-apk -- arm64-v8a
 ```
 
 The build only stages the signed APK after every bundled native library passes
@@ -71,7 +71,7 @@ identity.
 - crates/canvas-core: document envelopes, layers, validation, snapshot transactions, history, contribution interfaces, render scene, persistence and SVG.
 - plugins/ink and plugins/geometry: ink and vector/construction families, each with several tools and object providers. See [Canvas plugins](docs/plugins.md).
 - plugins/navigation and plugins/selection: viewport and generic selection tools using the same plugin registration.
-- crates/canvas-standard: registers the plugins named in `plugins/list.json`.
+- crates/canvas-standard: registers plugins from `plugins/list.json`; packaged builds rewrite that list from `plugins/release.json`. Checkout builds and full verification retain the development inventory.
 - crates/canvas-verification: scenario replays and fixtures for test builds.
 - apps/demo: headless composition root and cross-plugin tests.
 - crates/canvas-app: shared application composition root and C ABI.
