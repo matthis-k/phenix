@@ -6,6 +6,14 @@
   ...
 }:
 let
+  dm = config.services.displayManager;
+  auto = dm.autoLogin;
+  unlockOnBoot =
+    config.programs.phenix-keyring.useBootPassphrase
+    && dm.phenix.enable
+    && auto.enable
+    && auto.user != null;
+  pam = "${pkgs.pam}/lib/security";
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-keyring-unlock
     phenix-secret-prompt
@@ -19,7 +27,64 @@ in
     login it asks once, if anything is stored
   '';
 
+  options.programs.phenix-keyring.useBootPassphrase = lib.mkEnableOption ''
+    forwarding the cached LUKS passphrase to the Phenix autologin user's
+    oo7 daemon at session startup. Only enable this for a trusted user
+    whose keyring password matches the disk passphrase
+  '';
+
   config = lib.mkIf config.programs.phenix-keyring.enable {
+    # greetd skips authentication for its initial session. After login starts
+    # the user's services, run loadkey and oo7 in a separate PAM transaction
+    # so the boot passphrase never authenticates a login.
+    systemd.services.greetd.serviceConfig.KeyringMode = lib.mkIf unlockOnBoot (lib.mkForce "inherit");
+    security.pam.services = lib.mkIf unlockOnBoot {
+      greetd.rules.session =
+        let
+          loginOrder = config.security.pam.services.greetd.rules.session.login.order;
+        in
+        {
+          autologin-user = {
+            order = loginOrder + 1;
+            control = "[success=ignore default=1]";
+            modulePath = "${pam}/pam_succeed_if.so";
+            args = [
+              "quiet"
+              "user"
+              "="
+              auto.user
+            ];
+          };
+          unlock-keyring = {
+            order = loginOrder + 2;
+            control = "optional";
+            modulePath = "${pam}/pam_exec.so";
+            args = [
+              "type=open_session"
+              "quiet"
+              "${pkgs.pamtester}/bin/pamtester"
+              "phenix-keyring"
+              auto.user
+              "authenticate"
+              "open_session"
+              "close_session"
+            ];
+          };
+        };
+
+      # If the boot passphrase is unavailable or differs from the keyring
+      # password, Phenix still offers its normal prompt.
+      phenix-keyring.text = lib.mkForce ''
+        auth requisite ${pam}/pam_rootok.so
+        auth requisite ${pam}/pam_succeed_if.so quiet user = ${auto.user}
+        auth required ${config.systemd.package}/lib/security/pam_systemd_loadkey.so
+        auth optional ${pkgs.oo7-pam}/lib/security/pam_oo7.so
+        account required ${pam}/pam_deny.so
+        password required ${pam}/pam_deny.so
+        session required ${pkgs.oo7-pam}/lib/security/pam_oo7.so auto_start
+      '';
+    };
+
     services = {
       # Only one program can provide the Secret Service.
       gnome.gnome-keyring.enable = false;
