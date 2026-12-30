@@ -34,6 +34,9 @@ let
     umask 077
     dir="''${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
     ring="$dir/v1/login.keyring"
+    if [[ ! -e "$ring" ]]; then
+      ring="$dir/v1/default.keyring"
+    fi
     key="$dir/phenix-session.key"
   '';
   generate = ''
@@ -61,31 +64,48 @@ let
     name = "phenix-keyring-setup";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.util-linux
       pkgs.systemd
     ];
     text = ''
+      exec 9>"$XDG_RUNTIME_DIR/phenix-keyring-setup.lock"
+      flock -n 9 || { echo "Keyring setup is already running." >&2; exit 1; }
       ${paths}
-      if [[ -e "$key" || ! -f "$ring" ]]; then
-        echo "Setup requires an existing oo7 login keyring without a session key." >&2
-        exit 1
-      fi
-      stage=$(mktemp -d "$dir/.setup.XXXXXXXX")
+      stage="$dir/v1/.phenix-session-setup"
       cleanup() {
-        rm -rf "$stage"
+        # The atomic rename consumes the staged file at commit. Until then,
+        # undo only links owned by this attempt, even after a forced exit.
+        if [[ -e "$stage/new" ]]; then
+          if [[ "$stage/key" -ef "$key" ]]; then
+            rm "$key"
+          fi
+          for backup in "$dir/v1/"{login,default}.keyring.before-session-unlock; do
+            if [[ "$stage/original" -ef "$backup" ]]; then
+              rm "$backup"
+            fi
+          done
+        fi
         systemctl --user unmask --runtime oo7-daemon.service
         systemctl --user start oo7-daemon.service
+        rm -rf "$stage"
       }
-      systemctl --user mask --runtime --now oo7-daemon.service
-      trap cleanup EXIT
-      cp "$ring" "$stage/login.keyring"
-      head -c 32 /dev/urandom | base64 -w0 > "$stage/key"
-      ${rekey}/bin/oo7-cli "$stage/login.keyring" "$stage/key"
-      ln "$ring" "$ring.before-session-unlock"
-      ln "$stage/key" "$key"
-      if ! mv -T "$stage/login.keyring" "$ring"; then
-        rm "$key" "$ring.before-session-unlock"
+      if [[ -d "$stage" ]]; then
+        cleanup
+      fi
+      if [[ -e "$key" || ! -f "$ring" ]]; then
+        echo "Setup requires an existing oo7 login or default keyring without a session key." >&2
         exit 1
       fi
+      mkdir "$stage"
+      trap cleanup EXIT
+      systemctl --user mask --runtime --now oo7-daemon.service
+      cp "$ring" "$stage/new"
+      head -c 32 /dev/urandom | base64 -w0 > "$stage/key"
+      ${rekey}/bin/oo7-cli "$stage/new" "$stage/key"
+      cp -p "$ring" "$stage/original"
+      ln -T "$stage/original" "$ring.before-session-unlock"
+      ln -T "$stage/key" "$key"
+      mv -T "$stage/new" "$ring"
     '';
   };
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
@@ -104,7 +124,7 @@ in
   options.programs.phenix-keyring.sessionUnlock = lib.mkEnableOption ''
     automatic unlocking with a per-user random key stored beside the keyring.
     Anyone who can read the home directory can recover the secrets. For an
-    existing oo7 login keyring, run phenix-keyring-setup once as its owner
+    existing oo7 login or default keyring, run phenix-keyring-setup once as its owner
   '';
 
   config = lib.mkIf config.programs.phenix-keyring.enable {
