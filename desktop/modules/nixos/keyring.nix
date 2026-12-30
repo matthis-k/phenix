@@ -6,14 +6,88 @@
   ...
 }:
 let
-  dm = config.services.displayManager;
-  auto = dm.autoLogin;
-  unlockOnBoot =
-    config.programs.phenix-keyring.useBootPassphrase
-    && dm.phenix.enable
-    && auto.enable
-    && auto.user != null;
-  pam = "${pkgs.pam}/lib/security";
+  sessionUnlock = config.programs.phenix-keyring.sessionUnlock;
+  # Use oo7's checked file API. The CLI cannot read both passwords from
+  # separate private inputs without putting one on the command line.
+  rekey = pkgs.oo7.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      cat > cli/src/main.rs <<'RUST'
+      use oo7::{file::UnlockedKeyring, Secret};
+      use std::{env, fs, path::PathBuf};
+
+      #[tokio::main(flavor = "current_thread")]
+      async fn main() -> Result<(), Box<dyn std::error::Error>> {
+          let mut args = env::args_os().skip(1);
+          let path = PathBuf::from(args.next().unwrap());
+          let key = fs::read(args.next().unwrap())?;
+          let old = rpassword::prompt_password("Current keyring password: ")?;
+          let old = (!old.is_empty()).then(|| Secret::from(old));
+          let ring = UnlockedKeyring::load(&path, old).await?;
+          ring.change_secret(Secret::from(key.as_slice())).await?;
+          UnlockedKeyring::load(&path, Some(Secret::from(key.as_slice()))).await?;
+          Ok(())
+      }
+      RUST
+    '';
+  });
+  paths = ''
+    umask 077
+    dir="''${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
+    ring="$dir/v1/login.keyring"
+    key="$dir/phenix-session.key"
+  '';
+  generate = ''
+    mkdir -p "$dir"
+    tmp=$(mktemp "$dir/.session.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    head -c 32 /dev/urandom | base64 -w0 > "$tmp"
+    ln "$tmp" "$key"
+    rm "$tmp"
+    trap - EXIT
+  '';
+  start = pkgs.writeShellScript "phenix-start-keyring" ''
+    set -euo pipefail
+    export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+    ${paths}
+    if [[ ! -e "$key" && ! -e "$ring" && ! -e "$dir/login.keyring" && ! -e "$dir/default.keyring" ]]; then
+      ${generate}
+    fi
+    if [[ -s "$key" ]]; then
+      exec /run/wrappers/bin/oo7-daemon --login < "$key"
+    fi
+    exec /run/wrappers/bin/oo7-daemon
+  '';
+  setup = pkgs.writeShellApplication {
+    name = "phenix-keyring-setup";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.systemd
+    ];
+    text = ''
+      ${paths}
+      if [[ -e "$key" || ! -f "$ring" ]]; then
+        echo "Setup requires an existing oo7 login keyring without a session key." >&2
+        exit 1
+      fi
+      stage=$(mktemp -d "$dir/.setup.XXXXXXXX")
+      cleanup() {
+        rm -rf "$stage"
+        systemctl --user unmask --runtime oo7-daemon.service
+        systemctl --user start oo7-daemon.service
+      }
+      systemctl --user mask --runtime --now oo7-daemon.service
+      trap cleanup EXIT
+      cp "$ring" "$stage/login.keyring"
+      head -c 32 /dev/urandom | base64 -w0 > "$stage/key"
+      ${rekey}/bin/oo7-cli "$stage/login.keyring" "$stage/key"
+      ln "$ring" "$ring.before-session-unlock"
+      ln "$stage/key" "$key"
+      if ! mv -T "$stage/login.keyring" "$ring"; then
+        rm "$key" "$ring.before-session-unlock"
+        exit 1
+      fi
+    '';
+  };
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-keyring-unlock
     phenix-secret-prompt
@@ -23,68 +97,22 @@ in
   options.programs.phenix-keyring.enable = lib.mkEnableOption ''
     a keyring for application sign-ins (the Secret Service), with a password
     dialog in the Phenix style. oo7 stores the secrets and takes over what GNOME
-    Keyring stored. Logging in with a password unlocks it; after an automatic
-    login it asks once, if anything is stored
+    Keyring stored. With sessionUnlock enabled, automatic and password logins
+    both unlock the keyring
   '';
 
-  options.programs.phenix-keyring.useBootPassphrase = lib.mkEnableOption ''
-    forwarding the cached LUKS passphrase to the Phenix autologin user's
-    oo7 daemon at session startup. Only enable this for a trusted user
-    whose keyring password matches the disk passphrase
+  options.programs.phenix-keyring.sessionUnlock = lib.mkEnableOption ''
+    automatic unlocking with a per-user random key stored beside the keyring.
+    Anyone who can read the home directory can recover the secrets. For an
+    existing oo7 login keyring, run phenix-keyring-setup once as its owner
   '';
 
   config = lib.mkIf config.programs.phenix-keyring.enable {
-    # greetd skips authentication for its initial session. After login starts
-    # the user's services, run loadkey and oo7 in a separate PAM transaction
-    # so the boot passphrase never authenticates a login.
-    systemd.services.greetd.serviceConfig.KeyringMode = lib.mkIf unlockOnBoot (lib.mkForce "inherit");
-    security.pam.services = lib.mkIf unlockOnBoot {
-      greetd.rules.session =
-        let
-          loginOrder = config.security.pam.services.greetd.rules.session.login.order;
-        in
-        {
-          autologin-user = {
-            order = loginOrder + 1;
-            control = "[success=ignore default=1]";
-            modulePath = "${pam}/pam_succeed_if.so";
-            args = [
-              "quiet"
-              "user"
-              "="
-              auto.user
-            ];
-          };
-          unlock-keyring = {
-            order = loginOrder + 2;
-            control = "optional";
-            modulePath = "${pam}/pam_exec.so";
-            args = [
-              "type=open_session"
-              "quiet"
-              "${pkgs.pamtester}/bin/pamtester"
-              "phenix-keyring"
-              auto.user
-              "authenticate"
-              "open_session"
-              "close_session"
-            ];
-          };
-        };
-
-      # If the boot passphrase is unavailable or differs from the keyring
-      # password, Phenix still offers its normal prompt.
-      phenix-keyring.text = lib.mkForce ''
-        auth requisite ${pam}/pam_rootok.so
-        auth requisite ${pam}/pam_succeed_if.so quiet user = ${auto.user}
-        auth required ${config.systemd.package}/lib/security/pam_systemd_loadkey.so
-        auth optional ${pkgs.oo7-pam}/lib/security/pam_oo7.so
-        account required ${pam}/pam_deny.so
-        password required ${pam}/pam_deny.so
-        session required ${pkgs.oo7-pam}/lib/security/pam_oo7.so auto_start
-      '';
+    environment.systemPackages = lib.optional sessionUnlock setup;
+    security.pam.services = lib.mkIf sessionUnlock {
+      login.oo7.enable = lib.mkForce false;
+      passwd.oo7.enable = lib.mkForce false;
     };
-
     services = {
       # Only one program can provide the Secret Service.
       gnome.gnome-keyring.enable = false;
@@ -107,6 +135,10 @@ in
     systemd.user.services = {
       # oo7 offers its Qt dialog interface to KDE only, and falls back to GNOME's.
       oo7-daemon.environment.XDG_CURRENT_DESKTOP = "KDE";
+      oo7-daemon.serviceConfig.ExecStart = lib.mkIf sessionUnlock [
+        ""
+        "${start}"
+      ];
       phenix-secret-prompt = {
         description = "Password dialog for the keyring";
         partOf = [ "graphical-session.target" ];
