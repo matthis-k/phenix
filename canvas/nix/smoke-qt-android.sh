@@ -5,13 +5,8 @@ apk="${1:?APK path required}"
 python3 nix/android-package-manifest.py verify "$apk" "$(dirname "$apk")/package.json" \
     "${GITHUB_SHA:-$(git rev-parse HEAD)}" x86_64
 pkg=dev.phenix.canvas
-if [[ -n "${CANVAS_ANDROID_EXPECT_PAGE_SIZE:-}" ]]; then
-    actual_page_size="$(adb shell getconf PAGE_SIZE | tr -d '\r')"
-    if [[ "$actual_page_size" != "$CANVAS_ANDROID_EXPECT_PAGE_SIZE" ]]; then
-        echo "Expected Android page size $CANVAS_ANDROID_EXPECT_PAGE_SIZE; got $actual_page_size" >&2
-        exit 1
-    fi
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/android-tablet-fixture.sh"
+expect_android_page_size
 capture_failure() {
     local status=$?
     # Qt uses the "default" Android log tag for native messages. Retain the
@@ -24,19 +19,7 @@ capture_failure() {
     return "$status"
 }
 trap capture_failure ERR
-# Tablet-only target: 1920x1200 physical pixels at 240dpi, i.e.
-# the same 1280x800 logical viewport. The phone AVD capped the previous
-# 2560-pixel override at 1920; keep both dimensions within that limit.
-adb shell wm size 1200x1920
-adb shell wm density 240
-# Use WindowManager's rotation commands rather than just writing settings.
-# Ignore app orientation requests for this landscape-only test fixture.
-lock_landscape() {
-    adb shell settings put system accelerometer_rotation 0
-    adb shell wm fixed-to-user-rotation enabled
-    adb shell wm user-rotation lock 1
-}
-lock_landscape
+configure_android_tablet
 # Android can reset its orientation on activity recreation. Verify the
 # actual physical framebuffer before using landscape touch coordinates.
 wait_landscape_frame() {
@@ -52,7 +35,6 @@ wait_landscape_frame() {
     echo "Expected 1920x1200 landscape framebuffer: $path"
     return 1
 }
-adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "$apk"
 # Verify the first-launch default independently of persisted preferences.
 adb shell cmd uimode night no
