@@ -381,7 +381,9 @@ jobs:
         if: always()
         with:
           name: qt-android-screenshot-${{ matrix.page_size }}
-          path: canvas/qt-android-*.png
+          path: |
+            canvas/qt-android-*.png
+            canvas/qt-android-failure.log
           if-no-files-found: ignore
   publish-apk:
     needs: [qt-android, qt-android-smoke]

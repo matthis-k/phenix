@@ -13,10 +13,15 @@ if [[ -n "${CANVAS_ANDROID_EXPECT_PAGE_SIZE:-}" ]]; then
     fi
 fi
 capture_failure() {
-    adb logcat -d -b crash
-    adb logcat -d | grep -Ei "($pkg|PhenixCanvas|Canvas notebook|QFile|QtNative|qt\.qpa|ContentResolver|FATAL EXCEPTION)" | tail -100 || true
-    adb logcat -d -t 200
-    adb exec-out screencap -p > qt-android-failure.png
+    local status=$?
+    # Qt uses the "default" Android log tag for native messages. Retain the
+    # startup logs even when the process has already exited, including QML
+    # loader failures that precede an Android activity teardown.
+    adb logcat -d -b crash || true
+    adb logcat -d -b all -v threadtime > qt-android-failure.log || true
+    grep -Ei " (default|Qt[^ :]*|qml)[[:space:]]*:|QML:|QML root missing|FATAL EXCEPTION|FORTIFY|Fatal signal" qt-android-failure.log | tail -200 || true
+    adb exec-out screencap -p > qt-android-failure.png || true
+    return "$status"
 }
 trap capture_failure ERR
 # Tablet-only target: 1920x1200 physical pixels at 240dpi, i.e.
@@ -314,15 +319,44 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert last["payload"]["texture"] is not None, "Expected a persisted graphite stroke"
 PY
 adb exec-out screencap -p > qt-android-gpu-graphite.png
-# Make the inked page inactive, then export via Qt and Android DocumentsUI.
-# A copy containing only the active page must fail the full database comparison.
-tap_accessible "Notebook"
-tap_accessible "Add matching page"
-start_notebook_copy() {
-    if ! accessible_center "Share / Export" >/dev/null 2>&1; then
+# The notebook has three width stops. Exercise its actual expanded page
+# browser instead of depending on which width was last used by the tool dock.
+open_expanded_notebook() {
+    if accessible_center "notebookPageSearch" >/dev/null 2>&1; then
+        return 0
+    fi
+    if ! accessible_center "quickNotebookPage" >/dev/null 2>&1 &&
+        ! accessible_center "narrowNotebookAdd" >/dev/null 2>&1; then
         tap_accessible "Notebook"
     fi
-    tap_accessible "Share / Export"
+    if ! accessible_center "notebookPageSearch" >/dev/null 2>&1; then
+        local grip_x grip_y direction=1
+        read -r grip_x grip_y < <(accessible_center "sidebarWidthGrip")
+        if (( grip_x > 960 )); then direction=-1; fi
+        adb shell input swipe "$grip_x" "$grip_y" "$((grip_x+direction*620))" "$grip_y" 600
+        sleep 1
+        accessible_center "notebookPageSearch" >/dev/null
+    fi
+}
+# Make the inked page inactive, then export via Qt and Android DocumentsUI.
+# A copy containing only the active page must fail the full database comparison.
+open_expanded_notebook
+tap_accessible "quickNotebookPage"
+adb exec-out run-as "$pkg" cat "$file" > "$tmp"
+python3 - "$tmp" <<'PY'
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute("SELECT count(*) FROM page").fetchone() == (2,)
+PY
+open_expanded_notebook
+wait_landscape_frame qt-android-notebook-expanded.png
+tap_accessible "Page 1 actions"
+accessible_center "pageContextCopy" >/dev/null
+wait_landscape_frame qt-android-notebook-context.png
+adb shell input keyevent KEYCODE_BACK
+start_notebook_copy() {
+    open_expanded_notebook
+    tap_accessible "notebookHeaderShare"
     editor_pid="$(adb shell pidof -s "$pkg" | tr -d '\r')"
     tap_accessible "Save editable copy…"
 }
