@@ -137,6 +137,7 @@ Item {
             selector.selectMode("rgb")
             compare(selector.activeMode,"rgb")
             compare(selector.draft.hex,"#1e66f5")
+            tryVerify(()=>popup.x>=0&&popup.y>=0&&popup.x+popup.width<=popup.parent.width&&popup.y+popup.height<=popup.parent.height)
             popup.close()
             tryCompare(popup,"opened",false)
             compare(commits.count,0)

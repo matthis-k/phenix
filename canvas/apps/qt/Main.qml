@@ -2174,33 +2174,18 @@ ApplicationWindow {
         Keys.onEscapePressed:close()
         background:Rectangle{color:root.uiSurface}
     }
-    component UtilityRow: ItemDelegate {
-        id:utility
+    component UtilityRow: Style.ActionRow {
         property bool disclosure:false
-        implicitHeight:root.touchTarget
-        font.pixelSize:15
+        tones:notebookTones
+        minimumTarget:root.touchTarget
+        titlePixelSize:15
+        cornerRadius:10
+        flat:true
+        branchActive:highlighted
+        submenu:disclosure
+        penActivation:true
         Layout.fillWidth:true
-        background:Rectangle{
-            radius:10
-            color:utility.highlighted?root.uiSelected:utility.down||utility.hovered?root.uiContainer:"transparent"
-            border.width:utility.activeFocus?2:0
-            border.color:root.uiFocus
-        }
-        contentItem:RowLayout{
-            Label {
-                Layout.fillWidth:true
-                text:utility.text
-                font:utility.font
-                color:utility.enabled?root.uiOnSurface:root.uiOnSurfaceVariant
-                elide:Text.ElideRight
-            }
-            ToolGlyph{
-                visible:utility.disclosure
-                svg:glyphs.chevronRight
-                ink:root.uiOnSurfaceVariant
-                width:18;height:18
-            }
-        }
+        Accessible.role:Accessible.Button
     }
     DockUtilityPanel {
         id:sharePanel
@@ -2691,7 +2676,7 @@ ApplicationWindow {
         }
     }
 
-    component PageActionItem: ItemDelegate {
+    component PageActionItem: Style.ActionRow {
         id:entry
         property string valueText:""
         property bool disclosure:false
@@ -2700,47 +2685,25 @@ ApplicationWindow {
         property bool marked:false
         property bool showMark:false
         signal triggered()
+        tones:notebookTones
+        minimumTarget:root.touchTarget
+        titlePixelSize:15
         Layout.fillWidth:true
         padding:8
-        function activate(){
+        flat:true
+        branchActive:highlighted||(section!==""&&pageActions.section===section)
+        submenu:disclosure
+        trailingText:valueText
+        trailingTextColor:root.uiOnSurfaceVariant
+        textColor:destructive?(root.darkChrome?"#f38ba8":"#b3261e"):root.uiOnSurface
+        checkMark:showMark?(marked?"✓":" "):""
+        Accessible.checkable:showMark
+        Accessible.checked:marked
+        penActivation:true
+        onClicked:{
             if(!enabled)return
             if(section==="")pageActions.close()
             triggered()
-        }
-        onClicked:activate()
-        background:Style.Surface {
-            tones:notebookTones
-            color:entry.highlighted||entry.down||entry.hovered||(entry.section!==""&&pageActions.section===entry.section)?root.uiSelected:root.uiContainer
-            border.color:entry.activeFocus?root.uiFocus:"transparent"
-            border.width:1
-        }
-        implicitHeight:root.touchTarget
-        contentItem:RowLayout {
-            spacing:8
-            Label {
-                text:(entry.showMark?(entry.marked?"✓  ":"    "):"")+entry.text
-                font.pixelSize:15
-                color:entry.destructive?(root.darkChrome?"#f38ba8":"#b3261e"):root.uiOnSurface
-                opacity:entry.enabled?1:.4
-                Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight
-            }
-            Label {
-                visible:entry.valueText!==""
-                text:entry.valueText;color:root.uiOnSurfaceVariant
-                font.pixelSize:13
-            }
-            ToolGlyph {
-                visible:entry.disclosure
-                svg:glyphs.chevronRight;ink:root.uiOnSurfaceVariant
-                Layout.preferredWidth:16;Layout.preferredHeight:16
-            }
-        }
-        TapHandler {
-            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
-            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
-            gesturePolicy:TapHandler.DragThreshold
-            enabled:entry.enabled
-            onTapped:entry.activate()
         }
     }
     component PageFilterItem: MenuItem {
@@ -4378,27 +4341,18 @@ ApplicationWindow {
                         required property int index
                         objectName:"preset-"+quickPopup.parameter.key+"-"+index
                         property var optionValue:modelData[1]
-                        text:quickPopup.kind.type==="color"?"":modelData[0]
-                        Accessible.name:quickPopup.kind.type==="color"?modelData[0]:text
-                        width:quickPopup.kind.type==="color"?root.touchTarget:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
-                        height:quickPopup.kind.type==="choice"?Math.max(48,presetLabel.implicitHeight+(quickPopup.kind.icons?40:16)):48
+                        text:modelData[0]
+                        Accessible.name:text
+                        width:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
+                        height:Math.max(48,presetLabel.implicitHeight+(quickPopup.kind.icons?40:16))
                         implicitWidth:width;implicitHeight:height
                         topInset:0;bottomInset:0;leftInset:0;rightInset:0
                         topPadding:0;bottomPadding:0;leftPadding:0;rightPadding:0
                         readonly property bool labelFits:!presetLabel.truncated && presetLabel.paintedWidth<=presetLabel.width+1 && presetLabel.paintedHeight<=height
                         contentItem:Item {
                             Column {
-                                visible:quickPopup.kind.type!=="color"
                                 width:Math.max(1,presetButton.width-12)
                                 anchors.centerIn:parent;spacing:4
-                                Rectangle {
-                                    anchors.horizontalCenter:parent.horizontalCenter
-                                    visible:quickPopup.kind.type==="number" && (quickPopup.parameter.key==="width" || quickPopup.parameter.key==="opacity")
-                                    width:32;height:quickPopup.parameter.key==="width"?Math.max(1,Math.min(12,Number(presetButton.optionValue))):6
-                                    radius:height/2
-                                    color:root.rgb(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.color : null)
-                                    opacity:quickPopup.parameter.key==="opacity"?Number(presetButton.optionValue):1
-                                }
                                 ChoiceGlyph {
                                     visible:!!quickPopup.kind.icons
                                     anchors.horizontalCenter:parent.horizontalCenter
@@ -4412,15 +4366,10 @@ ApplicationWindow {
                                     text:presetButton.text;color:root.uiOnSurface;font.pixelSize:12
                                 }
                             }
-                            ToolGlyph {
-                                visible:quickPopup.kind.type==="color" && presetButton.highlighted
-                                anchors.centerIn:parent
-                                svg:glyphs.check
-                                ink:visible&&(Number(presetButton.optionValue[0])+Number(presetButton.optionValue[1])+Number(presetButton.optionValue[2])>480)?"#182433":"white"
-                            }
+
                         }
-                        background: Rectangle {radius:quickPopup.kind.type==="color"?6:8;color:quickPopup.kind.type==="color"?root.rgb(presetButton.optionValue):(presetButton.highlighted?root.uiSelected:root.uiContainer);border.width:presetButton.highlighted?3:1;border.color:presetButton.highlighted?root.uiPrimary:root.uiOutline}
-                        highlighted: !(quickPopup.kind.type==="color"&&quickPopup.menuData.panel?.values.color_slot) && JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
+                        background: Rectangle {radius:8;color:presetButton.highlighted?root.uiSelected:root.uiContainer;border.width:presetButton.highlighted?3:1;border.color:presetButton.highlighted?root.uiPrimary:root.uiOutline}
+                        highlighted: JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
                         onClicked: quickPopup.choose(optionValue)
                     }
                 }
@@ -5033,7 +4982,7 @@ ApplicationWindow {
         focus:true
         closePolicy:Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width:Math.min(296,root.width-16)
-        height:Math.min(choices.implicitHeight+pointerSize+16,root.safeHeight)
+        height:Math.min(contextScroll.naturalHeight+pointerSize+16,root.safeHeight)
         x:Math.max(8,Math.min(root.width-width-8,at.x-width/2))
         y:Math.max(root.safeMargin,Math.min(root.height-root.safeBottomMargin-height,
             below?at.y+pointerSize:at.y-height-pointerSize))
@@ -5045,31 +4994,38 @@ ApplicationWindow {
             at=position
             open()
         }
-        // Keep focus on the actual action controls in displayed order, even
-        // across plugin sections. The same row receives keys and AT actions.
-        function focusAction(current, step) {
-            const rows=[]
-            for (let section=0;section<contextSections.count;++section) {
-                const actions=contextSections.itemAt(section).actions
-                for (let i=0;i<actions.count;++i)
-                    rows.push(actions.itemAt(i))
-            }
-            if (!rows.length) return
-            const index=rows.indexOf(current)
-            rows[index<0?(step<0?rows.length-1:0):(index+step+rows.length)%rows.length]
-                .forceActiveFocus(step<0?Qt.BacktabFocusReason:Qt.TabFocusReason)
+        // Stable IDs route the displayed command back to the contributing
+        // provider. ActionList owns focus, keyboard navigation and scrolling.
+        readonly property var actionSections: sections.map((section,sectionIndex)=>({
+            title:section.menu.title,
+            rows:section.menu.choices.map((choice,choiceIndex)=>({
+                id:sectionIndex+":"+choiceIndex,
+                label:choice.label,
+                objectName:choice.pagePaper?"canvasPagePaperAction":"canvasContextAction",
+                accessibleDescription:section.menu.title,
+                enabled:choice.enabled!==false
+            }))
+        }))
+        function invokeAction(id) {
+            const indices=id.split(":").map(Number)
+            const section=sections[indices[0]]
+            const choice=section?.menu.choices[indices[1]]
+            if(!choice||choice.enabled===false)return
+            const tool=section.tool
+            const input=choice.input
+            const slot=choice.clipboardSlot
+            const position=at
+            close()
+            if(choice.pagePaper){paperSettings.begin();return}
+            if(slot||choice.clipboardTool){root.applyPasteChoice(choice,position);return}
+            if(choice.frameAction){framePresenters.invokeFrameContext(choice,position);return}
+            if(framePresenters.invokeContext(tool,input,canvas.mapToItem(null,position.x,position.y)))return
+            if(input.context==="properties")objectInspector.openFor(tool,input)
+            else canvas.action(tool,input)
         }
-        function revealAction(row) {
-            const viewport=contextScroll.contentItem as Flickable
-            const y=row.mapToItem(choices,0,0).y
-            const maxY=Math.max(0,viewport.contentHeight-viewport.height)
-            if (y<viewport.contentY) viewport.contentY=Math.min(maxY,y)
-            else if (y+row.height>viewport.contentY+viewport.height)
-                viewport.contentY=Math.min(maxY,y+row.height-viewport.height)
-        }
-        onOpened: {
+        onOpened:{
             contextScroll.contentItem.contentY=0
-            Qt.callLater(()=>{if(opened)focusAction(null,1)})
+            Qt.callLater(()=>{if(opened)contextScroll.focusAction()})
         }
         onClosed:{
             sections=[]
@@ -5095,76 +5051,21 @@ ApplicationWindow {
                 radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
             }
         }
-        contentItem:SidebarScrollView {
+        contentItem:Style.ActionList {
             id:contextScroll
-            clip:true
-            contentWidth:availableWidth
+            sections:contextBubble.actionSections
+            tones:notebookTones
+            actionRole:Accessible.Button
+            minimumTarget:root.touchTarget
+            titlePixelSize:15
+            flatRows:true
+            penActivation:true
+            wrapTab:true
+            ScrollBar.vertical.policy:ScrollBar.AlwaysOff
             Accessible.role:Accessible.Grouping
             Accessible.name:qsTr("Context actions")
-
-            ColumnLayout {
-                id:choices
-                width:contextBubble.availableWidth
-                spacing:1
-                Repeater {
-                    id:contextSections
-                    model:contextBubble.sections
-                    delegate:ColumnLayout {
-                        id:section
-                        Layout.fillWidth:true
-                        spacing:1
-                        required property var modelData
-                        property alias actions:actionRows
-                        UtilitySection {
-                            text:section.modelData.menu.title
-                            elide:Text.ElideRight
-                            Accessible.role:Accessible.Heading
-                            Accessible.name:text
-                        }
-                        Repeater {
-                            id:actionRows
-                            model:section.modelData.menu.choices
-                            delegate:UtilityRow {
-                                id:actionRow
-                                objectName:modelData.pagePaper?"canvasPagePaperAction":"canvasContextAction"
-                                required property var modelData
-                                text:modelData.label
-                                Accessible.role:Accessible.Button
-                                Accessible.name:text
-                                Accessible.description:section.modelData.menu.title
-                                Accessible.focusable:true
-                                onActiveFocusChanged:if(activeFocus)contextBubble.revealAction(actionRow)
-                                Keys.onDownPressed:contextBubble.focusAction(actionRow,1)
-                                Keys.onUpPressed:contextBubble.focusAction(actionRow,-1)
-                                Keys.onTabPressed:contextBubble.focusAction(actionRow,1)
-                                Keys.onBacktabPressed:contextBubble.focusAction(actionRow,-1)
-                                Keys.onReturnPressed:click()
-                                Keys.onEnterPressed:click()
-                                onClicked:{
-                                    const tool=section.modelData.tool
-                                    const input=modelData.input
-                                    const choice=modelData
-                                    const slot=choice.clipboardSlot
-                                    const at=contextBubble.at
-                                    contextBubble.close()
-                                    if(choice.pagePaper){paperSettings.begin();return}
-                                    if(slot||choice.clipboardTool){
-                                        root.applyPasteChoice(choice,at)
-                                        return
-                                    }
-                                    if(choice.frameAction){
-                                        framePresenters.invokeFrameContext(choice,at)
-                                        return
-                                    }
-                                    if(framePresenters.invokeContext(tool,input,canvas.mapToItem(null,at.x,at.y)))return
-                                    if(input.context==="properties")objectInspector.openFor(tool,input)
-                                    else canvas.action(tool,input)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            PenScroll {parent:contextScroll;viewport:contextScroll.contentItem}
+            onActionRequested:actionId=>contextBubble.invokeAction(actionId)
         }
     }
     // Instance properties are distinct from persistent insertion settings.

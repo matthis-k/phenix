@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "PopupPlacement.js" as PopupPlacement
 
 // The host supplies colors/palettes and owns transactions. Layout variants
 // change presentation only; they all operate on one draft.
@@ -74,11 +75,15 @@ ColumnLayout {
         width:Math.min(336,parent.width-16)
         height:Math.min(parent.height-16,editor.implicitHeight+16)
         background:Surface {tones:root.tones;border.color:root.tones.border;border.width:1}
+        property rect anchorBounds:Qt.rect(0,0,0,0)
+        readonly property var placement:PopupPlacement.place(anchorBounds,{width,height},
+            {x:0,y:0,width:parent.width,height:parent.height},4,["below","above","right","left"],8)
+        x:placement?.x ?? Math.max(8,Math.min(parent.width-width-8,anchorBounds.x))
+        y:placement?.y ?? Math.max(8,Math.min(parent.height-height-8,anchorBounds.y+anchorBounds.height))
         onAboutToShow:{
             root.reload()
             const at=root.mapToItem(parent,0,0)
-            x=Math.max(8,Math.min(parent.width-width-8,at.x))
-            y=Math.max(8,Math.min(parent.height-height-8,at.y+root.touchTarget))
+            anchorBounds=Qt.rect(at.x,at.y,root.width,root.touchTarget)
             editor.mode=root.modes.includes("wheel")?"wheel":root.modes[0]
         }
         onAboutToHide:root.cancel()

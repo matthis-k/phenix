@@ -50,6 +50,12 @@ change the layout's existing spacing. Set zero spacing for a truly flush join.
 outer corners round; hover/focus remain local to each button. Incomplete grids,
 spans, unrelated visual children, and arbitrary nested layouts aren't auto-joined.
 
+## Shared rows and settings fields
+
+Use `ActionRow` in host-owned menus and `ActionList` for model-driven sections with keyboard, focus and scroll behavior. `flat` / `flatRows` suit an existing panel surface, and row-level object names support host automation without forking delegates. `penActivation` is opt-in for hosts requiring explicit stylus activation. Host actions and semantic labels stay in the host.
+
+Use `PlainTextField` with `compact`, `unit`, `widthSample` and `targetHeight` for compact settings fields with large input targets. The default form presentation remains unchanged.
+
 ## Color selection
 
 `ColorSelector` is a host-neutral color selection family. Supply a current QColor, palette choices and swatches; handle `previewed`, `committed`, and `canceled` in the domain owner. The control never writes settings or documents. Its variants share one `ColorDraft` and the same panel/swatches:
