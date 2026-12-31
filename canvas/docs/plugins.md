@@ -29,8 +29,13 @@ The build fails, with both names, if a plugin's requirement is not listed or
 if two plugins fill a slot that takes one. It also fails if a plugin is listed
 twice. The order is the order of the tools.
 
-The `phenix-canvas` package has every plugin of
-[`plugins/list.json`](../plugins/list.json). To leave one out:
+The shipping desktop package and `canvas-apk` use the ordered allowlist
+[`plugins/release.json`](../plugins/release.json). The initial release is brush-first:
+ink provides the tools, sidebar and wheel provide their UI. Enable another
+plugin there only after its tool family is reviewed and explicitly accepted.
+The full development inventory remains in [`plugins/list.json`](../plugins/list.json)
+and is used by `canvas-verification`, the MCP server and cross-plugin tests.
+To leave a plugin out of a custom build:
 
 ```nix
 phenix-canvas.override (canvas: {
@@ -41,9 +46,11 @@ phenix-canvas.override (canvas: {
 Leave out what requires it too. An object whose plugin is missing stays in the
 notebook, unchanged.
 
-From a checkout, CMake and the Android script read `plugins/list.json`.
-`-DCANVAS_EXTRA_PLUGINS=control` adds the control server, which the shipped
-application does not have.
+From a checkout, CMake and the direct Android script read `plugins/list.json`
+(the complete development composition). Use `nix run .#canvas-apk -- arm64-v8a`
+for the release composition. `-DCANVAS_EXTRA_PLUGINS=control` adds the control
+server, which the shipped application does not have. CI exercises both the
+full verification composition and pen scenarios in the release composition.
 
 ## Write a plugin
 

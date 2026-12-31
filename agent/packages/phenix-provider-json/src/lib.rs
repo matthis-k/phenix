@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 mod calls;
+mod carried;
 pub use calls::{Calls, Rejection, ToolRequest, tool_name};
+pub use carried::Carried;
 
 #[cfg(target_os = "linux")]
 pub mod workspace;
@@ -280,6 +282,27 @@ impl Codecs {
             .transpose()?;
         Ok(json!({"output": output, "failure": outcome.failure()}))
     }
+
+    /// What the model reads as the result of a call. A successful one is only
+    /// its output, and text stays as it is: code inside JSON needs about a fifth
+    /// more tokens. A failure stays JSON, which tells the two apart.
+    pub fn answer(&self, call: &ToolCall, outcome: &ToolOutcome) -> Result<String, Failure> {
+        let mut result = self.outcome(call, outcome)?;
+        if outcome.failure().is_some() {
+            return Ok(result.to_string());
+        }
+        Ok(match result["output"].take() {
+            // Some providers refuse an empty result.
+            Value::String(text) if text.is_empty() => "(empty)".into(),
+            Value::String(text) => text,
+            output => output.to_string(),
+        })
+    }
+}
+
+/// The result of a request that did not run, in the form of [`Codecs::answer`].
+pub fn failure(reason: &str) -> String {
+    json!({"output": null, "failure": reason}).to_string()
 }
 
 /// A selected tool's JSON-facing metadata and conversions, not an execution
@@ -423,6 +446,33 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         drop(encode_error);
         assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn text_results_stay_text_and_failures_stand_out() {
+        let mut codecs = Codecs::new();
+        codecs.register(text()).unwrap();
+        let call = ToolCall {
+            name: "read".into(),
+            environment: "local".into(),
+            arguments: "a".into(),
+        };
+        let answer = |outcome| codecs.answer(&call, &outcome).unwrap();
+        let output = |text: &str| ToolValue::new(&text.to_owned());
+        let read = |text| {
+            answer(ToolOutcome::Succeeded {
+                output: output(text),
+            })
+        };
+        assert_eq!(read("say \"hi\"\n"), "say \"hi\"\n");
+        assert_eq!(read(""), "(empty)");
+        let failed = answer(ToolOutcome::Failed {
+            output: Some(output("partly")),
+            reason: "stopped".into(),
+        });
+        // The features of other crates in the build decide the order of the keys.
+        let failed: Value = serde_json::from_str(&failed).unwrap();
+        assert_eq!(failed, json!({"output": "partly", "failure": "stopped"}));
     }
 
     #[test]

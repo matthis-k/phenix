@@ -63,23 +63,27 @@ let
     lockFile = ./Cargo.lock;
     allowBuiltinFetchGit = true;
   };
-  catalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
+  standardCatalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
+  # What `phenix-agent-full` has on top of `phenix-agent`.
+  fullCatalog = standardCatalog // lib.importJSON ./packages/phenix-agent-cli/plugins.full.json;
   # The plugins of this repository, for the list `mkPhenixAgent` takes. The ID
   # "provider.groq" is `agentPlugins.provider.groq`.
-  agentPluginList = lib.mapAttrsToList (id: plugin: {
-    inherit id;
-    requires = plugin.requires or [ ];
-    parts.agent = removeAttrs plugin [ "requires" ];
-  }) catalog;
+  listPlugins = lib.mapAttrsToList (
+    id: plugin: {
+      inherit id;
+      requires = plugin.requires or [ ];
+      parts.agent = removeAttrs plugin [ "requires" ];
+    }
+  );
   agentPlugins = lib.foldl' lib.recursiveUpdate { } (
-    map (plugin: lib.setAttrByPath (lib.splitString "." plugin.id) plugin) agentPluginList
+    map (plugin: lib.setAttrByPath (lib.splitString "." plugin.id) plugin) (listPlugins fullCatalog)
   );
   selectPlugins = import ./nix/agent-plugins.nix {
     inherit lib pkgs pluginList;
     manifests = workspaceManifests;
     lock = lib.importTOML ./Cargo.lock;
     launcher = "packages/phenix-agent-cli";
-    inherit catalog;
+    catalog = fullCatalog;
   };
   # Only the listed plugins are compiled. An empty list is the launcher alone.
   mkPhenixAgent = lib.makeOverridable (
@@ -239,7 +243,8 @@ in
         "$out/bin/kernel-smoke"
       '';
     };
-    phenix-agent = mkPhenixAgent { plugins = agentPluginList; };
+    phenix-agent = mkPhenixAgent { plugins = listPlugins standardCatalog; };
+    phenix-agent-full = mkPhenixAgent { plugins = listPlugins fullCatalog; };
     phenix-ai-inspect = pkgs.writeShellApplication {
       name = "phenix-ai-inspect";
       text = ''
@@ -264,6 +269,8 @@ in
           printf 'smoke\n' | phenix-agent run --frontend terminal --provider fake --database :memory:
           touch $out
         '';
+    # The build loads every plugin once.
+    agent-full = self.packages.${system}.phenix-agent-full.override { release = false; };
     # Without plugins only the launcher itself is compiled.
     agent-core =
       let

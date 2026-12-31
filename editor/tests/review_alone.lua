@@ -1,6 +1,6 @@
 -- The review needs no other plugin of Phenix. Run it with an editor that has none.
 assert(not pcall(require, "phenix_nvim.runtime") and not pcall(require, "phenix.queue"))
-vim.opt.runtimepath:prepend(vim.fn.getcwd() .. "/pack/phenix/opt/phenix-review")
+vim.opt.runtimepath:prepend(vim.fn.getcwd() .. "/plugins/phenix-review")
 vim.cmd.runtime("plugin/phenix-review.lua")
 local said = {}
 vim.notify = function(text) said[#said + 1] = text end
