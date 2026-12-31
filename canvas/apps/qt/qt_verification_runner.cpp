@@ -3989,7 +3989,33 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!canvas->renameNotebookPage("3","Diagram")||!canvas->save())return 8;
                     if(!check(click("notebooksActionsButton")&&visible("currentNotebookName")&&shot("tablet-ux-notebook"),
                               "notebook title and document actions are visible")||
-                       !check(visible("notebookPagePicker")&&visible("addNotebookPageButton"),"page controls are in the first Notebook view"))return 8;
+                       !check(visible("notebookPagePicker")&&visible("quickNotebookPage")&&!visible("previousNotebookPage")&&
+                              !visible("addNotebookPageButton"),"expanded notebook defaults to the list and the single add action"))return 8;
+                    // Search is view-only and understands names, ordinal positions,
+                    // and DIN paper sizes. Ordinary grips remain reorder handles.
+                    auto *pageSearch=findUi("notebookPageSearch");
+                    auto *grip=findUi("notebookPageGrip-1");
+                    if(!check(pageSearch&&grip&&grip->property("glyph").toString().contains("M 9 6")&&
+                              click("notebookPageGrip-1")&&
+                              !findUi("notebookPagePicker")->property("selectionMode").toBool(),
+                              "a normal grip depicts reordering and a tap does not enter selection"))return 8;
+                    const auto query=[&](const QString &value){
+                        if(!pageSearch->setProperty("text",value))return false;
+                        settle();return true;
+                    };
+                    if(!check(query("  IDEA BOARD ")&&visible("notebookPage-2")&&!visible("notebookPage-1"),
+                              "page title search ignores case and outer whitespace")||
+                       !check(query("1")&&visible("notebookPage-1")&&!visible("notebookPage-2"),
+                              "numeric page search uses notebook order")||
+                       !check(query("DIN A4")&&visible("notebookPage-1")&&!visible("notebookPage-3")&&
+                              canvas->notebookPages().value("active").toString()=="3",
+                              "paper size search does not turn the page")||
+                       !check(query("missing page")&&visible("emptyPageBookmarks")&&query("")&&visible("notebookPage-3"),
+                              "empty search has feedback and clearing restores the list"))return 8;
+                    if(!check(visible("dockTool-phenix.ink.pen")&&visible("dockTool-phenix.ink.eraser"),
+                              "pen family and eraser remain in the rail while Notebook is open"))return 8;
+                    if(!check(click("pageFilterButton")&&click("showPageControls")&&visible("addNotebookPageButton")&&
+                              visible("previousNotebookPage"),"optional navigation tools remain available"))return 8;
                     const auto pageView=[&]{
                         return canvas_detail::object(canvas_scene("phenix.ink.pen")).value("view").toObject();
                     };
@@ -4048,7 +4074,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!check(first.startsWith("data:image/png")&&second.startsWith("data:image/png")&&first!=second,
                               "stored pages have distinct thumbnail images")||
                        !check(canvas->notebookPages().value("active").toString()=="3","thumbnails do not switch pages"))return 8;
-                    if(!click("keepPagesOpen")||!click("notebookPage-2")||
+                    if(!click("pageFilterButton")||!click("keepPagesOpen")||!click("notebookPage-2")||
                        !check(visible("notebookPagePicker")&&canvas->notebookPages().value("active").toString()=="2",
                               "wide sidebar stays open while navigating")||!shot("tablet-ux-pages")||
                        !invoke("notebookPagePicker","close"))return 8;
@@ -4155,11 +4181,11 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     const auto adjustment=canvas->interaction().value("accept_adjustment");
                     if(!check(!adjustment.isValid()||adjustment.isNull(),"finger tap accepts geometry without Tab"))return 8;
                     const auto title="Field notes "+QFileInfo(dir.path()).fileName().right(6);
-                    if(!click("notebooksActionsButton")||!click("openNotebookSidebarButton")||!click("newNotebookSidebarButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("openNotebookSidebarButton")||!click("newNotebookSidebarButton")||
                        !findUi("notebookNameInput")||!findUi("notebookNameInput")->setProperty("text",title)||
                        !click("createNotebookButton")||!check(canvas->notebookName()==title&&canvas->recentNotebooks().size()>0,
                                                             "new notebook is independent and previous notebook is recent"))return 8;
-                    if(!click("notebooksActionsButton")||!click("openNotebookSidebarButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("openNotebookSidebarButton")||
                        !check(visible("notebookExplorer")&&!visible("notebookPagePicker")&&
                               visible("explorerCurrentNotebook")&&shot("tablet-ux-notebook-explorer"),
                               "the notebook explorer is separate from the current page order"))return 8;
@@ -4178,7 +4204,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     for(int i=0;i<8;++i)
                         if(!canvas->open(QUrl::fromLocalFile(dir.filePath(QString("Scratch %1.canvas").arg(i)))))return 8;
                     const auto resultName=QString("notebookSearchResult-%1").arg(title).toUtf8();
-                    if(!click("notebooksActionsButton")||!click("openNotebookSidebarButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("openNotebookSidebarButton")||
                        !click("notebookSearchField"))return 8;
                     auto *notebookSearch=findUi("notebookSearchField");
                     if(!notebookSearch||!notebookSearch->property("activeFocus").toBool())return 8;
@@ -4225,9 +4251,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !check(ids()==QStringList{"1","4","2","5","3"}&&active()=="5",
                               "order, local labels and active page survive reopening"))return 8;
                     if(!click("notebooksActionsButton")||
-                       !click("showBookmarkedPages")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||
                        !check(visible("emptyPageBookmarks"),"empty bookmarks filter explains how to add one")||
-                       !click("bookmarkCurrentPage")||
+                       !click("pageFilterButton")||!click("bookmarkCurrentPage")||
                        !check(!visible("emptyPageBookmarks")&&visible("notebookPage-5")&&
                               !visible("notebookPage-4"),"bookmark filter shows only the bookmarked page"))return 8;
                     if(!click("previousNotebookPage")||
@@ -4236,11 +4262,11 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !click("notebookPage-5")||!check(active()=="5","tapping a bookmark jumps to its page"))return 8;
                     if(!invoke("notebookPagePicker","close")||!canvas->open(fixture)||
                        !click("notebooksActionsButton")||
-                       !click("showBookmarkedPages")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||
                        !check(visible("notebookPage-5"),"bookmark survives reopening the notebook")||
-                       !click("bookmarkCurrentPage")||
+                       !click("pageFilterButton")||!click("bookmarkCurrentPage")||
                        !check(visible("emptyPageBookmarks"),"removing a bookmark updates the filtered list")||
-                       !click("showBookmarkedPages")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||
                        !check(visible("notebookPage-5"),"clearing the bookmark filter shows all pages again"))return 8;
                     const auto renameNotebook=[&](const QString &name){
                         return click("moreNotebookActionsButton")&&click("renameNotebookButton")&&
@@ -4261,8 +4287,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     // Add enough pages that the destination cannot be reached on the visible list.
                     for(int i=0;i<10;++i)if(!canvas->addNotebookPage({{"size","infinite"}}))return 8;
                     const auto destination=ids().last();
-                    if(!canvas->selectNotebookPage("5")||!click("bookmarkCurrentPage")||
-                       !click("showBookmarkedPages")||!click("openPageJump"))return 8;
+                    if(!canvas->selectNotebookPage("5")||!click("pageFilterButton")||!click("bookmarkCurrentPage")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||!click("openPageJump"))return 8;
                     auto *jumpInput=findUi("pageNumberInput");
                     auto *jumpConfirm=findUi("confirmPageJump");
                     if(!jumpInput||!jumpConfirm||!jumpInput->property("activeFocus").toBool())return 8;
@@ -4489,6 +4515,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             if(!check(!visible("notebookTransferTab")&&!visible("notebookResourcesTab")&&
                                       !visible("shareNotebookButton")&&click("notebookPageMore-1")&&
                                       visible("notebookPageActions")&&active()=="2"&&
+                                      findUi("pageContextPaste")&&!findUi("pageContextPaste")->property("enabled").toBool()&&
                                       image(right?"qt-notebook-context-right":"qt-notebook-context-left")&&
                                       click("pageContextHidden")&&visibleCount()==2&&pageCount()==3&&active()=="2",
                                       "per-page context hides the targeted page without navigating or deleting it")||
@@ -4507,7 +4534,10 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
 #endif
                             if(!check(click("notebookPage-1")&&click("unhideSelectedNotebookPages")&&visibleCount()==3,
                                       "hidden rows remain selectable in management")||
-                               !check(longPress("notebookPage-1")&&click("cutSelectedNotebookPages")&&pageCount()==3,
+                               !check(longPress("notebookPage-1")&&findUi("notebookPageGrip-1")&&
+                                      findUi("notebookPageGrip-1")->property("checkable").toBool()&&
+                                      findUi("notebookPageGrip-1")->property("checked").toBool()&&
+                                      click("cutSelectedNotebookPages")&&pageCount()==3,
                                       "cut is pending without deleting the original")||
                                !check(click("pasteNotebookPages")&&pageCount()==3&&active()=="2",
                                       "pasting a pending cut preserves page identities and active editor"))return 8;
@@ -4727,10 +4757,11 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     };
                     for(int i=0;i<20&&previewSource("notebookThumbnail-3").isEmpty();++i)settle();
                     if(!check(attached("notebookSidebar",false)&&
-                              visible("openNotebookSidebarButton")&&!visible("saveNotebookSidebarButton")&&
+                              visible("notebookPageSearch")&&visible("notebookHeaderSave")&&visible("notebookHeaderShare")&&
+                              !visible("openNotebookSidebarButton")&&!visible("saveNotebookSidebarButton")&&
                               !visible("shareNotebookButton")&&!visible("notebookTransferTab")&&!visible("notebookResourcesTab")&&
                               visible("notebookPageMore-3")&&previewSource("notebookThumbnail-3").startsWith("data:image/png")&&image("qt-notebook-sidebar"),
-                              "notebook opens as a page list without dashboard tabs or file actions")||
+                              "notebook opens as a page list with compact file actions, not dashboard tabs")||
                        !check(click("moreNotebookActionsButton")&&visible("saveNotebookSidebarButton")&&visible("shareNotebookButton")&&
                               click("notebookTransferTab")&&visible("exportFromNotebookTab")&&!visible("notebookPagePicker")&&image("qt-notebook-import-export")&&
                               click("notebookPagesTab")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&
@@ -4741,7 +4772,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !check(click("notebookPage-1")&&canvas->notebookPages().value("active").toString()=="1"&&
                               !visible("notebookSidebar")&&click("notebooksActionsButton"),
                               "the unified Notebook list switches pages directly")||
-                       !check(click("openNotebookSidebarButton")&&visible("notebookExplorer")&&visible("browseNotebookButton")&&
+                       !check(click("moreNotebookActionsButton")&&click("openNotebookSidebarButton")&&visible("notebookExplorer")&&visible("browseNotebookButton")&&
                               !visible("notebookPagePicker")&&image("qt-open-notebook-sidebar")&&
                               invoke("notebookExplorer","close"),"the explorer has its own attached sidebar until Browse")||
                        !check(click("notebooksActionsButton")&&attached("notebookSidebar",false)&&visible("notebookPagePicker")&&
@@ -4897,6 +4928,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             const auto more=("notebookPageMore-"+active).toUtf8();
                             if(!invoke(more.constData(),"clicked")||!invoke(button,"triggered")||
                                !invoke("notebookPageActions","close"))return false;
+                        }else if(qstrcmp(button,"addNotebookPageButton")==0){
+                            if(!invoke("quickNotebookPage","pressAndHold"))return false;
                         }else if(!invoke(button,"clicked"))return false;
                         auto *model=findUi("notebookSheetSize"),*direction=findUi("notebookSheetOrientation");
                         return model&&direction&&model->setProperty("currentIndex",index)&&direction->setProperty("currentIndex",orientation)&&invoke("applyNotebookSheetSize","clicked");
