@@ -8,7 +8,7 @@ use std::ops::Deref;
 
 /// Marks the file as a Canvas notebook: "Phnx".
 const APPLICATION: i64 = 0x5068_6e78;
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 /// Limits one row, so that a damaged file cannot ask for any amount of memory.
 const MAX_ROW: usize = 64 * 1024 * 1024;
 const MAX_ASSET: u64 = 128 * 1024 * 1024;
@@ -28,6 +28,7 @@ CREATE TABLE page (
     position INTEGER NOT NULL,
     title TEXT NOT NULL,
     bookmarked INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0,1)),
     layout TEXT NOT NULL,
     data TEXT NOT NULL
 );
@@ -79,7 +80,7 @@ pub(super) fn require_format(db: &Connection) -> Result<()> {
             "This file is not a Canvas notebook."
         }.into());
     }
-    if pragma("user_version")? != FORMAT {
+    if !(1..=FORMAT).contains(&pragma("user_version")?) {
         return Err("This notebook was made by a newer version of Canvas. Update Canvas to open it.".into());
     }
     Ok(())
@@ -155,12 +156,36 @@ fn decode_layout(text: &str) -> Result<PageLayout> {
     Ok(layout)
 }
 
+fn has_hidden_column(db: &Connection) -> Result<bool> {
+    Ok(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? >= 2)
+}
+
+pub(super) fn require_visible_page(db: &Connection, id: PageId) -> Result<()> {
+    let hidden = if has_hidden_column(db)? { "hidden" } else { "0" };
+    let value: bool = db.query_row(&format!("SELECT {hidden} FROM page WHERE id=?1"),
+        [id.0], |row| row.get(0)).optional()?.ok_or("notebook page is missing")?;
+    if value { return Err("unhide this page before opening it".into()); }
+    Ok(())
+}
+
+pub(super) fn store_page_hidden(tx: &Transaction<'_>, id: PageId, hidden: bool) -> Result<()> {
+    if !has_hidden_column(tx)? {
+        if !hidden { return Ok(()); }
+        // Upgrade only when visibility is first used; old readers must not
+        // silently treat a hidden page as visible. DDL rolls back with the edit.
+        tx.execute_batch("ALTER TABLE page ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0,1))")?;
+        tx.pragma_update(None, "user_version", FORMAT)?;
+    }
+    changed_page(tx.execute("UPDATE page SET hidden=?1 WHERE id=?2", params![hidden, id.0])?)
+}
+
 pub(super) fn read_catalog(db: &Connection) -> Result<PageCatalog> {
     let active = active_id(db)?;
-    let mut query = db.prepare(
+    let hidden = if has_hidden_column(db)? { "hidden" } else { "0" };
+    let mut query = db.prepare(&format!(
         "SELECT id, CASE WHEN octet_length(layout)<=?1 THEN layout END,
-                CASE WHEN octet_length(title)<=?2 THEN title END, bookmarked
-         FROM page ORDER BY position,id LIMIT ?3")?;
+                CASE WHEN octet_length(title)<=?2 THEN title END, bookmarked, {hidden}
+         FROM page ORDER BY position,id LIMIT ?3"))?;
     let mut rows = query.query(params![MAX_LAYOUT, MAX_TITLE * 4, MAX_PAGES + 1])?;
     let mut pages = Vec::new();
     while let Some(row) = rows.next()? {
@@ -172,10 +197,11 @@ pub(super) fn read_catalog(db: &Connection) -> Result<PageCatalog> {
             layout: decode_layout(&row.get::<_, String>(1)?)?,
             title: row.get(2)?,
             bookmarked: row.get(3)?,
+            hidden: row.get(4)?,
         });
     }
-    if !pages.iter().any(|page| page.id == active) {
-        return Err("active notebook page is missing".into());
+    if !pages.iter().any(|page| page.id == active && !page.hidden) {
+        return Err("active notebook page is missing or hidden".into());
     }
     Ok(PageCatalog { active, pages })
 }

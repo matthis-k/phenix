@@ -119,6 +119,10 @@ QJsonObject CanvasItem::visibleState()const{
         if(bounds.size()==4)object[QStringLiteral("bounds")]=bounds;
         objects.append(object);
     }
+    const auto pages=m_pages.value(QStringLiteral("pages")).toList();
+    const auto visiblePages=std::count_if(pages.cbegin(),pages.cend(),[](const auto &row){
+        return !row.toMap().value(QStringLiteral("hidden")).toBool();
+    });
     return {
         {"tool",m_tool},
         {"objects",QJsonObject{{"count",m_order.size()},{"painted",painted},{"list",objects}}},
@@ -126,7 +130,8 @@ QJsonObject CanvasItem::visibleState()const{
         {"can_undo",canUndo()},
         {"can_redo",canRedo()},
         {"view",QJsonObject{{"scale",viewScale()},{"rotation",viewRotation()},{"offset",m_view.value(QStringLiteral("offset"))}}},
-        {"page",QJsonObject{{"active",m_pages.value(QStringLiteral("active")).toString()},{"count",m_pages.value(QStringLiteral("pages")).toList().size()}}},
+        {"page",QJsonObject{{"active",m_pages.value(QStringLiteral("active")).toString()},{"count",pages.size()},
+            {"visible_count",int(visiblePages)}}},
         {"interaction",QJsonArray::fromStringList(m_interaction.keys())},
         {"hover",!m_hover.value(QStringLiteral("groups")).toArray().isEmpty()},
         {"error",m_error},

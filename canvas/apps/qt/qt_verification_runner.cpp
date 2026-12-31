@@ -19,6 +19,7 @@
 #include <QPdfDocument>
 #include <QPdfWriter>
 #include <QMouseEvent>
+#include <QStyleHints>
 #include <QClipboard>
 #include <QMimeData>
 #include <QAccessible>
@@ -422,6 +423,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
     const bool paperTest=args.contains("--paper-test");
     const bool paletteTest=args.contains("--palette-test");
     const bool notebookTest=args.contains("--notebook-test");
+    const bool notebookManagementTest=args.contains("--notebook-management-test");
     const bool menuTest=args.contains("--menus-test");
     const bool resourceTest=args.contains("--resources-test");
     const bool zoomUxTest=args.contains("--zoom-ux-test");
@@ -432,7 +434,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
     const bool sidebarTest=args.contains("--sidebar-test");
     const bool themeTest=args.contains("--appearance-test");
     if(themeTest)appearance.setTestScheme(Qt::ColorScheme::Light);
-    const bool shellTest=args.contains("--shell-test")||iconTest||paperTest||paletteTest||notebookTest||menuTest||themeTest||sidebarTest||polishTest||resourceTest;
+    const bool shellTest=args.contains("--shell-test")||iconTest||paperTest||paletteTest||notebookTest||notebookManagementTest||menuTest||themeTest||sidebarTest||polishTest||resourceTest;
     const bool gallery=args.contains("--plugin-gallery");
     const int scenarioIndex=args.indexOf("--input-scenario");
     const bool scenario=scenarioIndex>=0 && scenarioIndex+1<args.size();
@@ -4341,7 +4343,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                               "an invalid provider copy never replaces the open notebook"))return 8;
                     return 0;
                 }
-                if(menuTest||resourceTest){
+                if(menuTest||resourceTest||notebookManagementTest){
                     auto check=[](bool ok,const char *label){
                         std::fprintf(stderr,"Menus %s: %s\n",label,ok?"PASS":"FAIL");return ok;
                     };
@@ -4406,6 +4408,140 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             qAbs((right?local.x():local.x()+panel->width())-(right?gutter:dock->width()-gutter))<1;
                     };
                     auto image=[&](const char *name){return artifacts.isEmpty()||capture(name);};
+                    if(notebookManagementTest){
+                        const auto pageCount=[&]{return canvas->notebookPages().value("pages").toList().size();};
+                        const auto active=[&]{return canvas->notebookPages().value("active").toString();};
+                        const auto visibleCount=[&]{
+                            const auto pages=canvas->notebookPages().value("pages").toList();
+                            return std::count_if(pages.cbegin(),pages.cend(),[](const auto &row){return !row.toMap().value("hidden").toBool();});
+                        };
+                        const auto inkCount=[&]{
+                            return canvas->visibleState().value("objects").toObject().value("count").toInt();
+                        };
+                        const auto wait=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+                        const auto longPress=[&](const char *name){
+                            const auto p=point(name);
+                            if(p.x()<0)return false;
+                            event(QEvent::MouseButtonPress,p,Qt::LeftButton,Qt::LeftButton);
+                            wait(QGuiApplication::styleHints()->mousePressAndHoldInterval()+150);
+                            event(QEvent::MouseButtonRelease,p,Qt::LeftButton,Qt::NoButton);
+                            settle();return true;
+                        };
+                        const auto choose=[&](const char *name,int index){
+                            auto *control=findUi(name);
+                            if(!control||!click(name))return false;
+                            QQmlExpression option(qmlContext(control),control,
+                                QStringLiteral("popup.contentItem.itemAtIndex(%1)").arg(index));
+                            auto *row=qobject_cast<QQuickItem*>(option.evaluate().value<QObject*>());
+                            if(!row||!row->isVisible())return false;
+                            const auto p=row->mapToScene({row->width()/2,row->height()/2});
+                            event(QEvent::MouseButtonPress,p,Qt::LeftButton,Qt::LeftButton);
+                            event(QEvent::MouseButtonRelease,p,Qt::LeftButton,Qt::NoButton);
+                            settle();return true;
+                        };
+                        auto *pen=new QPointingDevice("Notebook management stylus",7951,QInputDevice::DeviceType::Stylus,
+                            QPointingDevice::PointerType::Pen,QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,
+                            1,1,QString(),QPointingDeviceUniqueId(),QCoreApplication::instance());
+                        QWindowSystemInterface::registerInputDevice(pen);
+                        const auto penClick=[&](const char *name){
+                            const auto p=point(name);if(p.x()<0)return false;
+                            static ulong time=14000;
+                            for(bool down:{true,false}){
+                                QWindowSystemInterface::handleTabletEvent(window,time+=35,pen,p,
+                                    QPointF(window->mapToGlobal(p.toPoint())),down?Qt::LeftButton:Qt::NoButton,
+                                    down?.5:0.,0,0,0.,0.,0);
+                                QWindowSystemInterface::flushWindowSystemEvents();
+                            }
+                            settle();return true;
+                        };
+                        for(bool right:{false,true}){
+                            window->resize(right?800:1280,right?600:800);
+                            if(!window->setProperty("dockX",right?1.:0.)||
+                               !canvas->open(QUrl::fromLocalFile(dir.filePath(right?"notebook-right.canvas":"notebook-left.canvas"))))return 8;
+                            settle();
+                            if(!canvas->setNotebookPageSize({{"size","iso"},{"number",4},{"pattern",2},{"x",32},{"y",32}})||
+                               !canvas->continueNotebook()||!canvas->continueNotebook()||!click("notebooksActionsButton"))return 8;
+                            auto *panel=findUi("notebookSidebar");
+                            if(!check(panel&&panel->property("expanded").toBool()&&attached("notebookSidebar",right),
+                                      "notebook management opens on the configured dock side"))return 8;
+                            const auto resizeTo=[&](const char *width){
+                                const auto target=panel->property(width).toDouble();
+                                const auto current=window->property("sidebarExtent").toDouble();
+                                const auto from=point("sidebarWidthGrip");
+                                if(from.x()<0)return false;
+                                drag(from,from+QPointF((target-current)*(right?-1.:1.),0));
+                                return qAbs(window->property("sidebarExtent").toDouble()-target)<1.;
+                            };
+                            if(!check(resizeTo("quickWidth")&&panel->property("quick").toBool()&&
+                                      visible("quickNotebookAppearance")&&!visible("notebookPageList")&&
+                                      image(right?"qt-notebook-quick-right":"qt-notebook-quick-left"),
+                                      "the shared grip exposes only current-page quick controls")||
+                               !check(choose("quickNotebookSpacing",2)&&
+                                      qAbs(canvas->pagePaperStyle().value("x").toDouble()-7.*96./25.4)<.01&&
+                                      qAbs(canvas->pagePaperStyle().value("y").toDouble()-7.*96./25.4)<.01&&
+                                      canvas->pagePaperStyle().value("pattern").toInt()==2,
+                                      "7 mm spacing preserves the grid and uses physical units")||
+                               !check(penClick("previousNotebookPage")&&active()=="2"&&inkCount()==0&&
+                                      canvas->pagePaperStyle().value("x").toDouble()==32.,
+                                      "pen page turn preserves the other page's spacing without marking paper")||
+                               !check(resizeTo("narrowWidth")&&panel->property("narrow").toBool()&&
+                                      visible("narrowNotebookPosition")&&image(right?"qt-notebook-narrow-right":"qt-notebook-narrow-left"),
+                                      "the rail retains page position and does not show the list")||
+                               !check(penClick("narrowNextNotebookPage")&&active()=="3"&&inkCount()==0&&
+                                      penClick("narrowPreviousNotebookPage")&&active()=="2"&&inkCount()==0,
+                                      "both narrow page turns accept pen without marking paper")||
+                               !check(resizeTo("expandedWidth")&&panel->property("expanded").toBool()&&
+                                      visible("notebookPageList"),"the same grip restores management"))return 8;
+                            if(!check(longPress("notebookPage-1")&&visible("hideSelectedNotebookPages")&&
+                                      click("hideSelectedNotebookPages")&&visibleCount()==2&&pageCount()==3&&active()=="2",
+                                      "long press selects without opening and hides without deletion")||
+                               !check(!canvas->stepNotebookPage(-1)&&active()=="2",
+                                      "ordinary page turn skips the hidden first row"))return 8;
+#ifndef Q_OS_ANDROID
+                            if(!right){
+                                const auto path=dir.filePath("visible-notebook-pages.pdf");
+                                if(!canvas->exportPages(QUrl::fromLocalFile(path),"pdf",{"1","2","3"},{},false))return 8;
+                                for(int i=0;i<200&&canvas->pageExportBusy();++i)wait(25);
+                                QPdfDocument pdf(nullptr);
+                                if(!check(!canvas->pageExportBusy()&&pdf.load(path)==QPdfDocument::Error::None&&pdf.pageCount()==2,
+                                          "rendered PDF omits hidden pages even when explicitly passed"))return 8;
+                                settle();
+                            }
+#endif
+                            if(!check(click("notebookPage-1")&&click("unhideSelectedNotebookPages")&&visibleCount()==3,
+                                      "hidden rows remain selectable in management")||
+                               !check(longPress("notebookPage-1")&&click("cutSelectedNotebookPages")&&pageCount()==3,
+                                      "cut is pending without deleting the original")||
+                               !check(click("pasteNotebookPages")&&pageCount()==3&&active()=="2",
+                                      "pasting a pending cut preserves page identities and active editor"))return 8;
+                            const auto rows=canvas->notebookPages().value("pages").toList();
+                            if(!check(rows[0].toMap().value("id")=="2"&&rows[1].toMap().value("id")=="1"&&
+                                      rows[2].toMap().value("id")=="3","cut preserves ordered identities"))return 8;
+                            // The cut reordered the model while the active editor stayed
+                            // on its first row. The compact viewport can virtualize the
+                            // moved delegate until the list is scrolled to its new index.
+                            // Position the viewport, then exercise the actual pointer and
+                            // confirmation controls rather than invoking page commands.
+                            auto *list=qobject_cast<QQuickItem*>(findUi("notebookPageList"));
+                            if(!list||!list->isVisible()||list->height()<=0)return 8;
+                            QQmlExpression reveal(qmlContext(list),list,
+                                QStringLiteral("forceLayout(); positionViewAtIndex(1,ListView.Center)"));
+                            reveal.evaluate();
+                            settle();
+                            if(!check(!reveal.hasError()&&point("notebookPage-1").x()>=0,
+                                      "the reordered page is reachable in the compact list"))return 8;
+                            if(!check(longPress("notebookPage-1")&&image(right?"qt-page-management-right":"qt-page-management-left")&&
+                                      click("deleteSelectedNotebookPages")&&click("cancelDeleteNotebookPages")&&
+                                      canvas->notebookPages().value("pages").toList()==rows&&active()=="2",
+                                      "cancelled delete preserves every page")||
+                               !check(click("deleteSelectedNotebookPages")&&click("confirmDeleteNotebookPages")&&
+                                      pageCount()==2&&active()=="2"&&
+                                      canvas->notebookPages().value("pages").toList()[1].toMap().value("id")=="3",
+                                      "confirmed delete preserves the remaining active page")||
+                               !invoke("notebookSidebar","close"))return 8;
+                        }
+                        return 0;
+                    }
                     if(resourceTest){
                         appearance.setTestScheme(Qt::ColorScheme::Dark);
                         if(!canvas->open(QUrl::fromLocalFile(dir.filePath("resources-review.canvas"))))return 8;

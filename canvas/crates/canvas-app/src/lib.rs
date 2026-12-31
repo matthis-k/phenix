@@ -7,6 +7,9 @@ use canvas_core::paper::{PaperGrid};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::{Mutex,MutexGuard}};
 
+mod notebook_page_management;
+use notebook_page_management::PageClipboard;
+
 struct Session {
     editor: Editor,
     file: PathBuf,
@@ -14,6 +17,7 @@ struct Session {
     label: NotebookLabel,
     page: PageInfo,
     page_history:PageHistory,
+    page_clipboard:Option<PageClipboard>,
     dirty: bool,
     awaiting_first_save: bool,
     published:BTreeMap<u64,Object>,
@@ -68,7 +72,7 @@ impl Session {
         let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
         editor.set_paper_grid(page.layout.capture_grid());
         Ok(Self {
-            editor,page,notebook,label,page_history:PageHistory::default(),
+            editor,page,notebook,label,page_history:PageHistory::default(),page_clipboard:None,
             dirty: awaiting_first_save, awaiting_first_save,
             published:BTreeMap::new(),published_revision:None,published_palette:NamedPalette::default(),published_order:vec![],published_live:vec![],live:None,invocation:None,contact_rendering:false,diagnostic:None,
             file,
@@ -673,16 +677,17 @@ fn page_layout(input:&Value,base:PageLayout)->Result<PageLayout>{
 #[no_mangle]
 pub extern "C" fn canvas_notebook_pages()->*mut c_char{
     result_string(|| {
-        let (book, label, active) = session(|s| Ok((s.notebook.clone(), s.label.clone(), s.page)))?;
+        let (book, label, active, clipboard) = session(|s| Ok((s.notebook.clone(), s.label.clone(), s.page, s.page_clipboard.as_ref().map(PageClipboard::wire))))?;
         let pages = match book {
             Some(book) => book.catalog()?.pages,
-            None => vec![PageEntry{id:active.id,layout:active.layout,title:String::new(),bookmarked:false}],
+            None => vec![PageEntry{id:active.id,layout:active.layout,title:String::new(),bookmarked:false,hidden:false}],
         };
-        Ok(json!({"id":label.id,"title":label.title,"active":active.id.get().to_string(),
+        Ok(json!({"id":label.id,"title":label.title,"active":active.id.get().to_string(),"clipboard":clipboard,
             "pages":pages.into_iter().map(|page|{
                 let mut wire=page_wire(PageInfo{id:page.id,layout:page.layout});
                 wire["title"]=page.title.into();
                 wire["bookmarked"]=page.bookmarked.into();
+                wire["hidden"]=page.hidden.into();
                 wire
             }).collect::<Vec<_>>()}))
     })
@@ -717,6 +722,9 @@ pub unsafe extern "C" fn canvas_notebook_page_action(input:*const c_char)->bool{
         session(|s|{
             let action=input["action"].as_str().ok_or("missing page action")?;
             if matches!(action,"rename_notebook"|"rename"|"bookmark"){return label_notebook(s,action,&input);}
+            if matches!(action,"copy_pages"|"cut_pages"|"paste_pages"|"delete_pages"|"hide_pages"|"clear_page_clipboard"){
+                return notebook_page_management::apply(s,action,&input);
+            }
             // Validate caller input before creating or modifying a file.
             let page_id=|field:&str| -> Result<PageId> {
                 PageId::new(input[field].as_str().ok_or("missing page id")?.parse()?).ok_or_else(||"invalid page id".into())
@@ -2237,7 +2245,7 @@ pub unsafe extern "C" fn canvas_recover_notebook(path:*const c_char)->bool {
             string(path)
         }?);
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
-        let (book,label,page,document)=session(|s|Ok((s.notebook.clone(),s.label.clone(),s.page.id,s.editor.document().clone())))?;
+        let (book,label,page,document)=session(|s|Ok((s.notebook.clone(),s.label.clone(),s.page,s.editor.document().clone())))?;
         if let Some(book)=book{book.recovery_copy(&path,page,&document)?;}else{Notebook::first_editor_save(&path,&label,&document)?;}
         Ok(true)
     })
