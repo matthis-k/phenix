@@ -2810,19 +2810,17 @@ ApplicationWindow {
         parent:Overlay.overlay
         focus:true
         closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        padding:8
+        padding:0
         property string section:""
         property rect anchorBox:Qt.rect(0,0,0,0)
         readonly property real listWidth:Math.min(284,parent.width-32)
         readonly property real editorWidth:Math.min(320,parent.width-32)
-        readonly property bool cascade:parent.width>=listWidth+editorWidth+48
-        width:16+(section===""?listWidth:cascade?listWidth+8+editorWidth:editorWidth)
+        readonly property bool cascade:parent.width>=listWidth+editorWidth+56
+        width:section===""?listWidth+16:cascade?listWidth+editorWidth+40:editorWidth+16
         height:Math.min(parent.height-16,16+Math.max(section===""||cascade?actionList.implicitHeight:0,section!==""?appearanceList.implicitHeight:0))
         x:Math.max(8,Math.min(parent.width-width-8,root.dockX>0.5?anchorBox.x-width:anchorBox.x+anchorBox.width))
         y:Math.max(8,Math.min(parent.height-height-8,anchorBox.y))
-        background:Style.Surface {
-            tones:notebookTones; color:root.uiContainer; border.color:root.uiOutline;border.width:1
-        }
+        background:Item {}
         property string pageId:""
         property string notebookId:""
         readonly property var page:pagePicker.allPages.find(p=>p.id===pageId)
@@ -2837,6 +2835,7 @@ ApplicationWindow {
         onClosed:section=""
         function begin(id,anchor){
             section=""
+            colorEditor.customMode=false
             pageId=id
             notebookId=canvas.notebookPages.id
             const at=anchor.mapToItem(parent,0,0)
@@ -2868,8 +2867,11 @@ ApplicationWindow {
             SidebarScrollView {
                 id:actionScroll
                 visible:pageActions.section===""||pageActions.cascade
-                Layout.preferredWidth:pageActions.listWidth
-                Layout.fillHeight:true
+                Layout.preferredWidth:pageActions.listWidth+16
+                Layout.preferredHeight:Math.min(pageActions.height,actionList.implicitHeight+16)
+                Layout.alignment:Qt.AlignTop
+                padding:8
+                background:Style.Surface {tones:notebookTones;color:root.uiContainer;border.color:root.uiOutline;border.width:1}
                 contentWidth:availableWidth
                 ColumnLayout {
                     id:actionList
@@ -2929,8 +2931,11 @@ ApplicationWindow {
             SidebarScrollView {
                 id:appearanceScroll
                 visible:pageActions.section!==""
-                Layout.preferredWidth:pageActions.editorWidth
-                Layout.fillHeight:true
+                Layout.preferredWidth:pageActions.editorWidth+16
+                Layout.preferredHeight:Math.min(pageActions.height,appearanceList.implicitHeight+16)
+                Layout.alignment:Qt.AlignTop
+                padding:8
+                background:Style.Surface {tones:notebookTones;color:root.uiSurface;border.color:root.uiOutline;border.width:1}
                 contentWidth:availableWidth
                 ColumnLayout {
                     id:appearanceList
@@ -2961,6 +2966,7 @@ ApplicationWindow {
                         visible:pageActions.section==="color"
                         Layout.fillWidth:true
                         spacing:SettingGap.related
+                        property bool customMode:false
                         property real hue:0
                         property real saturation:0
                         property real value:1
@@ -2993,8 +2999,62 @@ ApplicationWindow {
                             canvas.clearPaperColorPreview()
                             loadCurrent()
                         }
-                        SwatchPaletteSelector {}
+                        ComboBox {
+                            objectName:"pageColorSource"
+                            Layout.fillWidth:true
+                            implicitHeight:root.touchTarget
+                            Accessible.name:qsTr("Paper color source")
+                            model:[qsTr("Device paper"),qsTr("Fixed color")].concat(root.documentSlotKeys.map(key=>root.documentSlot(key).label),
+                                colorEditor.authored?.slot&&!root.documentSlot(colorEditor.authored.slot)?[qsTr("Unavailable palette color")]:[])
+                            currentIndex:!colorEditor.authored?0:!colorEditor.authored.slot?1:root.documentSlotKeys.includes(colorEditor.authored.slot)?2+root.documentSlotKeys.indexOf(colorEditor.authored.slot):model.length-1
+                            onActivated:i=>{
+                                if(i===0)colorEditor.choose(null,null)
+                                else if(i===1)colorEditor.commit()
+                                else {
+                                    const key=root.documentSlotKeys[i-2]
+                                    if(key)colorEditor.choose(root.documentSlot(key).rgb,key)
+                                }
+                            }
+                        }
+                        Style.ControlGroup {
+                            Layout.fillWidth:true
+                            joinMode:"joined"
+                            outerRadius:12
+                            Repeater {
+                                model:[qsTr("Palette"),qsTr("Custom")]
+                                delegate:Button {
+                                    id:colorMode
+                                    required property int index
+                                    required property string modelData
+                                    Layout.fillWidth:true;Layout.preferredWidth:1
+                                    implicitHeight:root.touchTarget
+                                    text:modelData
+                                    objectName:index===0?"pageColorPaletteMode":"pageColorCustomMode"
+                                    readonly property bool selected:colorEditor.customMode===(index===1)
+                                    Accessible.checkable:true
+                                    Accessible.checked:selected
+                                    background:Style.Surface {
+                                        tones:notebookTones
+                                        color:colorMode.selected||colorMode.down?root.uiSelected:root.uiSurface
+                                        border.color:colorMode.selected||colorMode.activeFocus?root.uiPrimary:root.uiOutline
+                                        border.width:colorMode.selected?2:1
+                                    }
+                                    onClicked:{
+                                        if(selected)return
+                                        colorEditor.cancelPreview()
+                                        colorEditor.customMode=index===1
+                                    }
+                                    TapHandler {
+                                        acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                        acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                        onTapped:colorMode.clicked()
+                                    }
+                                }
+                            }
+                        }
+                        SwatchPaletteSelector {visible:!colorEditor.customMode}
                         Flow {
+                            visible:!colorEditor.customMode
                             Layout.fillWidth:true
                             Layout.preferredHeight:implicitHeight
                             spacing:4
@@ -3027,29 +3087,9 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        ComboBox {
-                            objectName:"pageColorSource"
-                            Layout.fillWidth:true
-                            implicitHeight:root.touchTarget
-                            Accessible.name:qsTr("Paper color source")
-                            model:[qsTr("Device paper"),qsTr("Fixed color")].concat(root.documentSlotKeys.map(key=>root.documentSlot(key).label),
-                                colorEditor.authored?.slot&&!root.documentSlot(colorEditor.authored.slot)?[qsTr("Unavailable palette color")]:[])
-                            currentIndex:!colorEditor.authored?0:!colorEditor.authored.slot?1:root.documentSlotKeys.includes(colorEditor.authored.slot)?2+root.documentSlotKeys.indexOf(colorEditor.authored.slot):model.length-1
-                            onActivated:i=>{
-                                if(i===0)colorEditor.choose(null,null)
-                                else if(i===1)colorEditor.commit()
-                                else {
-                                    const key=root.documentSlotKeys[i-2]
-                                    if(key)colorEditor.choose(root.documentSlot(key).rgb,key)
-                                }
-                            }
-                        }
-                        Label {
-                            text:qsTr("Custom color")
-                            color:root.uiOnSurfaceVariant
-                        }
                         Canvas {
                             id:hueRing
+                            visible:colorEditor.customMode
                             objectName:"pageColorHue"
                             Layout.alignment:Qt.AlignHCenter
                             Layout.preferredWidth:Math.min(180,colorEditor.width)
@@ -3094,6 +3134,7 @@ ApplicationWindow {
                         }
                         Canvas {
                             id:shadePlane
+                            visible:colorEditor.customMode
                             objectName:"pageColorShade"
                             Layout.fillWidth:true;Layout.preferredHeight:104
                             property real hue:colorEditor.hue
@@ -3132,6 +3173,7 @@ ApplicationWindow {
                             }
                         }
                         RowLayout {
+                            visible:colorEditor.customMode
                             Layout.fillWidth:true
                             Rectangle{color:colorEditor.chosen;radius:6;border.color:root.uiOutline;Layout.preferredWidth:48;Layout.preferredHeight:48}
                             SettingField {
@@ -3144,6 +3186,7 @@ ApplicationWindow {
                             }
                         }
                         Label {
+                            visible:colorEditor.customMode
                             Layout.fillWidth:true
                             color:root.uiOnSurfaceVariant
                             text:qsTr("H %1°  ·  S %2%  ·  L %3%").arg(Math.round(Math.max(0,colorEditor.chosen.hslHue)*360)).arg(Math.round(colorEditor.chosen.hslSaturation*100)).arg(Math.round(colorEditor.chosen.hslLightness*100))

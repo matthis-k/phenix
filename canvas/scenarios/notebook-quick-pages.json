@@ -157,6 +157,20 @@
     },
     {
       "do": "click",
+      "control": "pageColorCustomMode",
+      "with": "touch"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-custom-color"
+    },
+    {
+      "do": "click",
+      "control": "pageColorPaletteMode",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
       "control": "pageColorSwatch-0",
       "with": "touch"
     },
