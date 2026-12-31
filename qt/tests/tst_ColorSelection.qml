@@ -80,12 +80,29 @@ Item {
             selector.selectMode(data.mode)
             const item=findChild(findChild(selector,"inlineColorEditor"),data.name)
             tryVerify(()=>item && item.visible && item.width>100)
+            const vertical = data.name === "colorHslLightness" || data.name.startsWith("colorRgbTrack-")
+            if(vertical) compare(item.orientation,Qt.Vertical)
             mousePress(item,item.width*.5,item.height*.5)
-            mouseMove(item,item.width*.8,item.height*.5)
+            mouseMove(item,item.width*.8,item.height*.2)
             verify(previews.count>0)
             compare(commits.count,0)
-            mouseRelease(item,item.width*.8,item.height*.5)
+            mouseRelease(item,item.width*.8,item.height*.2)
             compare(commits.count,1)
+        }
+        function test_channelRow() {
+            for(const mode of ["rgb","hsl","hsv"]){
+                selector.selectMode(mode)
+                const editor=findChild(selector,"inlineColorEditor")
+                const field=findChild(editor,"colorChannel-0")
+                const slider=findChild(editor,mode==="rgb"?"colorRgbTrack-0":"colorChannelTrack-0")
+                tryVerify(()=>field && field.visible && slider && slider.visible)
+                verify(slider instanceof ValueSlider)
+                compare(slider.orientation,Qt.Vertical)
+                compare(slider.to,mode==="rgb"?255:359)
+                verify(field instanceof PlainTextField)
+                compare(field.text, String(mode==="rgb"?selector.draft.rgb[0]:selector.draft.hsl[0]))
+            }
+            compare(commits.count,0)
         }
         function test_previewAndCancellation() {
             selector.selectMode("wheel")

@@ -151,6 +151,7 @@ Item {
             compare(scene.commands.length, 11)
         }
         function test_slider_range_keyboard_and_mirror() {
+            compare(slider.trackColorAt,null) // existing solid slider default
             slider.forceActiveFocus()
             keyClick(Qt.Key_Right)
             compare(slider.value, 1)

@@ -34,42 +34,50 @@ ColumnLayout {
         else draft.setHsvChannel(index,value)
     }
     function editChannel(index, value) { updateChannel(index, value); finish() }
-    // Same touch/pen-friendly gradient track for RGB, HSL and HSV.
-    component ChannelTrack: Item {
+    function channelMaximum(index) { return mode==="rgb"?255:index===0?359:100 }
+    function channelValue(index) {
+        return mode==="rgb"?draft.rgb[index]:mode==="hsl"?draft.hsl[index]:
+            [Math.round(draft.hue*360)%360,Math.round(draft.saturation*100),Math.round(draft.brightness*100)][index]
+    }
+    function channelName(index) {
+        return (mode==="rgb"?[qsTr("Red"),qsTr("Green"),qsTr("Blue")]:
+            [qsTr("Hue"),qsTr("Saturation"),mode==="hsl"?qsTr("Lightness"):qsTr("Value")])[index]
+    }
+    function channelColor(index, v) {
+        if(mode==="rgb"){
+            const rgb=draft.rgb.map(n=>n/255)
+            rgb[index]=v
+            return Qt.rgba(rgb[0],rgb[1],rgb[2],1)
+        }
+        if(index===0) return Qt.hsva(v%1,1,1,1)
+        if(mode==="hsl") return Qt.hsla(draft.hue,index===1?v:draft.hslSaturation,index===2?v:draft.hslLightness,1)
+        return Qt.hsva(draft.hue,index===1?v:draft.saturation,index===2?v:draft.brightness,1)
+    }
+    // Use the shared shell slider. The small pointer adapter keeps document
+    // preview, release and gesture cancellation semantics with no new artwork.
+    component ChannelTrack: ValueSlider {
         id: track
-        property real value: 0
         required property var colorAt
         signal sampled(real value)
-        implicitHeight: root.touchTarget
-        Rectangle {
-            id: rail
-            anchors.left: parent.left; anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            height: 24; radius: 8; border.color: root.tones.border
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: track.colorAt(0) }
-                GradientStop { position: 1/6; color: track.colorAt(1/6) }
-                GradientStop { position: 2/6; color: track.colorAt(2/6) }
-                GradientStop { position: 3/6; color: track.colorAt(3/6) }
-                GradientStop { position: 4/6; color: track.colorAt(4/6) }
-                GradientStop { position: 5/6; color: track.colorAt(5/6) }
-                GradientStop { position: 1; color: track.colorAt(1) }
-            }
-        }
-        Rectangle {
-            width: 18; height: 30; radius: 6
-            anchors.verticalCenter: parent.verticalCenter
-            x: Math.max(0, Math.min(parent.width-width,track.value*parent.width-width/2))
-            color: track.colorAt(track.value); border.color: "white"; border.width: 2
-            Rectangle { anchors.fill: parent; anchors.margins: 2; radius: 4; color: "transparent"; border.color: "#333333" }
-        }
+        from:0; to:359; stepSize:1
+        tones:root.tones
+        hitHeight:root.touchTarget
+        trackColorAt:colorAt
+        interactionPressed:gesture.pressed
+        onMoved: { sampled(position); root.finish() }
         MouseArea {
-            anchors.fill: parent; preventStealing: true
-            function sample(x) { track.sampled(root.draft.clamp(x/width)); root.preview() }
-            onPressed:m=>{ root.draft.begin(); sample(m.x) }
-            onPositionChanged:m=>{ if(pressed && root.draft.start) sample(m.x) }
-            onReleased:if(root.draft.start) root.finish()
+            id:gesture
+            anchors.fill:parent; preventStealing:true
+            function sample(x,y) {
+                track.sampled(root.draft.clamp(track.horizontal?x/width:1-y/height))
+                root.preview()
+            }
+            onPressed:m=>{
+                track.forceActiveFocus(Qt.MouseFocusReason)
+                root.draft.begin(); sample(m.x,m.y)
+            }
+            onPositionChanged:m=>{if(pressed && root.draft.start)sample(m.x,m.y)}
+            onReleased:if(root.draft.start)root.finish()
             onCanceled:root.cancel()
         }
     }
@@ -188,10 +196,11 @@ ColumnLayout {
         objectName: "colorHsvHue"
         visible: root.mode === "hsv"
         Layout.fillWidth: true
-        value: root.draft.hue
+        Layout.maximumWidth: Infinity
+        value: Math.round(root.draft.hue*360)%360
         colorAt: v => Qt.hsva(v%1,1,1,1)
         Accessible.name: qsTr("Hue")
-        onSampled:v=>root.draft.hue=v===1?359.999/360:v
+        onSampled:v=>root.draft.setHsvChannel(0,Math.round(v*359))
     }
     Rectangle {
         id: plane
@@ -220,7 +229,7 @@ ColumnLayout {
         }
     }
     // HSL: polar hue and saturation at a reference lightness of 50%.
-    // The lightness track is independent (black → selected hue → white).
+    // Lightness is independent and edited in the shared vertical channel row.
     Canvas {
         id: hslDisk
         objectName: "colorHslDisk"
@@ -270,55 +279,60 @@ ColumnLayout {
             onCanceled:root.cancel()
         }
     }
-    ChannelTrack {
-        objectName: "colorHslLightness"
-        visible: root.mode === "hsl"
-        Layout.fillWidth: true
-        value: root.draft.hslLightness
-        colorAt: v => Qt.hsla(root.draft.hue,root.draft.hslSaturation,v,1)
-        Accessible.name: qsTr("Lightness")
-        onSampled:v=>root.draft.setHsl(root.draft.hue,root.draft.hslSaturation,v)
-    }
-    GridLayout {
+    RowLayout {
         visible: root.mode === "rgb" || root.mode === "hsl" || root.mode === "hsv"
-        Layout.fillWidth:true; columns:2
+        Layout.fillWidth:true
+        spacing: 8
         Repeater {
-            model: 3
-            delegate: Label {
+            model:root.mode==="rgb"||root.mode==="hsl"||root.mode==="hsv"?3:0
+            delegate:ColumnLayout {
+                id:channel
                 required property int index
-                Layout.row:root.mode==="rgb"?index*2:index; Layout.column:0
-                text: (root.mode==="rgb"?[qsTr("Red"),qsTr("Green"),qsTr("Blue")]:[qsTr("Hue (°)"),qsTr("Saturation (%)"),root.mode==="hsl"?qsTr("Lightness (%)"):qsTr("Value (%)")])[index]
-                color:root.tones.text
-            }
-        }
-        Repeater {
-            model:3
-            delegate: SpinBox {
-                required property int index
-                Layout.row:root.mode==="rgb"?index*2:index; Layout.column:1; Layout.fillWidth:true
-                objectName:"colorChannel-"+index
-                from:0; to:root.mode==="rgb"?255:index===0?359:100
-                value:root.mode==="rgb"?root.draft.rgb[index]:root.mode==="hsl"?root.draft.hsl[index]:[Math.round(root.draft.hue*360)%360,Math.round(root.draft.saturation*100),Math.round(root.draft.brightness*100)][index]
-                editable:true
-                Accessible.name: (root.mode==="rgb"?[qsTr("Red"),qsTr("Green"),qsTr("Blue")]:[qsTr("Hue"),qsTr("Saturation"),root.mode==="hsl"?qsTr("Lightness"):qsTr("Value")])[index]
-                onValueModified:root.editChannel(index,value)
-            }
-        }
-        Repeater {
-            model:root.mode==="rgb"?3:0
-            delegate:ChannelTrack {
-                required property int index
-                objectName:"colorRgbTrack-"+index
-                Layout.row:index*2+1; Layout.column:0; Layout.columnSpan:2
                 Layout.fillWidth:true
-                value:root.draft.rgb[index]/255
-                colorAt:v=>{
-                    const rgb=root.draft.rgb.map(n=>n/255)
-                    rgb[index]=v
-                    return Qt.rgba(rgb[0],rgb[1],rgb[2],1)
+                Layout.preferredWidth:1
+                spacing:4
+                Label {
+                    Layout.fillWidth:true
+                    horizontalAlignment:Text.AlignHCenter
+                    text:root.channelName(channel.index)
+                    color:root.tones.text
+                    elide:Text.ElideRight
                 }
-                Accessible.name:[qsTr("Red"),qsTr("Green"),qsTr("Blue")][index]
-                onSampled:v=>root.updateChannel(index,Math.round(v*255))
+                ChannelTrack {
+                    objectName:root.mode==="rgb"?"colorRgbTrack-"+channel.index:
+                        root.mode==="hsl"&&channel.index===2?"colorHslLightness":"colorChannelTrack-"+channel.index
+                    Layout.alignment:Qt.AlignHCenter
+                    Layout.preferredHeight:120
+                    Layout.preferredWidth:root.touchTarget+12
+                    orientation:Qt.Vertical
+                    to:root.channelMaximum(channel.index)
+                    value:root.channelValue(channel.index)
+                    colorAt:v=>root.channelColor(channel.index,v)
+                    Accessible.name:root.channelName(channel.index)
+                    onSampled:v=>root.updateChannel(channel.index,Math.round(v*root.channelMaximum(channel.index)))
+                }
+                PlainTextField {
+                    id:entry
+                    theme: ControlTheme { target:entry; tones:root.tones }
+                    objectName:"colorChannel-"+channel.index
+                    Layout.fillWidth:true
+                    Layout.preferredWidth:1
+                    implicitHeight:root.touchTarget
+                    horizontalAlignment:Text.AlignHCenter
+                    text:String(root.channelValue(channel.index))
+                    inputMethodHints:Qt.ImhDigitsOnly
+                    selectByMouse:true
+                    validator:IntValidator {bottom:0;top:root.channelMaximum(channel.index)}
+                    Accessible.name:root.channelName(channel.index)
+                    Accessible.description:root.mode==="rgb"?"0–255":channel.index===0?qsTr("Degrees, 0–359"):qsTr("Percent, 0–100")
+                    onActiveFocusChanged:if(!activeFocus && !acceptableInput)
+                        text=Qt.binding(()=>String(root.channelValue(channel.index)))
+                    onEditingFinished:{
+                        if(acceptableInput && Number(text)!==root.channelValue(channel.index))
+                            root.editChannel(channel.index,Number(text))
+                        text=Qt.binding(()=>String(root.channelValue(channel.index)))
+                    }
+                }
             }
         }
     }
@@ -326,8 +340,9 @@ ColumnLayout {
         visible:root.mode!=="palette"
         Layout.fillWidth:true
         Rectangle { Layout.preferredWidth:root.touchTarget; Layout.preferredHeight:root.touchTarget; radius:6;color:root.draft.color;border.color:root.tones.border }
-        TextField {
+        PlainTextField {
             id: hexInput
+            theme: ControlTheme { target:hexInput; tones:root.tones }
             objectName:"colorHex"
             Layout.fillWidth:true; implicitHeight:root.touchTarget
             text:root.draft.hex
