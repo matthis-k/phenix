@@ -95,6 +95,48 @@
     },
     {
       "do": "click",
+      "control": "notebookPageMore-1",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-context"
+    },
+    {
+      "do": "click",
+      "control": "pageContextHidden",
+      "with": "mouse"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "page.count": 2,
+        "page.visible_count": 1,
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebookPageMore-1",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "pageContextHidden",
+      "with": "mouse"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "page.count": 2,
+        "page.visible_count": 2,
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
       "control": "notebookPage-1",
       "with": "touch",
       "hold_ms": 1100

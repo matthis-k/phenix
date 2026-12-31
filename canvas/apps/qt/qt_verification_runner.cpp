@@ -3053,7 +3053,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             window,t+=30,p,QPointF(window->mapToGlobal(p.toPoint())),Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier);
                         settle();return true;
                     };
-                    auto enter=[&]{return click("notebooksActionsButton")&&click("openFramesIndex")&&visible("framesIndexPanel");};
+                    auto enter=[&]{return click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("openFramesIndex")&&visible("framesIndexPanel");};
                     auto rows=[&]{return canvas->indexPlacements({board,diagram});};
                     auto shot=[&](const char *name){return artifacts.isEmpty()||capture(name);};
                     settle();
@@ -3878,6 +3878,14 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         canvas->extensionViewChanged();return true;
                     };
                     const QJsonObject zoomView{{"scale",1.},{"offset",QJsonObject{{"x",0.},{"y",0.}}}};
+                    const QJsonObject originView{{"scale",1.7},{"rotation",.4},{"offset",QJsonObject{{"x",600.},{"y",300.}}}};
+                    if(!setView(originView))return 8;
+                    auto *originMarker=findUi("canvasOriginMarker");
+                    const auto originPoint=originMarker?originMarker->property("origin").toPointF():QPointF();
+                    if(!check(originMarker&&originMarker->property("onScreen").toBool()&&
+                              qAbs(originPoint.x()+originMarker->property("x").toDouble()-600.)<.1&&
+                              qAbs(originPoint.y()+originMarker->property("y").toDouble()-300.)<.1,
+                              "origin marker uses the true translated and rotated page transform"))return 8;
                     const auto zoomShot=[&](const QString &file){
                         QEventLoop frame;QTimer::singleShot(45,&frame,&QEventLoop::quit);frame.exec();
                         return artifacts.isEmpty()||window->grabWindow().save(artifacts+'/'+file+".png");
@@ -3898,13 +3906,21 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         const auto *ring=findUi(name);
                         return ring&&visible(name)&&near(ring->property("width").toDouble(),88.*stop/canvas->viewScale());
                     };
+                    const auto opacityOf=[&](const char *name){
+                        const auto *item=findUi(name);
+                        return item?item->property("opacity").toDouble():0.;
+                    };
                     if(!check(near(fixedSize,90.)&&ringAt("viewportZoomGuide-0.75",.75)&&ringAt("viewportZoomGuide-1",1.)&&
-                              near(canvas->viewScale(),.94)&&zoomShot("tablet-ux-zoom-free-near-unity"),
-                              "free zoom shows the next level below and above"))return 8;
+                              ringAt("viewportZoomGuide-1.25",1.25)&&ringAt("viewportZoomGuide-1.5",1.5)&&
+                              opacityOf("viewportZoomGuide-1.5")<opacityOf("viewportZoomGuide-1.25")&&
+                              opacityOf("viewportZoomGuide-1.5")>0.&&near(canvas->viewScale(),.94)&&
+                              zoomShot("tablet-ux-zoom-free-near-unity"),
+                              "free zoom retains more landmarks with progressively fading opacity"))return 8;
                     rotate(Qt::ZoomNativeGesture,.5/.94-1.);
-                    if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),.5)&&!visible("viewportZoomGuide-0.75")&&
+                    if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),.5)&&visible("viewportZoomGuide-0.75")&&
+                              opacityOf("viewportZoomGuide-0.5")<1.e-6&&
                               zoomValue("50%")&&zoomShot("tablet-ux-zoom-50"),
-                              "a held level shows only the circle and its value"))return 8;
+                              "a held level retains faded neighbours without duplicating the active circle"))return 8;
                     rotate(Qt::ZoomNativeGesture,-.26); // 50% × .74 = 37%.
                     if(!check(ringAt("viewportZoomGuide-0.3333333333333333",1./3.)&&ringAt("viewportZoomGuide-0.5",.5)&&
                               near(zoomRing->property("width").toDouble(),fixedSize)&&
@@ -4036,7 +4052,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !check(visible("notebookPagePicker")&&canvas->notebookPages().value("active").toString()=="2",
                               "wide sidebar stays open while navigating")||!shot("tablet-ux-pages")||
                        !invoke("notebookPagePicker","close"))return 8;
-                    if(!click("notebooksActionsButton")||!click("shareNotebookButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("shareNotebookButton")||
                        !check(visible("shareNotebookPanel")&&shot("tablet-ux-share"),"Share is in the Notebook panel"))return 8;
                     if(!click("chooseExportRegion")||!visible("exportFrameArea"))return 8;
                     m(QEvent::MouseButtonPress,{718,150},Qt::LeftButton,Qt::LeftButton);
@@ -4196,7 +4212,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if((!visible("notebookPagePicker")&&!click("notebooksActionsButton"))||
                         !click("previousNotebookPage")||!check(active()=="1"&&visible("notebookPagePicker"),"previous page keeps page navigation in place")||
                         !click("nextNotebookPage")||!check(active()=="4","next page follows the displayed order")||
-                        !click("previousNotebookPage")||!click("duplicateNotebookPage")||
+                        !click("previousNotebookPage")||!click("notebookPageMore-1")||!click("duplicateNotebookPage")||
                         !check(ids()==QStringList{"1","5","4","2","3"}&&active()=="5"&&canvas->pageTitle("5")=="Lecture notes (copy)",
                                "duplicate selects an independent copy after the original"))return 8;
                     if(!shot("tablet-ux-ordered-pages"))return 8;
@@ -4278,7 +4294,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     const auto originalActive=active();
                     const auto originalPaper=canvas->pagePaperStyle();
                     const auto editablePath=dir.filePath("Portable review notes.canvas");
-                    if(!invoke("notebookPagePicker","close")||!click("notebooksActionsButton")||!click("shareNotebookButton")||
+                    if(!invoke("notebookPagePicker","close")||!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("shareNotebookButton")||
                        !check(click("saveNotebookCopyButton")&&visible("notebookCopyFileDialog"),
                               "editable notebook copy is available from Share / Export")||
                        !invoke("notebookCopyFileDialog","reject"))return 8;
@@ -4470,9 +4486,12 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                                       "both narrow page turns accept pen without marking paper")||
                                !check(resizeTo("expandedWidth")&&panel->property("expanded").toBool()&&
                                       visible("notebookPageList"),"the same grip restores management"))return 8;
-                            if(!check(longPress("notebookPage-1")&&visible("hideSelectedNotebookPages")&&
-                                      click("hideSelectedNotebookPages")&&visibleCount()==2&&pageCount()==3&&active()=="2",
-                                      "long press selects without opening and hides without deletion")||
+                            if(!check(!visible("notebookTransferTab")&&!visible("notebookResourcesTab")&&
+                                      !visible("shareNotebookButton")&&click("notebookPageMore-1")&&
+                                      visible("notebookPageActions")&&active()=="2"&&
+                                      image(right?"qt-notebook-context-right":"qt-notebook-context-left")&&
+                                      click("pageContextHidden")&&visibleCount()==2&&pageCount()==3&&active()=="2",
+                                      "per-page context hides the targeted page without navigating or deleting it")||
                                !check(!canvas->stepNotebookPage(-1)&&active()=="2",
                                       "ordinary page turn skips the hidden first row"))return 8;
 #ifndef Q_OS_ANDROID
@@ -4539,7 +4558,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         for(int i=0;i<20&&resources->resourceBusy();++i)settle();
                         if(!check(!resources->resourceBusy()&&QFile::remove(source)&&
                                   resources->addResourceLink("https://example.com/notes")&&resources->resources().size()==2&&
-                                  click("notebooksActionsButton")&&click("notebookResourcesTab")&&visible("resourceSearch"),
+                                  click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&visible("resourceSearch"),
                                   "resource rows include saved files and separate links"))return 8;
                         const auto imageEntry=resources->resources().at(1).toMap();
                         if(!check(imageEntry.value("mime")=="image/png",
@@ -4620,7 +4639,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         const QString diagram="flowchart LR\nStart[Capture] --> End[Reuse]";
                         auto *clipboard=QGuiApplication::clipboard();
                         clipboard->setText(diagram);
-                        if(!check(click("notebooksActionsButton")&&click("notebookResourcesTab")&&
+                        if(!check(click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&
                                   visible("resourceAdd")&&!visible("resourceAddFile")&&!visible("resourceAddLink")&&
                                   image("qt-resources-add-button")&&click("resourceAdd")&&
                                   visible("resourceSourcePicker")&&visible("resourceBrowseFile"),
@@ -4681,7 +4700,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         if(!check(fromFile.value("name")=="Mermaid without extension"&&fromFile.value("mime")=="text/x-mermaid",
                                   "file source automatically selects Mermaid over its plain text fallback"))return 8;
                         clipboard->setImage(sample);
-                        if(!check(click("notebooksActionsButton")&&click("notebookResourcesTab")&&click("resourceAdd")&&
+                        if(!check(click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&click("resourceAdd")&&
                                   visible("resourceClipboardChoice-image")&&click("resourceClipboardChoice-image"),
                                   "choose the image interpretation of a clipboard bitmap"))return 8;
                         for(int i=0;i<20&&resources->resourceBusy();++i)settle();
@@ -4708,16 +4727,17 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     };
                     for(int i=0;i<20&&previewSource("notebookThumbnail-3").isEmpty();++i)settle();
                     if(!check(attached("notebookSidebar",false)&&
-                              visible("openNotebookSidebarButton")&&visible("saveNotebookSidebarButton")&&
-                              visible("shareNotebookButton")&&
-                              previewSource("notebookThumbnail-3").startsWith("data:image/png")&&image("qt-notebook-sidebar"),
-                              "notebook is attached with quick file actions and rendered page previews")||
-                       !check(click("notebookTransferTab")&&visible("notebookTabs")&&
-                              visible("exportFromNotebookTab")&&!visible("notebookPagePicker")&&image("qt-notebook-import-export")&&
-                              click("notebookResourcesTab")&&visible("notebookTabs")&&visible("notebookResourceLibrary")&&visible("resourceSearch")&&
+                              visible("openNotebookSidebarButton")&&!visible("saveNotebookSidebarButton")&&
+                              !visible("shareNotebookButton")&&!visible("notebookTransferTab")&&!visible("notebookResourcesTab")&&
+                              visible("notebookPageMore-3")&&previewSource("notebookThumbnail-3").startsWith("data:image/png")&&image("qt-notebook-sidebar"),
+                              "notebook opens as a page list without dashboard tabs or file actions")||
+                       !check(click("moreNotebookActionsButton")&&visible("saveNotebookSidebarButton")&&visible("shareNotebookButton")&&
+                              click("notebookTransferTab")&&visible("exportFromNotebookTab")&&!visible("notebookPagePicker")&&image("qt-notebook-import-export")&&
+                              click("notebookPagesTab")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&
+                              visible("notebookResourceLibrary")&&visible("resourceSearch")&&
                               !visible("exportFromNotebookTab")&&image("qt-notebook-resources")&&
                               click("notebookPagesTab")&&visible("notebookPagePicker"),
-                              "notebook tabs retain their shell while switching pages, transfer, and resources")||
+                              "optional transfer and resources are reached from notebook actions, not the page list")||
                        !check(click("notebookPage-1")&&canvas->notebookPages().value("active").toString()=="1"&&
                               !visible("notebookSidebar")&&click("notebooksActionsButton"),
                               "the unified Notebook list switches pages directly")||
@@ -4871,7 +4891,13 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         return type&&x&&type->setProperty("currentIndex",pattern)&&x->setProperty("value",spacing)&&invoke("applyPaperSettings","clicked");
                     };
                     auto size=[&](const char *button,int index,int orientation){
-                        if(!picker()||!invoke(button,"clicked"))return false;
+                        if(!picker())return false;
+                        if(qstrcmp(button,"editNotebookPageButton")==0){
+                            const auto active=canvas->notebookPages().value("active").toString();
+                            const auto more=("notebookPageMore-"+active).toUtf8();
+                            if(!invoke(more.constData(),"clicked")||!invoke(button,"triggered")||
+                               !invoke("notebookPageActions","close"))return false;
+                        }else if(!invoke(button,"clicked"))return false;
                         auto *model=findUi("notebookSheetSize"),*direction=findUi("notebookSheetOrientation");
                         return model&&direction&&model->setProperty("currentIndex",index)&&direction->setProperty("currentIndex",orientation)&&invoke("applyNotebookSheetSize","clicked");
                     };

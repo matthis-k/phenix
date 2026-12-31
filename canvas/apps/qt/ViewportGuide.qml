@@ -24,8 +24,6 @@ Item {
     readonly property bool zoomHeld: surface.viewZoomSnapLatched
     readonly property bool angleHeld: surface.viewRotationSnapLatched
     readonly property real pageAngle: surface.viewRotation
-    readonly property real below: surface.viewZoomGuides.filter(stop => stop < currentZoom * (1 - 1e-8)).pop() ?? 0
-    readonly property real above: surface.viewZoomGuides.find(stop => stop > currentZoom * (1 + 1e-8)) ?? 0
 
     clip: true
     enabled: false // Navigation keeps ownership of its contacts.
@@ -35,6 +33,16 @@ Item {
     onRotatingChanged: if (rotating && !zooming) followsZoom = false
 
     function ringRadius(stop) { return activeRadius * stop / currentZoom; }
+    function smoothstep(t) {
+        const a = Math.max(0, Math.min(1, t));
+        return a * a * (3 - 2 * a);
+    }
+    // A continuous logarithmic falloff, with a small notch around the active
+    // circle so its own value is never drawn twice. No neighbour swaps.
+    function stopOpacity(stop) {
+        const distance = Math.abs(Math.log(stop / currentZoom));
+        return smoothstep(distance / .065) * (1 - smoothstep(distance / .85));
+    }
     // From -180 to 180, positive when the page is turned clockwise.
     function signedDegrees(radians, digits) {
         const turn = radians * 180 / Math.PI;
@@ -109,21 +117,30 @@ Item {
     }
     component Stop: Item {
         id: stop
-        property real value: 0
-        property bool outside: false
-        readonly property real ringRadius: value > 0 ? guide.ringRadius(value) : 0
+        required property int index
+        required property real modelData
+        readonly property real value: modelData
+        readonly property real ringRadius: guide.ringRadius(value)
+        readonly property real reach: Math.hypot(guide.width, guide.height)
         objectName: "viewportZoomGuide-" + value
         width: 2 * ringRadius
         height: width
-        visible: ringRadius > 26 && ringRadius < Math.hypot(guide.width, guide.height)
+        opacity: guide.stopOpacity(value) *
+            guide.smoothstep((ringRadius - 16) / 14) *
+            (1 - guide.smoothstep((ringRadius - reach * .8) / Math.max(1, reach * .2)))
+        visible: opacity > 0
         Ring { ringRadius: stop.ringRadius; opacity: 0.7 }
-        // One label inside its ring and one outside stay apart, however close
-        // the two stops are.
+        // Keep a stop's label on its own radial lane even when the zoom
+        // crosses it. Fade labels near the boundary rather than piling
+        // multiple clamped labels at the edge.
         Tag {
+            readonly property real bearing: [-Math.PI / 2, -Math.PI / 6, -5 * Math.PI / 6][stop.index % 3]
             objectName: "viewportZoomGuideLabel-" + stop.value
             text: guide.zoomText(stop.value)
-            centerX: guide.pivot.x
-            centerY: guide.pivot.y - stop.ringRadius + (stop.outside ? -14 : 14)
+            centerX: guide.pivot.x + Math.cos(bearing) * stop.ringRadius
+            centerY: guide.pivot.y + Math.sin(bearing) * stop.ringRadius
+            opacity: guide.smoothstep(Math.min(centerX - width / 2, guide.width - centerX - width / 2,
+                centerY - height / 2, guide.height - centerY - height / 2) / 18)
         }
     }
     // A line from the pivot to the edge, or its last part.
@@ -271,11 +288,9 @@ Item {
         Part {
             objectName: "viewportZoomRings"
             shown: guide.zooming && guide.surface.viewZoomGestureMoved
-            Item {
-                anchors.fill: parent
-                visible: !guide.zoomHeld
-                Stop { value: guide.below }
-                Stop { value: guide.above; outside: true }
+            Repeater {
+                model: guide.surface.viewZoomGuides
+                delegate: Stop {}
             }
             Tag {
                 objectName: "viewportZoomValue"
