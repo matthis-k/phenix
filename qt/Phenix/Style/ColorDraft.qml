@@ -9,7 +9,13 @@ QtObject {
     readonly property color color: Qt.hsva(hue, saturation, brightness, 1)
     readonly property var rgb: [color.r, color.g, color.b].map(n => Math.round(n * 255))
     readonly property string hex: "#" + rgb.map(n => n.toString(16).padStart(2, "0")).join("")
-    readonly property var hsl: [Math.round(hue * 360) % 360, Math.round(color.hslSaturation * 100), Math.round(color.hslLightness * 100)]
+    // HSL saturation is undefined at black/white; keep the user's last
+    // deliberate saturation so raising/lowering lightness restores the hue.
+    property real hslMemory: 0
+    readonly property real hslSaturation: color.hslLightness > 0 && color.hslLightness < 1 ? color.hslSaturation : hslMemory
+    readonly property real hslLightness: color.hslLightness
+    readonly property var hsl: [Math.round(hue * 360) % 360, Math.round(hslSaturation * 100), Math.round(hslLightness * 100)]
+    onColorChanged: if (color.hslLightness > 0 && color.hslLightness < 1) hslMemory = color.hslSaturation
     property var start: null
 
     function clamp(n) { return Math.max(0, Math.min(1, n)) }
@@ -38,12 +44,18 @@ QtObject {
         values[index] = value
         return loadRgb(values)
     }
-    function setHslChannel(index, value) {
-        const values = [hue, color.hslSaturation, color.hslLightness]
-        values[index] = index === 0 ? ((value % 360) + 360) % 360 / 360 : clamp(value / 100)
-        const c = Qt.hsla(values[0], values[1], values[2], 1)
+    function setHsl(h, s, l) {
+        h = ((h % 1) + 1) % 1
+        s = clamp(s); l = clamp(l)
+        const c = Qt.hsla(h, s, l, 1)
         load(c)
-        hue = values[0] // preserve a deliberate hue, including grey/black/white
+        hue = h
+        hslMemory = s
+    }
+    function setHslChannel(index, value) {
+        const values = [hue, hslSaturation, hslLightness]
+        values[index] = index === 0 ? ((value % 360) + 360) % 360 / 360 : clamp(value / 100)
+        setHsl(values[0], values[1], values[2])
     }
     function setHsvChannel(index, value) {
         if (index===0) hue=((value%360)+360)%360/360
@@ -51,7 +63,7 @@ QtObject {
         else brightness=clamp(value/100)
     }
     function begin() {
-        if (!start) start = [hue, saturation, brightness]
+        if (!start) start = [hue, saturation, brightness, hslMemory]
     }
     function finish() { start = null }
     function cancel() {
@@ -59,6 +71,7 @@ QtObject {
         const values = start
         start = null
         hue = values[0]; saturation = values[1]; brightness = values[2]
+        if (values.length > 3) hslMemory = values[3]
         return true
     }
 }

@@ -61,6 +61,8 @@ spans, unrelated visual children, and arbitrary nested layouts aren't auto-joine
 | palette | embedded palette only |
 | full | embedded editor, with selectable palette/wheel/RGB/HSL/HSV views and validated hex |
 
+The editor offers model-specific visual controls: HSL uses a polar hue/saturation disk at reference lightness with a separate black-to-white lightness track; HSV uses a hue gradient and saturation/value plane; RGB uses three gradients that reflect the other two channel values. Each model retains precise numeric entry and hex. The original wheel with a saturation/value plane remains available for compatibility. All graphical gestures preview during drag and commit once on release.
+
 Set `modes` to restrict the full editor (including a single fixed mode). On a narrow surface modes become a selector instead of cramped tabs. Palette data is supplied by the host; linked colors and device defaults remain host policy. The approved radial and brush dialog may keep their distinct layouts while sharing color conversion and swatch primitives. Discrete selections emit one commit; a wheel/plane drag emits provisional previews and commits on release, or restores the previous draft on cancellation.
 
 ## Palettes and fallback

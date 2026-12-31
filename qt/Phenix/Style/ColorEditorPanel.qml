@@ -28,11 +28,50 @@ ColumnLayout {
         cancel()
         mode = next
     }
-    function editChannel(index, value) {
+    function updateChannel(index, value) {
         if (mode === "rgb") draft.setRgbChannel(index, value)
         else if(mode === "hsl") draft.setHslChannel(index, value)
         else draft.setHsvChannel(index,value)
-        finish()
+    }
+    function editChannel(index, value) { updateChannel(index, value); finish() }
+    // Same touch/pen-friendly gradient track for RGB, HSL and HSV.
+    component ChannelTrack: Item {
+        id: track
+        property real value: 0
+        required property var colorAt
+        signal sampled(real value)
+        implicitHeight: root.touchTarget
+        Rectangle {
+            id: rail
+            anchors.left: parent.left; anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            height: 24; radius: 8; border.color: root.tones.border
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: track.colorAt(0) }
+                GradientStop { position: 1/6; color: track.colorAt(1/6) }
+                GradientStop { position: 2/6; color: track.colorAt(2/6) }
+                GradientStop { position: 3/6; color: track.colorAt(3/6) }
+                GradientStop { position: 4/6; color: track.colorAt(4/6) }
+                GradientStop { position: 5/6; color: track.colorAt(5/6) }
+                GradientStop { position: 1; color: track.colorAt(1) }
+            }
+        }
+        Rectangle {
+            width: 18; height: 30; radius: 6
+            anchors.verticalCenter: parent.verticalCenter
+            x: Math.max(0, Math.min(parent.width-width,track.value*parent.width-width/2))
+            color: track.colorAt(track.value); border.color: "white"; border.width: 2
+            Rectangle { anchors.fill: parent; anchors.margins: 2; radius: 4; color: "transparent"; border.color: "#333333" }
+        }
+        MouseArea {
+            anchors.fill: parent; preventStealing: true
+            function sample(x) { track.sampled(root.draft.clamp(x/width)); root.preview() }
+            onPressed:m=>{ root.draft.begin(); sample(m.x) }
+            onPositionChanged:m=>{ if(pressed && root.draft.start) sample(m.x) }
+            onReleased:if(root.draft.start) root.finish()
+            onCanceled:root.cancel()
+        }
     }
     ControlGroup {
         visible: root.modes.length > 1 && root.width >= root.modes.length*60
@@ -145,10 +184,19 @@ ColumnLayout {
             onCanceled: root.cancel()
         }
     }
+    ChannelTrack {
+        objectName: "colorHsvHue"
+        visible: root.mode === "hsv"
+        Layout.fillWidth: true
+        value: root.draft.hue
+        colorAt: v => Qt.hsva(v%1,1,1,1)
+        Accessible.name: qsTr("Hue")
+        onSampled:v=>root.draft.hue=v===1?359.999/360:v
+    }
     Rectangle {
         id: plane
         objectName: "colorShadePlane"
-        visible: root.mode === "wheel"
+        visible: root.mode === "wheel" || root.mode === "hsv"
         Layout.fillWidth: true; Layout.preferredHeight: 104
         radius: 6; clip: true
         gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position:0; color:"white" } GradientStop { position:1; color:Qt.hsva(root.draft.hue,1,1,1) } }
@@ -171,6 +219,66 @@ ColumnLayout {
             onCanceled:root.cancel()
         }
     }
+    // HSL: polar hue and saturation at a reference lightness of 50%.
+    // The lightness track is independent (black → selected hue → white).
+    Canvas {
+        id: hslDisk
+        objectName: "colorHslDisk"
+        visible: root.mode === "hsl"
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: Math.min(164,root.width)
+        Layout.preferredHeight: width
+        property real hue: root.draft.hue
+        property real saturation: root.draft.hslSaturation
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onVisibleChanged: if(visible) requestPaint()
+        onPaint: {
+            const c=getContext("2d"), x=width/2, y=height/2, r=Math.min(x,y)-5
+            c.clearRect(0,0,width,height)
+            // Continuous hue field, with a radial saturation overlay.
+            const hueGradient=c.createConicalGradient(x,y,0)
+            for(let i=0;i<=6;i++)
+                hueGradient.addColorStop(i/6,Qt.hsla((1-i/6)%1,1,.5,1).toString())
+            c.fillStyle=hueGradient; c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fill()
+            const g=c.createRadialGradient(x,y,0,x,y,r)
+            g.addColorStop(0,"#808080"); g.addColorStop(1,"rgba(128,128,128,0)")
+            c.fillStyle=g; c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fill()
+        }
+        Rectangle {
+            width: 16; height: width; radius: width/2
+            x: hslDisk.width/2+(hslDisk.width/2-5)*hslDisk.saturation*Math.cos(hslDisk.hue*2*Math.PI)-width/2
+            y: hslDisk.height/2+(hslDisk.height/2-5)*hslDisk.saturation*Math.sin(hslDisk.hue*2*Math.PI)-height/2
+            color: root.draft.color; border.color: "white"; border.width: 2
+            Rectangle { anchors.fill: parent; anchors.margins:2; radius:width/2; color:"transparent"; border.color:"#333333" }
+        }
+        MouseArea {
+            anchors.fill: parent; preventStealing: true
+            function sample(x,y) {
+                const dx=x-width/2, dy=y-height/2
+                const r=Math.hypot(dx,dy)
+                const hue=r<1?root.draft.hue:(Math.atan2(dy,dx)/(2*Math.PI)+1)%1
+                root.draft.setHsl(hue,root.draft.clamp(r/(Math.min(width,height)/2-5)),root.draft.hslLightness)
+                root.preview()
+            }
+            onPressed:m=>{
+                if(Math.hypot(m.x-width/2,m.y-height/2)>Math.min(width,height)/2){m.accepted=false;return}
+                root.draft.begin(); sample(m.x,m.y)
+            }
+            onPositionChanged:m=>{if(pressed && root.draft.start)sample(m.x,m.y)}
+            onReleased:if(root.draft.start)root.finish()
+            onCanceled:root.cancel()
+        }
+    }
+    ChannelTrack {
+        objectName: "colorHslLightness"
+        visible: root.mode === "hsl"
+        Layout.fillWidth: true
+        value: root.draft.hslLightness
+        colorAt: v => Qt.hsla(root.draft.hue,root.draft.hslSaturation,v,1)
+        Accessible.name: qsTr("Lightness")
+        onSampled:v=>root.draft.setHsl(root.draft.hue,root.draft.hslSaturation,v)
+    }
     GridLayout {
         visible: root.mode === "rgb" || root.mode === "hsl" || root.mode === "hsv"
         Layout.fillWidth:true; columns:2
@@ -178,7 +286,7 @@ ColumnLayout {
             model: 3
             delegate: Label {
                 required property int index
-                Layout.row:index; Layout.column:0
+                Layout.row:root.mode==="rgb"?index*2:index; Layout.column:0
                 text: (root.mode==="rgb"?[qsTr("Red"),qsTr("Green"),qsTr("Blue")]:[qsTr("Hue (°)"),qsTr("Saturation (%)"),root.mode==="hsl"?qsTr("Lightness (%)"):qsTr("Value (%)")])[index]
                 color:root.tones.text
             }
@@ -187,13 +295,30 @@ ColumnLayout {
             model:3
             delegate: SpinBox {
                 required property int index
-                Layout.row:index; Layout.column:1; Layout.fillWidth:true
+                Layout.row:root.mode==="rgb"?index*2:index; Layout.column:1; Layout.fillWidth:true
                 objectName:"colorChannel-"+index
                 from:0; to:root.mode==="rgb"?255:index===0?359:100
                 value:root.mode==="rgb"?root.draft.rgb[index]:root.mode==="hsl"?root.draft.hsl[index]:[Math.round(root.draft.hue*360)%360,Math.round(root.draft.saturation*100),Math.round(root.draft.brightness*100)][index]
                 editable:true
                 Accessible.name: (root.mode==="rgb"?[qsTr("Red"),qsTr("Green"),qsTr("Blue")]:[qsTr("Hue"),qsTr("Saturation"),root.mode==="hsl"?qsTr("Lightness"):qsTr("Value")])[index]
                 onValueModified:root.editChannel(index,value)
+            }
+        }
+        Repeater {
+            model:root.mode==="rgb"?3:0
+            delegate:ChannelTrack {
+                required property int index
+                objectName:"colorRgbTrack-"+index
+                Layout.row:index*2+1; Layout.column:0; Layout.columnSpan:2
+                Layout.fillWidth:true
+                value:root.draft.rgb[index]/255
+                colorAt:v=>{
+                    const rgb=root.draft.rgb.map(n=>n/255)
+                    rgb[index]=v
+                    return Qt.rgba(rgb[0],rgb[1],rgb[2],1)
+                }
+                Accessible.name:[qsTr("Red"),qsTr("Green"),qsTr("Blue")][index]
+                onSampled:v=>root.updateChannel(index,Math.round(v*255))
             }
         }
     }

@@ -50,6 +50,43 @@ Item {
             selector.draft.setHslChannel(0,240)
             compare(selector.draft.hex,"#0000ff")
         }
+        function test_hslExtrema() {
+            selector.draft.setHsl(.5,.8,0)
+            compare(selector.draft.hex,"#000000")
+            compare(selector.draft.hsl[1],80)
+            selector.draft.setHslChannel(2,50)
+            compare(selector.draft.hsl[0],180)
+            compare(selector.draft.hsl[1],80)
+            selector.draft.setHslChannel(2,100)
+            compare(selector.draft.hex,"#ffffff")
+            selector.draft.setHslChannel(2,50)
+            compare(selector.draft.hsl[1],80)
+            selector.draft.begin()
+            selector.draft.setHsl(.2,.3,0)
+            verify(selector.draft.cancel())
+            compare(selector.draft.hsl[0],180)
+            compare(selector.draft.hsl[1],80)
+        }
+        function test_visualGestures_data() {
+            return [
+                {tag:"hsl-disk",mode:"hsl",name:"colorHslDisk"},
+                {tag:"hsl-lightness",mode:"hsl",name:"colorHslLightness"},
+                {tag:"hsv-hue",mode:"hsv",name:"colorHsvHue"},
+                {tag:"hsv-plane",mode:"hsv",name:"colorShadePlane"},
+                {tag:"rgb-track",mode:"rgb",name:"colorRgbTrack-0"}
+            ]
+        }
+        function test_visualGestures(data) {
+            selector.selectMode(data.mode)
+            const item=findChild(findChild(selector,"inlineColorEditor"),data.name)
+            tryVerify(()=>item && item.visible && item.width>100)
+            mousePress(item,item.width*.5,item.height*.5)
+            mouseMove(item,item.width*.8,item.height*.5)
+            verify(previews.count>0)
+            compare(commits.count,0)
+            mouseRelease(item,item.width*.8,item.height*.5)
+            compare(commits.count,1)
+        }
         function test_previewAndCancellation() {
             selector.selectMode("wheel")
             const plane=findChild(findChild(selector,"inlineColorEditor"),"colorShadePlane")
