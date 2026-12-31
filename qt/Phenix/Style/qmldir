@@ -44,3 +44,8 @@ Intent 1.0 Intent.qml
 IntentBinding 1.0 IntentBinding.qml
 SearchField 1.0 SearchField.qml
 ToggleIntent 1.0 ToggleIntent.qml
+
+ColorDraft 1.0 ColorDraft.qml
+ColorSwatches 1.0 ColorSwatches.qml
+ColorEditorPanel 1.0 ColorEditorPanel.qml
+ColorSelector 1.0 ColorSelector.qml

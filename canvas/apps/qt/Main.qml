@@ -710,14 +710,7 @@ ApplicationWindow {
     function rgb(v) {return v && v.length===3 ? Qt.rgba(Number(v[0])/255,Number(v[1])/255,Number(v[2])/255,1) : "#000000"}
     function hex(v) {return v && v.length===3 ? "#"+Array.from(v).map(n=>Number(n).toString(16).padStart(2,"0")).join("") : ""}
     function popupRect(p) {return Qt.rect(p.x,p.y,p.width,p.height)}
-    function loadColor(v) {
-        let r=Number(v[0])/255,g=Number(v[1])/255,b=Number(v[2])/255
-        let hi=Math.max(r,g,b),lo=Math.min(r,g,b),delta=hi-lo
-        let h=delta===0?0:hi===r?((g-b)/delta+6)%6:hi===g?(b-r)/delta+2:(r-g)/delta+4
-        advancedColor.hue=h/6
-        advancedColor.saturation=hi===0?0:delta/hi
-        advancedColor.brightness=hi
-    }
+    function loadColor(v) {advancedColor.loadRgb(v)}
     // Shared application chrome; tool and mode glyphs stay plugin-owned.
     QtObject {
         id:glyphs
@@ -2835,7 +2828,7 @@ ApplicationWindow {
         onClosed:section=""
         function begin(id,anchor){
             section=""
-            colorEditor.customMode=false
+            colorEditor.resetMode()
             pageId=id
             notebookId=canvas.notebookPages.id
             const at=anchor.mapToItem(parent,0,0)
@@ -2966,38 +2959,13 @@ ApplicationWindow {
                         visible:pageActions.section==="color"
                         Layout.fillWidth:true
                         spacing:SettingGap.related
-                        property bool customMode:false
-                        property real hue:0
-                        property real saturation:0
-                        property real value:1
-                        readonly property color chosen:Qt.hsva(hue,saturation,value,1)
                         readonly property var authored:canvas.documentPaint.catalog?.paper
-                        function loadCurrent(){
-                            const c=canvas.effectivePaperColor
-                            hue=Math.max(0,c.hsvHue);saturation=c.hsvSaturation;value=c.hsvValue
-                            colorHex.text=hex()
-                        }
-                        function rgb(){return [chosen.r,chosen.g,chosen.b].map(n=>Math.round(n*255))}
-                        function hex(){return root.hex(rgb())}
-                        function preview(){
-                            if(!pageActions.opened||pageActions.section!=="color"||!pageActions.targetActive)return
-                            canvas.previewPaperColor(chosen)
-                            colorHex.text=hex()
-                        }
-                        function cancelPreview(){
-                            canvas.clearPaperColorPreview()
-                            loadCurrent()
-                        }
-                        function commit(){
-                            const saved=pageActions.setColor(rgb(),null)
-                            canvas.clearPaperColorPreview()
-                            if(!saved)loadCurrent()
-                            else colorHex.text=hex()
-                        }
+                        function loadCurrent(){selector.reload()}
+                        function resetMode(){selector.resetMode()}
                         function choose(rgb,slot){
                             pageActions.setColor(rgb,slot)
                             canvas.clearPaperColorPreview()
-                            loadCurrent()
+                            selector.reload()
                         }
                         ComboBox {
                             objectName:"pageColorSource"
@@ -3009,187 +2977,32 @@ ApplicationWindow {
                             currentIndex:!colorEditor.authored?0:!colorEditor.authored.slot?1:root.documentSlotKeys.includes(colorEditor.authored.slot)?2+root.documentSlotKeys.indexOf(colorEditor.authored.slot):model.length-1
                             onActivated:i=>{
                                 if(i===0)colorEditor.choose(null,null)
-                                else if(i===1)colorEditor.commit()
+                                else if(i===1)colorEditor.choose(selector.draft.rgb,null)
                                 else {
                                     const key=root.documentSlotKeys[i-2]
                                     if(key)colorEditor.choose(root.documentSlot(key).rgb,key)
                                 }
                             }
                         }
-                        Style.ControlGroup {
+
+                        Style.ColorSelector {
+                            id:selector
                             Layout.fillWidth:true
-                            joinMode:"joined"
-                            outerRadius:12
-                            Repeater {
-                                model:[qsTr("Palette"),qsTr("Custom")]
-                                delegate:Button {
-                                    id:colorMode
-                                    required property int index
-                                    required property string modelData
-                                    Layout.fillWidth:true;Layout.preferredWidth:1
-                                    implicitHeight:root.touchTarget
-                                    text:modelData
-                                    objectName:index===0?"pageColorPaletteMode":"pageColorCustomMode"
-                                    readonly property bool selected:colorEditor.customMode===(index===1)
-                                    Accessible.checkable:true
-                                    Accessible.checked:selected
-                                    background:Style.Surface {
-                                        tones:notebookTones
-                                        color:colorMode.selected||colorMode.down?root.uiSelected:root.uiSurface
-                                        border.color:colorMode.selected||colorMode.activeFocus?root.uiPrimary:root.uiOutline
-                                        border.width:colorMode.selected?2:1
-                                    }
-                                    onClicked:{
-                                        if(selected)return
-                                        colorEditor.cancelPreview()
-                                        colorEditor.customMode=index===1
-                                    }
-                                    TapHandler {
-                                        acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
-                                        acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
-                                        onTapped:colorMode.clicked()
-                                    }
-                                }
+                            variant:"full"
+                            tones:notebookTones
+                            touchTarget:root.touchTarget
+                            current:canvas.effectivePaperColor
+                            markCurrent:!!colorEditor.authored&&!colorEditor.authored.slot
+                            swatches:root.paletteEntries(root.activeColorParameter,root.activePaletteName||(!root.activeColorParameter?Colors.defaultSwatches:""))
+                            palettes:root.paletteChoices
+                            paletteKey:root.activePaletteName
+                            swatchPrefix:"pageColorSwatch-"
+                            onPalettePicked:key=>root.selectSwatchPalette(key)
+                            onPreviewed:c=>{
+                                if(pageActions.opened&&pageActions.section==="color"&&pageActions.targetActive)canvas.previewPaperColor(c)
                             }
-                        }
-                        SwatchPaletteSelector {visible:!colorEditor.customMode}
-                        Flow {
-                            visible:!colorEditor.customMode
-                            Layout.fillWidth:true
-                            Layout.preferredHeight:implicitHeight
-                            spacing:4
-                            Repeater {
-                                model:root.paletteEntries(root.activeColorParameter,root.activePaletteName||(!root.activeColorParameter?Colors.defaultSwatches:""))
-                                delegate:Button {
-                                    id:paperSwatch
-                                    required property var modelData
-                                    required property int index
-                                    width:root.touchTarget;height:root.touchTarget
-                                    objectName:"pageColorSwatch-"+index
-                                    Accessible.name:qsTr("Paper color %1").arg(modelData[0])
-                                    readonly property bool selected:!!colorEditor.authored&&!colorEditor.authored.slot&&root.hex(colorEditor.authored.fallback)===root.hex(modelData[1])
-                                    background:Rectangle {
-                                        radius:6;color:root.rgb(paperSwatch.modelData[1])
-                                        border.color:paperSwatch.selected||paperSwatch.activeFocus?root.uiPrimary:root.uiOutline
-                                        border.width:paperSwatch.selected?3:1
-                                    }
-                                    contentItem:Label {
-                                        text:paperSwatch.selected?"✓":""
-                                        color:root.rgb(paperSwatch.modelData[1]).hslLightness>.5?"#111111":"#ffffff"
-                                        horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter
-                                    }
-                                    onClicked:colorEditor.choose(modelData[1],null)
-                                    TapHandler {
-                                        acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
-                                        acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
-                                        onTapped:paperSwatch.clicked()
-                                    }
-                                }
-                            }
-                        }
-                        Canvas {
-                            id:hueRing
-                            visible:colorEditor.customMode
-                            objectName:"pageColorHue"
-                            Layout.alignment:Qt.AlignHCenter
-                            Layout.preferredWidth:Math.min(180,colorEditor.width)
-                            Layout.preferredHeight:width
-                            onWidthChanged:requestPaint()
-                            onHeightChanged:requestPaint()
-                            property real hue:colorEditor.hue
-                            onHueChanged:requestPaint()
-                            onVisibleChanged:if(visible)requestPaint()
-                            onPaint:{
-                                const c=getContext("2d"),r=width*.39
-                                c.clearRect(0,0,width,height)
-                                c.lineWidth=width*.16
-                                for(let i=0;i<180;i++){
-                                    c.strokeStyle=Qt.hsva(i/180,1,1,1)
-                                    c.beginPath();c.arc(width/2,height/2,r,i*Math.PI/90,(i+1.15)*Math.PI/90);c.stroke()
-                                }
-                                const a=hue*Math.PI*2
-                                c.beginPath();c.arc(width/2+r*Math.cos(a),height/2+r*Math.sin(a),6,0,2*Math.PI)
-                                c.lineWidth=2;c.strokeStyle="white";c.stroke()
-                                c.lineWidth=1;c.strokeStyle="#222222";c.stroke()
-                            }
-                            Rectangle {
-                                anchors.centerIn:parent
-                                width:parent.width*.53;height:width;radius:width/2
-                                color:colorEditor.chosen;border.color:root.uiOutline
-                            }
-                            MouseArea {
-                                anchors.fill:parent
-                                preventStealing:true
-                                function sample(x,y){
-                                    const dx=x-width/2,dy=y-height/2
-                                    if(Math.abs(dx)+Math.abs(dy)<2)return
-                                    colorEditor.hue=(Math.atan2(dy,dx)/(2*Math.PI)+1)%1
-                                    colorEditor.preview()
-                                }
-                                onPressed:m=>sample(m.x,m.y)
-                                onPositionChanged:m=>{if(pressed)sample(m.x,m.y)}
-                                onReleased:colorEditor.commit()
-                                onCanceled:colorEditor.cancelPreview()
-                            }
-                        }
-                        Canvas {
-                            id:shadePlane
-                            visible:colorEditor.customMode
-                            objectName:"pageColorShade"
-                            Layout.fillWidth:true;Layout.preferredHeight:104
-                            property real hue:colorEditor.hue
-                            property real saturation:colorEditor.saturation
-                            property real value:colorEditor.value
-                            onHueChanged:requestPaint()
-                            onSaturationChanged:requestPaint()
-                            onValueChanged:requestPaint()
-                            onWidthChanged:requestPaint()
-                            onHeightChanged:requestPaint()
-                            onVisibleChanged:if(visible)requestPaint()
-                            onPaint:{
-                                const c=getContext("2d")
-                                let g=c.createLinearGradient(0,0,width,0)
-                                g.addColorStop(0,"white");g.addColorStop(1,Qt.hsva(hue,1,1,1))
-                                c.fillStyle=g;c.fillRect(0,0,width,height)
-                                g=c.createLinearGradient(0,0,0,height)
-                                g.addColorStop(0,"#00000000");g.addColorStop(1,"black")
-                                c.fillStyle=g;c.fillRect(0,0,width,height)
-                                c.beginPath();c.arc(Math.max(6,Math.min(width-6,saturation*width)),Math.max(6,Math.min(height-6,(1-value)*height)),5,0,2*Math.PI)
-                                c.lineWidth=2;c.strokeStyle="white";c.stroke()
-                                c.lineWidth=1;c.strokeStyle="black";c.stroke()
-                            }
-                            MouseArea {
-                                anchors.fill:parent
-                                preventStealing:true
-                                function sample(x,y){
-                                    colorEditor.saturation=Math.max(0,Math.min(1,x/width))
-                                    colorEditor.value=1-Math.max(0,Math.min(1,y/height))
-                                    colorEditor.preview()
-                                }
-                                onPressed:m=>sample(m.x,m.y)
-                                onPositionChanged:m=>{if(pressed)sample(m.x,m.y)}
-                                onReleased:colorEditor.commit()
-                                onCanceled:colorEditor.cancelPreview()
-                            }
-                        }
-                        RowLayout {
-                            visible:colorEditor.customMode
-                            Layout.fillWidth:true
-                            Rectangle{color:colorEditor.chosen;radius:6;border.color:root.uiOutline;Layout.preferredWidth:48;Layout.preferredHeight:48}
-                            SettingField {
-                                id:colorHex
-                                objectName:"pageColorHex"
-                                Layout.fillWidth:true
-                                Accessible.name:qsTr("Custom paper RGB")
-                                validator:RegularExpressionValidator{regularExpression:/#[0-9a-fA-F]{6}/}
-                                onAccepted:if(acceptableInput)colorEditor.choose(root.parsePaintHex(text),null)
-                            }
-                        }
-                        Label {
-                            visible:colorEditor.customMode
-                            Layout.fillWidth:true
-                            color:root.uiOnSurfaceVariant
-                            text:qsTr("H %1°  ·  S %2%  ·  L %3%").arg(Math.round(Math.max(0,colorEditor.chosen.hslHue)*360)).arg(Math.round(colorEditor.chosen.hslSaturation*100)).arg(Math.round(colorEditor.chosen.hslLightness*100))
+                            onCommitted:c=>colorEditor.choose([c.r,c.g,c.b].map(n=>Math.round(n*255)),null)
+                            onCanceled:canvas.clearPaperColorPreview()
                         }
                     }
                     ColumnLayout {
@@ -4541,15 +4354,24 @@ ApplicationWindow {
                 }
                 SwatchPaletteSelector {objectName:"paletteSelector"}
             }
+            Style.ColorSwatches {
+                visible:quickPopup.kind.type==="color"
+                Layout.fillWidth:true;Layout.preferredHeight:implicitHeight
+                entries:quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):[]
+                selected:quickPopup.menuData.panel?.values.color_slot?null:quickPopup.current
+                targetSize:root.touchTarget
+                objectNamePrefix:"preset-"+(quickPopup.parameter?.key||"color")+"-"
+                tones:notebookTones
+                onPicked:rgb=>quickPopup.choose(rgb)
+            }
             Flow {
                 id:presetFlow
-                visible:quickPopup.kind.type==="color"||quickPopup.kind.type==="choice"
+                visible:quickPopup.kind.type==="choice"
                 Layout.fillWidth: true
                 spacing: 4
                 readonly property int choiceColumns:Math.max(1,Math.min(3,(quickPopup.kind.choices||[]).length,Math.floor((width+spacing)/100)))
                 Repeater {
-                    model:quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):
-                        quickPopup.kind.type==="choice"?(quickPopup.kind.choices||[]):[]
+                    model:quickPopup.kind.type==="choice"?(quickPopup.kind.choices||[]):[]
                     delegate: Button {
                         id:presetButton
                         required property var modelData
@@ -5134,10 +4956,12 @@ ApplicationWindow {
         property rect anchorBox:Qt.rect(0,0,0,0)
         property string targetTool:""
         property string targetKey:""
-        property real hue:0
-        property real saturation:0.5
-        property real brightness:0.5
-        readonly property color selected:Qt.hsva(hue,saturation,brightness,1)
+        Style.ColorDraft {id:brushColorDraft}
+        property alias hue:brushColorDraft.hue
+        property alias saturation:brushColorDraft.saturation
+        property alias brightness:brushColorDraft.brightness
+        readonly property color selected:brushColorDraft.color
+        function loadRgb(v){brushColorDraft.loadRgb(v)}
         width:Math.min(root.width-24,320)
         x:root.popupX(anchorBox,width,height,true)
         y:root.popupY(anchorBox,width,height,true)

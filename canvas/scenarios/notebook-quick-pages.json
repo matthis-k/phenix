@@ -157,7 +157,7 @@
     },
     {
       "do": "click",
-      "control": "pageColorCustomMode",
+      "control": "colorMode-wheel",
       "with": "touch"
     },
     {
@@ -166,7 +166,7 @@
     },
     {
       "do": "click",
-      "control": "pageColorPaletteMode",
+      "control": "colorMode-palette",
       "with": "mouse"
     },
     {
