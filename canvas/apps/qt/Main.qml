@@ -2832,6 +2832,8 @@ ApplicationWindow {
         readonly property bool removable:valid&&(page.hidden||pagePicker.pages.length>1)
         readonly property bool targetActive:editable&&pageId===canvas.notebookPages.active
         onTargetActiveChanged:if(opened&&section!==""&&!targetActive)close()
+        onSectionChanged:if(section!=="color")canvas.clearPaperColorPreview()
+        onAboutToHide:canvas.clearPaperColorPreview()
         onClosed:section=""
         function begin(id,anchor){
             section=""
@@ -2849,7 +2851,7 @@ ApplicationWindow {
             section=action
         }
         function setColor(rgb,slot){
-            if(!targetActive)return false
+            if(!opened||section!=="color"||!targetActive)return false
             const draft=root.paintDraft()
             const paper=rgb?{slot:slot||null,fallback:Array.from(rgb)}:null
             if(JSON.stringify(draft.paper)===JSON.stringify(paper))return true
@@ -2971,12 +2973,24 @@ ApplicationWindow {
                         }
                         function rgb(){return [chosen.r,chosen.g,chosen.b].map(n=>Math.round(n*255))}
                         function hex(){return root.hex(rgb())}
+                        function preview(){
+                            if(!pageActions.opened||pageActions.section!=="color"||!pageActions.targetActive)return
+                            canvas.previewPaperColor(chosen)
+                            colorHex.text=hex()
+                        }
+                        function cancelPreview(){
+                            canvas.clearPaperColorPreview()
+                            loadCurrent()
+                        }
                         function commit(){
-                            if(!pageActions.setColor(rgb(),null))loadCurrent()
+                            const saved=pageActions.setColor(rgb(),null)
+                            canvas.clearPaperColorPreview()
+                            if(!saved)loadCurrent()
                             else colorHex.text=hex()
                         }
                         function choose(rgb,slot){
                             pageActions.setColor(rgb,slot)
+                            canvas.clearPaperColorPreview()
                             loadCurrent()
                         }
                         SwatchPaletteSelector {}
@@ -3070,12 +3084,12 @@ ApplicationWindow {
                                     const dx=x-width/2,dy=y-height/2
                                     if(Math.abs(dx)+Math.abs(dy)<2)return
                                     colorEditor.hue=(Math.atan2(dy,dx)/(2*Math.PI)+1)%1
-                                    colorHex.text=colorEditor.hex()
+                                    colorEditor.preview()
                                 }
                                 onPressed:m=>sample(m.x,m.y)
                                 onPositionChanged:m=>{if(pressed)sample(m.x,m.y)}
                                 onReleased:colorEditor.commit()
-                                onCanceled:colorEditor.loadCurrent()
+                                onCanceled:colorEditor.cancelPreview()
                             }
                         }
                         Canvas {
@@ -3109,12 +3123,12 @@ ApplicationWindow {
                                 function sample(x,y){
                                     colorEditor.saturation=Math.max(0,Math.min(1,x/width))
                                     colorEditor.value=1-Math.max(0,Math.min(1,y/height))
-                                    colorHex.text=colorEditor.hex()
+                                    colorEditor.preview()
                                 }
                                 onPressed:m=>sample(m.x,m.y)
                                 onPositionChanged:m=>{if(pressed)sample(m.x,m.y)}
                                 onReleased:colorEditor.commit()
-                                onCanceled:colorEditor.loadCurrent()
+                                onCanceled:colorEditor.cancelPreview()
                             }
                         }
                         RowLayout {
@@ -3186,11 +3200,6 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                        }
-                        PaperPatternSample {
-                            objectName:"pagePatternPreview"
-                            pattern:root.paperStyle.pattern
-                            Layout.fillWidth:true;Layout.preferredHeight:96
                         }
                         GridLayout {
                             Layout.fillWidth:true

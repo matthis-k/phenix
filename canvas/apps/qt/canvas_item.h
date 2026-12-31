@@ -448,6 +448,20 @@ public:
     }
     QColor effectivePaperColor() const {return effectivePaper().color;}
     QColor automaticPatternColor() const {return effectivePaper().mark();}
+    // Ephemeral display-only paper. Never change document paint, palette
+    // policy, page thumbnails, undo history, or autosave during a drag.
+    Q_INVOKABLE void previewPaperColor(const QColor &color){
+        if(!m_open||!color.isValid()||color.alpha()!=255||m_previewPaper==color)return;
+        m_previewPaper=color;
+        setFillColor(m_sheet.isEmpty()?displayPaper().color:pageDeskColor());
+        repaintDocumentPaint();
+    }
+    Q_INVOKABLE void clearPaperColorPreview(){
+        if(!m_previewPaper.isValid())return;
+        m_previewPaper=QColor();
+        setFillColor(m_sheet.isEmpty()?displayPaper().color:pageDeskColor());
+        repaintDocumentPaint();
+    }
     void setPaletteDrawingDefaults(const QVariantMap &values) {
         const QColor paper(values.value("paper").toString()),pencil(values.value("pencil").toString());
         const QColor desk(values.value("pasteboard").toString());
@@ -1319,10 +1333,10 @@ public:
             QPainterPath sheet;sheet.addPolygon(view.map(QPolygonF(m_sheet)));sheet.closeSubpath();
             p->fillRect(boundingRect(),pageDeskColor());
             p->setClipPath(sheet,Qt::IntersectClip);
-            p->fillPath(sheet,effectivePaper().color);
+            p->fillPath(sheet,displayPaper().color);
         }
         if(m_paper.pattern!=canvas_paper::Pattern::Plain && !m_hybrid)
-            canvas_paper::paint(p,effectivePaper(),view,boundingRect());
+            canvas_paper::paint(p,displayPaper(),view,boundingRect());
         p->setWorldTransform(view, true);
         QSet<QString> hidden;
         for (const auto &id : m_preview.value("hidden_objects").toArray()) hidden.insert(key(id));
@@ -1764,6 +1778,7 @@ private:
         m_error = message; emit errorChanged(); return false;
     }
     void resetPageScene(){
+        clearPaperColorPreview();
         ++m_pageEpoch;
         m_zoomSettle.stop();m_prefetchIdle.stop();
         m_rasterInteractive=false;m_zoomPreview=false;m_prefetchRequested=false;m_prefetchDelta={};
@@ -1791,7 +1806,7 @@ private:
         emit devicePaperChanged();
     }
     void syncPaperFill(){
-        setFillColor(m_sheet.isEmpty()?effectivePaper().color:pageDeskColor());
+        setFillColor(m_sheet.isEmpty()?displayPaper().color:pageDeskColor());
         const auto color=devicePaperColor();
         if(m_open&&canvas_set_fallback_paper(color.red(),color.green(),color.blue())&&!m_documentPaper.isValid()){
             m_hover={};
@@ -1966,6 +1981,11 @@ private:
     canvas_paper::Style effectivePaper() const {
         auto style=m_paper;
         style.color=m_documentPaper.isValid()?m_documentPaper:devicePaperColor();
+        return style;
+    }
+    canvas_paper::Style displayPaper() const {
+        auto style=effectivePaper();
+        if(m_previewPaper.isValid())style.color=m_previewPaper;
         return style;
     }
     // Request a complete item paint after the new background and scene
@@ -3530,10 +3550,10 @@ private:
             return b;
         };
         auto *paper=static_cast<QSGSimpleRectNode*>(retain("paper",[&]{return new QSGSimpleRectNode;}));
-        paper->setRect(boundingRect());paper->setColor(effectivePaper().color);
+        paper->setRect(boundingRect());paper->setColor(displayPaper().color);
         if(m_paper.pattern!=canvas_paper::Pattern::Plain) {
             auto *marks=static_cast<canvas_paper::SceneMarks*>(retain("paper-marks",[]{return new canvas_paper::SceneMarks;}));
-            marks->sync(effectivePaper(),view,boundingRect());
+            marks->sync(displayPaper(),view,boundingRect());
         }
         using Paint=std::function<void(QPainter*)>;
         std::vector<Paint> run;
@@ -4039,6 +4059,7 @@ private:
     // item lifetime. There is no persisted renderer selection or feature flag.
     canvas_paper::Style m_paper;
     QVariantMap m_documentPaint;
+    QColor m_previewPaper;
     QColor m_documentPaper,m_defaultPaper,m_defaultPencil,m_pageDesk=QColor("#666b75");
     bool m_customDevicePaper=false;
     quint64 m_paperAppearanceRevision=0;

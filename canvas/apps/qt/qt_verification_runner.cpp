@@ -5246,6 +5246,37 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         }
                         if(!artifacts.isEmpty()&&!capture(QString("qt-canvas-paper-")+name))return 8;
                     }
+                    // Render an uncommitted paper color against the existing
+                    // page and its real marks. Both the painter and scene graph
+                    // run this same check; the document and undo state are inert.
+                    {
+                        const auto committed=canvas->documentPaint();
+                        const auto style=canvas->pagePaperStyle();
+                        const auto original=canvas->effectivePaperColor();
+                        const bool undo=canvas->canUndo(),redo=canvas->canRedo();
+                        const QColor preview("#a6c4df");
+                        const auto hasPaperPixels=[&](const QColor &color){
+                            settle();
+                            const auto frame=window->grabWindow();
+                            const auto region=frame.rect().adjusted(frame.width()/3,frame.height()/3,
+                                                                   -frame.width()/3,-frame.height()/3);
+                            int base=0;
+                            for(int y=region.top();y<=region.bottom();++y)
+                                for(int x=region.left();x<=region.right();++x)
+                                    if(frame.pixelColor(x,y)==color)++base;
+                            return !frame.isNull()&&base>region.width()*region.height()/2;
+                        };
+                        const auto unchanged=[&]{
+                            return canvas->documentPaint()==committed&&canvas->pagePaperStyle()==style&&
+                                   canvas->effectivePaperColor()==original&&canvas->canUndo()==undo&&canvas->canRedo()==redo;
+                        };
+                        canvas->previewPaperColor(preview);
+                        if(!hasPaperPixels(preview)||!unchanged()||
+                           (!artifacts.isEmpty()&&!capture("qt-canvas-paper-live-preview")))return 8;
+                        canvas->clearPaperColorPreview();
+                        if(!hasPaperPixels(original)||!unchanged()||
+                           (!artifacts.isEmpty()&&!capture("qt-canvas-paper-preview-canceled")))return 8;
+                    }
                     // Exercise the named chip and the live Qt pointer route,
                     // not a programmatically pre-enabled parameter. Check a
                     // finite first page, an infinite second page, and return.
