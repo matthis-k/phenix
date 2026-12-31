@@ -104,6 +104,76 @@
     },
     {
       "do": "click",
+      "control": "pageContextPattern",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-pattern-cascade"
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-2",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "1",
+        "objects.count": 1,
+        "paper.pattern": 2,
+        "drawing": false
+      }
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-4",
+      "with": "mouse"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "paper.pattern": 4,
+        "objects.count": 1
+      }
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-0",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "pageAppearanceBack"
+    },
+    {
+      "do": "click",
+      "control": "pageContextColor",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-color-cascade"
+    },
+    {
+      "do": "click",
+      "control": "pageColorSwatch-0",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "paper.authored": true,
+        "objects.count": 1,
+        "drawing": false
+      }
+    },
+    {
+      "do": "click",
+      "control": "pageAppearanceBack"
+    },
+    {
+      "do": "click",
       "control": "pageContextHidden",
       "with": "mouse"
     },

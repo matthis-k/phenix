@@ -2698,16 +2698,34 @@ ApplicationWindow {
         }
     }
 
-    component PageActionItem: MenuItem {
+    component PageActionItem: ItemDelegate {
         id:entry
         property string valueText:""
         property bool disclosure:false
         property bool destructive:false
+        property string section:""
+        property bool marked:false
+        property bool showMark:false
+        signal triggered()
+        Layout.fillWidth:true
+        padding:8
+        function activate(){
+            if(!enabled)return
+            if(section==="")pageActions.close()
+            triggered()
+        }
+        onClicked:activate()
+        background:Style.Surface {
+            tones:notebookTones
+            color:entry.highlighted||entry.down||entry.hovered||(entry.section!==""&&pageActions.section===entry.section)?root.uiSelected:root.uiContainer
+            border.color:entry.activeFocus?root.uiFocus:"transparent"
+            border.width:1
+        }
         implicitHeight:root.touchTarget
         contentItem:RowLayout {
             spacing:8
             Label {
-                text:entry.text
+                text:(entry.showMark?(entry.marked?"✓  ":"    "):"")+entry.text
                 font.pixelSize:15
                 color:entry.destructive?(root.darkChrome?"#f38ba8":"#b3261e"):root.uiOnSurface
                 opacity:entry.enabled?1:.4
@@ -2729,7 +2747,7 @@ ApplicationWindow {
             acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
             gesturePolicy:TapHandler.DragThreshold
             enabled:entry.enabled
-            onTapped:{pageActions.close();entry.triggered()}
+            onTapped:entry.activate()
         }
     }
     component PageFilterItem: MenuItem {
@@ -2743,13 +2761,65 @@ ApplicationWindow {
             onTapped:{pageFilters.close();filterEntry.triggered()}
         }
     }
-    Menu {
+    component PaperPatternSample: Canvas {
+        property color paper:canvas.effectivePaperColor
+        property color rule:canvas.automaticPatternColor
+        property int pattern:root.paperStyle.pattern
+        property real pitchX:Math.max(4,root.paperStyle.x*.45)
+        property real pitchY:Math.max(4,root.paperStyle.y*.45)
+        onPaperChanged:requestPaint()
+        onRuleChanged:requestPaint()
+        onPatternChanged:requestPaint()
+        onPitchXChanged:requestPaint()
+        onPitchYChanged:requestPaint()
+        onWidthChanged:requestPaint()
+        onHeightChanged:requestPaint()
+        onPaint:{
+            const c=getContext("2d")
+            c.fillStyle=paper;c.fillRect(0,0,width,height)
+            c.strokeStyle=rule;c.fillStyle=rule;c.lineWidth=1
+            if(pattern===0)return
+            c.beginPath()
+            if(pattern===4){
+                for(let y=pitchY/2;y<height;y+=pitchY)
+                    for(let x=pitchX/2;x<width;x+=pitchX)c.fillRect(x,y,1.5,1.5)
+            }else if(pattern===3){
+                const dy=Math.sqrt(3)*pitchX/2
+                for(let r=-1;r*dy<height+dy;r++)
+                    for(let x=-pitchX;x<width+pitchX;x+=3*pitchX){
+                        const cx=x+(r%2?1.5*pitchX:0),cy=r*dy
+                        for(let i=0;i<6;i++){
+                            const a=Math.PI*i/3
+                            if(i===0)c.moveTo(cx+pitchX*Math.cos(a),cy)
+                            else c.lineTo(cx+pitchX*Math.cos(a),cy+pitchX*Math.sin(a))
+                        }
+                        c.closePath()
+                    }
+            }else{
+                for(let y=pitchY/2;y<height;y+=pitchY){c.moveTo(0,y);c.lineTo(width,y)}
+                if(pattern===2)for(let x=pitchX/2;x<width;x+=pitchX){c.moveTo(x,0);c.lineTo(x,height)}
+            }
+            c.stroke()
+        }
+    }
+
+    Popup {
         id:pageActions
         objectName:"notebookPageActions"
         popupType:Popup.Item
         parent:Overlay.overlay
-        width:Math.min(300,root.width-16)
+        focus:true
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
         padding:8
+        property string section:""
+        property rect anchorBox:Qt.rect(0,0,0,0)
+        readonly property real listWidth:Math.min(284,parent.width-32)
+        readonly property real editorWidth:Math.min(320,parent.width-32)
+        readonly property bool cascade:parent.width>=listWidth+editorWidth+48
+        width:16+(section===""?listWidth:cascade?listWidth+8+editorWidth:editorWidth)
+        height:Math.min(parent.height-16,16+Math.max(section===""||cascade?actionList.implicitHeight:0,section!==""?appearanceList.implicitHeight:0))
+        x:Math.max(8,Math.min(parent.width-width-8,root.dockX>0.5?anchorBox.x-width:anchorBox.x+anchorBox.width))
+        y:Math.max(8,Math.min(parent.height-height-8,anchorBox.y))
         background:Style.Surface {
             tones:notebookTones; color:root.uiContainer; border.color:root.uiOutline;border.width:1
         }
@@ -2760,74 +2830,393 @@ ApplicationWindow {
         onValidChanged:if(!valid&&opened)close()
         readonly property bool editable:valid&&!page.hidden
         readonly property bool removable:valid&&(page.hidden||pagePicker.pages.length>1)
+        readonly property bool targetActive:editable&&pageId===canvas.notebookPages.active
+        onTargetActiveChanged:if(opened&&section!==""&&!targetActive)close()
+        onClosed:section=""
         function begin(id,anchor){
+            section=""
             pageId=id
             notebookId=canvas.notebookPages.id
             const at=anchor.mapToItem(parent,0,0)
-            x=Math.max(8,Math.min(parent.width-width-8,root.dockX>0.5?at.x-width:at.x+anchor.width))
-            y=Math.max(8,Math.min(parent.height-implicitHeight-8,at.y))
+            anchorBox=Qt.rect(at.x,at.y,anchor.width,anchor.height)
             open()
         }
-        // Existing page appearance commands operate on the active page. A
-        // context action explicitly opens the chosen visible page first.
         function edit(action){
             if(!editable)return
             if(pageId!==canvas.notebookPages.active&&!canvas.selectNotebookPage(pageId))return
-            if(action==="color")paperSettings.begin(true)
-            else if(action==="pattern")paperSettings.begin()
-            else pageSize.begin(false)
+            if(action==="size"){close();pageSize.begin(false);return}
+            if(action==="color")colorEditor.loadCurrent()
+            section=action
         }
-        MenuItem {
-            enabled:false
-            implicitHeight:32
-            contentItem:Label {
-                text:pageActions.page?.title||qsTr("Page")
-                color:root.uiOnSurfaceVariant;elide:Text.ElideRight;font.weight:Font.Medium
-                Accessible.role:Accessible.Heading
+        function setColor(rgb,slot){
+            if(!targetActive)return false
+            const draft=root.paintDraft()
+            const paper=rgb?{slot:slot||null,fallback:Array.from(rgb)}:null
+            if(JSON.stringify(draft.paper)===JSON.stringify(paper))return true
+            draft.paper=paper
+            return canvas.setDocumentPaint(draft)
+        }
+        function setPattern(change){
+            if(!targetActive)return false
+            return root.applyPaperStyle(Object.assign({},root.paperStyle,change),false)
+        }
+        contentItem:RowLayout {
+            spacing:8
+            layoutDirection:root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
+            SidebarScrollView {
+                id:actionScroll
+                visible:pageActions.section===""||pageActions.cascade
+                Layout.preferredWidth:pageActions.listWidth
+                Layout.fillHeight:true
+                contentWidth:availableWidth
+                ColumnLayout {
+                    id:actionList
+                    width:actionScroll.availableWidth
+                    spacing:2
+                    Label {
+                        Layout.fillWidth:true;Layout.leftMargin:8;Layout.minimumHeight:32
+                        text:pageActions.page?.title||qsTr("Page")
+                        color:root.uiOnSurfaceVariant;elide:Text.ElideRight;font.weight:Font.Medium
+                        Accessible.role:Accessible.Heading
+                    }
+                    PageActionItem{objectName:"pageContextColor";section:"color";text:qsTr("Color");disclosure:true;enabled:pageActions.editable;onTriggered:pageActions.edit("color")}
+                    PageActionItem{objectName:"pageContextPattern";section:"pattern";text:qsTr("Pattern");disclosure:true;valueText:pageActions.page?pagePicker.patternLabel(pageActions.page):"";enabled:pageActions.editable;onTriggered:pageActions.edit("pattern")}
+                    PageActionItem{objectName:"editNotebookPageButton";text:qsTr("Size");disclosure:true;valueText:pageActions.page?pagePicker.compactSheetLabel(pageActions.page):"";enabled:pageActions.editable;onTriggered:pageActions.edit("size")}
+                    PageActionItem{
+                        objectName:"pageContextHidden";text:qsTr("Hidden");showMark:true;marked:!!(pageActions.page?.hidden)
+                        enabled:pageActions.removable
+                        onTriggered:if(pageActions.valid)canvas.setNotebookPagesHidden([pageActions.pageId],!pageActions.page.hidden)
+                    }
+                    Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.uiOutline}
+                    PageActionItem{
+                        objectName:"renamePageButton";text:qsTr("Rename");enabled:pageActions.valid
+                        onTriggered:renamePage.begin(false,pageActions.pageId)
+                    }
+                    PageActionItem{
+                        objectName:"pageContextBookmark"
+                        text:pageActions.page?.bookmarked?qsTr("Remove bookmark"):qsTr("Bookmark")
+                        enabled:pageActions.valid
+                        onTriggered:if(pageActions.valid)canvas.setNotebookPageBookmarked(pageActions.pageId,!pageActions.page.bookmarked)
+                    }
+                    Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.uiOutline}
+                    PageActionItem{
+                        objectName:"pageContextCopy";text:qsTr("Copy");enabled:pageActions.valid
+                        onTriggered:if(pageActions.valid&&canvas.copyNotebookPages([pageActions.pageId]))pagePicker.clearSelection()
+                    }
+                    PageActionItem{
+                        objectName:"pageContextCut";text:qsTr("Cut");enabled:pageActions.valid&&pagePicker.allPages.length>1
+                        onTriggered:if(pageActions.valid&&canvas.cutNotebookPages([pageActions.pageId]))pagePicker.clearSelection()
+                    }
+                    PageActionItem{
+                        objectName:"pageContextPaste";text:qsTr("Paste after")
+                        enabled:pageActions.valid&&!!pagePicker.clipboard&&!pagePicker.cutIds.includes(pageActions.pageId)
+                        onTriggered:if(pageActions.valid&&canvas.pasteNotebookPages(pageActions.pageId))pagePicker.clearSelection()
+                    }
+                    PageActionItem{
+                        objectName:"duplicateNotebookPage";text:qsTr("Duplicate");enabled:pageActions.editable
+                        onTriggered:if(pageActions.editable&&canvas.duplicateNotebookPage(pageActions.pageId)){
+                            pagePicker.onlyBookmarks=false;pagePicker.revealActivePage()
+                        }
+                    }
+                    PageActionItem{
+                        objectName:"pageContextDelete";text:qsTr("Delete…");enabled:pageActions.removable
+                        destructive:true;onTriggered:if(pageActions.removable)deletePagesDialog.begin([pageActions.pageId])
+                    }
+                            }
             }
-        }
-        PageActionItem{text:qsTr("Color");disclosure:true;enabled:pageActions.editable;onTriggered:pageActions.edit("color")}
-        PageActionItem{text:qsTr("Pattern");disclosure:true;valueText:pageActions.page?pagePicker.patternLabel(pageActions.page):"";enabled:pageActions.editable;onTriggered:pageActions.edit("pattern")}
-        PageActionItem{objectName:"editNotebookPageButton";text:qsTr("Size");disclosure:true;valueText:pageActions.page?pagePicker.compactSheetLabel(pageActions.page):"";enabled:pageActions.editable;onTriggered:pageActions.edit("size")}
-        PageActionItem{
-            objectName:"pageContextHidden";text:qsTr("Hidden");checkable:true;checked:!!(pageActions.page?.hidden)
-            enabled:pageActions.removable
-            onTriggered:if(pageActions.valid)canvas.setNotebookPagesHidden([pageActions.pageId],!pageActions.page.hidden)
-        }
-        MenuSeparator{}
-        PageActionItem{
-            objectName:"renamePageButton";text:qsTr("Rename");enabled:pageActions.valid
-            onTriggered:renamePage.begin(false,pageActions.pageId)
-        }
-        PageActionItem{
-            objectName:"pageContextBookmark"
-            text:pageActions.page?.bookmarked?qsTr("Remove bookmark"):qsTr("Bookmark")
-            enabled:pageActions.valid
-            onTriggered:if(pageActions.valid)canvas.setNotebookPageBookmarked(pageActions.pageId,!pageActions.page.bookmarked)
-        }
-        MenuSeparator{}
-        PageActionItem{
-            objectName:"pageContextCopy";text:qsTr("Copy");enabled:pageActions.valid
-            onTriggered:if(pageActions.valid&&canvas.copyNotebookPages([pageActions.pageId]))pagePicker.clearSelection()
-        }
-        PageActionItem{
-            objectName:"pageContextCut";text:qsTr("Cut");enabled:pageActions.valid&&pagePicker.allPages.length>1
-            onTriggered:if(pageActions.valid&&canvas.cutNotebookPages([pageActions.pageId]))pagePicker.clearSelection()
-        }
-        PageActionItem{
-            objectName:"pageContextPaste";text:qsTr("Paste after")
-            enabled:pageActions.valid&&!!pagePicker.clipboard&&!pagePicker.cutIds.includes(pageActions.pageId)
-            onTriggered:if(pageActions.valid&&canvas.pasteNotebookPages(pageActions.pageId))pagePicker.clearSelection()
-        }
-        PageActionItem{
-            objectName:"duplicateNotebookPage";text:qsTr("Duplicate");enabled:pageActions.editable
-            onTriggered:if(pageActions.editable&&canvas.duplicateNotebookPage(pageActions.pageId)){
-                pagePicker.onlyBookmarks=false;pagePicker.revealActivePage()
+            SidebarScrollView {
+                id:appearanceScroll
+                visible:pageActions.section!==""
+                Layout.preferredWidth:pageActions.editorWidth
+                Layout.fillHeight:true
+                contentWidth:availableWidth
+                ColumnLayout {
+                    id:appearanceList
+                    width:appearanceScroll.availableWidth
+                    spacing:SettingGap.related
+                    RowLayout {
+                        Layout.fillWidth:true
+                        Button {
+                            id:appearanceBack
+                            objectName:"pageAppearanceBack"
+                            text:qsTr("Back")
+                            implicitHeight:root.touchTarget
+                            onClicked:pageActions.section=""
+                            TapHandler {
+                                acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                onTapped:appearanceBack.clicked()
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth:true
+                            text:pageActions.section==="color"?qsTr("Page color"):qsTr("Page pattern")
+                            color:root.uiOnSurface;font.weight:Font.Medium
+                        }
+                    }
+                    ColumnLayout {
+                        id:colorEditor
+                        visible:pageActions.section==="color"
+                        Layout.fillWidth:true
+                        spacing:SettingGap.related
+                        property real hue:0
+                        property real saturation:0
+                        property real value:1
+                        readonly property color chosen:Qt.hsva(hue,saturation,value,1)
+                        readonly property var authored:canvas.documentPaint.catalog?.paper
+                        function loadCurrent(){
+                            const c=canvas.effectivePaperColor
+                            hue=Math.max(0,c.hsvHue);saturation=c.hsvSaturation;value=c.hsvValue
+                            colorHex.text=hex()
+                        }
+                        function rgb(){return [chosen.r,chosen.g,chosen.b].map(n=>Math.round(n*255))}
+                        function hex(){return root.hex(rgb())}
+                        function commit(){
+                            if(!pageActions.setColor(rgb(),null))loadCurrent()
+                            else colorHex.text=hex()
+                        }
+                        function choose(rgb,slot){
+                            pageActions.setColor(rgb,slot)
+                            loadCurrent()
+                        }
+                        SwatchPaletteSelector {}
+                        Flow {
+                            Layout.fillWidth:true
+                            Layout.preferredHeight:implicitHeight
+                            spacing:4
+                            Repeater {
+                                model:root.paletteEntries(root.activeColorParameter,root.activePaletteName||(!root.activeColorParameter?Colors.defaultSwatches:""))
+                                delegate:Button {
+                                    id:paperSwatch
+                                    required property var modelData
+                                    required property int index
+                                    width:root.touchTarget;height:root.touchTarget
+                                    objectName:"pageColorSwatch-"+index
+                                    Accessible.name:qsTr("Paper color %1").arg(modelData[0])
+                                    readonly property bool selected:!!colorEditor.authored&&!colorEditor.authored.slot&&root.hex(colorEditor.authored.fallback)===root.hex(modelData[1])
+                                    background:Rectangle {
+                                        radius:6;color:root.rgb(paperSwatch.modelData[1])
+                                        border.color:paperSwatch.selected||paperSwatch.activeFocus?root.uiPrimary:root.uiOutline
+                                        border.width:paperSwatch.selected?3:1
+                                    }
+                                    contentItem:Label {
+                                        text:paperSwatch.selected?"✓":""
+                                        color:root.rgb(paperSwatch.modelData[1]).hslLightness>.5?"#111111":"#ffffff"
+                                        horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter
+                                    }
+                                    onClicked:colorEditor.choose(modelData[1],null)
+                                    TapHandler {
+                                        acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                        acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                        onTapped:paperSwatch.clicked()
+                                    }
+                                }
+                            }
+                        }
+                        ComboBox {
+                            objectName:"pageColorSource"
+                            Layout.fillWidth:true
+                            implicitHeight:root.touchTarget
+                            Accessible.name:qsTr("Paper color source")
+                            model:[qsTr("Device paper"),qsTr("Fixed color")].concat(root.documentSlotKeys.map(key=>root.documentSlot(key).label),
+                                colorEditor.authored?.slot&&!root.documentSlot(colorEditor.authored.slot)?[qsTr("Unavailable palette color")]:[])
+                            currentIndex:!colorEditor.authored?0:!colorEditor.authored.slot?1:root.documentSlotKeys.includes(colorEditor.authored.slot)?2+root.documentSlotKeys.indexOf(colorEditor.authored.slot):model.length-1
+                            onActivated:i=>{
+                                if(i===0)colorEditor.choose(null,null)
+                                else if(i===1)colorEditor.commit()
+                                else {
+                                    const key=root.documentSlotKeys[i-2]
+                                    if(key)colorEditor.choose(root.documentSlot(key).rgb,key)
+                                }
+                            }
+                        }
+                        Label {
+                            text:qsTr("Custom color")
+                            color:root.uiOnSurfaceVariant
+                        }
+                        Canvas {
+                            id:hueRing
+                            objectName:"pageColorHue"
+                            Layout.alignment:Qt.AlignHCenter
+                            Layout.preferredWidth:Math.min(180,colorEditor.width)
+                            Layout.preferredHeight:width
+                            onWidthChanged:requestPaint()
+                            onHeightChanged:requestPaint()
+                            property real hue:colorEditor.hue
+                            onHueChanged:requestPaint()
+                            onVisibleChanged:if(visible)requestPaint()
+                            onPaint:{
+                                const c=getContext("2d"),r=width*.39
+                                c.clearRect(0,0,width,height)
+                                c.lineWidth=width*.16
+                                for(let i=0;i<180;i++){
+                                    c.strokeStyle=Qt.hsva(i/180,1,1,1)
+                                    c.beginPath();c.arc(width/2,height/2,r,i*Math.PI/90,(i+1.15)*Math.PI/90);c.stroke()
+                                }
+                                const a=hue*Math.PI*2
+                                c.beginPath();c.arc(width/2+r*Math.cos(a),height/2+r*Math.sin(a),6,0,2*Math.PI)
+                                c.lineWidth=2;c.strokeStyle="white";c.stroke()
+                                c.lineWidth=1;c.strokeStyle="#222222";c.stroke()
+                            }
+                            Rectangle {
+                                anchors.centerIn:parent
+                                width:parent.width*.53;height:width;radius:width/2
+                                color:colorEditor.chosen;border.color:root.uiOutline
+                            }
+                            MouseArea {
+                                anchors.fill:parent
+                                preventStealing:true
+                                function sample(x,y){
+                                    const dx=x-width/2,dy=y-height/2
+                                    if(Math.abs(dx)+Math.abs(dy)<2)return
+                                    colorEditor.hue=(Math.atan2(dy,dx)/(2*Math.PI)+1)%1
+                                    colorHex.text=colorEditor.hex()
+                                }
+                                onPressed:m=>sample(m.x,m.y)
+                                onPositionChanged:m=>{if(pressed)sample(m.x,m.y)}
+                                onReleased:colorEditor.commit()
+                                onCanceled:colorEditor.loadCurrent()
+                            }
+                        }
+                        Canvas {
+                            id:shadePlane
+                            objectName:"pageColorShade"
+                            Layout.fillWidth:true;Layout.preferredHeight:104
+                            property real hue:colorEditor.hue
+                            property real saturation:colorEditor.saturation
+                            property real value:colorEditor.value
+                            onHueChanged:requestPaint()
+                            onSaturationChanged:requestPaint()
+                            onValueChanged:requestPaint()
+                            onWidthChanged:requestPaint()
+                            onHeightChanged:requestPaint()
+                            onVisibleChanged:if(visible)requestPaint()
+                            onPaint:{
+                                const c=getContext("2d")
+                                let g=c.createLinearGradient(0,0,width,0)
+                                g.addColorStop(0,"white");g.addColorStop(1,Qt.hsva(hue,1,1,1))
+                                c.fillStyle=g;c.fillRect(0,0,width,height)
+                                g=c.createLinearGradient(0,0,0,height)
+                                g.addColorStop(0,"#00000000");g.addColorStop(1,"black")
+                                c.fillStyle=g;c.fillRect(0,0,width,height)
+                                c.beginPath();c.arc(Math.max(6,Math.min(width-6,saturation*width)),Math.max(6,Math.min(height-6,(1-value)*height)),5,0,2*Math.PI)
+                                c.lineWidth=2;c.strokeStyle="white";c.stroke()
+                                c.lineWidth=1;c.strokeStyle="black";c.stroke()
+                            }
+                            MouseArea {
+                                anchors.fill:parent
+                                preventStealing:true
+                                function sample(x,y){
+                                    colorEditor.saturation=Math.max(0,Math.min(1,x/width))
+                                    colorEditor.value=1-Math.max(0,Math.min(1,y/height))
+                                    colorHex.text=colorEditor.hex()
+                                }
+                                onPressed:m=>sample(m.x,m.y)
+                                onPositionChanged:m=>{if(pressed)sample(m.x,m.y)}
+                                onReleased:colorEditor.commit()
+                                onCanceled:colorEditor.loadCurrent()
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth:true
+                            Rectangle{color:colorEditor.chosen;radius:6;border.color:root.uiOutline;Layout.preferredWidth:48;Layout.preferredHeight:48}
+                            SettingField {
+                                id:colorHex
+                                objectName:"pageColorHex"
+                                Layout.fillWidth:true
+                                Accessible.name:qsTr("Custom paper RGB")
+                                validator:RegularExpressionValidator{regularExpression:/#[0-9a-fA-F]{6}/}
+                                onAccepted:if(acceptableInput)colorEditor.choose(root.parsePaintHex(text),null)
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth:true
+                            color:root.uiOnSurfaceVariant
+                            text:qsTr("H %1°  ·  S %2%  ·  L %3%").arg(Math.round(Math.max(0,colorEditor.chosen.hslHue)*360)).arg(Math.round(colorEditor.chosen.hslSaturation*100)).arg(Math.round(colorEditor.chosen.hslLightness*100))
+                        }
+                    }
+                    ColumnLayout {
+                        visible:pageActions.section==="pattern"
+                        Layout.fillWidth:true
+                        spacing:SettingGap.related
+                        Repeater {
+                            model:[[0,1,2],[3,4]]
+                            delegate:Style.ControlGroup {
+                                id:patternGroup
+                                required property var modelData
+                                Layout.fillWidth:true
+                                joinMode:"joined"
+                                outerRadius:12
+                                columns:modelData.length
+                                Repeater {
+                                    model:patternGroup.modelData
+                                    delegate:Button {
+                                        id:patternChoice
+                                        required property int modelData
+                                        Layout.fillWidth:true;Layout.preferredWidth:1;Layout.minimumWidth:0
+                                        implicitHeight:82
+                                        objectName:"pagePatternChoice-"+modelData
+                                        text:[qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")][modelData]
+                                        readonly property bool selected:root.paperStyle.pattern===modelData
+                                        Accessible.name:text
+                                        background:Style.Surface {
+                                            tones:notebookTones
+                                            color:patternChoice.selected||patternChoice.down?root.uiSelected:root.uiSurface
+                                            border.color:patternChoice.selected||patternChoice.activeFocus?root.uiPrimary:root.uiOutline
+                                            border.width:patternChoice.selected?2:1
+                                        }
+                                        contentItem:ColumnLayout {
+                                            spacing:3
+                                            PaperPatternSample {
+                                                pattern:patternChoice.modelData
+                                                Layout.fillWidth:true;Layout.preferredHeight:44
+                                            }
+                                            Label {
+                                                Layout.fillWidth:true;text:patternChoice.text
+                                                horizontalAlignment:Text.AlignHCenter
+                                                font.pixelSize:12;elide:Text.ElideRight
+                                            }
+                                        }
+                                        onClicked:pageActions.setPattern({pattern:modelData})
+                                        TapHandler {
+                                            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                            onTapped:patternChoice.clicked()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        PaperPatternSample {
+                            objectName:"pagePatternPreview"
+                            pattern:root.paperStyle.pattern
+                            Layout.fillWidth:true;Layout.preferredHeight:96
+                        }
+                        GridLayout {
+                            Layout.fillWidth:true
+                            columns:2
+                            Label{visible:root.paperStyle.pattern>1;text:root.paperStyle.pattern===3?qsTr("Hex side"):qsTr("Horizontal")}
+                            SpinBox {
+                                objectName:"pagePatternSpacingX"
+                                visible:root.paperStyle.pattern>1
+                                Layout.fillWidth:true
+                                from:8;to:512;editable:true
+                                value:Math.round(root.paperStyle.x)
+                                onValueModified:pageActions.setPattern({x:value})
+                            }
+                            Label{visible:root.paperStyle.pattern>0&&root.paperStyle.pattern!==3;text:root.paperStyle.pattern===1?qsTr("Line spacing"):qsTr("Vertical")}
+                            SpinBox {
+                                objectName:"pagePatternSpacingY"
+                                visible:root.paperStyle.pattern>0&&root.paperStyle.pattern!==3
+                                Layout.fillWidth:true
+                                from:8;to:512;editable:true
+                                value:Math.round(root.paperStyle.y)
+                                onValueModified:pageActions.setPattern({y:value})
+                            }
+                        }
+                    }
+                }
             }
-        }
-        PageActionItem{
-            objectName:"pageContextDelete";text:qsTr("Delete…");enabled:pageActions.removable
-            destructive:true;onTriggered:if(pageActions.removable)deletePagesDialog.begin([pageActions.pageId])
         }
     }
 
@@ -3399,49 +3788,9 @@ ApplicationWindow {
                             Rectangle{color:canvas.automaticPatternColor;border.color:root.uiOutline;width:24;height:24;radius:4}
                             Label{text:qsTr("Pattern color · Auto");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:12;color:root.uiOnSurfaceVariant}
                         }
-                        Canvas {
-                            id:livePatternSample
+                        PaperPatternSample {
                             objectName:"quickNotebookPatternPreview"
                             Layout.fillWidth:true;Layout.preferredHeight:72
-                            property color paper:canvas.effectivePaperColor
-                            property color rule:canvas.automaticPatternColor
-                            property int pattern:root.paperStyle.pattern
-                            property real pitchX:Math.max(4,root.paperStyle.x*.45)
-                            property real pitchY:Math.max(4,root.paperStyle.y*.45)
-                            onPaperChanged:requestPaint()
-                            onRuleChanged:requestPaint()
-                            onPatternChanged:requestPaint()
-                            onPitchXChanged:requestPaint()
-                            onPitchYChanged:requestPaint()
-                            onWidthChanged:requestPaint()
-                            onHeightChanged:requestPaint()
-                            onPaint:{
-                                const c=getContext("2d")
-                                c.fillStyle=paper;c.fillRect(0,0,width,height)
-                                c.strokeStyle=rule;c.fillStyle=rule;c.lineWidth=1
-                                if(pattern===0)return
-                                c.beginPath()
-                                if(pattern===4){
-                                    for(let y=pitchY/2;y<height;y+=pitchY)
-                                        for(let x=pitchX/2;x<width;x+=pitchX)c.fillRect(x,y,1.5,1.5)
-                                }else if(pattern===3){
-                                    const dy=Math.sqrt(3)*pitchX/2
-                                    for(let r=-1;r*dy<height+dy;r++)
-                                        for(let x=-pitchX;x<width+pitchX;x+=3*pitchX){
-                                            const cx=x+(r%2?1.5*pitchX:0),cy=r*dy
-                                            for(let i=0;i<6;i++){
-                                                const a=Math.PI*i/3
-                                                if(i===0)c.moveTo(cx+pitchX*Math.cos(a),cy)
-                                                else c.lineTo(cx+pitchX*Math.cos(a),cy+pitchX*Math.sin(a))
-                                            }
-                                            c.closePath()
-                                        }
-                                }else{
-                                    for(let y=pitchY/2;y<height;y+=pitchY){c.moveTo(0,y);c.lineTo(width,y)}
-                                    if(pattern===2)for(let x=pitchX/2;x<width;x+=pitchX){c.moveTo(x,0);c.lineTo(x,height)}
-                                }
-                                c.stroke()
-                            }
                         }
                         ComboBox{
                             objectName:"quickNotebookPattern";Layout.fillWidth:true;implicitHeight:root.touchTarget
