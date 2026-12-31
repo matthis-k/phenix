@@ -110,6 +110,13 @@ bool loadShell(QQmlApplicationEngine &engine, SystemAppearance &appearance,
         [](const QList<QQmlError> &errors){
             for(const auto &error:errors)qWarning("QML: %s",qPrintable(error.toString()));
         });
+#ifdef Q_OS_ANDROID
+    // androiddeployqt also copies qmldir files for our statically linked
+    // modules into android_rcc_bundle, without their QML/JS sources. Resolve
+    // these modules from their complete linked resources first; Qt's
+    // deployment bundle remains available for the other imports.
+    engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+#endif
     qInfo("QML imports: %s",qPrintable(engine.importPathList().join("; ")));
     engine.loadFromModule("Phenix.Canvas","Main");
     if(engine.rootObjects().isEmpty()){
