@@ -95,8 +95,9 @@ let
       ;
   };
   canvasPlugins = pluginSource.own;
-  # What the application ships with, in the order its tools appear.
-  shippedPlugins = map (id: canvasPlugins.${id}) (pkgs.lib.importJSON ./plugins/list.json);
+  # The release allowlist is independent of the full development composition.
+  shippedPlugins = map (id: canvasPlugins.${id}) (pkgs.lib.importJSON ./plugins/release.json);
+  developmentPlugins = map (id: canvasPlugins.${id}) (pkgs.lib.importJSON ./plugins/list.json);
   # Only the listed plugins are built. An empty list is a canvas without tools.
   mkPhenixCanvas = pkgs.lib.makeOverridable (
     {
@@ -154,8 +155,13 @@ let
   );
   qtApp = mkPhenixCanvas { plugins = shippedPlugins; };
   qtVerification = mkPhenixCanvas {
-    plugins = shippedPlugins ++ [ canvasPlugins.control ];
+    plugins = developmentPlugins ++ [ canvasPlugins.control ];
     verification = true;
+  };
+  # The control plugin provides scenario commands without the full developer
+  # runner, which assumes all tool families (including media) are present.
+  releaseVerification = mkPhenixCanvas {
+    plugins = shippedPlugins ++ [ canvasPlugins.control ];
   };
   qtChecks =
     pkgs.runCommand "phenix-canvas-qt-checks"
@@ -200,7 +206,17 @@ let
         python3 ${./tools/canvas-mcp/tests/session.py} \
           "${canvasMcp}/bin/canvas-mcp" "${qtVerification}/bin/phenix-canvas"
       '';
-  # Canvas without plugins, and with one from outside beside two of ours.
+  releaseScenarios = pkgs.linkFarm "canvas-release-scenarios" [
+    {
+      name = "pen.json";
+      path = ./scenarios/pen.json;
+    }
+    {
+      name = "pen-pressure.json";
+      path = ./scenarios/pen-pressure.json;
+    }
+  ];
+  # Canvas without plugins, with an external plugin, and the shipping tools.
   plugins =
     let
       empty = mkPhenixCanvas { plugins = [ ]; };
@@ -227,6 +243,8 @@ let
     pkgs.runCommand "phenix-canvas-plugins" { } ''
       export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
       bash ${./nix/test-plugins.sh} ${src} ${empty}/bin/phenix-canvas ${stamp}/bin/phenix-canvas "$out"
+      # Exercise the actual release composition, not just the full test build.
+      bash ${./nix/test-scenarios.sh} ${releaseVerification}/bin/phenix-canvas ${releaseScenarios} "$out/release"
     '';
   # Build the shared Qt application for Android with an installed Qt
   # host/Android kit pair; no separate legacy Android implementation.
@@ -245,8 +263,8 @@ let
       fi
       export PHENIX_QT_ANDROID_BUILD_DIR="$PWD/build/qt-android-$abi"
       export PHENIX_QT_ANDROID_DIST_DIR="$PWD/dist"
-      export PHENIX_GRADLE_HOME="$PWD/build/gradle-qt"
-      export PHENIX_CANVAS_REVISION="${self.rev}"
+      export PHENIX_GRADLE_HOME="''${PHENIX_GRADLE_HOME:-$PWD/build/gradle-qt}"
+      export PHENIX_CANVAS_REVISION="''${PHENIX_CANVAS_REVISION:-${self.rev}}"
       exec nix develop --accept-flake-config "${phenix}#canvas-qt-android" --command \
         bash "${pluginSource.sourceFor shippedPlugins}/nix/build-qt-android.sh" "$abi"
     '';
