@@ -278,6 +278,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QVariantMap pagePaperStyle READ pagePaperStyle NOTIFY paperStyleChanged)
     Q_PROPERTY(qreal systemBottomInset READ systemBottomInset NOTIFY systemBottomInsetChanged)
     Q_PROPERTY(QColor effectivePaperColor READ effectivePaperColor NOTIFY paperAppearanceChanged)
+    Q_PROPERTY(QColor automaticPatternColor READ automaticPatternColor NOTIFY paperAppearanceChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
@@ -446,6 +447,7 @@ public:
         return {{"paper",m_defaultPaper.name()},{"pencil",m_defaultPencil.name()},{"pasteboard",pageDeskColor().name()}};
     }
     QColor effectivePaperColor() const {return effectivePaper().color;}
+    QColor automaticPatternColor() const {return effectivePaper().mark();}
     void setPaletteDrawingDefaults(const QVariantMap &values) {
         const QColor paper(values.value("paper").toString()),pencil(values.value("pencil").toString());
         const QColor desk(values.value("pasteboard").toString());
@@ -882,7 +884,8 @@ private:
         const auto pages=m_pages.value("pages").toList();
         for(qsizetype i=0;i<pages.size();++i){
             if(pages[i].toMap().value("id")!=active)continue;
-            const auto next=i+delta;
+            auto next=i+delta;
+            while(next>=0&&next<pages.size()&&pages[next].toMap().value("hidden").toBool())next+=delta;
             if(next<0)return false;
             if(next>=pages.size()){
                 if(offerNewPage)emit notebookAddPageRequested();
@@ -921,6 +924,24 @@ public:
         if(!applyPageAction({{"action","move"},{"id",source},{"target",target}}))return false;
         refreshPages();
         return true;
+    }
+    Q_INVOKABLE bool copyNotebookPages(const QStringList &ids){
+        return changeNotebookPage({{"action","copy_pages"},{"ids",ids}});
+    }
+    Q_INVOKABLE bool cutNotebookPages(const QStringList &ids){
+        return changeNotebookPage({{"action","cut_pages"},{"ids",ids}});
+    }
+    Q_INVOKABLE bool pasteNotebookPages(const QString &after){
+        return changeNotebookPage({{"action","paste_pages"},{"after",after}});
+    }
+    Q_INVOKABLE bool deleteNotebookPages(const QStringList &ids){
+        return changeNotebookPage({{"action","delete_pages"},{"ids",ids}});
+    }
+    Q_INVOKABLE bool setNotebookPagesHidden(const QStringList &ids,bool hidden){
+        return changeNotebookPage({{"action","hide_pages"},{"ids",ids},{"hidden",hidden}});
+    }
+    Q_INVOKABLE bool clearNotebookPageClipboard(){
+        return changeNotebookPage({{"action","clear_page_clipboard"}});
     }
     Q_INVOKABLE bool setNotebookPageSize(QVariantMap options){
         options["action"]="layout";
@@ -1863,6 +1884,15 @@ private:
         if(!applyPageAction(options)){
             if(saving)m_save.start();
             return false;
+        }
+        // Clipboard, reordering and visibility changes on inactive pages
+        // retain the actual editor, its undo history and viewport.
+        const auto catalog=object(canvas_notebook_pages()).toVariantMap();
+        if(catalog.value("active")==m_pages.value("active")){
+            m_pages=catalog;
+            emit notebookPagesChanged();
+            if(saving)m_save.start();
+            return true;
         }
         savePageView();
         setNotebookStatus(tr("Saved on this device"));

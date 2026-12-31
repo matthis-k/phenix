@@ -21,6 +21,8 @@ mod session;
 pub use session::NotebookReadSnapshot;
 mod storage;
 use storage::*;
+mod page_management;
+pub use page_management::PageCopies;
 pub use destinations::{SavedDestination, MAX_DESTINATION_PAYLOAD};
 
 const MAX_LAYOUT: usize = 1024;
@@ -170,6 +172,8 @@ pub struct PageEntry {
     /// Empty if the page has no title of its own.
     pub title: String,
     pub bookmarked: bool,
+    /// Hidden pages remain in the catalog, but are not navigable or exported.
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,7 +345,11 @@ impl Notebook {
     }
 
     pub fn active_page(&self) -> Result<Page> {
-        self.read(|tx| read_page(tx, active_id(tx)?))
+        self.read(|tx| {
+            let id = active_id(tx)?;
+            require_visible_page(tx, id)?;
+            read_page(tx, id)
+        })
     }
 
     pub fn load_page(&self, id: PageId) -> Result<Page> {
@@ -380,6 +388,7 @@ impl Notebook {
     ) -> Result<T> {
         self.write(|tx| {
             save_outgoing(tx, expected, outgoing)?;
+            require_visible_page(tx, target)?;
             let page = read_page(tx, target)?;
             tx.select(&page)?;
             prepare(page)
@@ -468,7 +477,11 @@ impl Notebook {
             for entry in incoming {
                 let page = source.load_page(entry.id)?;
                 after = insert_page_after(tx, Some(after), entry.layout, &entry.title, &page.document)?;
-                first.get_or_insert(Page { info: PageInfo { id: after, layout: entry.layout }, document: page.document });
+                if entry.hidden {
+                    store_page_hidden(tx, after, true)?;
+                } else {
+                    first.get_or_insert(Page { info: PageInfo { id: after, layout: entry.layout }, document: page.document });
+                }
             }
             let page = first.ok_or("no staged pages to import")?;
             tx.select(&page)?;

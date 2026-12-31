@@ -562,3 +562,152 @@ fn equal_files_are_stored_once() -> Result<()> {
     assert_eq!(stored()?, 0);
     Ok(())
 }
+
+#[test]
+fn visibility_selection_and_delete_are_atomic_and_keep_one_visible_page() -> Result<()> {
+    let case = Case::new();
+    let book = Notebook::create(case.file(), PageLayout::default())?;
+    let first = PageId::FIRST;
+    let second = book.append_page(first, None, PageLayout::default())?.info.id;
+    let third = book.append_page(second, None, PageLayout::default())?.info.id;
+    book.switch_page(third, None, second)?;
+    let ink = artwork("unsaved drawing", 42);
+    let refuse = |_: canvas_core::notebook::Page| -> Result<()> { Err("provider refused".into()) };
+    let before = book.catalog()?;
+    assert!(book.set_pages_hidden_prepared(second, Some(&ink), &[second], true, refuse).is_err());
+    assert_eq!(book.catalog()?, before);
+    assert_eq!(book.load_page(second)?.document, Document::default());
+    let replacement = book.set_pages_hidden_prepared(second, Some(&ink), &[second], true, Ok)?.unwrap();
+    assert_eq!(replacement.info.id, third);
+    assert_eq!(book.load_page(second)?.document, ink);
+    assert!(book.switch_page(third, None, second).is_err());
+    assert!(book.set_pages_hidden_prepared(third, None, &[first, third], true, Ok).is_err());
+    assert!(book.delete_pages_prepared(third, &[first, third], Ok).is_err());
+    assert_eq!(book.catalog()?.active, third);
+    assert!(book.delete_pages_prepared(third, &[third], refuse).is_err());
+    assert_eq!(book.catalog()?.pages.len(), 3);
+    let replacement = book.delete_pages_prepared(third, &[third], Ok)?.unwrap();
+    assert_eq!(replacement.info.id, first);
+    assert!(book.load_page(third).is_err());
+    assert!(book.set_pages_hidden_prepared(first, None, &[second], false, Ok)?.is_none());
+    assert_eq!(book.switch_page(first, None, second)?.document, ink);
+    assert!(book.delete_pages_prepared(second, &[first], Ok)?.is_none());
+    assert!(book.delete_pages_prepared(second, &[second], Ok).is_err());
+    book.validate_pages()?;
+    Ok(())
+}
+
+#[test]
+fn copy_is_a_snapshot_and_cut_is_stable_relocation() -> Result<()> {
+    let case = Case::new();
+    let book = Notebook::create(case.file(), PageLayout::default())?;
+    let first = PageId::FIRST;
+    let paper = layout(PageSize::iso_a(3, false).unwrap(), PaperPattern::Grid, PaperSnap::Both);
+    let second = book.append_page_with_document(first, Some(&artwork("first", 1)), paper, artwork("second", 2))?.info.id;
+    book.rename_page(second, "My notes")?;
+    book.bookmark_page(second, true)?;
+    let third = book.append_page(second, None, PageLayout::default())?.info.id;
+    let pending = artwork("live", 3);
+    let copies = book.copy_pages(third, Some(&pending), &[third, second])?;
+    assert_eq!(copies.len(), 2);
+    book.save_active(third, &artwork("changed after copy", 4))?;
+    let before = book.catalog()?;
+    let refuse = |_: canvas_core::notebook::Page| -> Result<()> { Err("provider refused".into()) };
+    assert!(book.paste_pages_prepared(third, None, first, &copies, refuse).is_err());
+    assert_eq!(book.catalog()?, before);
+    let foreign = Notebook::create(case.0.join("other.canvas"), PageLayout::default())?;
+    assert!(foreign.paste_pages_prepared(first, None, first, &copies, Ok).is_err());
+    let pasted = book.paste_pages_prepared(third, None, first, &copies, Ok)?;
+    let order = book.catalog()?.pages;
+    assert_eq!(order.len(), 5);
+    assert_eq!(pasted.info.id, order[1].id);
+    assert_ne!(order[1].id, second);
+    assert_eq!(order[1].title, "My notes");
+    assert_eq!(order[1].layout, paper);
+    assert!(!order[1].bookmarked && !order[1].hidden);
+    assert_eq!(pasted.document, artwork("second", 2));
+    assert_eq!(book.load_page(order[2].id)?.document, pending);
+    assert_eq!(order[3].id, second);
+    assert!(book.move_pages_after(pasted.info.id, &[second, third], third).is_err());
+    book.move_pages_after(pasted.info.id, &[third, second], first)?;
+    let after = book.catalog()?;
+    assert_eq!(after.active, pasted.info.id);
+    assert_eq!(after.pages.iter().map(|p|p.id).collect::<Vec<_>>(), vec![first,second,third,order[1].id,order[2].id]);
+    assert!(after.pages[1].bookmarked);
+    assert_eq!(book.load_page(second)?.document, artwork("second", 2));
+    book.validate_pages()?;
+    Ok(())
+}
+
+#[test]
+fn version_one_notebook_upgrades_transactionally_on_first_hide() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let book = Notebook::create(&path, PageLayout::default())?;
+    let first = PageId::FIRST;
+    let second = book.append_page(first, None, PageLayout::default())?.info.id;
+    {
+        let db = Connection::open(&path)?;
+        db.execute_batch("ALTER TABLE page DROP COLUMN hidden; PRAGMA user_version=1")?;
+    }
+    let version = || -> Result<i64> {
+        Ok(Connection::open(&path)?.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    };
+    let (editor, page) = Notebook::open_editor(&path)?;
+    assert_eq!(page.info.id, second);
+    assert!(editor.catalog()?.pages.iter().all(|page| !page.hidden));
+    editor.rename_page(first, "old format")?;
+    assert_eq!(version()?, 1);
+    let refuse = |_: canvas_core::notebook::Page| -> Result<()> { Err("provider refused".into()) };
+    assert!(editor.set_pages_hidden_prepared(second, None, &[second], true, refuse).is_err());
+    assert_eq!(version()?, 1);
+    assert!(editor.set_pages_hidden_prepared(second, None, &[second], true, Ok)?.is_some());
+    assert_eq!(version()?, 2);
+    let reopened = Notebook::open(&path)?;
+    assert_eq!(reopened.catalog()?.active, first);
+    assert!(reopened.catalog()?.pages[1].hidden);
+    let copy = case.0.join("copy.canvas");
+    reopened.snapshot_to(&copy)?;
+    assert!(Notebook::open(copy)?.catalog()?.pages[1].hidden);
+    Ok(())
+}
+
+#[test]
+fn clipboard_refuses_mixed_editor_and_peer_revisions() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let peer = Notebook::create(&path, PageLayout::default())?;
+    let first = PageId::FIRST;
+    let second = peer.append_page(first, None, PageLayout::default())?.info.id;
+    let (editor, _) = Notebook::open_editor(&path)?;
+    peer.rename_page(first, "peer edit")?;
+    assert!(editor.copy_pages(second, Some(&artwork("live", 1)), &[first,second]).is_err());
+    Ok(())
+}
+
+#[test]
+fn separate_recovery_restores_a_page_deleted_by_a_peer() -> Result<()> {
+    let case = Case::new();
+    let path = case.file();
+    let paper = layout(PageSize::iso_a(3, false).unwrap(), PaperPattern::Grid, PaperSnap::Both);
+    let peer = Notebook::create(&path, paper)?;
+    let first = PageId::FIRST;
+    let second = peer.append_page(first, None, PageLayout::default())?.info.id;
+    peer.switch_page(second, None, first)?;
+    let (editor, page) = Notebook::open_editor(&path)?;
+    let ink = artwork("unsaved ink", 42);
+    peer.delete_pages_prepared(first, &[first], Ok)?;
+    assert!(editor.save_active(first, &ink).is_err());
+    let destination = case.0.join("recovery.canvas");
+    editor.recovery_copy(&destination, page.info, &ink)?;
+    let recovered = Notebook::open(&destination)?;
+    assert_eq!(recovered.label()?.id, peer.label()?.id);
+    assert_eq!(recovered.catalog()?.active, first);
+    assert_eq!(recovered.active_page()?.info.layout, paper);
+    assert_eq!(recovered.active_page()?.document, ink);
+    assert_eq!(recovered.catalog()?.pages.iter().map(|p| p.id).collect::<Vec<_>>(), [second, first]);
+    assert!(peer.load_page(first).is_err());
+    assert_eq!(peer.catalog()?.active, second);
+    recovered.validate_pages()?;
+    Ok(())
+}

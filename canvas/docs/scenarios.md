@@ -57,7 +57,7 @@ it in the log.
 | `touch` | `fingers`: one list of points per finger |
 | `key` | `key` such as `Ctrl+Z`; `press`: `tap`, `down` or `up` |
 | `type` | `text` |
-| `click` | `control` or `at`; `with`: `mouse`, `pen` or `touch` |
+| `click` | `control` or `at`; `with`: `mouse`, `pen` or `touch`; optional `hold_ms` |
 | `wait` | `ms` |
 | `screenshot` | `name` |
 | `expect` | `state`: paths into the state, each with a value or a rule |
