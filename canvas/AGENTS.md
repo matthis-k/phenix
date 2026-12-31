@@ -26,6 +26,8 @@ See [Canvas plugins](docs/plugins.md) and [slots](docs/slots.md).
 
 ## Interaction rules
 
+Apply the [shared UX acceptance contract](docs/ux-acceptance.md) to every tool, workflow and plugin surface. Preserve explicitly approved behavior and review tools individually.
+
 - Stylus creates and edits; touch navigates by default, with opt-in finger drawing. Ignore incidental touch while a pen stroke owns the gesture. Never commit canceled input.
 - Pan/pinch preserve partial construction. Two-/three-finger taps undo/redo only if short, stationary and uncanceled; undo pending construction before undoing committed objects.
 - Shape tools specify semantic capture steps. Use the minimum necessary strokes, immediate valid previews, visible next-step hints, optional adjustment after creation, and a reversible pending state.
