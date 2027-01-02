@@ -22,7 +22,7 @@ pub use session::NotebookReadSnapshot;
 mod storage;
 use storage::*;
 mod page_management;
-pub use page_management::PageCopies;
+pub use page_management::{DeletedPages, PageCopies};
 pub use destinations::{SavedDestination, MAX_DESTINATION_PAYLOAD};
 
 const MAX_LAYOUT: usize = 1024;

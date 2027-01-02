@@ -18,6 +18,8 @@ struct Style {
     Pattern pattern = Pattern::Plain;
     QColor color = QColor("#faf9f4");
     double x = 32., y = 32.;
+    // Invalid follows the paper color.
+    QColor rule;
 
     static Style fromPreferences(const QVariantMap &values) {
         Style s;
@@ -38,7 +40,8 @@ struct Style {
         return s;
     }
 
-    QColor mark() const {
+    QColor mark() const { return rule.isValid() ? rule : automaticMark(); }
+    QColor automaticMark() const {
         // Opaque low-contrast marks, equally usable on light and dark paper.
         auto channel = [light = qGray(color.rgb()) < 128](int c) {
             return (c * 82 + (light ? 255 : 0) * 18) / 100;
@@ -47,7 +50,7 @@ struct Style {
     }
 
     bool operator==(const Style &other) const {
-        return pattern == other.pattern && color == other.color && x == other.x && y == other.y;
+        return pattern == other.pattern && color == other.color && x == other.x && y == other.y && rule == other.rule;
     }
 };
 

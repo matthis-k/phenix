@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "notebook-quick-pages",
-  "description": "Use the notebook grip and quick add with real mouse, pen and touch input; page turns do not create ink.",
+  "description": "Edit, add, turn, hide, copy and delete pages from the quick strip and the page list with mouse, pen and touch. None of it draws ink, and a deletion can be undone.",
   "window": [
     1280,
     800
@@ -52,7 +52,55 @@
     },
     {
       "do": "click",
-      "control": "quickNotebookPage",
+      "control": "quickNotebook-pattern",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "quick-pattern"
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-2",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "paper.pattern": 2,
+        "drawing": false
+      }
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-size",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "quick-size"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-color",
+      "with": "touch"
+    },
+    {
+      "do": "screenshot",
+      "name": "quick-color"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-color",
+      "with": "touch"
+    },
+    {
+      "do": "screenshot",
+      "name": "quick-closed"
+    },
+    {
+      "do": "click",
+      "control": "quickStripAddPage",
       "with": "touch"
     },
     {
@@ -61,12 +109,13 @@
         "page.active": "2",
         "page.count": 2,
         "page.visible_count": 2,
-        "objects.count": 0
+        "objects.count": 0,
+        "paper.pattern": 2
       }
     },
     {
       "do": "click",
-      "control": "previousNotebookPage",
+      "control": "quickPreviousPage",
       "with": "pen"
     },
     {
@@ -79,7 +128,8 @@
     },
     {
       "do": "click",
-      "control": "nextNotebookPage"
+      "control": "quickNextPage",
+      "with": "mouse"
     },
     {
       "do": "expect",
@@ -90,8 +140,8 @@
     },
     {
       "do": "click",
-      "control": "sidebarWidthGrip",
-      "with": "mouse"
+      "control": "quickNotebookPosition",
+      "with": "pen"
     },
     {
       "do": "click",
@@ -112,8 +162,14 @@
       "name": "notebook-page-pattern-cascade"
     },
     {
+      "do": "expect",
+      "state": {
+        "page.active": "1"
+      }
+    },
+    {
       "do": "click",
-      "control": "pagePatternChoice-2",
+      "control": "pagePatternChoice-1",
       "with": "touch"
     },
     {
@@ -121,7 +177,7 @@
       "state": {
         "page.active": "1",
         "objects.count": 1,
-        "paper.pattern": 2,
+        "paper.pattern": 1,
         "drawing": false
       }
     },
@@ -139,12 +195,22 @@
     },
     {
       "do": "click",
-      "control": "pagePatternChoice-0",
+      "control": "pageContextPatternColor",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-pattern-color"
+    },
+    {
+      "do": "click",
+      "control": "pageAppearanceBack",
       "with": "mouse"
     },
     {
       "do": "click",
-      "control": "pageAppearanceBack"
+      "control": "pagePatternChoice-0",
+      "with": "mouse"
     },
     {
       "do": "click",
@@ -184,7 +250,12 @@
     },
     {
       "do": "click",
-      "control": "pageAppearanceBack"
+      "control": "editNotebookPageButton",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-size-cascade"
     },
     {
       "do": "click",
@@ -231,7 +302,8 @@
     },
     {
       "do": "click",
-      "control": "hideSelectedNotebookPages"
+      "control": "hideSelectedNotebookPages",
+      "with": "pen"
     },
     {
       "do": "expect",
@@ -249,7 +321,8 @@
     },
     {
       "do": "click",
-      "control": "unhideSelectedNotebookPages"
+      "control": "unhideSelectedNotebookPages",
+      "with": "mouse"
     },
     {
       "do": "expect",
@@ -266,11 +339,17 @@
     },
     {
       "do": "click",
-      "control": "copySelectedNotebookPages"
+      "control": "copySelectedNotebookPages",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-copied"
     },
     {
       "do": "click",
-      "control": "pasteNotebookPages"
+      "control": "pasteNotebookPages",
+      "with": "mouse"
     },
     {
       "do": "expect",
@@ -289,27 +368,8 @@
     },
     {
       "do": "click",
-      "control": "deleteSelectedNotebookPages"
-    },
-    {
-      "do": "click",
-      "control": "cancelDeleteNotebookPages"
-    },
-    {
-      "do": "expect",
-      "state": {
-        "page.count": 3,
-        "page.active": "3",
-        "objects.count": 1
-      }
-    },
-    {
-      "do": "click",
-      "control": "deleteSelectedNotebookPages"
-    },
-    {
-      "do": "click",
-      "control": "confirmDeleteNotebookPages"
+      "control": "deleteSelectedNotebookPages",
+      "with": "mouse"
     },
     {
       "do": "expect",
@@ -318,6 +378,27 @@
         "page.active": "3",
         "objects.count": 1
       }
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-deleted"
+    },
+    {
+      "do": "click",
+      "control": "undoDeletePages",
+      "with": "pen"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.count": 3,
+        "page.visible_count": 3,
+        "drawing": false
+      }
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-restored"
     }
   ]
 }

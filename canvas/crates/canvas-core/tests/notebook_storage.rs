@@ -586,6 +586,21 @@ fn visibility_selection_and_delete_are_atomic_and_keep_one_visible_page() -> Res
     assert_eq!(book.catalog()?.active, third);
     assert!(book.delete_pages_prepared(third, &[third], refuse).is_err());
     assert_eq!(book.catalog()?.pages.len(), 3);
+    book.bookmark_page(third, true)?;
+    let before = book.catalog()?;
+    let deleted = book.pages_to_delete(third, Some(&ink), &[second, third])?;
+    let replacement = book.delete_pages_prepared(third, &[second, third], Ok)?.unwrap();
+    assert_eq!(replacement.info.id, first);
+    assert!(book.load_page(third).is_err());
+    assert!(book.restore_pages_prepared(first, None, &deleted, refuse).is_err());
+    assert_eq!(book.catalog()?.pages.len(), 1);
+    // Undo returns order, IDs, bookmark, visibility and unsaved ink.
+    let restored = book.restore_pages_prepared(first, None, &deleted, Ok)?.unwrap();
+    assert_eq!((restored.info.id, &restored.document), (third, &ink));
+    assert_eq!(book.catalog()?, before);
+    assert_eq!(book.load_page(third)?.document, ink);
+    assert!(book.restore_pages_prepared(third, None, &deleted, Ok).is_err());
+    book.validate_pages()?;
     let replacement = book.delete_pages_prepared(third, &[third], Ok)?.unwrap();
     assert_eq!(replacement.info.id, first);
     assert!(book.load_page(third).is_err());

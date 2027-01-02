@@ -29,10 +29,14 @@ pub(super) fn apply(s: &mut Session, action: &str, input: &Value) -> Result<bool
         s.page_clipboard = None;
         return Ok(true);
     }
+    if action == "forget_deleted_pages" {
+        s.deleted_pages = None;
+        return Ok(true);
+    }
     if s.diagnostic.is_some() {
         return Err("stop diagnostic recording before managing pages".into());
     }
-    let ids = if action == "paste_pages" { Vec::new() } else {
+    let ids = if matches!(action, "paste_pages" | "restore_pages") { Vec::new() } else {
         let ids = input["ids"].as_array().ok_or("missing page selection")?;
         if ids.is_empty() || ids.len() > 10_000 { return Err("invalid page selection".into()); }
         let ids = ids.iter().map(id).collect::<Result<Vec<_>>>()?;
@@ -71,9 +75,18 @@ pub(super) fn apply(s: &mut Session, action: &str, input: &Value) -> Result<bool
     }
     let contributions = canvas_standard::contributions()?;
     let prepare = |page: Page| Ok((page.info, Editor::new(page.document, contributions)?));
+    if action == "delete_pages" {
+        // Without a copy the deletion is final, which the caller must ask for.
+        let copy = book.pages_to_delete(active, outgoing, &ids);
+        s.deleted_pages = if input["permanent"] == true { copy.ok() } else { Some(copy?) };
+    }
     let replacement = match action {
         "hide_pages" => book.set_pages_hidden_prepared(active, outgoing, &ids, hidden.unwrap(), prepare)?,
         "delete_pages" => book.delete_pages_prepared(active, &ids, prepare)?,
+        "restore_pages" => {
+            let deleted = s.deleted_pages.as_ref().ok_or("no deleted pages to restore")?;
+            book.restore_pages_prepared(active, outgoing, deleted, prepare)?
+        }
         "paste_pages" => match s.page_clipboard.as_ref() {
             Some(PageClipboard::Copy(copies)) => Some(book.paste_pages_prepared(active, outgoing, anchor.unwrap(), copies, prepare)?),
             _ => return Err("page clipboard is empty".into()),
@@ -81,6 +94,7 @@ pub(super) fn apply(s: &mut Session, action: &str, input: &Value) -> Result<bool
         _ => return Err("unknown page management action".into()),
     };
     if let Some((page, editor)) = replacement { s.install_page(page, editor); }
+    if action == "restore_pages" { s.deleted_pages = None; }
     if action == "delete_pages" {
         s.page_history.entries.retain(|(page, _, _)| !ids.contains(page));
         if matches!(s.page_clipboard.as_ref(), Some(PageClipboard::Cut(cut)) if cut.iter().any(|id| ids.contains(id))) {

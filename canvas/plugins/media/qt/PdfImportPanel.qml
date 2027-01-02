@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Phenix.Canvas
+import Phenix.Style as Style
 
 // Where the pages of a PDF go, and which of them.
 ColumnLayout {
@@ -19,17 +20,25 @@ ColumnLayout {
         VectorAction { symbol: "close"; iconColor: panel.chrome.text; Accessible.name: qsTr("Cancel import"); onClicked: panel.finished() }
     }
     Label { text: qsTr("Destination"); Layout.fillWidth: true }
-    ComboBox {
+    Style.ChoiceGroup {
         id: destination
         objectName: "pdfImportDestination"
+        tones: panel.chrome.tones
+        touchTarget: panel.chrome.touchTarget
+        currentIndex: 0
+        onActivated: index => currentIndex = index
         Layout.fillWidth: true
         Accessible.name: qsTr("PDF import destination")
         model: [qsTr("New notebook"), qsTr("After current page")]
     }
     Label { text: qsTr("Layout"); Layout.fillWidth: true }
-    ComboBox {
+    Style.ChoiceGroup {
         id: layout
         objectName: "pdfImportLayout"
+        tones: panel.chrome.tones
+        touchTarget: panel.chrome.touchTarget
+        currentIndex: 0
+        onActivated: index => currentIndex = index
         Layout.fillWidth: true
         Accessible.name: qsTr("PDF layout")
         model: [qsTr("One notebook page per PDF page"), qsTr("Grid on an infinite canvas")]
@@ -49,9 +58,13 @@ ColumnLayout {
         SpinBox { id: columns; objectName: "pdfImportColumns"; from: 1; to: 6; value: 3; Accessible.name: qsTr("Grid columns") }
     }
     Label { text: qsTr("Pages"); Layout.fillWidth: true }
-    ComboBox {
+    Style.ChoiceGroup {
         id: scope
         objectName: "pdfImportPageScope"
+        tones: panel.chrome.tones
+        touchTarget: panel.chrome.touchTarget
+        currentIndex: 0
+        onActivated: index => currentIndex = index
         Layout.fillWidth: true
         Accessible.name: qsTr("Pages to import")
         model: [qsTr("All pages"), qsTr("Page or range")]

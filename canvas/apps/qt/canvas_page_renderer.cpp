@@ -17,6 +17,8 @@ QImage CanvasItem::renderPage(CanvasPageOutput *snapshot,QColor fallback,int lon
     const auto rgb=scene.value("paper_rgb").toArray();
     canvas_paper::Style style;
     style.color=rgb.size()==3?QColor(rgb[0].toInt(),rgb[1].toInt(),rgb[2].toInt()):fallback;
+    const auto rule=scene.value("pattern_rgb").toArray();
+    if(rule.size()==3)style.rule=QColor(rule[0].toInt(),rule[1].toInt(),rule[2].toInt());
     style.pattern=canvas_paper::Pattern(page.value("pattern").toInt());
     style.x=page.value("x").toDouble(32.);style.y=page.value("y").toDouble(32.);
     const auto w=page.value("width_mm").toDouble()*UnitsPerMillimetre;

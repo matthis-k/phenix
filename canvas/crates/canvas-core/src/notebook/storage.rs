@@ -241,6 +241,17 @@ pub(super) fn insert_page_after(
     Ok(id)
 }
 
+/// Put a deleted page back under its own ID. The caller stores the order.
+pub(super) fn insert_page_as(tx: &Transaction<'_>, entry: &PageEntry, document: &Document) -> Result<()> {
+    if page_order(tx)?.len() >= MAX_PAGES {
+        return Err("notebook page count exceeds limit".into());
+    }
+    tx.execute("INSERT INTO page (id,position,title,bookmarked,layout,data) VALUES (?1,?2,?3,?4,?5,'')",
+        params![entry.id.0, MAX_PAGES, entry.title, entry.bookmarked, encode_layout(entry.layout)?])?;
+    if entry.hidden { store_page_hidden(tx, entry.id, true)?; }
+    write_page(tx, entry.id, document, None)
+}
+
 /// What a page holds beside its objects and assets.
 #[derive(Serialize, Deserialize)]
 struct PageData {

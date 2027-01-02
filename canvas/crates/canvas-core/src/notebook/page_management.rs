@@ -18,6 +18,19 @@ impl PageCopies {
     pub fn is_empty(&self) -> bool { self.pages.is_empty() }
 }
 
+/// What a deletion removed, and where it stood, so that it can be undone.
+#[derive(Clone, Debug)]
+pub struct DeletedPages {
+    copies: PageCopies,
+    order: Vec<PageId>,
+    active: PageId,
+}
+
+impl DeletedPages {
+    pub fn len(&self) -> usize { self.copies.len() }
+    pub fn is_empty(&self) -> bool { self.copies.is_empty() }
+}
+
 fn selected(catalog: &PageCatalog, ids: &[PageId]) -> Result<HashSet<PageId>> {
     let set: HashSet<_> = ids.iter().copied().collect();
     if set.is_empty() || set.len() != ids.len() ||
@@ -78,7 +91,7 @@ impl Notebook {
         })
     }
 
-    /// The caller confirms destructive removal. Page children are removed
+    /// Capture `pages_to_delete` first to offer an undo. Page children are removed
     /// explicitly, and shared resource bytes are retained. The whole mutation
     /// rolls back if the new active page cannot be prepared.
     pub fn delete_pages_prepared<T>(
@@ -103,6 +116,46 @@ impl Notebook {
             store_page_order(tx, &order)?;
             drop_unused_content(tx)?;
             Ok(replacement)
+        })
+    }
+
+    /// Capture pages right before they are deleted.
+    pub fn pages_to_delete(&self, expected: PageId, outgoing: Option<&Document>, ids: &[PageId]) -> Result<DeletedPages> {
+        let copies = self.copy_pages(expected, outgoing, ids)?;
+        let order = self.catalog()?.pages.iter().map(|page| page.id).collect();
+        Ok(DeletedPages { copies, order, active: expected })
+    }
+
+    /// Undo a deletion: pages return under their own IDs, so links to them
+    /// work again, next to the neighbour they still have. Page IDs are never
+    /// reused. The page that was being edited is selected again.
+    pub fn restore_pages_prepared<T>(
+        &self, expected: PageId, outgoing: Option<&Document>, deleted: &DeletedPages,
+        prepare: impl FnOnce(Page) -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.write(|tx| {
+            if deleted.copies.notebook != book_id(tx)? {
+                return Err("the deleted pages belong to another notebook".into());
+            }
+            save_outgoing(tx, expected, outgoing)?;
+            let mut order: Vec<_> = read_catalog(tx)?.pages.iter().map(|page| page.id).collect();
+            for (entry, document) in &deleted.copies.pages {
+                insert_page_as(tx, entry, document)?;
+                let before = deleted.order.iter().take_while(|id| **id != entry.id);
+                let at = before.filter_map(|id| order.iter().position(|other| other == id)).last()
+                    .map_or(0, |at| at + 1);
+                order.insert(at, entry.id);
+            }
+            store_page_order(tx, &order)?;
+            let Some((entry, document)) = deleted.copies.pages.iter()
+                .find(|(entry, _)| entry.id == deleted.active && !entry.hidden)
+                else { return Ok(None); };
+            let page = Page {
+                info: PageInfo { id: entry.id, layout: entry.layout },
+                document: document.clone(),
+            };
+            tx.select(&page)?;
+            Ok(Some(prepare(page)?))
         })
     }
 

@@ -4228,13 +4228,13 @@ fn normal_auto_scope_follows_authoring_but_explicit_overrides_win()->Result<()>{
 
     assert_eq!(e.parameter_panel(normal)?.unwrap().values["scope"],"auto");
     e.activate_tool(normal)?;
-    assert!(hint(&e)?.starts_with("Artwork"));
+    assert!(hint(&e)?.starts_with("Drawing"));
     hit(&mut e,130.)?;
     assert_eq!(e.selection(),&[artwork].into());
     e.activate_tool(guide)?;
     e.activate_tool(pan)?;
     e.activate_tool(normal)?;
-    assert!(hint(&e)?.starts_with("Construction"));
+    assert!(hint(&e)?.starts_with("Geometry"));
     assert!(e.selection().is_empty(),"stale artwork shouldn't be editable in Construction");
     assert!(!e.overlay(normal)?.is_empty(),"guides are visible before the first hit");
     hit(&mut e,210.)?;
@@ -4246,7 +4246,7 @@ fn normal_auto_scope_follows_authoring_but_explicit_overrides_win()->Result<()>{
 
     e.activate_tool(pen)?;
     e.activate_tool(normal)?;
-    assert!(hint(&e)?.starts_with("Artwork"));
+    assert!(hint(&e)?.starts_with("Drawing"));
     assert!(e.selection().is_empty(),"stale guide shouldn't be editable in Artwork");
     assert!(e.overlay(normal)?.is_empty(),"artwork scope does not leave guide marks on the page");
     hit(&mut e,210.)?;
@@ -4255,22 +4255,22 @@ fn normal_auto_scope_follows_authoring_but_explicit_overrides_win()->Result<()>{
     e.apply(normal,0,json!({"settings":{"scope":"both"}}))?;
     e.activate_tool(guide)?;
     e.activate_tool(normal)?;
-    assert!(hint(&e)?.starts_with("Artwork and construction"));
+    assert!(hint(&e)?.starts_with("Drawing and geometry"));
     e.apply(normal,0,json!({"region":[{"x":50.,"y":100.},{"x":290.,"y":100.},{"x":290.,"y":240.},{"x":50.,"y":240.}]}))?;
     assert_eq!(e.selection(),&[artwork,reference].into());
     e.apply(normal,0,json!({"settings":{"scope":"artwork"}}))?;
     assert_eq!(e.selection(),&[artwork].into());
     e.activate_tool(guide)?;
     e.activate_tool(normal)?;
-    assert!(hint(&e)?.starts_with("Artwork"));
+    assert!(hint(&e)?.starts_with("Drawing"));
     e.apply(normal,0,json!({"settings":{"scope":"auto"}}))?;
-    assert!(hint(&e)?.starts_with("Construction"));
+    assert!(hint(&e)?.starts_with("Geometry"));
     let mut next=Editor::new(doc.clone(),standard())?;
     next.inherit_selection_preferences(&e);
-    assert!(hint(&next)?.starts_with("Construction"));
+    assert!(hint(&next)?.starts_with("Geometry"));
     e.apply(normal,0,json!({"settings":{"scope":"both"}}))?;
     next.inherit_selection_preferences(&e);
-    assert!(hint(&next)?.starts_with("Artwork and construction"));
+    assert!(hint(&next)?.starts_with("Drawing and geometry"));
     assert_eq!(e.document(),&doc);
     assert!(!e.undo(),"scope changes and tool switches must not insert undo entries");
     Ok(())

@@ -11,17 +11,18 @@ fn eraser_parameters()->Vec<Parameter>{
     use canvas_core::ChoiceIcon;
     vec![
         Parameter::icon_choices("mode","Erase mode",serde_json::json!("stroke"),vec![
-            ("Whole stroke",serde_json::json!("stroke"),ChoiceIcon{path:"M 3.5 17 C 8 6 15.5 6 20.5 15",accent:Some("M 9 8 L 15 16 M 15 8 L 9 16")}),
-            ("Partial stroke",serde_json::json!("partial"),ChoiceIcon{path:"M 3.5 17 Q 6 10 9 10 M 15.5 10 Q 18 11 20.5 15",accent:Some("M 9.5 7.5 H 15 M 9.5 12.5 H 15 M 12.25 6 V 14")}),
-        ]),
+            ("Whole stroke",serde_json::json!("stroke"),ChoiceIcon{path:"M 3 15 C 5 5 9 5 11 12 S 17 19 21 8",accent:Some("M 3 15 C 5 5 9 5 11 12 S 17 19 21 8")}),
+            ("Partial stroke",serde_json::json!("partial"),ChoiceIcon{path:"M 3 15 C 4.2 9 6.2 6.6 8 7.4 M 15.5 15.9 C 18 15.5 19.8 12 21 8",accent:Some("M 10.3 10 L 11 12 M 11.9 14.2 L 12.8 15.4")}),
+        ]).compact_choices(&["Whole","Part"])
+            .describe("Erase a whole freehand stroke, or only the part you touch."),
         Parameter::icon_choices("target","Erase target",serde_json::json!("whole"),vec![
-            ("Whole shape",serde_json::json!("whole"),ChoiceIcon{path:"M 5 5 H 19 V 19 H 5 Z",accent:None}),
-            ("Individual parts",serde_json::json!("parts"),ChoiceIcon{path:"M 5 5 V 19 H 19 V 5",accent:Some("M 7 3 H 17")}),
-        ]).quick("M 5 5 H 19 V 19 H 5 Z M 8 8 L 16 16")
+            ("Whole shape",serde_json::json!("whole"),ChoiceIcon{path:"M 5 5 H 19 V 19 H 5 Z",accent:Some("M 5 5 H 19 V 19 H 5 Z")}),
+            ("Individual parts",serde_json::json!("parts"),ChoiceIcon{path:"M 5 8 V 19 H 19 V 8",accent:Some("M 7.5 4.5 H 16.5")}),
+        ]).quick("M 5 5 H 19 V 19 H 5 Z M 8 8 L 16 16").compact_choices(&["Shape","Edge"])
             .describe("Erase the full shape or only the edges you touch. Individual parts releases the shape constraint as needed."),
         canvas_core::scope_parameter("Erase scope"),
         Parameter::number("radius","Size",10.,1.,100.,&[2.,5.,10.,20.,40.]).logarithmic().slider_style("width").quick("M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 Z M 12 12 H 18").describe("Eraser radius in screen pixels, independent of zoom."),
-        Parameter::toggle("selection_only","Selected objects only",false).quick("M 4 8 V 5 Q 4 4 5 4 H 8 M 16 4 H 19 Q 20 4 20 5 V 8 M 20 16 V 19 Q 20 20 19 20 H 16 M 8 20 H 5 Q 4 20 4 19 V 16").describe("Do not erase objects outside the current selection. An empty selection erases nothing."),
+        Parameter::toggle("selection_only","Selected objects only",false).compact_caption("Selected only","").quick("M 4 8 V 5 Q 4 4 5 4 H 8 M 16 4 H 19 Q 20 4 20 5 V 8 M 20 16 V 19 Q 20 20 19 20 H 16 M 8 20 H 5 Q 4 20 4 19 V 16").describe("Do not erase objects outside the current selection. An empty selection erases nothing."),
     ]
 }
 use canvas_core::SelectionScope as Scope;

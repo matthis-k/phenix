@@ -77,6 +77,9 @@ pub struct PaintCatalog {
     pub presets:Arc<BTreeMap<String,NamedPalette>>,
     pub active:Option<String>,
     pub paper:Option<PaperPaint>,
+    /// Ruling color. Unset follows the paper color automatically.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub pattern:Option<PaperPaint>,
 }
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub struct PaperPaint{pub slot:Option<String>,pub fallback:[u8;3]}
@@ -85,10 +88,12 @@ impl PaintCatalog{
         if self.presets.len()>32{return Err("document palette preset limit exceeded".into());}
         if self.active.as_ref().is_some_and(|key|!self.presets.contains_key(key)){return Err("unknown active palette".into());}
         for (key,preset) in self.presets.iter(){validate_named_color_key(key)?;preset.validate()?;}
-        if let Some(key)=self.paper.as_ref().and_then(|p|p.slot.as_deref()){validate_named_color_key(key)?;}
+        for paint in [&self.paper,&self.pattern].into_iter().flatten(){
+            if let Some(key)=paint.slot.as_deref(){validate_named_color_key(key)?;}
+        }
         Ok(())
     }
-    pub(crate) fn is_empty(&self)->bool{self.presets.is_empty()&&self.active.is_none()&&self.paper.is_none()}
+    pub(crate) fn is_empty(&self)->bool{self.presets.is_empty()&&self.active.is_none()&&self.paper.is_none()&&self.pattern.is_none()}
 }
 impl PaperPaint{
     pub fn resolve(&self,palette:&NamedPalette)->[u8;3]{

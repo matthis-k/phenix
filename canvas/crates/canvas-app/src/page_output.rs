@@ -115,7 +115,9 @@ pub unsafe extern "C" fn canvas_page_output_scene(snapshot: *mut CanvasPageOutpu
         packet["groups"] = json!(order.into_iter().filter_map(|id| groups.remove(&id)).collect::<Vec<_>>());
         attach_coverage_policy(&editor, &mut packet);
         packet["page"] = page_wire(snapshot.info);
-        packet["paper_rgb"] = json!(doc.paint_catalog().paper.as_ref().map(|p| p.resolve(doc.named_palette())));
+        let catalog = doc.paint_catalog();
+        packet["paper_rgb"] = json!(catalog.paper.as_ref().map(|p| p.resolve(doc.named_palette())));
+        packet["pattern_rgb"] = json!(catalog.pattern.as_ref().map(|p| p.resolve(doc.named_palette())));
         geometry_packet(packet, geometry)
     })
 }

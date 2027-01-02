@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Phenix.Style as Style
 import "ThemePalette.js" as Colors
 import "SettingsSpacing.js" as SettingGap
 
@@ -8,6 +9,7 @@ ColumnLayout {
     id: editor
     spacing:SettingGap.related
     required property var paletteEntry
+    required property Style.Tones tones
     required property color surface
     required property color muted
     required property color outline
@@ -56,14 +58,16 @@ ColumnLayout {
         text:editor.configured?qsTr("Edit light and dark variants"):qsTr("Add light and dark variants")
         onClicked:editor.begin()
     }
-    ComboBox {
+    Style.ChoiceGroup {
         objectName:"themeVariantEditorMode"
+        tones:editor.tones
+        touchTarget:48
         visible:!!editor.draft
         Layout.fillWidth:true
         model:[qsTr("Light system mode"),qsTr("Dark system mode")]
         currentIndex:editor.variant==="dark"?1:0
         Accessible.name:qsTr("Theme variant to edit")
-        onActivated:editor.variant=currentIndex===1?"dark":"light"
+        onActivated:index=>editor.variant=index===1?"dark":"light"
     }
     Rectangle {
         Layout.fillWidth:true;implicitHeight:48;radius:8

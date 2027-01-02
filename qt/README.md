@@ -58,6 +58,8 @@ Use `PlainTextField` with `compact`, `unit`, `widthSample` and `targetHeight` fo
 
 ## Color selection
 
+Use `ChoiceGroup` for one choice out of a few fixed ones: joined buttons that stay in sight, with an optional picture each and even rows. It emits `activated(index)` and never changes `currentIndex`, so bind that to the real value. Keep a list or menu for long or open-ended sets.
+
 `ColorSelector` is a host-neutral color selection family. Supply a current QColor, palette choices and swatches; handle `previewed`, `committed`, and `canceled` in the domain owner. The control never writes settings or documents. Its variants share one `ColorDraft` and the same panel/swatches:
 
 | variant | layout |

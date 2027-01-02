@@ -1,6 +1,7 @@
 module Phenix.Style
 Surface 1.0 Surface.qml
 ControlGroup 1.0 ControlGroup.qml
+ChoiceGroup 1.0 ChoiceGroup.qml
 singleton Metrics 1.0 Metrics.qml
 Tones 1.0 Tones.qml
 CatppuccinTones 1.0 CatppuccinTones.qml
