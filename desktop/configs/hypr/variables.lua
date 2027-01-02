@@ -22,6 +22,10 @@ hl.config({
         },
     },
 
+    binds = {
+        movefocus_cycles_fullscreen = true,
+    },
+
     gestures = {
         workspace_swipe_distance = 300,
         workspace_swipe_touch = true,
