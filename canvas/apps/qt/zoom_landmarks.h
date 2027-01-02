@@ -38,6 +38,8 @@ inline bool slowEnough(double velocity,bool latched,double acquire,double releas
 struct Tuning { double acquire, release, fullSpeed, acquireSpeed, releaseSpeed; };
 inline constexpr Tuning zoomTuning{.020,.035,.03,.25,.45};
 inline constexpr double degree=3.14159265358979323846/180.;
+// Twist that two fingers must make before the page starts to turn.
+inline constexpr double twistThreshold=5.*degree;
 inline constexpr Tuning rotationTuning{4.5*degree,7.*degree,5.*degree,45.*degree,70.*degree};
 inline constexpr Tuning diagonalRotationTuning{2.*degree,3.5*degree,5.*degree,45.*degree,70.*degree};
 inline constexpr Tuning panTuning{6.,10.,10.,100.,180.};
@@ -84,6 +86,9 @@ public:
         }else m_correction=0.;
         m_previous=raw;return raw+m_correction;
     }
+    // A movement that starts at this landmark leaves it freely. The block
+    // ends as it does after a release.
+    void leave(double landmark,double raw){reset();m_blocked=landmark;m_previous=raw;}
     void reset(){m_target.reset();m_blocked.reset();m_previous.reset();m_residual=m_travel=m_decay=m_correction=0.;}
     bool latched()const{return m_target.has_value();}
     bool active()const{return latched()||m_decay>0.;}
@@ -95,8 +100,9 @@ private:
 };
 // Keep the raw angle unwrapped so crossing ±180° or completing a
 // full turn is no different from crossing any other landmark.
+inline constexpr double rotationStep=45.*degree;
 inline double rotationSnap(AdaptiveMagnet &magnet,double raw,bool enabled,double velocity){
-    constexpr double step=45.*degree;
+    constexpr double step=rotationStep;
     const auto candidate=std::round(raw/step)*step;
     const auto reference=magnet.target().value_or(candidate);
     const bool cardinal=std::abs(std::remainder(reference,2.*step))<1.e-8;

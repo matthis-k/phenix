@@ -1007,7 +1007,10 @@ bool CanvasItem::inputScenario(const QString &name,const QString &path,const QSt
             return reversed?QJsonArray{y,x}:QJsonArray{x,y};
         };
         const auto start=QPointF(80,100),end=QPointF(120,100);
-        const auto rotatedA=QPointF(100,80),rotatedB=QPointF(100,120);
+        // A quarter turn of the page, after the twist that starts it.
+        const auto quarter=90.*canvas_zoom::degree+canvas_zoom::twistThreshold;
+        const QPointF arm(20.*std::cos(quarter),20.*std::sin(quarter));
+        const auto rotatedA=QPointF(100,100)-arm,rotatedB=QPointF(100,100)+arm;
         handleTouch(QEvent::TouchBegin,{start,end},{},1000,Qt::NoModifier,pair(start,end,false));
         handleTouch(QEvent::TouchUpdate,{rotatedB,rotatedA},{},1040,Qt::NoModifier,pair(rotatedA,rotatedB,true));
         ok &= check(std::abs(viewRotation()-3.14159265358979323846/2.)<1e-8&&
@@ -1030,7 +1033,8 @@ bool CanvasItem::inputScenario(const QString &name,const QString &path,const QSt
             MagnetFrame{85.,90.,true,400},MagnetFrame{80.,999.,false,1000},MagnetFrame{178.,178.,false,25},
             MagnetFrame{179.,180.,true,100},MagnetFrame{-94.,-94.,false,25},MagnetFrame{-93.,-90.,true,100},
             MagnetFrame{-6.,-6.,false,25},MagnetFrame{-4.,0.,true,250}}){
-            const auto [a,b]=makeTouchPair(angle);
+            // The first degrees of a twist do not turn the page.
+            const auto [a,b]=makeTouchPair(angle+canvas_zoom::twistThreshold/canvas_zoom::degree);
             handleTouch(QEvent::TouchUpdate,{a,b},{},turnTimestamp+=dt,Qt::NoModifier,pair(a,b,false));
             const auto wanted=expected*3.14159265358979323846/180.;
             ok &= check((expected==999.||(std::abs(std::remainder(viewRotation()-wanted,2.*3.14159265358979323846))<1.e-8))&&
@@ -1042,6 +1046,18 @@ bool CanvasItem::inputScenario(const QString &name,const QString &path,const QSt
         handleTouch(QEvent::TouchCancel,{},{},turnTimestamp+10,Qt::NoModifier);
         ok &= check(!viewRotationGestureActive()&&!viewRotationSnapLatched()&&resetViewRotation()&&viewRotation()==0.,
             "ending a touch twist clears the level and keeps reset available");
+        // Fingers close together can twist far before the tap is ruled out.
+        handleTouch(QEvent::TouchBegin,{start,end},{},turnTimestamp+=500,Qt::NoModifier,pair(start,end,false));
+        double turnedBefore=0.,largestStep=0.;
+        for(double degrees=2.;degrees<=40.;degrees+=2.){
+            const auto [a,b]=makeTouchPair(degrees);
+            handleTouch(QEvent::TouchUpdate,{a,b},{},turnTimestamp+=8,Qt::NoModifier,pair(a,b,false));
+            largestStep=std::max(largestStep,std::abs(viewRotation()-turnedBefore));turnedBefore=viewRotation();
+        }
+        handleTouch(QEvent::TouchCancel,{},{},turnTimestamp+10,Qt::NoModifier);
+        ok &= check(turnedBefore>.1&&largestStep<2.5*canvas_zoom::degree,"the page starts to turn without a jump");
+        ok &= resetViewRotation();
+        canvas_view(R"({"offset":{"x":0,"y":0},"scale":1})");reload();
         setSnapViewRotation(false);
         const auto savedZoomPreference=snapViewZoom();
         setSnapViewZoom(true);

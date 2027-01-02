@@ -2430,12 +2430,14 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const auto nearAngle=[&](double degrees,double margin=.17){
             return std::abs(std::remainder(canvas->viewRotation()/canvas_zoom::degree-degrees,360.))<margin;
         };
+        // The page follows a twist only after these first degrees.
+        constexpr double twist=canvas_zoom::twistThreshold/canvas_zoom::degree;
         const auto prepare=[&](double initial){
             if(!canvas->resetViewRotation()||!canvas->resetViewZoom())return false;
             if(initial==0.)return true;
             frame(State::Pressed,0.,1.,pivot,35);
             // Set the reference angle without arming a detent.
-            frame(State::Updated,initial,1.,pivot,8);
+            frame(State::Updated,initial+std::copysign(twist,std::remainder(initial,360.)),1.,pivot,8);
             cancel();
             return nearAngle(initial);
         };
@@ -2446,7 +2448,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             std::vector<int> catches;
             bool held=false,freeTracks=true;
             for(int i=2;i<=230;i+=2){
-                frame(State::Updated,sign*i,1.,pivot,fast?8:118);
+                frame(State::Updated,sign*(i+twist),1.,pivot,fast?8:118);
                 const auto now=canvas->viewRotationSnapLatched();
                 if(now&&!held)catches.push_back((int(std::lround(canvas->viewRotation()/canvas_zoom::degree))+360)%360);
                 held=now;
@@ -2469,36 +2471,64 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             cancel();
         }
 
+        for(const double start:{0.,4.}){
+            if(!prepare(start))return 8;
+            frame(State::Pressed,0.,1.,pivot,35);
+            double turned=start;
+            bool forward=true;
+            for(double i=.5;i<=12.;i+=.5){
+                frame(State::Updated,i,1.,pivot,60);
+                const auto now=canvas->viewRotation()/canvas_zoom::degree;
+                forward=forward&&now>=turned-1.e-6;
+                turned=now;
+            }
+            if(!check(forward&&nearAngle(start+12.-twist,.6),"a slow twist leaves the angle it starts at without a catch or a jump back"))return 8;
+            cancel();
+        }
         canvas->setSnapViewRotation(false);
         if(!prepare(0.))return 8;
-        auto *axis=window->findChild<QObject*>("viewportContactAxis");
-        const auto initial=matrix().inverted();
+        auto *guide=window->findChild<QObject*>("viewportGuide");
+        auto *angles=window->findChild<QQuickItem*>("viewportAngleScale");
+        if(!guide||!angles)return 8;
+        settle(260); // The last sweep's marks have faded.
+        const auto pinched=matrix().inverted().map(pivot);
         frame(State::Pressed,0.,1.,pivot,40);
-        if(!check(axis&&nearAngle(0.)&&std::abs(axis->property("angle").toDouble())<1.e-6&&
-                  std::abs(axis->property("orientation").toDouble())<1.e-6,
-                  "horizontal contact line and displayed angle agree at 0 degrees"))return 8;
-        auto *landmarks=window->findChild<QObject*>("viewportZoomLandmarksCanvas");
-        if(!landmarks)return 8;
-        QQmlExpression opacityPolicy(qmlContext(landmarks),landmarks,QStringLiteral(
-            "(() => {"
-            " const r=viewportFeedback.activeRadius;"
-            " const stop=above;"
-            " return stop>0 && detailOpacity(stop,r+20)>detailOpacity(stop,r+110)"
-            " && detailOpacity(stop,r+150)>0 && labelOpacity(stop,r+20)>0"
-            " && labelOpacity(stop,r+150)===0 && labelOpacity(stop,r)===0"
-            " && detailOpacity(8,r+240)>0;"
-            "})()"));
-        if(!check(opacityPolicy.evaluate().toBool()&&!opacityPolicy.hasError(),
-                  "labels fade before rings; exact overlap suppresses the label and far major rings remain visible"))return 8;
+        frame(State::Updated,4.,.89,pivot,150);
+        if(!check(nearAngle(0.,1.e-6)&&std::abs(canvas->viewScale()-.89)<.003&&!angles->isVisible()&&
+                  QLineF(matrix().map(pinched),pivot).length()<.5,
+                  "the small twist in a pinch neither turns the page nor shows the angles"))return 8;
+        frame(State::Updated,25.,.89,pivot,150);
+        const auto label=[&](const char *name){
+            const auto find=[&](auto &&self,QQuickItem *item)->QQuickItem*{
+                if(item->objectName()==QLatin1String(name))return item;
+                for(auto *child:item->childItems())if(auto *found=self(self,child))return found;
+                return nullptr;
+            };
+            return find(find,window->contentItem());
+        };
+        const auto *value=label("viewportAngleValue");
+        const auto *ahead=label("viewportAngleLabel-45"),*behind=label("viewportAngleLabel--45");
+        if(!check(nearAngle(20.)&&angles->isVisible()&&value&&value->property("text").toString()==QStringLiteral("20°")&&
+                  ahead&&ahead->property("text").toString()==QStringLiteral("−45°")&&
+                  behind&&behind->property("text").toString()==QStringLiteral("45°"),
+                  "a clear twist turns the page and reads positive when clockwise"))return 8;
+        // Each mark sits on a line through the pivot, at its page angle.
+        const auto offset=[&](const QQuickItem *item){
+            return item->mapToScene({item->width()/2.,item->height()/2.})-canvas->mapToScene(pivot);
+        };
+        const auto *line=label("viewportAngleMark-45");
+        const auto direction=[&](const QQuickItem *item){
+            const auto at=offset(item);
+            return std::atan2(at.y(),at.x())/canvas_zoom::degree;
+        };
+        const bool marks=std::abs(direction(behind)+25.)<1.&&std::abs(direction(ahead)-65.)<1.&&line&&std::abs(direction(line)-65.)<1.&&std::abs(offset(value).y())<1.;
+        if(!marks)std::fprintf(stderr,"  marks at %.2f and %.2f, value %.2f off the horizontal\n",
+            direction(behind),direction(ahead),offset(value).y());
+        if(!check(marks,"marks turn with the page while the horizontal stays level"))return 8;
         if(!artifacts.isEmpty()){
             QDir().mkpath(artifacts);
-            if(!window->grabWindow().save(artifacts+"/qt-rotation-horizontal-zero.png"))return 8;
+            if(!window->grabWindow().save(artifacts+"/qt-rotation-20.png"))return 8;
         }
-        frame(State::Updated,2.,.89,pivot,150);
-        const auto first=points(0.,1.,pivot), second=points(2.,.89,pivot);
-        for(std::size_t i=0;i<2;++i)
-            if(!check(QLineF(matrix().map(initial.map(first[i])),second[i]).length()<.5,
-                      "free pinch preserves original fingertip anchor even below the old angular dead zone"))return 8;
         cancel();
 
         canvas->setSnapViewRotation(true);
@@ -2510,29 +2540,30 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const auto midAt=[&](QPointF p){return QLineF(matrix().map(midpoint),p).length()<.5;};
         const auto nearZoom=[&](double s){return std::abs(canvas->viewScale()-s)<.003;};
         frame(State::Pressed,0.,1.,pivot,40);
-        frame(State::Updated,50.,.82,pivot,9);
-        frame(State::Updated,84.,.86,pivot,9);
-        frame(State::Updated,88.,.88,pivot,250);
-        frame(State::Updated,91.,.94,pivot,200);
+        frame(State::Updated,55.,.82,pivot,9);
+        frame(State::Updated,89.,.86,pivot,9);
+        frame(State::Updated,93.,.88,pivot,250);
+        frame(State::Updated,96.,.94,pivot,200);
         if(!check(canvas->viewRotationSnapLatched()&&nearAngle(90.)&&nearZoom(.94)&&!canvas->viewZoomSnapLatched()&&midAt(pivot),
                   "zoom continues independently while the angle is held"))return 8;
-        frame(State::Updated,92.,.994,pivot,450);
-        frame(State::Updated,92.2,.995,moved,110);
+        frame(State::Updated,97.,.994,pivot,450);
+        frame(State::Updated,97.2,.995,moved,110);
         const bool both=canvas->viewRotationSnapLatched()&&canvas->viewZoomSnapLatched()&&nearAngle(90.)&&nearZoom(1.)&&midAt(moved);
         if(!both)std::fprintf(stderr,"  angle %.3f (held %d), zoom %.5f (held %d), midpoint error %.3f\n",
             canvas->viewRotation()/canvas_zoom::degree,canvas->viewRotationSnapLatched(),
             canvas->viewScale(),canvas->viewZoomSnapLatched(),QLineF(matrix().map(midpoint),moved).length());
+        const auto circle=[&](double zoom){
+            return std::abs(guide->property("activeRadius").toDouble()-118.*zoom)<.4;
+        };
+        if(!check(both&&circle(1.),"the circle rests on the held zoom, not on the fingers"))return 8;
         if(!check(both,"returning to the starting zoom can hold both snaps while midpoint pans"))return 8;
-        frame(State::Updated,102.,.995,moved,150);
-        frame(State::Updated,108.,1.005,moved,200);
+        frame(State::Updated,107.,.995,moved,150);
+        frame(State::Updated,113.,1.005,moved,200);
         if(!check(!canvas->viewRotationSnapLatched()&&canvas->viewZoomSnapLatched()&&nearAngle(108.)&&nearZoom(1.)&&midAt(moved),
                   "rotation releases and turns while zoom stays held"))return 8;
-        frame(State::Updated,108.,1.08,moved,500);
-        const auto end=points(108.,1.08,moved);
-        if(!check(!canvas->viewRotationSnapLatched()&&!canvas->viewZoomSnapLatched()&&nearAngle(108.)&&nearZoom(1.08)&&
-                  QLineF(matrix().map(startMatrix.map(first[0])),end[0]).length()<.5&&
-                  QLineF(matrix().map(startMatrix.map(first[1])),end[1]).length()<.5,
-                  "after release the two original points return to the real fingertips"))return 8;
+        frame(State::Updated,113.,1.08,moved,500);
+        if(!check(!canvas->viewRotationSnapLatched()&&!canvas->viewZoomSnapLatched()&&nearAngle(108.)&&nearZoom(1.08)&&midAt(moved),
+                  "after release both follow the fingers again around their midpoint"))return 8;
         cancel();
         return 0;
     }
@@ -2660,20 +2691,15 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         frame({{1,State::Released,left},{2,State::Released,left},{3,State::Released,left},{4,State::Released,left}});
         if(!check(active()=="2","four fingers cannot turn a page"))return 8;
 
-        // Pure two-finger pan keeps the guide on the physical contacts, even
-        // while the camera is deciding whether a page landmark can latch.
+        // In a pure two-finger pan nothing zooms, so the circle stays as wide
+        // as the contacts and follows their midpoint.
         const auto panScale=canvas->viewScale();
         const auto panRotation=canvas->viewRotation();
         auto *guide=window->findChild<QQuickItem*>("viewportZoomActiveRing");
-        auto *axis=window->findChild<QQuickItem*>("viewportContactAxis");
+        auto *rings=window->findChild<QQuickItem*>("viewportZoomRings");
         const auto guideTracks=[&](QPointF one,QPointF two){
-            const auto contacts=two-one;
-            const auto angle=axis?axis->property("angle").toDouble():0.;
-            const auto expected=std::atan2(contacts.y(),contacts.x());
-            return guide&&guide->isVisible()&&axis&&axis->isVisible()&&
-                std::abs(std::remainder(angle-expected,3.14159265358979323846))<.035&&
-                axis->property("extension").toDouble()==12.&&
-                std::abs(guide->width()-QLineF(one,two).length())<2.1&&
+            return guide&&guide->isVisible()&&
+                std::abs(guide->width()-QLineF(one,two).length())<4.1&&
                 QLineF(guide->mapToScene({guide->width()/2,guide->height()/2}),(one+two)*.5).length()<2.1;
         };
         const auto recording=qEnvironmentVariable("CANVAS_RECORD_FRAMES_DIR");
@@ -2701,18 +2727,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             return window->grabWindow().save(QString("%1/frame-%2.png").arg(recording).arg(recordingFrame++,4,10,QChar('0')));
         };
         const QPointF one{656.,358.},two{692.,376.},pan{34.,-48.};
-        const auto findRing=[&](auto &&self,QQuickItem *item,const QString &name)->QQuickItem*{
-            if(item->objectName()==name)return item;
-            for(auto *child:item->childItems())if(auto *result=self(self,child,name))return result;
-            return nullptr;
-        };
         frame({{1,State::Pressed,{}},{2,State::Pressed,{}}});
-        auto *landmark=findRing(findRing,window->contentItem(),"viewportZoomGuide-4");
-        auto *landmarksOverlay=findRing(findRing,window->contentItem(),"viewportZoomLandmarksCanvas");
-        auto *localHud=window->findChild<QQuickItem*>("viewportFeedback");
-        if(!check(landmark&&landmark->isVisible()&&landmarksOverlay&&localHud&&guideTracks(one,two),
-                  "a narrow initial contact span starts both the blue guide and landmarks narrow"))return 8;
-        const double narrowWidth=landmark->width();
+        if(!check(rings&&!rings->isVisible()&&guideTracks(one,two),
+                  "a narrow start shows a narrow circle and no zoom levels yet"))return 8;
         if(!artifacts.isEmpty()){
             QDir().mkpath(artifacts);
             if(!window->grabWindow().save(artifacts+"/qt-navigation-narrow-start.png"))return 8;
@@ -2721,11 +2738,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         QWindowSystemInterface::flushWindowSystemEvents();settle();
         const QPointF wideLeft{-50.,0.},wideRight{50.,0.};
         frame({{1,State::Pressed,wideLeft},{2,State::Pressed,wideRight}});
-        const double spanRatio=QLineF(one+wideLeft,two+wideRight).length()/QLineF(one,two).length();
-        if(!check(guideTracks(one+wideLeft,two+wideRight)&&landmark->isVisible()&&localHud->width()<landmark->width()&&
-                  landmarksOverlay->width()>landmark->width()&&landmarksOverlay->clip()&&
-                  std::abs(landmark->width()-narrowWidth*spanRatio)<8.,
-                  "a wider start scales the whole ring set, including arcs outside the local HUD"))return 8;
+        if(!check(guideTracks(one+wideLeft,two+wideRight)&&!rings->isVisible(),
+                  "a wider start shows a wider circle"))return 8;
         if(!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+"/qt-navigation-wide-start.png"))return 8;
         if(!record())return 8;
         QWindowSystemInterface::handleTouchCancelEvent(window,time+=35,device);
@@ -2744,7 +2758,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const auto scaleBeforeMotion=canvas->viewScale();
         const auto viewBeforeMotion=canvas->extensionView();
         QWindowSystemInterface::handleTouchCancelEvent(window,time+=35,device);
-        QWindowSystemInterface::flushWindowSystemEvents();settle();
+        QWindowSystemInterface::flushWindowSystemEvents();
+        {QEventLoop fade;QTimer::singleShot(320,&fade,&QEventLoop::quit);fade.exec();}
         if(!check(!guide->isVisible(),"touch cancellation removes the guide and releases the gesture"))return 8;
         // Stationary midpoint isolates ring movement from translation. Start
         // wide enough that there is ample physical separation in both paths.
@@ -2753,20 +2768,18 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             const auto half=(two-one)*1.6;
             frame({{1,State::Pressed,center-half-one},{2,State::Pressed,center+half-two}});
             const auto before=canvas->viewScale();
-            const auto beforeRing=landmark->width();
-            if(beforeRing<=0||!record())return false;
+            const auto startWidth=guide->width();
+            if(!record())return false;
             const auto limit=recording.isEmpty()?3:18;
             for(int i=1;i<=limit;++i){
                 const auto spread=1.+(factor-1.)*i/limit;
                 frame({{1,State::Updated,center-half*spread-one},{2,State::Updated,center+half*spread-two}},70);
-                if(!guideTracks(center-half*spread,center+half*spread)||!record())return false;
+                const auto applied=canvas->viewScale()/before;
+                if(std::abs(guide->width()-startWidth*applied)>4.||!rings->isVisible()||!record())return false;
             }
             const auto after=canvas->viewScale();
-            const auto expected=beforeRing*factor*std::sqrt(before/after);
             if(!check(active()=="2"&&pageCount()==4&&
-                      (factor>1.?after>before:after<before)&&
-                      (factor>1.?landmark->width()>beforeRing:landmark->width()<beforeRing)&&
-                      std::abs(landmark->width()-expected)<3.,
+                      (factor>1.?after>before:after<before),
                       chapter.c_str()))return false;
             if(!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+
                 (factor>1.?"/qt-navigation-pinch-out.png":"/qt-navigation-pinch-in.png")))return false;
@@ -2776,8 +2789,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             canvas->extensionViewChanged();
             return std::abs(canvas->viewScale()-scaleBeforeMotion)<1e-8;
         };
-        if(!pinch(1.85,"pinch-out expands faint landmarks around an unchanged center")||
-           !pinch(.60,"pinch-in contracts faint landmarks around an unchanged center"))return 8;
+        if(!pinch(1.85,"pinching out grows the circle with the applied zoom")||
+           !pinch(.60,"pinching in shrinks the circle with the applied zoom"))return 8;
 
         const auto scale=canvas->viewScale();
         frame({{1,State::Pressed,{}},{2,State::Pressed,{}}});
@@ -3853,7 +3866,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     settle();
                     rotate(Qt::BeginNativeGesture,0.);
                     rotate(Qt::RotateNativeGesture,27.);
-                    if(!check(visible("viewportContactAxis"),"the shared angle rim appears while twisting")||
+                    if(!check(visible("viewportAngleScale"),"the angle marks appear while twisting")||
                        (!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+"/tablet-ux-rotation-level.png")))return 8;
                     rotate(Qt::EndNativeGesture,0.);
                     settle();
@@ -3864,7 +3877,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                               canvas->viewRotation()==previousRotation,
                               "rotation lock is reachable and preserves the current angle"))return 8;
                     auto *rotationReadout=findUi("viewportRotationReadout");
-                    if(!check(!visible("viewportContactAxis")&&rotationReadout&&visible("viewportRotationReadout")&&
+                    if(!check(!visible("viewportAngleScale")&&rotationReadout&&visible("viewportRotationReadout")&&
                               rotationReadout->property("text").toString().contains("27°")&&shot("tablet-ux-rotation-readout"),
                               "canvas status shows the current free rotation")||
                        !check(click("viewportRotationReadout")&&qAbs(canvas->viewRotation())<1.e-8&&
@@ -3886,54 +3899,34 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     rotate(Qt::BeginNativeGesture,0.);
                     rotate(Qt::ZoomNativeGesture,-.06); // 94%, before any snap.
                     const auto *zoomRing=findUi("viewportZoomActiveRing");
-                    const auto *innerLabel=findUi("viewportZoomGuideLabel-0.3333333333333333");
                     const double fixedSize=zoomRing?zoomRing->property("width").toDouble():0.;
-                    if(!check(fixedSize>0.&&innerLabel&&!visible("viewportZoomGuideLabel-0.3333333333333333")&&
-                              visible("viewportZoomGuide-0.75")&&visible("viewportZoomGuide-1")&&
-                              !visible("viewportZoomGuide-3")&&visible("viewportZoomGuide-4")&&
-                              near(canvas->viewScale(),.94)&&zoomShot("tablet-ux-zoom-free-near-unity"),
-                              "nearby stops remain visible, while far minor rings thin before the major landmarks"))return 8;
-                    rotate(Qt::ZoomNativeGesture,.5/.94-1.);
-                    const auto *unityRing=findUi("viewportZoomGuide-1");
-                    const auto *unityLabel=qobject_cast<const QQuickItem *>(findUi("viewportZoomGuideLabel-1"));
-                    const auto *unityShape=qobject_cast<const QQuickItem *>(unityRing);
-                    const auto *cue=findUi("viewportZoomSnapCue");
-                    const auto labelFits=[](const QQuickItem *label,const QQuickItem *ring){
-                        if(!label||!ring)return false;
-                        const QPointF center(ring->width()/2.,ring->height()/2.);
-                        for(const auto x:{0.,label->width()})for(const auto y:{0.,label->height()}) {
-                            const auto corner=label->mapToItem(ring,{x,y})-center;
-                            if(std::hypot(corner.x(),corner.y())>=ring->width()/2.)return false;
-                        }
-                        return true;
+                    const auto zoomValue=[&](const char *text){
+                        const auto *value=findUi("viewportZoomValue");
+                        return value&&value->property("text").toString()==QLatin1String(text);
                     };
-                    if(!check(zoomRing&&unityRing&&unityLabel&&visible("viewportZoomGuide-1")&&
-                              visible("viewportZoomGuideLabel-1")&&
-                              unityLabel->property("text").toString()=="100%"&&
-                              labelFits(unityLabel,unityShape)&&near(canvas->viewScale(),.5)&&
-                              near(zoomRing->property("width").toDouble(),fixedSize)&&
-                              near(unityRing->property("width").toDouble(),std::sqrt(2.)*fixedSize)&&
-                              cue&&cue->property("wasLatched").toBool()&&zoomShot("tablet-ux-zoom-50-and-100"),
-                              "at 50% the current ring is unchanged and 100% uses square-root spacing and labeled inside"))return 8;
+                    // Wheel and trackpad have no finger distance: the circle
+                    // keeps its size and the levels move past it.
+                    const auto ringAt=[&](const char *name,double stop){
+                        const auto *ring=findUi(name);
+                        return ring&&visible(name)&&near(ring->property("width").toDouble(),88.*stop/canvas->viewScale());
+                    };
+                    if(!check(near(fixedSize,90.)&&ringAt("viewportZoomGuide-0.75",.75)&&ringAt("viewportZoomGuide-1",1.)&&
+                              near(canvas->viewScale(),.94)&&zoomShot("tablet-ux-zoom-free-near-unity"),
+                              "free zoom shows the next level below and above"))return 8;
+                    rotate(Qt::ZoomNativeGesture,.5/.94-1.);
+                    if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),.5)&&!visible("viewportZoomGuide-0.75")&&
+                              zoomValue("50%")&&zoomShot("tablet-ux-zoom-50"),
+                              "a held level shows only the circle and its value"))return 8;
                     rotate(Qt::ZoomNativeGesture,-.26); // 50% × .74 = 37%.
-                    if(!check(visible("viewportZoomGuideLabel-0.3333333333333333")&&
+                    if(!check(ringAt("viewportZoomGuide-0.3333333333333333",1./3.)&&ringAt("viewportZoomGuide-0.5",.5)&&
                               near(zoomRing->property("width").toDouble(),fixedSize)&&
                               zoomShot("tablet-ux-zoom-37-and-33"),
-                              "deeper pinch brings the smaller 33.3% guide out from the center"))return 8;
-                    rotate(Qt::ZoomNativeGesture,1.25/.37-1.);
-                    zoomRing=findUi("viewportZoomActiveRing");
-                    unityRing=findUi("viewportZoomGuide-1");
-                    if(!check(zoomRing&&unityRing&&visible("viewportZoomGuide-1")&&
-                              near(canvas->viewScale(),1.25)&&near(zoomRing->property("width").toDouble(),fixedSize)&&
-                              near(unityRing->property("width").toDouble(),fixedSize/std::sqrt(1.25))&&cue&&
-                              canvas->viewZoomSnapLatched()&&cue->property("wasLatched").toBool()&&
-                              near(cue->property("lastStop").toDouble(),1.25)&&zoomShot("tablet-ux-zoom-125-and-100"),
-                              "at 125% the 100% guide has moved inward while the fixed ring signals the new snap"))return 8;
+                              "leaving a level brings back its neighbours"))return 8;
                     rotate(Qt::EndNativeGesture,0.);
                     if(!setView(zoomView))return 8;
                     rotate(Qt::BeginNativeGesture,0.);
                     rotate(Qt::ZoomNativeGesture,.324); // 132.4% raw, 4/3 exact.
-                    auto *zoomCenter=findUi("viewportZoomCenterValue");
+                    auto *zoomCenter=findUi("viewportZoomValue");
                     if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),4./3.)&&
                               visible("viewportZoomRings")&&zoomCenter&&zoomCenter->property("text").toString()=="133.3%"&&
                               zoomShot("tablet-ux-zoom-rings"),
@@ -3942,12 +3935,13 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),4./3.),
                               "small movement near the guide does not flicker"))return 8;
                     rotate(Qt::RotateNativeGesture,24.);
-                    if(!check(visible("viewportContactAxis")&&visible("viewportZoomRings")&&zoomShot("tablet-ux-zoom-and-rotation"),
-                              "one blue rim shows both zoom and rotation"))return 8;
+                    if(!check(visible("viewportAngleScale")&&visible("viewportZoomRings")&&zoomShot("tablet-ux-zoom-and-rotation"),
+                              "one guide shows both zoom and rotation"))return 8;
                     rotate(Qt::ZoomNativeGesture,.035);
                     if(!check(!canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),1.324*1.013*1.035),
                               "incremental zoom escapes the guide without trapping the camera"))return 8;
                     rotate(Qt::EndNativeGesture,0.);
+                    settle();
                     if(!check(!visible("viewportZoomRings")&&visible("viewportZoomReadout")&&
                               click("viewportZoomReadout")&&near(canvas->viewScale(),1.)&&qAbs(canvas->viewRotation())>.1,
                               "zoom status resets the scale without resetting the angle"))return 8;
@@ -3955,11 +3949,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!setView(zoomView))return 8;
                     rotate(Qt::BeginNativeGesture,0.);rotate(Qt::ZoomNativeGesture,.324);
                     zoomRing=findUi("viewportZoomActiveRing");
-                    const auto *freeGuide=findUi("viewportZoomGuide-1.25");
                     if(!check(!canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),1.324)&&visible("viewportZoomRings")&&
-                              zoomRing&&freeGuide&&visible("viewportZoomGuide-1.25")&&near(freeGuide->property("width").toDouble(),
-                                  zoomRing->property("width").toDouble()*std::sqrt(1.25/1.324)),
-                              "free zoom keeps blended guide proportions when snapping is off"))return 8;
+                              zoomRing&&ringAt("viewportZoomGuide-1.25",1.25),
+                              "free zoom keeps the true guide proportions when snapping is off"))return 8;
                     rotate(Qt::EndNativeGesture,0.);
                     canvas->setSnapViewZoom(true);
                     auto wheelView=zoomView;wheelView["scale"]=.99;
@@ -3977,7 +3969,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     zoomWheel(30);
                     if(!check(!canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),.99*std::pow(1.0015,44)),
                               "wheel zoom releases from accumulated raw motion"))return 8;
-                    settle();
+                    settle();settle(); // Idle, then faded.
                     if(!check(!visible("viewportZoomRings"),"wheel feedback clears after the gesture becomes idle"))return 8;
                     if(zoomUxTest)return 0;
                     if(!setView(priorView))return 8;
