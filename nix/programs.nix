@@ -14,7 +14,10 @@ let
   # The rules for a program's plugin list are the same everywhere.
   pluginList = import ./plugin-list.nix inputs.nixpkgs.lib;
   programs = {
-    agent = load ../agent { inherit pluginList; };
+    agent = load ../agent {
+      inherit (inputs) nix-index-database;
+      inherit pluginList;
+    };
 
     qt = load ../qt { inherit (inputs) flake-parts; };
 

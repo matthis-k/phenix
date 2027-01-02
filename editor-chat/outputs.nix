@@ -10,13 +10,15 @@ let
   system = "x86_64-linux";
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  inherit (phenix-ai.packages.${system}) phenix-agent;
+  inherit (phenix-ai.packages.${system}) phenix-agent phenix-agent-shell;
   source = lib.cleanSource ./.;
   revision = phenix-ai.rev or "dirty";
 
   # The editor forwards ACP. It owns no provider sign-in, model or permission.
   launcher = pkgs.writeShellApplication {
     name = "phenix-nvim-agent";
+    # The agent looks for it on PATH.
+    runtimeInputs = [ phenix-agent-shell ];
     text = ''
       umask 077
       # The name is older than this launcher. Sign-ins and chats are here.

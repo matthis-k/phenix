@@ -239,6 +239,7 @@ they wrote with your permissions.
 Set `PHENIX_SHELL=1` to let chats and writing agents run any command **with your
 permissions and without asking**; read
 [what that means](../agent/packages/phenix-agent-cli/README.md#agents-and-reviews) first.
+Nix fetches the programs that a command needs.
 
 ### Project files
 

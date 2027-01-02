@@ -18,6 +18,7 @@ use std::{
 };
 
 pub const SHELL: &str = "shell";
+const NIX_SHELL: &str = "phenix-agent-shell";
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const KEEP: (usize, usize) = (8 * 1024, 16 * 1024);
 /// A variable with such a name probably holds a secret. This avoids accidents;
@@ -48,11 +49,17 @@ fn is_secret(name: &str) -> bool {
     !name.starts_with("GIT_CONFIG_KEY_") && SECRET.iter().any(|part| name.contains(part))
 }
 
-/// Models write for bash. Other systems than NixOS may have only `sh`.
+/// The first of these that is installed. `phenix-agent-shell` is bash with the
+/// project's development shell, in which Nix fetches missing programs. Models
+/// write for bash, but other systems than NixOS may have only `sh`.
 fn program() -> &'static str {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path).any(|directory| directory.join("bash").is_file());
-    if found { "bash" } else { "sh" }
+    let installed =
+        |name: &&str| std::env::split_paths(&path).any(|directory| directory.join(name).is_file());
+    [NIX_SHELL, "bash"]
+        .into_iter()
+        .find(installed)
+        .unwrap_or("sh")
 }
 
 impl Terminal {
@@ -137,8 +144,22 @@ impl SessionPlugin for Shell {
             _ => return Ok(parts),
         };
         let program = program();
+        let (language, tools) = if program == NIX_SHELL {
+            (
+                "bash",
+                "It has the project's default Nix development shell, if there is one. Use any \
+                 program without installing it: Nix fetches a missing one from nixpkgs when you \
+                 call it. If `make`, `xargs`, an `sh` script or a program does not find a command, \
+                 call that command once yourself, such as `jq --version`; then they find it too. \
+                 Get libraries with `nix-shell -p`, such as `nix-shell -p \
+                 'python3.withPackages (p: [ p.numpy ])' --run 'python3 a.py'`. Never install \
+                 globally. ",
+            )
+        } else {
+            (program, "")
+        };
         let description = format!(
-            "Run a {program} command and get its exit status and output. {note} Each call is a new \
+            "Run a {language} command and get its exit status and output. {note} {tools}Each call is a new \
              shell without input: `cd` and variables do not last, and what still runs in the \
              background is ended. A command may take {} minutes. The middle of a long output is \
              left out. Commands have the permissions of the user and nobody checks them first. \

@@ -825,6 +825,22 @@ get none.
 - If an agent commits or switches branches in its worktree, Phenix moves `HEAD` back and
   keeps the files, because it commits them itself.
 
+If `phenix-agent-shell` is on `PATH`, Nix provides the tools. The editor always includes it;
+elsewhere install `phenix#phenix-agent-shell`. Then:
+
+- A command has the project's development shell: the `.envrc` if you allowed it with
+  `direnv`, or else the default shell of the closest `flake.nix`. **Its `shellHook` runs with
+  the first command, also in a project that you only wanted to look at.** The shell is
+  evaluated again only when a tracked `.nix` or lock file changes. If a flake has only
+  named shells, the model is told their names.
+- A missing command is fetched from the nixpkgs that Phenix was built with, and then runs.
+  If several packages have it and none is the obvious one, the model gets the list.
+- Inside `make`, `xargs`, `sh` scripts or Python a missing command still fails the first time. The
+  model is told to call it once itself; from then on it is found there too.
+- Libraries come from `nix-shell -p`. Nothing is installed in your profile. Links to fetched
+  programs and the kept development shells are in `~/.cache/phenix/agent-shell`.
+- Programs that are not in nixpkgs or are unfree, and services, are not provided.
+
 Agents with files can also search them (`code-search`) and measure lines and nesting
 (`code-size`). Both leave out files that Git ignores.
 
