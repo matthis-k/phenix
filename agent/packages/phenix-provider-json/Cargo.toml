@@ -9,3 +9,6 @@ phenix-graph = { path = "../phenix-graphs" }
 phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "86e6b6f9df41b9da06f80cf35af46dc0b565bae0" }
 serde = "1"
 serde_json = "1"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }

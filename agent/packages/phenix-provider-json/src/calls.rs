@@ -2,7 +2,7 @@
 //! may request several. The agent loop runs one at a time, so the rest wait.
 use crate::{Binding, fail};
 use phenix_agent::{ToolCall, ToolResult, model::ModelProblem};
-use phenix_graph::{ContractValue, Failure};
+use phenix_graph::Failure;
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -62,13 +62,17 @@ impl Calls {
             return Err(fail("the previous tool calls have no results yet"));
         }
         let mut rejections = Vec::new();
+        let mut last = "";
         for request in requests {
             match self.decode(&request) {
                 Ok(call) => self.waiting.push_back((request.id, call)),
-                Err(reason) => rejections.push(Rejection {
-                    id: request.id,
-                    reason,
-                }),
+                Err((code, reason)) => {
+                    last = code;
+                    rejections.push(Rejection {
+                        id: request.id,
+                        reason,
+                    });
+                }
             }
         }
         if !self.waiting.is_empty() {
@@ -76,8 +80,9 @@ impl Calls {
         } else if !rejections.is_empty() {
             self.unusable_answers += 1;
             if self.unusable_answers >= MAX_UNUSABLE_ANSWERS {
-                return Err(ModelProblem::new(
-                    "The model repeatedly requested tools incorrectly. Send again, or choose another model.",
+                return Err(ModelProblem::detailed(
+                    "The model repeatedly requested tools incorrectly. Send again, or choose another model",
+                    [last],
                 )
                 .into());
             }
@@ -104,7 +109,8 @@ impl Calls {
         Ok(running)
     }
 
-    fn decode(&self, request: &ToolRequest) -> Result<ToolCall, String> {
+    /// The error has a code for the user and a sentence for the model.
+    fn decode(&self, request: &ToolRequest) -> Result<ToolCall, (&'static str, String)> {
         let binding = self
             .bindings
             .iter()
@@ -112,24 +118,35 @@ impl Calls {
             .find(|(index, _)| tool_name(*index) == request.name)
             .map(|(_, binding)| binding)
             .ok_or_else(|| match self.bindings.len() {
-                0 => "No tools are available. Answer without one.".to_owned(),
-                _ => format!("Unknown tool. Use one of these names: {}.", self.names()),
+                0 => (
+                    "no-tools",
+                    "No tools are available. Answer without one.".to_owned(),
+                ),
+                _ => (
+                    "unknown-tool",
+                    format!("Unknown tool. Use one of these names: {}.", self.names()),
+                ),
             })?;
         request
             .arguments
             .as_ref()
-            .ok_or_else(|| "the arguments are not valid JSON".to_owned())
-            .and_then(|arguments| {
-                let text = binding.descriptor().arguments == String::schema();
-                let once = text.then(|| wrapped_twice(arguments)).flatten();
-                let arguments = once.as_ref().unwrap_or(arguments);
-                binding.call(arguments).map_err(|error| error.to_string())
+            .ok_or_else(|| {
+                (
+                    "invalid-json",
+                    "the arguments are not valid JSON".to_owned(),
+                )
             })
-            .map_err(|error| {
-                format!(
+            .and_then(|arguments| {
+                binding
+                    .call(arguments)
+                    .map_err(|error| ("invalid-arguments", error.to_string()))
+            })
+            .map_err(|(code, error)| {
+                let reason = format!(
                     "The tool did not run: {error}. Its arguments must match this JSON schema: {}",
                     binding.parameters()
-                )
+                );
+                (code, reason)
             })
     }
 
@@ -140,12 +157,4 @@ impl Calls {
         });
         names.collect::<Vec<_>>().join(", ")
     }
-}
-/// Some models put the arguments of a text tool into their own text:
-/// `{"value": "{\"value\": \"src\"}"}`. Returns the inner arguments.
-fn wrapped_twice(arguments: &Value) -> Option<Value> {
-    let text = arguments.get("value")?.as_str()?;
-    let inner: Value = serde_json::from_str(text).ok()?;
-    let one = inner.as_object()?.len() == 1;
-    (one && inner["value"].is_string()).then_some(inner)
 }
