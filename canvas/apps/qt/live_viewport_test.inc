@@ -61,8 +61,13 @@ if(liveViewportTest){
     drag({603,355},{603,309});drag({603,309},{710,309});drag({710,309},{710,355});
     if(!check(canvas->frameRows("phenix.ink.stroke").size()==6,"source artwork authored with real pointer input"))return 8;
 #include "notebook_regression_test.inc"
-    if(!canvas->saveViewportDestination("Roof study",QRectF(477,152,360,260)))return 8;
-    if(!click("notebooksActionsButton")||!click("openFramesIndex"))return 8;
+    if(!check(canvas->saveViewportDestination("Roof study",QRectF(477,152,360,260)),
+              "save the source camera before placement"))return 8;
+    auto openFramesIndex=[&]{
+        return check(click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("openFramesIndex"),
+                     "Notebook actions opens the Frames index");
+    };
+    if(!openFramesIndex())return 8;
     auto *picker=findUi("frameTypePicker");
     if(!picker||!picker->setProperty("currentIndex",1)||!click("addIndexedFrame"))return 8;
     auto *source=findUi("viewportSourcePicker");
@@ -292,7 +297,7 @@ if(liveViewportTest){
         std::fprintf(stderr,"Live viewports: atlas request and worker elapsed %lld ms\n",
             static_cast<long long>(atlasTimer.elapsed()));
         for(int i=0;i<30;++i){QCoreApplication::processEvents();QThread::msleep(10);}
-        if(!click("notebooksActionsButton")||!click("openFramesIndex")||!shot("qt-viewport-index"))return 8;
+        if(!openFramesIndex()||!shot("qt-viewport-index"))return 8;
         if(!canvas->save())return 8;
     }
     return 0;

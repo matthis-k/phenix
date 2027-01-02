@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import "RadialGeometry.js" as Radial
 import Phenix.Canvas
+import Phenix.Style 1.0 as Style
 
 Item {
     id: picker
@@ -22,12 +23,13 @@ Item {
     signal back()
     signal apply(var rgb)
     property color initial: "#000000"
-    property real hue: 0
-    property real saturation: 0
-    property real brightness: 0
-    readonly property color draft: Qt.hsva(hue, saturation, brightness, 1)
-    readonly property var channels: [draft.r,draft.g,draft.b].map(n=>Math.round(n*255))
-    readonly property string hex: "#" + channels.map(n=>n.toString(16).padStart(2,"0")).join("").toUpperCase()
+    Style.ColorDraft {id:colorModel}
+    property alias hue: colorModel.hue
+    property alias saturation: colorModel.saturation
+    property alias brightness: colorModel.brightness
+    readonly property color draft: colorModel.color
+    readonly property var channels: colorModel.rgb
+    readonly property string hex: colorModel.hex.toUpperCase()
     readonly property real radius:185
     readonly property real hueInner:153
     readonly property real actionInner:192
@@ -39,15 +41,9 @@ Item {
         {key:"back",start:194,end:220,label:qsTr("Back")}
     ]
     property string inputOwner:""
-    property var dragStart:null
+    property alias dragStart:colorModel.start
 
-    function load(rgb) {
-        const [r,g,b]=Array.from(rgb).map(n=>n/255)
-        const hi=Math.max(r,g,b), lo=Math.min(r,g,b), delta=hi-lo
-        hue=delta===0?0:(hi===r?(g-b)/delta+6:hi===g?(b-r)/delta+2:(r-g)/delta+4)%6/6
-        saturation=hi===0?0:delta/hi
-        brightness=hi
-    }
+    function load(rgb) {colorModel.loadRgb(rgb)}
     function begin(rgb) {
         const values=rgb&&rgb.length===3?rgb:[0,0,0]
         initial=Qt.rgba(values[0]/255,values[1]/255,values[2]/255,1)
@@ -102,12 +98,7 @@ Item {
         }
     }
     function cancelDrag() {
-        if(dragStart){
-            hue=dragStart.hue
-            saturation=dragStart.saturation
-            brightness=dragStart.brightness
-        }
-        dragStart=null
+        colorModel.cancel()
         inputOwner=""
     }
     Keys.onEscapePressed:event=>{activate("back");event.accepted=true}
@@ -201,7 +192,7 @@ Item {
             picker.inputOwner=picker.target(pos)
             if(picker.inputOwner==="hue"||picker.inputOwner==="shade"){
                 if(!picker.useHex())picker.inputOwner=""
-                else picker.dragStart={hue:picker.hue,saturation:picker.saturation,brightness:picker.brightness}
+                else colorModel.begin()
             }
             picker.adjust(pos)
         }

@@ -15,6 +15,9 @@ Controls.ScrollView {
     property string rowObjectName: ""
     property int actionRole: Accessible.MenuItem
     property bool wrapTab: false
+    property bool flatRows: false
+    property bool penActivation: false
+    property real titlePixelSize: 14
     property Item paletteAnchor
     property Tones tones: Paint.scopeSurface(paletteAnchor ?? list)?.tones ?? PhenixConfig.tones
     readonly property real naturalHeight: stack.implicitHeight
@@ -111,9 +114,12 @@ Controls.ScrollView {
                             ActionRow {
                                 id: button
                                 readonly property string actionId: String(entry.modelData.id)
-                                objectName: list.rowObjectName || "action:" + actionId
+                                objectName: entry.modelData.objectName || list.rowObjectName || "action:" + actionId
                                 tones: list.tones
                                 minimumTarget: list.minimumTarget
+                                flat: list.flatRows
+                                penActivation: list.penActivation
+                                titlePixelSize: list.titlePixelSize
                                 text: entry.modelData.label
                                 description: entry.modelData.description || ""
                                 glyph: entry.modelData.icon || ""

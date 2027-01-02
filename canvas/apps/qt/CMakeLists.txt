@@ -24,6 +24,7 @@ if(NOT PHENIX_UI_QML_DIR)
     set(PHENIX_UI_QML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../qt/Phenix/Ui")
 endif()
 add_subdirectory("${PHENIX_UI_QML_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/Phenix/Ui")
+add_subdirectory("${PHENIX_UI_QML_DIR}/../Style" "${CMAKE_CURRENT_BINARY_DIR}/Phenix/Style")
 if(ANDROID)
     set(_verification_default OFF)
 else()
@@ -90,7 +91,7 @@ qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include" "${CMAKE_CURRENT_SOURCE_DIR}" ${CANVAS_PLUGIN_INCLUDES})
 target_compile_definitions(phenix-canvas PRIVATE ${CANVAS_PLUGIN_DEFINITIONS})
-target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::Network phenix_uiplugin ${CANVAS_PLUGIN_LIBRARIES})
+target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::Network phenix_uiplugin phenix_styleplugin ${CANVAS_PLUGIN_LIBRARIES})
 target_include_directories(phenix-canvas PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Native accumulation is part of the renderer, not a build option.
 target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
@@ -182,7 +183,7 @@ qt_add_qml_module(phenix-canvas
     SOURCES clipboard_snapshot.h ${CANVAS_PLUGIN_SOURCES}
     QML_FILES Main.qml SectionCard.qml NotebookCloseGuard.qml NotebookExplorer.qml ${CANVAS_PLUGIN_QML} FramePresenterHost.qml FramePlacementLayer.qml FramesIndex.qml VectorAction.qml FrameGlyphs.js CanvasInlineText.qml CanvasSettingField.qml SettingsSpacing.js ToolLabels.js ThemePalette.js ThemePaletteEditor.qml SidebarLayout.js
         ToolPopupPresenterHost.qml CanvasToolIcon.qml CanvasChoiceIcon.qml CanvasStrokePreview.qml
-        SidebarNavigation.qml SidebarPresenterHost.qml CanvasRailButton.qml CanvasDrawingTips.qml CanvasSemanticTrack.qml
+        SidebarNavigation.qml SidebarPresenterHost.qml ViewportGuide.qml CanvasRailButton.qml CanvasDrawingTips.qml CanvasSemanticTrack.qml
         CanvasPenScroll.qml CanvasScrollView.qml CanvasListView.qml CanvasFlickable.qml CanvasStylusSlider.qml GuideAngleDial.qml
     RESOURCES examples/ToolPopup.qml examples/Sidebar.qml ${CANVAS_PLUGIN_RESOURCES}
     RESOURCE_PREFIX /qt/qml

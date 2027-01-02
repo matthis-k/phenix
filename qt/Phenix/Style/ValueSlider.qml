@@ -18,6 +18,10 @@ Slider {
     // De-emphasize the track without changing whether its value is editable.
     property bool subdued: false
     property color grooveColor: tones.groove
+    // Optional normalized color sampling for the same split-track geometry.
+    // Volume, brightness and other existing consumers retain solid styling.
+    property var trackColorAt: null
+    property bool interactionPressed: pressed
     property color indicatorColor: accentColor
     property real indicatorThickness: PhenixConfig.spacingUnit
     property real trackGap: PhenixConfig.spacingUnit
@@ -48,6 +52,7 @@ Slider {
     // Two simple segments with rounded exterior ends and smaller interior
     // corners. Geometry is derived from the native Slider position.
     component TrackSegment: Rectangle {
+        id: segment
         required property bool leading
         required property real extent
         required property real offset
@@ -64,6 +69,24 @@ Slider {
         bottomLeftRadius: root.horizontal ? topLeftRadius : (leading ? insetRadius : radius)
         bottomRightRadius: root.horizontal ? topRightRadius : bottomLeftRadius
         color: leading !== root.reverse ? root.activeTrackColor : root.grooveColor
+        function sample(fraction) {
+            if (!root.trackColorAt) return color
+            const axis = Math.max(0, Math.min(1,(offset+extent*fraction)/Math.max(1,root.axisExtent)))
+            const sampled = root.trackColorAt(root.reverse ? 1-axis : axis)
+            return root.enabled && !root.subdued ? sampled : Qt.alpha(sampled,.35)
+        }
+        gradient: root.trackColorAt ? channelGradient : null
+        Gradient {
+            id: channelGradient
+            orientation: root.horizontal ? Gradient.Horizontal : Gradient.Vertical
+            GradientStop { position: 0; color: segment.sample(0) }
+            GradientStop { position: 1/6; color: segment.sample(1/6) }
+            GradientStop { position: 2/6; color: segment.sample(2/6) }
+            GradientStop { position: 3/6; color: segment.sample(3/6) }
+            GradientStop { position: 4/6; color: segment.sample(4/6) }
+            GradientStop { position: 5/6; color: segment.sample(5/6) }
+            GradientStop { position: 1; color: segment.sample(1) }
+        }
     }
 
     background: Item {
@@ -102,8 +125,8 @@ Slider {
         y: root.topPadding + (root.horizontal ? (root.availableHeight - height) / 2 : root.axisPosition * (root.axisExtent - root.gripWidth))
         Rectangle {
             anchors.centerIn: parent
-            width: root.horizontal ? parent.width * (root.pressed ? 0.65 : 1) : parent.width
-            height: root.horizontal ? parent.height : parent.height * (root.pressed ? 0.65 : 1)
+            width: root.horizontal ? parent.width * (root.interactionPressed ? 0.65 : 1) : parent.width
+            height: root.horizontal ? parent.height : parent.height * (root.interactionPressed ? 0.65 : 1)
             radius: Math.min(root.indicatorRadius, width / 2, height / 2)
             color: root.enabled ? root.indicatorColor : root.mutedIndicator
         }

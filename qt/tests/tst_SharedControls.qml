@@ -57,8 +57,10 @@ Item {
         id: list
         y: 290; width: 180; height: 65
         sections: [{title:"Group",rows:[{id:"a",label:"A",checkable:true,checked:false},{id:"ignored",label:"Ignored",enabled:false},
-          {separator:true},{id:"b",label:"B"},{id:"c",label:"C"},{id:"d",label:"D"}]}]
+          {separator:true},{id:"b",label:"B",objectName:"hostActionB"},{id:"c",label:"C"},{id:"d",label:"D"}]}]
     }
+    UI.PlainTextField {id:compactField;x:340;y:10;compact:true;unit:"mm";widthSample:"10000.00";text:"210"}
+    UI.PlainTextField {id:regularField;x:340;y:68;text:"Regular"}
     SignalSpy { id: actionSpy; target: list; signalName: "actionRequested" }
     TestCase {
         name: "SharedControlsStress"
@@ -151,6 +153,7 @@ Item {
             compare(scene.commands.length, 11)
         }
         function test_slider_range_keyboard_and_mirror() {
+            compare(slider.trackColorAt,null) // existing solid slider default
             slider.forceActiveFocus()
             keyClick(Qt.Key_Right)
             compare(slider.value, 1)
@@ -203,6 +206,13 @@ Item {
                 compare(scene.radialChoice, "leaf")
             } finally { radial.actions = saved }
         }
+        function test_shared_compact_field() {
+            verify(compactField.implicitHeight >= compactField.targetHeight)
+            verify(compactField.implicitWidth >= compactField.targetHeight)
+            verify(compactField.rightPadding > compactField.leftPadding)
+            verify(!regularField.compact)
+            compare(regularField.leftPadding,regularField.theme.unit*3)
+        }
         function test_action_list_checkmark_waits_for_model() {
             verify(list.focusAction("a"))
             const row = list.actionRows()[0]
@@ -215,7 +225,9 @@ Item {
             tryCompare(list, "naturalHeight", list.naturalHeight)
             verify(list.focusAction("a"))
             keyClick(Qt.Key_Down)
-            verify(list.actionRows().find(x => x.actionId === "b").activeFocus)
+            const next=list.actionRows().find(x => x.actionId === "b")
+            verify(next.activeFocus)
+            compare(next.objectName,"hostActionB")
             keyClick(Qt.Key_End)
             verify(list.actionRows().find(x => x.actionId === "d").activeFocus)
             verify(list.contentItem.contentY > 0)

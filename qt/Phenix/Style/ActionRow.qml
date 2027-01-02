@@ -16,6 +16,13 @@ Controls.ItemDelegate {
     property bool submenu: false
     property string submenuChevron: mirrored ? "‹" : "›"
     property bool branchActive: false
+    // Flat rows are useful inside an already-painted panel; ordinary menus
+    // keep the existing control surface. A host may supply semantic ink.
+    property bool flat: false
+    property color textColor: tones.text
+    property color trailingTextColor: tones.accent
+    property real titlePixelSize: 14
+    property bool penActivation: false
     // Unset for ordinary locally owned checkmarks. Bind the real observation
     // for model-backed rows; onClicked still expresses intent exactly once.
     property var observedChecked: undefined
@@ -73,10 +80,17 @@ Controls.ItemDelegate {
             click();
     }
 
+    TapHandler {
+        enabled: row.penActivation && row.enabled
+        acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
+        acceptedPointerTypes: PointerDevice.Pen | PointerDevice.Eraser
+        gesturePolicy: TapHandler.DragThreshold
+        onTapped: row.click()
+    }
     background: Surface {
         tones: row.tones
         radius: row.cornerRadius
-        surfaceColor: row.branchActive || row.keyboardActivating ? row.tones.control : undefined
+        surfaceColor: row.branchActive || row.keyboardActivating ? row.tones.control : row.flat ? "transparent" : undefined
         joinsAbove: row.joinsAbove
         joinsBelow: row.joinsBelow
         border.width: row.visualFocus ? 2 : 0
@@ -128,8 +142,8 @@ Controls.ItemDelegate {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: row.text
-                font.pixelSize: 14
-                color: row.tones.text
+                font.pixelSize: row.titlePixelSize
+                color: row.textColor
                 elide: Text.ElideRight
             }
             Controls.Label {
@@ -151,7 +165,7 @@ Controls.ItemDelegate {
                 + chrome.minimumTitleWidth + implicitWidth + chrome.spacing
             text: row.trailingText
             font.pixelSize: 12
-            color: row.tones.accent
+            color: row.trailingTextColor
         }
         Controls.Label {
             id: stateMark

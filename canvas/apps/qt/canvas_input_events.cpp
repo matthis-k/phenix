@@ -211,13 +211,13 @@ void CanvasItem::handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPo
     if(!m_navigating||m_navCount!=count||m_navIds!=ids){
         m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
         m_navIds=ids;m_navRotationAcquired=false;m_navZoomAcquired=false;
-        m_navSampleTime=timestamp;m_navLastSpan=span;m_navLastAngle=angle;m_navLastCenter=center;m_navRawRotation=0.;
+        m_navSampleTime=timestamp;m_navLastSpan=span;m_navLastAngle=angle;m_navLastCenter=center;m_navRawRotation=m_navTwistOffset=0.;
         endRotationGesture();endZoomGesture();endPanGesture();
-        if(count==2&&!terminal)showZoomGesture(center,span/2.,angle);
+        if(count==2&&!terminal)showZoomGesture(center,span/2.,false);
         return;
     }
     // Accumulate against gesture start, never the displayed angle.
-    // The tap recognizer gates camera motion, but not the raw finger guide.
+    // The tap recognizer gates camera motion.
     constexpr double pi=3.14159265358979323846;
     const auto dt=timestamp>m_navSampleTime?timestamp-m_navSampleTime:0;
     const double angularDelta=std::remainder(angle-m_navLastAngle,2.*pi);
@@ -227,12 +227,15 @@ void CanvasItem::handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPo
     const QPointF panSpeed(canvas_zoom::speed(motion.x(),dt),canvas_zoom::speed(motion.y(),dt));
     m_navRawRotation+=angularDelta;
     m_navSampleTime=timestamp;m_navLastSpan=span;m_navLastAngle=angle;m_navLastCenter=center;
-    double rotation=count==2&&m_rotationEnabled?m_navRawRotation:0.;
-    // Only arm a magnet after real twist. A straight pinch or pan
-    // must not pull a previously off-axis view onto a rotation stop.
-    // This threshold does not filter the free camera angle.
-    if(std::abs(rotation)>.1*canvas_zoom::degree)m_navRotationAcquired=true;
-    if(m_navRotationAcquired&&tap!=1&&count==2&&m_rotationEnabled&&!terminal){
+    // A pinch always twists a little. The page turns only after a clear
+    // twist and starts from its current angle, without catching up.
+    if(count==2&&m_rotationEnabled&&!m_navRotationAcquired&&std::abs(m_navRawRotation)>canvas_zoom::twistThreshold){
+        m_navRotationAcquired=true;
+        m_navTwistOffset=std::copysign(canvas_zoom::twistThreshold,m_navRawRotation);
+    }
+    const bool turning=count==2&&m_rotationEnabled&&m_navRotationAcquired;
+    double rotation=turning?m_navRawRotation-m_navTwistOffset:0.;
+    if(turning&&tap!=1&&!terminal){
         const auto baseRotation=m_navBase.value("rotation").toDouble();
         rotation=magneticRotation(baseRotation+rotation,rotationSpeed)-baseRotation;
         showRotationGesture(center,baseRotation);
@@ -250,12 +253,11 @@ void CanvasItem::handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPo
             if(std::abs(std::log(factor))>=.012)m_navZoomAcquired=true;
             factor=m_zoomMagnet.apply(raw,zoomSnapAllowed()&&m_navZoomAcquired,zoomSpeed)/start;
             if(navigate(m_navBase,m_navCenter,touchPanTarget(center,factor,rotation,panSpeed),factor,true,rotation))
-                showZoomGesture(center,span/2.,angle);
+                showZoomGesture(center,m_navSpan/2.*viewScale()/start,m_navZoomAcquired);
         }else navigate(m_navBase,m_navCenter,touchPanTarget(center,factor,rotation,panSpeed),factor,true,rotation);
     }else if(count==2&&!terminal){
         // The tap recognizer can withhold camera motion on small drags.
-        // The ring still belongs to the fingers, not to that dead zone.
-        showZoomGesture(center,span/2.,angle);
+        showZoomGesture(center,m_navSpan/2.,false);
     }
 }
 

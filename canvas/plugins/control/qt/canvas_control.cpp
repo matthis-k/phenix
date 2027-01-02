@@ -9,6 +9,7 @@
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QSettings>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <cstdio>
@@ -367,7 +368,7 @@ private:
         for(auto *child:item->childItems())visible(child,visit);
     }
     void click(const QJsonObject &command){
-        onlyFields(command,{"control","at","button","with"});
+        onlyFields(command,{"control","at","button","with","hold_ms"});
         QPointF where;
         if(command.contains(QStringLiteral("at")))where=point(command.value(QStringLiteral("at")));
         else{
@@ -383,9 +384,10 @@ private:
         const QJsonArray here{QJsonArray{where.x(),where.y()}};
         QJsonObject ignored;
         const auto with=command.value(QStringLiteral("with")).toString(QStringLiteral("mouse"));
-        if(with==QStringLiteral("mouse"))mouse({{"points",here},{"button",command.value(QStringLiteral("button")).toString(QStringLiteral("left"))}},ignored);
-        else if(with==QStringLiteral("pen"))pen({{"points",here}},ignored);
-        else if(with==QStringLiteral("touch"))touch({{"fingers",QJsonArray{here}}},ignored);
+        const auto hold=number(command,"hold_ms",0,0,maxDuration);
+        if(with==QStringLiteral("mouse"))mouse({{"points",here},{"button",command.value(QStringLiteral("button")).toString(QStringLiteral("left"))},{"hold_ms",hold}},ignored);
+        else if(with==QStringLiteral("pen"))pen({{"points",here},{"hold_ms",hold}},ignored);
+        else if(with==QStringLiteral("touch"))touch({{"fingers",QJsonArray{here}},{"hold_ms",hold}},ignored);
         else fail(QStringLiteral("`with` is mouse, pen or touch"));
     }
     QJsonArray controls()const{
@@ -521,19 +523,19 @@ int play(Control &control,const QString &path,const QJsonObject &scenario){
         const auto label=step.value(QStringLiteral("note")).toString(step.value(QStringLiteral("do")).toString());
         try{control.run(step);}
         catch(const Failure &failure){
-            std::fprintf(stderr,"scenario/%s: step %lld %s: FAIL: %s\n",qPrintable(name),static_cast<long long>(i+1),qPrintable(label),qPrintable(failure.message));
+            qWarning("scenario/%s: step %lld %s: FAIL: %s",qPrintable(name),static_cast<long long>(i+1),qPrintable(label),qPrintable(failure.message));
             try{
                 const auto shot=control.run({{"do","screenshot"},{"name",name+QStringLiteral("-failed")}});
                 const auto state=control.run({{"do","state"}});
-                std::fprintf(stderr,"%s\n%s\n",qPrintable(shot.value(QStringLiteral("file")).toString()),
+                qWarning("%s\n%s",qPrintable(shot.value(QStringLiteral("file")).toString()),
                     QJsonDocument(state).toJson(QJsonDocument::Compact).constData());
             }catch(const Failure &){}
             return 6;
         }
         checks+=step.value(QStringLiteral("do"))==QStringLiteral("expect");
-        std::fprintf(stderr,"scenario/%s: step %lld %s: PASS\n",qPrintable(name),static_cast<long long>(i+1),qPrintable(label));
+        qInfo("scenario/%s: step %lld %s: PASS",qPrintable(name),static_cast<long long>(i+1),qPrintable(label));
     }
-    std::fprintf(stderr,"scenario/%s: %d expectations met\n",qPrintable(name),checks);
+    qInfo("scenario/%s: %d expectations met",qPrintable(name),checks);
     return 0;
 }
 
@@ -564,15 +566,27 @@ QJsonObject load(const QString &path){
 std::optional<int> runCanvasControl(const QStringList &args,SystemAppearance &appearance){
     const auto scenarioIndex=args.indexOf(QStringLiteral("--scenario"));
     if(scenarioIndex<0&&!args.contains(QStringLiteral("--control")))return std::nullopt;
+    const auto artifactIndex=args.indexOf(QStringLiteral("--artifacts"));
+    const auto artifacts=artifactIndex>=0?args.value(artifactIndex+1):qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
+    const auto path=scenarioIndex>=0?args.value(scenarioIndex+1):QString();
+    int status=9;
     try{
-        const auto artifactIndex=args.indexOf(QStringLiteral("--artifacts"));
-        const auto artifacts=artifactIndex>=0?args.value(artifactIndex+1):qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
-        const auto path=scenarioIndex>=0?args.value(scenarioIndex+1):QString();
         const auto scenario=scenarioIndex>=0?load(path):QJsonObject();
         Control control(appearance,windowSize(args,scenario),artifacts);
-        return scenarioIndex>=0?play(control,path,scenario):serve(control);
+        status=scenarioIndex>=0?play(control,path,scenario):serve(control);
     }catch(const Failure &failure){
-        std::fprintf(stderr,"canvas control: %s\n",qPrintable(failure.message));
-        return 9;
+        qWarning("canvas control: %s",qPrintable(failure.message));
     }
+    // Activity launchers cannot observe main()'s exit code. Publish the
+    // same outcome atomically for every scenario, including setup failures.
+    if(scenarioIndex>=0&&!artifacts.isEmpty()){
+        QSaveFile result(QDir(artifacts).filePath(QStringLiteral("scenario.exit")));
+        const auto bytes=QByteArray::number(status)+"\n";
+        if(!QDir().mkpath(artifacts)||!result.open(QIODevice::WriteOnly)||
+           result.write(bytes)!=bytes.size()||!result.commit()){
+            qCritical("Cannot publish scenario outcome: %s",qPrintable(result.errorString()));
+            return 9;
+        }
+    }
+    return status;
 }

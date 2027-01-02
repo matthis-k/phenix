@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Shapes
 import Phenix.Canvas 1.0
+import Phenix.Style 1.0 as Style
 import "ThemePalette.js" as Colors
 import "SettingsSpacing.js" as SettingGap
 import "ToolLabels.js" as ToolLabels
@@ -48,6 +49,20 @@ ApplicationWindow {
     function selectThemePalette(name) {
         themePaletteName=themePalettes.some(p=>p.name===name)?name:""
         canvas.setUiPreference("themePaletteName",themePaletteName)
+    }
+    // Feed the library the existing Canvas palette, rather than inventing a
+    // second notebook theme or overriding the application's global Qt style.
+    Style.Tones {
+        id:notebookTones
+        dark:root.darkChrome
+        window:root.uiSurface
+        backdrop:root.uiPasteboard
+        card:root.uiContainer
+        control:root.uiSelected
+        groove:root.uiOutline
+        accent:root.uiPrimary
+        text:root.uiOnSurface
+        mutedText:root.uiOnSurfaceVariant
     }
     readonly property int touchTarget:48
     readonly property int compactRailWidth:touchTarget+4
@@ -187,7 +202,7 @@ ApplicationWindow {
         ])
     readonly property var sidebarPresentation:sidebarNavigation.presentation
     readonly property real sidebarExtent:sidebarPresentation.minimum
-    readonly property var displayedSidebar:sidebarResizing&&!sidebarUtility
+    readonly property var displayedSidebar:sidebarResizing&&(!sidebarUtility||sidebarUtility.responsiveResize)
         ? sidebarNavigation.dragPresentation : sidebarPresentation
     readonly property real displayedSidebarExtent:displayedSidebar.minimum
     readonly property bool familyVisible:!sidebarUtility&&familyAvailable&&displayedSidebarExtent>=familyInset
@@ -446,11 +461,12 @@ ApplicationWindow {
     property var variants: ({})
     property bool preferencesReady: false
     property bool firstDrawing: false
-    readonly property int safeMargin: Qt.platform.os === "android" ? 40 : 8
+    // ApplicationWindow content is already below the Android status bar.
+    readonly property int safeMargin: 8
     // Android supplies only the part of its current system inset that
     // actually overlaps the Qt content. Keep ordinary chrome padding.
     readonly property real safeBottomMargin: 8 + canvas.systemBottomInset
-    readonly property real safeHeight:Math.max(0,height-safeMargin-safeBottomMargin)
+    readonly property real safeHeight:Math.max(0,contentItem.height-safeMargin-safeBottomMargin)
     readonly property var paperStyle: canvas.pagePaperStyle
     readonly property color previewPaper:canvas.effectivePaperColor
     function applyPaperStyle(style, save) {
@@ -694,14 +710,7 @@ ApplicationWindow {
     function rgb(v) {return v && v.length===3 ? Qt.rgba(Number(v[0])/255,Number(v[1])/255,Number(v[2])/255,1) : "#000000"}
     function hex(v) {return v && v.length===3 ? "#"+Array.from(v).map(n=>Number(n).toString(16).padStart(2,"0")).join("") : ""}
     function popupRect(p) {return Qt.rect(p.x,p.y,p.width,p.height)}
-    function loadColor(v) {
-        let r=Number(v[0])/255,g=Number(v[1])/255,b=Number(v[2])/255
-        let hi=Math.max(r,g,b),lo=Math.min(r,g,b),delta=hi-lo
-        let h=delta===0?0:hi===r?((g-b)/delta+6)%6:hi===g?(b-r)/delta+2:(r-g)/delta+4
-        advancedColor.hue=h/6
-        advancedColor.saturation=hi===0?0:delta/hi
-        advancedColor.brightness=hi
-    }
+    function loadColor(v) {advancedColor.loadRgb(v)}
     // Shared application chrome; tool and mode glyphs stay plugin-owned.
     QtObject {
         id:glyphs
@@ -730,6 +739,10 @@ ApplicationWindow {
         readonly property string save:"M 5 4 H 17 L 20 7 V 20 H 4 V 4 Z M 8 4 V 10 H 16 V 4 M 8 20 V 14 H 16 V 20"
         readonly property string share:"M 6 12 V 20 H 18 V 12 M 12 15 V 4 M 8 8 L 12 4 L 16 8"
         readonly property string more:"M 6 12 H 6.5 M 11.75 12 H 12.25 M 17.5 12 H 18"
+        readonly property string reorder:"M 9 6 H 9.2 M 15 6 H 15.2 M 9 12 H 9.2 M 15 12 H 15.2 M 9 18 H 9.2 M 15 18 H 15.2"
+        readonly property string search:"M 17 10 A 7 7 0 1 1 3 10 A 7 7 0 1 1 17 10 M 15 15 L 21 21"
+        readonly property string filter:"M 4 6 H 20 M 7 12 H 17 M 10 18 H 14"
+        readonly property string download:"M 12 3 V 16 M 6 10 L 12 16 L 18 10 M 4 21 H 20"
     }
     component ToolGlyph: CanvasToolIcon { theme:root }
 
@@ -932,6 +945,27 @@ ApplicationWindow {
     component SidebarListView: CanvasListView {}
 
     component IconButton: CanvasRailButton { services:root }
+
+    // A native tablet tap is not guaranteed to synthesize a mouse click.
+    // Share native pen activation for notebook controls without stealing a drag.
+    component NotebookIconButton: IconButton {
+        id:notebookButton
+        property int penTapPolicy:TapHandler.ReleaseWithinBounds
+        TapHandler {
+            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+            gesturePolicy:notebookButton.penTapPolicy
+            enabled:notebookButton.enabled
+            onTapped:notebookButton.clicked()
+        }
+    }
+    component NotebookTurnButton: NotebookIconButton {
+        required property int delta
+        glyph:delta<0?glyphs.chevronLeft:glyphs.chevronRight
+        label:delta<0?qsTr("Previous page"):qsTr("Next page")
+        enabled:pagePicker.canJump&&(delta<0?pagePicker.index>0:pagePicker.index+1<pagePicker.pages.length)
+        onClicked:pagePicker.step(delta)
+    }
 
     property var quickMenu: ({})
     readonly property var quickValues: quickMenu.panel?.values ?? ({})
@@ -1173,7 +1207,7 @@ ApplicationWindow {
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
         Accessible.description:pagePicker.pages.length>1 ? qsTr("Page Up and Page Down move between notebook pages.") : ""
-        enabled: !openDialog.visible && !notebookCopyFile.visible && !diagnosticSave.visible && !diagnosticConsent.opened && !diagnosticDiscard.opened && !contextBubble.opened && !mediaDialog.visible && !framePresenters.dialogVisible && !rowAction.opened && !advancedColor.opened && !toolPopupHost.opened && !exportFile.visible && !root.framingExport && !newNotebook.opened && !renamePage.opened && !paperSnapMenu.opened && !paperSettings.opened
+        enabled: !openDialog.visible && !notebookCopyFile.visible && !diagnosticSave.visible && !diagnosticConsent.opened && !diagnosticDiscard.opened && !contextBubble.opened && !pageActions.opened && !pageFilters.opened && !mediaDialog.visible && !framePresenters.dialogVisible && !rowAction.opened && !advancedColor.opened && !toolPopupHost.opened && !exportFile.visible && !root.framingExport && !newNotebook.opened && !renamePage.opened && !paperSnapMenu.opened && !paperSettings.opened
         focus: true
         // Use the focused drawing surface, not a window shortcut: text
         // fields and tool bindings keep their own keyboard behavior.
@@ -1481,8 +1515,8 @@ ApplicationWindow {
     }
     QtObject {
         id:sidebarServices
-        readonly property real width:root.width
-        readonly property real height:root.height
+        readonly property real width:root.contentItem.width
+        readonly property real height:root.contentItem.height
         readonly property color uiPrimary:root.uiPrimary
         readonly property color uiFocus:root.uiFocus
         readonly property color uiOnSurfaceVariant:root.uiOnSurfaceVariant
@@ -1742,7 +1776,7 @@ ApplicationWindow {
             color:root.uiSurface;radius:12;border.color:root.uiOutline
         }
     }
-    // Alignment feedback is independent of the finger-anchored radial guide.
+    // Page alignment lines are independent of the two-finger guide.
     Repeater {
         model:canvas.viewPanGuides
         delegate:Rectangle {
@@ -1754,276 +1788,61 @@ ApplicationWindow {
             height:modelData.vertical?canvas.height:2
         }
     }
-    readonly property bool hasViewportRotation:Math.abs(canvas.viewRotation)>0.000001
+    readonly property bool hasViewportRotation:Math.abs(canvas.viewRotation)>0.000001||!canvas.rotationEnabled
     readonly property bool hasViewportZoom:Math.abs(canvas.viewScale-1)>0.000001
     function zoomPercent(scale) {
         return qsTr("%1%").arg(Number((scale*100).toFixed(scale<0.1?2:1)))
     }
-    // Only the landmark geometry spans the page. The blue contact HUD
-    // stays a compact texture and its scale comes from the actual fingers.
-    Item {
-        id:zoomLandmarksCanvas
-        objectName:"viewportZoomLandmarksCanvas"
+    ViewportGuide {
+        id:viewportGuide
+        objectName:"viewportGuide"
         readonly property rect area:root.visibleViewArea()
         x:area.x;y:area.y;width:area.width;height:area.height
-        z:5.5;clip:true;enabled:false;visible:viewportFeedback.zooming
-        readonly property point center:Qt.point(viewportFeedback.pivot.x-x,viewportFeedback.pivot.y-y)
-        readonly property real farRadius:Math.hypot(Math.max(Math.abs(center.x),Math.abs(width-center.x)),
-                                                   Math.max(Math.abs(center.y),Math.abs(height-center.y)))
-        readonly property real nearRadius:Math.hypot(Math.max(0,-center.x,center.x-width),
-                                                    Math.max(0,-center.y,center.y-height))
-        readonly property real currentZoom:viewportFeedback.currentZoom
-        readonly property var stops:canvas.viewZoomGuides
-        readonly property real below:{
-            for(let i=stops.length-1;i>=0;--i)if(stops[i]<currentZoom*(1-1e-8))return stops[i]
-            return 0
-        }
-        readonly property real above:{
-            for(let i=0;i<stops.length;++i)if(stops[i]>currentZoom*(1+1e-8))return stops[i]
-            return 0
-        }
-        function smoothFade(from, to, value) {
-            const t=Math.max(0,Math.min(1,(value-from)/(to-from)))
-            return t*t*(3-2*t)
-        }
-        function majorStop(stop) { return [.25,.5,1,2,4,8].includes(stop) }
-        function detailOpacity(stop, radius) {
-            // Fade by separation on the screen, not by zoom ratio alone.
-            // Keep a quiet major scaffold and preserve the adjacent stops.
-            const gap=Math.abs(radius-viewportFeedback.activeRadius)
-            if(stop===below||stop===above)
-                return .76-.44*smoothFade(30,156,gap)
-            if(majorStop(stop))
-                return .18+.42*(1-smoothFade(34,160,gap))
-            const scaleGap=Math.abs(Math.log2(stop/currentZoom))
-            return .52*smoothFade(8,21,gap)*(1-smoothFade(38,90,gap))*
-                (1-smoothFade(.45,1.05,scaleGap))
-        }
-        function labelOpacity(stop, radius) {
-            const gap=Math.abs(radius-viewportFeedback.activeRadius)
-            if(stop===below||stop===above)
-                return smoothFade(0.9,6,gap)*(1-smoothFade(68,120,gap))
-            if(majorStop(stop))
-                return .84*smoothFade(16,28,gap)*(1-smoothFade(60,106,gap))
-            return .55*smoothFade(14,24,gap)*(1-smoothFade(32,56,gap))
-        }
-        function ringOpacity(r) {
-            // Clip to the actual viewport, not a circle near the fingers.
-            // Suppress sub-pixel strokes and the landmark under the blue ring.
-            return Math.max(0,Math.min(1,(r-1)/5,(farRadius+4-r)/8,(r-nearRadius+4)/8,
-                (Math.abs(r-viewportFeedback.activeRadius)-0.75)/6))
-        }
-        Repeater {
-            model:canvas.viewZoomGuides
-            delegate:Item {
-                id:zoomGuide
-                required property int index
-                required property real modelData
-                readonly property real ringRadius:viewportFeedback.zooming?viewportFeedback.ringRadius(modelData):0
-                opacity:zoomLandmarksCanvas.ringOpacity(ringRadius)*zoomLandmarksCanvas.detailOpacity(modelData,ringRadius)
-                visible:opacity>0
-                anchors.fill:parent
-                Rectangle {
-                    objectName:"viewportZoomGuide-"+zoomGuide.modelData
-                    x:zoomLandmarksCanvas.center.x-zoomGuide.ringRadius
-                    y:zoomLandmarksCanvas.center.y-zoomGuide.ringRadius
-                    width:zoomGuide.visible?2*zoomGuide.ringRadius:0
-                    height:width;radius:width/2
-                    color:"transparent";border.color:root.uiOnSurfaceVariant
-                    border.width:1;opacity:0.64
-                }
-                Label {
-                    id:guideLabel
-                    objectName:"viewportZoomGuideLabel-"+zoomGuide.modelData
-                    text:root.zoomPercent(zoomGuide.modelData)
-                    padding:1;leftPadding:4;rightPadding:4
-                    color:root.uiOnSurfaceVariant;font.pixelSize:11
-                    background:Rectangle {radius:5;color:root.uiSurface;opacity:.72}
-                    // Alternate between four slots, stable for each landmark.
-                    // Solve for the farthest corner of the entire pill to
-                    // sit just inside its own ring, even for long labels.
-                    readonly property real angle:{
-                        const slot=[-2.20,0.94,-0.94,2.20][zoomGuide.index%4]
-                        const vertical=slot<0?-Math.PI/2:Math.PI/2
-                        const t=Math.max(0,Math.min(1,(zoomGuide.ringRadius-32)/26))
-                        return vertical+t*(slot-vertical)
-                    }
-                    readonly property real dx:Math.cos(angle)
-                    readonly property real dy:Math.sin(angle)
-                    readonly property real projection:Math.abs(dx)*width/2+Math.abs(dy)*height/2
-                    readonly property real labelRadius:Math.max(0,Math.sqrt(Math.max(0,
-                        Math.pow(zoomGuide.ringRadius-2,2)-width*width/4-height*height/4+
-                        projection*projection))-projection)
-                    x:zoomLandmarksCanvas.center.x+dx*labelRadius-width/2
-                    y:zoomLandmarksCanvas.center.y+dy*labelRadius-height/2
-                    // A clipped or crowded label cannot hide its ring.
-                    opacity:zoomLandmarksCanvas.labelOpacity(zoomGuide.modelData,zoomGuide.ringRadius)*
-                        Math.max(0,Math.min(1,(Math.abs(dy*labelRadius)
-                        -(height+zoomValue.height)/2+2)/5,
-                        (x-2)/6,(y-2)/6,(parent.width-x-width-2)/6,
-                        (parent.height-y-height-2)/6))
-                    visible:opacity>0
-                }
-            }
+        z:6
+        surface:canvas
+        zoomText:root.zoomPercent
+        // The theme variant that reads well on this paper, whatever the chrome uses.
+        theme:{
+            const paper=canvas.effectivePaperColor
+            const variants=root.currentThemePalette?root.currentThemePalette.appearance:Colors
+            return .2126*paper.r+.7152*paper.g+.0722*paper.b>.5?variants.light:variants.dark
         }
     }
     Item {
-        id:viewportFeedback
-        objectName:"viewportFeedback"
-        z:6
-        enabled:false // Navigation retains ownership of its contacts.
-        readonly property bool zooming:canvas.viewZoomGestureActive
-        readonly property bool rotating:canvas.viewRotationGestureActive
-        visible:zooming||rotating
-        width:2*Math.max(100,activeRadius+24)
-        height:width
-        readonly property point pivot:canvas.mapToItem(root.contentItem,
-            zooming?canvas.viewZoomGestureCenter:canvas.viewRotationGestureCenter)
-        readonly property real currentZoom:canvas.viewScale
-        readonly property real activeRadius:zooming?canvas.viewGuideRadius:44
-        // Blend finger-following and camera-relative motion in log space.
-        // Equal zoom still meets the blue ring; higher stops remain outside.
-        function ringRadius(ratio) { return activeRadius*Math.sqrt(ratio/currentZoom) }
-        x:pivot.x-width/2
-        y:pivot.y-height/2
+        id:canvasOrigin
+        objectName:"canvasOriginMarker"
+        readonly property rect area:root.visibleViewArea()
+        x:area.x;y:area.y;width:area.width;height:area.height
+        z:5;enabled:false;clip:true
+        visible:canvas.enabled&&!root.framingExport&&width>64&&height>64
+        readonly property point origin:Qt.point(canvas.documentToItem[4]-x,canvas.documentToItem[5]-y)
+        readonly property bool onScreen:origin.x>=0&&origin.x<=width&&origin.y>=0&&origin.y<=height
+        readonly property point marker:Qt.point(onScreen?origin.x:Math.max(14,Math.min(width-14,origin.x)),
+            onScreen?origin.y:Math.max(14,Math.min(height-14,origin.y)))
+        readonly property color ink:viewportGuide.theme.muted
         Item {
-            id:zoomRings
-            objectName:"viewportZoomRings"
-            visible:viewportFeedback.visible
-            anchors.centerIn:parent
-            width:parent.width;height:parent.height
-            Canvas {
-                objectName:"viewportContactAxis"
-                anchors.fill:parent
-                z:1
-                readonly property real extension:12
-                readonly property bool withContacts:viewportFeedback.zooming
-                readonly property real angle:withContacts?canvas.viewGuideAngle:canvas.viewRotation
-                readonly property real radius:viewportFeedback.activeRadius
-                readonly property real orientation:canvas.viewRotation
-                readonly property color ink:root.uiOnSurfaceVariant
-                readonly property color accent:root.uiPrimary
-                readonly property color keyline:root.uiSurface
-                readonly property bool rotationSnap:canvas.viewRotationSnapLatched
-                onWithContactsChanged:requestPaint()
-                onAngleChanged:requestPaint()
-                onRadiusChanged:requestPaint()
-                onOrientationChanged:requestPaint()
-                onInkChanged:requestPaint()
-                onAccentChanged:requestPaint()
-                onKeylineChanged:requestPaint()
-                onRotationSnapChanged:requestPaint()
-                onWidthChanged:requestPaint()
-                onHeightChanged:requestPaint()
-                onVisibleChanged:if(visible)requestPaint()
-                onPaint:{
-                    const c=getContext("2d"), x=width/2, y=height/2, r=radius
-                    c.clearRect(0,0,width,height)
-                    if(r<=0)return
-                    c.save();c.translate(x,y)
-                    c.strokeStyle=ink.toString()
-                    // Use a screen-fixed protractor: 0° points right and
-                    // clockwise-positive angles match the camera.
-                    const step=r<55?45:15
-                    for(let degrees=0;degrees<360;degrees+=step){
-                        const cardinal=degrees%90===0
-                        const diagonal=!cardinal&&degrees%45===0
-                        const a=degrees*Math.PI/180
-                        const inner=Math.max(0,r-(cardinal?7:diagonal?5:3))
-                        c.beginPath();c.moveTo(Math.cos(a)*inner,Math.sin(a)*inner)
-                        c.lineTo(Math.cos(a)*r,Math.sin(a)*r)
-                        c.globalAlpha=cardinal?.88:diagonal?.65:.40
-                        c.lineWidth=cardinal?1.5:1;c.stroke()
-                        if(cardinal&&r>=65){
-                            const at=r+13
-                            c.fillStyle=ink.toString();c.font="10px sans-serif"
-                            c.textAlign="center";c.textBaseline="middle"
-                            c.fillText(degrees+"°",Math.cos(a)*at,Math.sin(a)*at)
-                        }
-                    }
-                    // Draw a dotted line on the raw contact axis. A fine
-                    // keyline keeps it legible where it crosses dense artwork.
-                    c.save();c.rotate(angle);c.lineCap="round"
-                    c.setLineDash([1,5]);c.beginPath()
-                    c.moveTo(-r-extension,0);c.lineTo(r+extension,0)
-                    c.globalAlpha=.78;c.strokeStyle=keyline.toString();c.lineWidth=3.5;c.stroke()
-                    c.globalAlpha=.92;c.strokeStyle=ink.toString();c.lineWidth=1.5;c.stroke()
-                    c.setLineDash([])
-                    if(withContacts&&r>=8) {
-                        for(const end of [-r,r]) {
-                            c.beginPath();c.arc(end,0,3.8,0,2*Math.PI)
-                            c.globalAlpha=.98;c.fillStyle=keyline.toString();c.fill()
-                            c.strokeStyle=accent.toString();c.lineWidth=1.5;c.stroke()
-                        }
-                    }
-                    c.restore()
-                    // Applied camera orientation is distinct from the raw
-                    // input. Highlight only the locked angular stop.
-                    c.save();c.rotate(orientation)
-                    if(rotationSnap) {
-                        c.globalAlpha=.95;c.strokeStyle=accent.toString();c.lineWidth=3
-                        c.beginPath();c.arc(0,0,r,-.09,.09);c.stroke()
-                    }
-                    c.globalAlpha=1;c.strokeStyle=accent.toString();c.lineWidth=rotationSnap?3:2
-                    c.beginPath();c.moveTo(Math.max(0,r-10),0);c.lineTo(r+4,0);c.stroke()
-                    c.restore()
-                    c.restore()
-                }
-            }
-            Rectangle {
-                anchors.centerIn:parent
-                width:2*viewportFeedback.activeRadius+2;height:width;radius:width/2
-                color:"transparent";border.color:root.uiSurface;border.width:4;opacity:.70
-            }
-            Rectangle {
-                objectName:"viewportZoomActiveRing"
-                anchors.centerIn:parent
-                width:2*viewportFeedback.activeRadius;height:width;radius:width/2
-                color:"transparent";border.color:root.uiPrimary
-                border.width:canvas.viewZoomSnapLatched||canvas.viewRotationSnapLatched?3:2
-            }
-            Rectangle {
-                id:zoomSnapCue
-                objectName:"viewportZoomSnapCue"
-                anchors.centerIn:parent
-                property real expansion:0
-                width:2*(viewportFeedback.activeRadius+expansion)
-                height:width;radius:width/2;opacity:0
-                color:"transparent";border.color:root.uiPrimary;border.width:1
-                ParallelAnimation {
-                    id:zoomSnapPulse
-                    NumberAnimation { target:zoomSnapCue;property:"expansion";from:0;to:6;duration:180;easing.type:Easing.OutCubic }
-                    NumberAnimation { target:zoomSnapCue;property:"opacity";from:0.72;to:0;duration:180;easing.type:Easing.OutQuad }
-                }
-                Connections {
-                    target:canvas
-                    function onViewZoomGestureChanged() {
-                        const latched=viewportFeedback.zooming&&canvas.viewZoomSnapLatched
-                        if(latched&&(!zoomSnapCue.wasLatched||zoomSnapCue.lastStop!==canvas.viewScale))
-                            zoomSnapPulse.restart()
-                        else if(!latched) {
-                            zoomSnapPulse.stop()
-                            zoomSnapCue.opacity=0
-                        }
-                        zoomSnapCue.wasLatched=latched
-                        zoomSnapCue.lastStop=canvas.viewScale
-                    }
-                }
-                property bool wasLatched:false
-                property real lastStop:0
-            }
-            Label {
-                anchors.centerIn:parent
-                id:zoomValue
-                z:2
-                objectName:"viewportZoomCenterValue"
-                text:viewportFeedback.zooming?root.zoomPercent(canvas.viewScale):rotationReadout.degrees+"°"
-                color:canvas.viewZoomSnapLatched||canvas.viewRotationSnapLatched?root.uiPrimary:root.uiOnSurface
-                font.pixelSize:18;font.bold:true
-                padding:3
-                style:Text.Outline
-                styleColor:Qt.rgba(root.uiSurface.r,root.uiSurface.g,root.uiSurface.b,.72)
-            }
+            x:canvasOrigin.marker.x-width/2
+            y:canvasOrigin.marker.y-height/2
+            width:20;height:20
+            opacity:.62
+            visible:canvasOrigin.onScreen
+            Rectangle{anchors.centerIn:parent;width:18;height:1;color:canvasOrigin.ink}
+            Rectangle{anchors.centerIn:parent;width:1;height:18;color:canvasOrigin.ink}
+            Rectangle{anchors.centerIn:parent;width:6;height:6;radius:3;color:"transparent";border.color:canvasOrigin.ink}
+        }
+        ToolGlyph {
+            x:canvasOrigin.marker.x-width/2
+            y:canvasOrigin.marker.y-height/2
+            width:18;height:18
+            visible:!canvasOrigin.onScreen
+            svg:glyphs.arrowRight;ink:canvasOrigin.ink
+            opacity:.72
+            rotation:Math.atan2(canvasOrigin.origin.y-canvasOrigin.marker.y,canvasOrigin.origin.x-canvasOrigin.marker.x)*180/Math.PI
+        }
+        Label {
+            x:Math.max(2,Math.min(parent.width-width-2,canvasOrigin.marker.x+10))
+            y:Math.max(2,Math.min(parent.height-height-2,canvasOrigin.marker.y+8))
+            text:"0,0";font.pixelSize:10;color:canvasOrigin.ink;opacity:.62
         }
     }
     readonly property bool canFinishAdjustment:!!canvas.interaction.accept_adjustment
@@ -2038,6 +1857,9 @@ ApplicationWindow {
         id:interactionStrip
         objectName:"interactionStatusStrip"
         z:6
+        // Angle marks pass along the top edge while the page turns.
+        opacity:viewportGuide.rotating?0:1
+        Behavior on opacity { NumberAnimation { duration:120 } }
         readonly property bool inUse:root.paperSnapModes.length>1||canvas.diagnosticRecording||root.hasToolGuidance||
             root.hasViewportRotation||root.hasViewportZoom||inlineText.editing
         readonly property bool showTip:root.firstDrawing && !inUse && sidebarHost.hasToolLayouts &&
@@ -2048,7 +1870,7 @@ ApplicationWindow {
         height:statusBody.implicitHeight+6
         x:(root.guidanceLeft+root.guidanceRight-width)/2
         y:root.guidanceTop+root.guidanceContentInset
-        radius:10;topLeftRadius:root.guidanceContentInset>0?10:0;topRightRadius:topLeftRadius
+        radius:Style.Metrics.baseRadius;topLeftRadius:root.guidanceContentInset>0?radius:0;topRightRadius:topLeftRadius
         color:root.uiSurface;border.color:root.uiOutline
         // The U-shaped tab joins the edge only where there's no safe-area inset.
         Rectangle {visible:root.guidanceContentInset===0;anchors.top:parent.top;anchors.left:parent.left;anchors.right:parent.right;height:1;color:parent.color}
@@ -2178,8 +2000,8 @@ ApplicationWindow {
                 id:rotationReadout
                 objectName:"viewportRotationReadout"
                 visible:root.hasViewportRotation
-                readonly property real degrees:Number(((canvas.viewRotation*180/Math.PI+360)%360).toFixed(2))%360
-                text:"↶ "+degrees+"°"
+                readonly property real degrees:viewportGuide.signedDegrees(canvas.viewRotation,2)
+                text:viewportGuide.degreeText(degrees)
                 Accessible.name:qsTr("Canvas rotation %1 degrees. Reset rotation").arg(degrees)
                 ToolTip.visible:hovered
                 ToolTip.text:qsTr("Reset canvas rotation")
@@ -2208,7 +2030,7 @@ ApplicationWindow {
                     :"M 7 11 V 8 A 5 5 0 0 1 17 8 V 11 M 5 11 H 19 V 21 H 5 Z M 12 15 V 17"
                 Layout.minimumWidth:root.touchTarget
                 Layout.alignment:Qt.AlignVCenter
-                onClicked:{canvas.rotationEnabled=!checked;canvas.forceActiveFocus()}
+                onClicked:{canvas.rotationEnabled=!canvas.rotationEnabled;canvas.forceActiveFocus()}
             }
             ToolButton {
                 objectName:"interactionStatusBack"
@@ -2318,7 +2140,9 @@ ApplicationWindow {
         id:utilityPanel
         property int desiredWidth:384
         property int minimumPanelWidth:240
-        readonly property var layouts:[
+        property var panelLayouts:null
+        property bool responsiveResize:false
+        readonly property var layouts:panelLayouts||[
             {mode:"utility",minimum:Math.min(minimumPanelWidth,root.sidebarCapacity)},
             {mode:"utility",minimum:Math.min(desiredWidth,root.sidebarCapacity)}
         ]
@@ -2345,38 +2169,23 @@ ApplicationWindow {
         }
         parent:sidebarUtilitySlot
         anchors.fill:parent
-        visible:opened&&root.sidebarPresentation.mode==="utility"
+        visible:opened&&root.displayedSidebar.mode!=="rail"
         padding:14
         Keys.onEscapePressed:close()
         background:Rectangle{color:root.uiSurface}
     }
-    component UtilityRow: ItemDelegate {
-        id:utility
+    component UtilityRow: Style.ActionRow {
         property bool disclosure:false
-        implicitHeight:root.touchTarget
-        font.pixelSize:15
+        tones:notebookTones
+        minimumTarget:root.touchTarget
+        titlePixelSize:15
+        cornerRadius:10
+        flat:true
+        branchActive:highlighted
+        submenu:disclosure
+        penActivation:true
         Layout.fillWidth:true
-        background:Rectangle{
-            radius:10
-            color:utility.highlighted?root.uiSelected:utility.down||utility.hovered?root.uiContainer:"transparent"
-            border.width:utility.activeFocus?2:0
-            border.color:root.uiFocus
-        }
-        contentItem:RowLayout{
-            Label {
-                Layout.fillWidth:true
-                text:utility.text
-                font:utility.font
-                color:utility.enabled?root.uiOnSurface:root.uiOnSurfaceVariant
-                elide:Text.ElideRight
-            }
-            ToolGlyph{
-                visible:utility.disclosure
-                svg:glyphs.chevronRight
-                ink:root.uiOnSurfaceVariant
-                width:18;height:18
-            }
-        }
+        Accessible.role:Accessible.Button
     }
     DockUtilityPanel {
         id:sharePanel
@@ -2403,7 +2212,7 @@ ApplicationWindow {
             exportFile.formatKey=formatKey
             exportFile.formatLabel=formatLabels[exportFormat.currentIndex]||"PNG"
             exportFile.pageIds=currentOnly?[]:exportScope.currentIndex===1?selectedIds.slice():
-                (canvas.notebookPages.pages||[]).map(page=>page.id)
+                (canvas.notebookPages.pages||[]).filter(page=>!page.hidden).map(page=>page.id)
             exportFile.region=currentOnly?frame:Qt.rect(0,0,0,0)
             exportFile.includePaper=includePaper
             close()
@@ -2536,7 +2345,7 @@ ApplicationWindow {
                     Layout.fillWidth:true
                     Layout.fillHeight:true
                     clip:true
-                    model:canvas.notebookPages.pages||[]
+                    model:(canvas.notebookPages.pages||[]).filter(page=>!page.hidden)
                     delegate:CheckDelegate {
                         required property var modelData
                         required property int index
@@ -2619,7 +2428,7 @@ ApplicationWindow {
         property var dragOwner:null
         readonly property bool reordering:dragSource>=0
         function beginReorder(row,pointerY,owner){
-            if(reordering||!presenting||!pagePicker.canManage||pagePicker.onlyBookmarks)return false
+            if(reordering||!presenting||!pagePicker.canManage||pagePicker.filtered||pagePicker.selectionMode)return false
             dragOwner=owner
             dragSource=row.index;dragTarget=row.index;dragId=row.modelData.id
             dragPointerY=pointerY;dragOriginY=row.y
@@ -2667,17 +2476,32 @@ ApplicationWindow {
             id:pageRow
             required property var modelData
             required property int index
-            readonly property int pageNumber:(pagePicker.onlyBookmarks ?
-                pagePicker.pages.findIndex(p=>p.id===modelData.id) : index)+1
+            readonly property int pageNumber:pagePicker.allPages.findIndex(p=>p.id===modelData.id)+1
+            readonly property bool selected:pagePicker.selectedIds.includes(modelData.id)
+            readonly property bool cut:pagePicker.cutIds.includes(modelData.id)
             objectName:"notebookPage-"+modelData.id
             width:ListView.view.width
             height:Math.max(root.touchTarget,implicitHeight)
-            highlighted:modelData.id===canvas.notebookPages.active
+            highlighted:selected||modelData.id===canvas.notebookPages.active
+            opacity:cut ? .55 : 1
             Accessible.name:qsTr("Page %1").arg(pageNumber)+(modelData.title?", "+modelData.title:"")+", "+pagePicker.sheetLabel(modelData)
-            Accessible.description:modelData.bookmarked?qsTr("Bookmarked"):""
+            Accessible.description:[modelData.bookmarked?qsTr("Bookmarked"):"",
+                modelData.hidden?qsTr("Hidden from navigation and export"):"",cut?qsTr("Pending cut"):""].filter(Boolean).join(", ")
             Accessible.checkable:true
-            Accessible.checked:highlighted
+            Accessible.checked:pagePicker.selectionMode?selected:highlighted
             implicitHeight:88
+            padding:4
+            background:Style.Surface {
+                tones:notebookTones
+                // The list is an edge-to-edge surface, not a series of cards.
+                exteriorSeams:[true,true,true,true]
+                color:pageRow.highlighted?root.uiSelected:pageRow.hovered?Qt.alpha(root.uiOnSurface,.05):"transparent"
+                Rectangle {
+                    visible:pageRow.highlighted
+                    anchors.left:parent.left;anchors.top:parent.top;anchors.bottom:parent.bottom
+                    width:3;color:root.uiPrimary
+                }
+            }
             readonly property bool lifted:pageList.reordering&&pageList.dragSource===index
             readonly property real previewShift:!pageList.reordering?0:lifted?
                 pageList.dragPointerY+pageList.contentY-pageList.dragOffset-y:
@@ -2688,16 +2512,57 @@ ApplicationWindow {
                 y:pageRow.previewShift
                 Behavior on y {enabled:pageList.reordering&&!pageRow.lifted;NumberAnimation{duration:100;easing.type:Easing.OutCubic}}
             }
-            Rectangle {
+            Style.Surface {
                 anchors.fill:parent;anchors.margins:3
-                z:1;radius:8;color:"transparent";border.width:2;border.color:root.uiFocus
+                tones:notebookTones;z:1;color:"transparent";border.width:2;border.color:root.uiFocus
                 visible:pageRow.lifted
             }
             contentItem:RowLayout {
-                spacing:12
+                spacing:4
+                NotebookIconButton {
+                    id:pageGrip
+                    penTapPolicy:TapHandler.DragThreshold
+                    objectName:"notebookPageGrip-"+pageRow.modelData.id
+                    glyph:pagePicker.selectionMode?(pageRow.selected?"M 5 5 H 19 V 19 H 5 Z M 8 12 L 11 15 L 16 9":"M 5 5 H 19 V 19 H 5 Z"):glyphs.reorder
+                    checkable:pagePicker.selectionMode
+                    checked:pageRow.selected
+                    label:pagePicker.selectionMode?qsTr("Select page %1").arg(pageRow.pageNumber):qsTr("Reorder page %1").arg(pageRow.pageNumber)
+                    Accessible.description:pagePicker.selectionMode?qsTr("Toggle page selection"):qsTr("Drag to reorder. Use Up and Down with keyboard focus.")
+                    Accessible.checkable:pagePicker.selectionMode
+                    Accessible.checked:pageRow.selected
+                    focusPolicy:Qt.StrongFocus
+                    opacity:!pagePicker.selectionMode&&pagePicker.filtered ? .38 : 1
+                    onClicked:if(pagePicker.selectionMode)pagePicker.toggleSelection(pageRow.modelData.id)
+                    Keys.onUpPressed:if(!pageList.reordering&&!pagePicker.filtered&&!pagePicker.selectionMode)pagePicker.reorder(pageRow.modelData.id,pageRow.index-1)
+                    Keys.onDownPressed:if(!pageList.reordering&&!pagePicker.filtered&&!pagePicker.selectionMode)pagePicker.reorder(pageRow.modelData.id,pageRow.index+1)
+                    HoverHandler{enabled:!pagePicker.selectionMode&&!pagePicker.filtered;cursorShape:pageDrag.active?Qt.ClosedHandCursor:Qt.OpenHandCursor}
+                    DragHandler {
+                        id:pageDrag
+                        enabled:!pagePicker.filtered&&!pagePicker.selectionMode&&pagePicker.allPages.length>1
+                        target:null
+                        xAxis.enabled:false
+                        grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
+                        onCentroidChanged:if(active&&pageList.dragOwner===pageDrag){
+                            const p=pageList.mapFromItem(null,centroid.scenePosition.x,centroid.scenePosition.y)
+                            pageList.updateReorder(p.y)
+                        }
+                        onGrabChanged:transition=>{
+                            if(transition===PointerDevice.GrabExclusive){
+                                const p=pageList.mapFromItem(null,centroid.scenePosition.x,centroid.scenePosition.y)
+                                const press=pageList.mapFromItem(null,centroid.scenePressPosition.x,centroid.scenePressPosition.y)
+                                if(pageList.beginReorder(pageRow,press.y,pageDrag))
+                                    pageList.updateReorder(p.y)
+                            }else if(pageList.dragOwner===pageDrag){
+                                if(transition===PointerDevice.CancelGrabExclusive)pageList.endReorder(false)
+                                else if(transition===PointerDevice.UngrabExclusive)pageList.endReorder(true)
+                            }
+                        }
+                    }
+                }
                 Item {
-                    Layout.preferredWidth:62
-                    Layout.preferredHeight:65
+                    Layout.preferredWidth:52
+                    Layout.preferredHeight:72
+                    opacity:modelData.hidden ? .42 : 1
                     Image{
                         id:inkThumbnail
                         objectName:"notebookThumbnail-"+modelData.id
@@ -2731,7 +2596,8 @@ ApplicationWindow {
                         anchors.centerIn:parent
                         readonly property bool finite:modelData.width_mm>0
                         readonly property real ar:finite?modelData.width_mm/modelData.height_mm:1.28
-                        width:Math.min(56,48*ar);height:Math.min(48,56/ar)
+                        width:Math.min(parent.width,parent.height*ar)
+                        height:Math.min(parent.height,parent.width/ar)
                         property int pattern:modelData.pattern||0
                         onPatternChanged:requestPaint()
                         onPaint:{
@@ -2766,66 +2632,450 @@ ApplicationWindow {
                     }
                 }
                 ColumnLayout {
-                    Layout.fillWidth:true
+                    Layout.fillWidth:true;Layout.minimumWidth:0
                     spacing:3
                     Label {
-                        Layout.fillWidth:true
+                        Layout.fillWidth:true;Layout.minimumWidth:0
                         text:modelData.title||qsTr("Page %1").arg(pageRow.pageNumber)
                         elide:Text.ElideRight
-                        font.weight:Font.DemiBold
+                        font.weight:Font.Medium
+                        font.pixelSize:16
                         color:root.uiOnSurface
+                        opacity:modelData.hidden ? .45 : 1
                     }
                     Label {
-                        Layout.fillWidth:true;elide:Text.ElideRight
-                        text:pagePicker.sheetLabel(modelData)+" · "+
-                            ["Plain","Ruled","Grid","Hex","Dots"][modelData.pattern||0]
+                        Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight
+                        text:pageRow.pageNumber+" · "+pagePicker.compactSheetLabel(modelData)+" · "+pagePicker.patternLabel(modelData)
                         font.pixelSize:12;color:root.uiOnSurfaceVariant
+                        opacity:modelData.hidden ? .55 : 1
+                    }
+                    Label {
+                        Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight
+                        visible:!!modelData.hidden||!!modelData.bookmarked
+                        text:modelData.hidden?qsTr("Hidden"):qsTr("Bookmarked")
+                        color:modelData.hidden?root.uiOnSurfaceVariant:root.uiPrimary
+                        opacity:modelData.hidden ? .55 : 1
+                        font.pixelSize:12
                     }
                 }
-                ToolGlyph{
-                    visible:!!pageRow.modelData.bookmarked
-                    svg:glyphs.bookmark;ink:root.uiIndicator
-                    width:16;height:16
-                    Layout.preferredWidth:16;Layout.preferredHeight:16
-                    Accessible.ignored:true
+                NotebookIconButton {
+                    id:pageMoreButton
+                    objectName:"notebookPageMore-"+pageRow.modelData.id
+                    glyph:glyphs.more
+                    label:qsTr("Page %1 actions").arg(pageRow.pageNumber)
+                    onClicked:pageActions.begin(pageRow.modelData.id,pageMoreButton)
                 }
-                IconButton {
-                    id:pageGrip
-                    objectName:"notebookPageGrip-"+pageRow.modelData.id
-                    glyph:"M 7 8 H 17 M 7 12 H 17 M 7 16 H 17"
-                    visible:!pagePicker.onlyBookmarks&&pagePicker.pages.length>1&&pagePicker.canManage
-                    label:qsTr("Reorder page %1").arg(pageRow.index+1)
-                    Accessible.description:qsTr("Drag to reorder, or press Up and Down.")
-                    focusPolicy:Qt.StrongFocus
-                    Keys.onUpPressed:if(!pageList.reordering)pagePicker.reorder(pageRow.modelData.id,pageRow.index-1)
-                    Keys.onDownPressed:if(!pageList.reordering)pagePicker.reorder(pageRow.modelData.id,pageRow.index+1)
-                    HoverHandler{cursorShape:pageDrag.active?Qt.ClosedHandCursor:Qt.OpenHandCursor}
-                    DragHandler {
-                        id:pageDrag
-                        target:null
-                        xAxis.enabled:false
-                        grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
-                        onCentroidChanged:if(active&&pageList.dragOwner===pageDrag){
-                            const p=pageList.mapFromItem(null,centroid.scenePosition.x,centroid.scenePosition.y)
-                            pageList.updateReorder(p.y)
+            }
+            enabled:pagePicker.canManage
+            onPressAndHold:pagePicker.toggleSelection(modelData.id)
+            onClicked:{
+                if(pagePicker.selectionMode||modelData.hidden){pagePicker.toggleSelection(modelData.id);return}
+                if(canvas.selectNotebookPage(modelData.id))pageList.pagePicked()
+            }
+            Keys.onSpacePressed:pagePicker.toggleSelection(modelData.id)
+        }
+    }
+
+    component PageActionItem: Style.ActionRow {
+        id:entry
+        property string valueText:""
+        property bool disclosure:false
+        property bool destructive:false
+        property string section:""
+        property bool marked:false
+        property bool showMark:false
+        signal triggered()
+        tones:notebookTones
+        minimumTarget:root.touchTarget
+        titlePixelSize:15
+        Layout.fillWidth:true
+        padding:8
+        flat:true
+        branchActive:highlighted||(section!==""&&pageActions.section===section)
+        submenu:disclosure
+        trailingText:valueText
+        trailingTextColor:root.uiOnSurfaceVariant
+        textColor:destructive?(root.darkChrome?"#f38ba8":"#b3261e"):root.uiOnSurface
+        checkMark:showMark?(marked?"✓":" "):""
+        Accessible.checkable:showMark
+        Accessible.checked:marked
+        penActivation:true
+        onClicked:{
+            if(!enabled)return
+            if(section==="")pageActions.close()
+            triggered()
+        }
+    }
+    component PageFilterItem: MenuItem {
+        id:filterEntry
+        implicitHeight:root.touchTarget
+        TapHandler {
+            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+            gesturePolicy:TapHandler.DragThreshold
+            enabled:filterEntry.enabled
+            onTapped:{pageFilters.close();filterEntry.triggered()}
+        }
+    }
+    component PaperPatternSample: Canvas {
+        property color paper:canvas.effectivePaperColor
+        property color rule:canvas.automaticPatternColor
+        property int pattern:root.paperStyle.pattern
+        property real pitchX:Math.max(4,root.paperStyle.x*.45)
+        property real pitchY:Math.max(4,root.paperStyle.y*.45)
+        onPaperChanged:requestPaint()
+        onRuleChanged:requestPaint()
+        onPatternChanged:requestPaint()
+        onPitchXChanged:requestPaint()
+        onPitchYChanged:requestPaint()
+        onWidthChanged:requestPaint()
+        onHeightChanged:requestPaint()
+        onPaint:{
+            const c=getContext("2d")
+            c.fillStyle=paper;c.fillRect(0,0,width,height)
+            c.strokeStyle=rule;c.fillStyle=rule;c.lineWidth=1
+            if(pattern===0)return
+            c.beginPath()
+            if(pattern===4){
+                for(let y=pitchY/2;y<height;y+=pitchY)
+                    for(let x=pitchX/2;x<width;x+=pitchX)c.fillRect(x,y,1.5,1.5)
+            }else if(pattern===3){
+                const dy=Math.sqrt(3)*pitchX/2
+                for(let r=-1;r*dy<height+dy;r++)
+                    for(let x=-pitchX;x<width+pitchX;x+=3*pitchX){
+                        const cx=x+(r%2?1.5*pitchX:0),cy=r*dy
+                        for(let i=0;i<6;i++){
+                            const a=Math.PI*i/3
+                            if(i===0)c.moveTo(cx+pitchX*Math.cos(a),cy)
+                            else c.lineTo(cx+pitchX*Math.cos(a),cy+pitchX*Math.sin(a))
                         }
-                        onGrabChanged:transition=>{
-                            if(transition===PointerDevice.GrabExclusive){
-                                const p=pageList.mapFromItem(null,centroid.scenePosition.x,centroid.scenePosition.y)
-                                const press=pageList.mapFromItem(null,centroid.scenePressPosition.x,centroid.scenePressPosition.y)
-                                if(pageList.beginReorder(pageRow,press.y,pageDrag))
-                                    pageList.updateReorder(p.y)
-                            }else if(pageList.dragOwner===pageDrag){
-                                if(transition===PointerDevice.CancelGrabExclusive)pageList.endReorder(false)
-                                else if(transition===PointerDevice.UngrabExclusive)pageList.endReorder(true)
+                        c.closePath()
+                    }
+            }else{
+                for(let y=pitchY/2;y<height;y+=pitchY){c.moveTo(0,y);c.lineTo(width,y)}
+                if(pattern===2)for(let x=pitchX/2;x<width;x+=pitchX){c.moveTo(x,0);c.lineTo(x,height)}
+            }
+            c.stroke()
+        }
+    }
+
+    Popup {
+        id:pageActions
+        objectName:"notebookPageActions"
+        popupType:Popup.Item
+        parent:Overlay.overlay
+        focus:true
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        padding:0
+        property string section:""
+        property rect anchorBox:Qt.rect(0,0,0,0)
+        readonly property real listWidth:Math.min(284,parent.width-32)
+        readonly property real editorWidth:Math.min(320,parent.width-32)
+        readonly property bool cascade:parent.width>=listWidth+editorWidth+56
+        width:section===""?listWidth+16:cascade?listWidth+editorWidth+40:editorWidth+16
+        height:Math.min(parent.height-16,16+Math.max(section===""||cascade?actionList.implicitHeight:0,section!==""?appearanceList.implicitHeight:0))
+        x:Math.max(8,Math.min(parent.width-width-8,root.dockX>0.5?anchorBox.x-width:anchorBox.x+anchorBox.width))
+        y:Math.max(8,Math.min(parent.height-height-8,anchorBox.y))
+        background:Item {}
+        property string pageId:""
+        property string notebookId:""
+        readonly property var page:pagePicker.allPages.find(p=>p.id===pageId)
+        readonly property bool valid:!!page&&notebookId===canvas.notebookPages.id&&pagePicker.canManage
+        onValidChanged:if(!valid&&opened)close()
+        readonly property bool editable:valid&&!page.hidden
+        readonly property bool removable:valid&&(page.hidden||pagePicker.pages.length>1)
+        readonly property bool targetActive:editable&&pageId===canvas.notebookPages.active
+        onTargetActiveChanged:if(opened&&section!==""&&!targetActive)close()
+        onSectionChanged:if(section!=="color")canvas.clearPaperColorPreview()
+        onAboutToHide:canvas.clearPaperColorPreview()
+        onClosed:section=""
+        function begin(id,anchor){
+            section=""
+            colorEditor.resetMode()
+            pageId=id
+            notebookId=canvas.notebookPages.id
+            const at=anchor.mapToItem(parent,0,0)
+            anchorBox=Qt.rect(at.x,at.y,anchor.width,anchor.height)
+            open()
+        }
+        function edit(action){
+            if(!editable)return
+            if(pageId!==canvas.notebookPages.active&&!canvas.selectNotebookPage(pageId))return
+            if(action==="size"){close();pageSize.begin(false);return}
+            if(action==="color")colorEditor.loadCurrent()
+            section=action
+        }
+        function setColor(rgb,slot){
+            if(!opened||section!=="color"||!targetActive)return false
+            const draft=root.paintDraft()
+            const paper=rgb?{slot:slot||null,fallback:Array.from(rgb)}:null
+            if(JSON.stringify(draft.paper)===JSON.stringify(paper))return true
+            draft.paper=paper
+            return canvas.setDocumentPaint(draft)
+        }
+        function setPattern(change){
+            if(!targetActive)return false
+            return root.applyPaperStyle(Object.assign({},root.paperStyle,change),false)
+        }
+        contentItem:RowLayout {
+            spacing:8
+            layoutDirection:root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
+            SidebarScrollView {
+                id:actionScroll
+                visible:pageActions.section===""||pageActions.cascade
+                Layout.preferredWidth:pageActions.listWidth+16
+                Layout.preferredHeight:Math.min(pageActions.height,actionList.implicitHeight+16)
+                Layout.alignment:Qt.AlignTop
+                padding:8
+                background:Style.Surface {tones:notebookTones;color:root.uiContainer;border.color:root.uiOutline;border.width:1}
+                contentWidth:availableWidth
+                ColumnLayout {
+                    id:actionList
+                    width:actionScroll.availableWidth
+                    spacing:2
+                    Label {
+                        Layout.fillWidth:true;Layout.leftMargin:8;Layout.minimumHeight:32
+                        text:pageActions.page?.title||qsTr("Page")
+                        color:root.uiOnSurfaceVariant;elide:Text.ElideRight;font.weight:Font.Medium
+                        Accessible.role:Accessible.Heading
+                    }
+                    PageActionItem{objectName:"pageContextColor";section:"color";text:qsTr("Color");disclosure:true;enabled:pageActions.editable;onTriggered:pageActions.edit("color")}
+                    PageActionItem{objectName:"pageContextPattern";section:"pattern";text:qsTr("Pattern");disclosure:true;valueText:pageActions.page?pagePicker.patternLabel(pageActions.page):"";enabled:pageActions.editable;onTriggered:pageActions.edit("pattern")}
+                    PageActionItem{objectName:"editNotebookPageButton";text:qsTr("Size");disclosure:true;valueText:pageActions.page?pagePicker.compactSheetLabel(pageActions.page):"";enabled:pageActions.editable;onTriggered:pageActions.edit("size")}
+                    PageActionItem{
+                        objectName:"pageContextHidden";text:qsTr("Hidden");showMark:true;marked:!!(pageActions.page?.hidden)
+                        enabled:pageActions.removable
+                        onTriggered:if(pageActions.valid)canvas.setNotebookPagesHidden([pageActions.pageId],!pageActions.page.hidden)
+                    }
+                    Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.uiOutline}
+                    PageActionItem{
+                        objectName:"renamePageButton";text:qsTr("Rename");enabled:pageActions.valid
+                        onTriggered:renamePage.begin(false,pageActions.pageId)
+                    }
+                    PageActionItem{
+                        objectName:"pageContextBookmark"
+                        text:pageActions.page?.bookmarked?qsTr("Remove bookmark"):qsTr("Bookmark")
+                        enabled:pageActions.valid
+                        onTriggered:if(pageActions.valid)canvas.setNotebookPageBookmarked(pageActions.pageId,!pageActions.page.bookmarked)
+                    }
+                    Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.uiOutline}
+                    PageActionItem{
+                        objectName:"pageContextCopy";text:qsTr("Copy");enabled:pageActions.valid
+                        onTriggered:if(pageActions.valid&&canvas.copyNotebookPages([pageActions.pageId]))pagePicker.clearSelection()
+                    }
+                    PageActionItem{
+                        objectName:"pageContextCut";text:qsTr("Cut");enabled:pageActions.valid&&pagePicker.allPages.length>1
+                        onTriggered:if(pageActions.valid&&canvas.cutNotebookPages([pageActions.pageId]))pagePicker.clearSelection()
+                    }
+                    PageActionItem{
+                        objectName:"pageContextPaste";text:qsTr("Paste after")
+                        enabled:pageActions.valid&&!!pagePicker.clipboard&&!pagePicker.cutIds.includes(pageActions.pageId)
+                        onTriggered:if(pageActions.valid&&canvas.pasteNotebookPages(pageActions.pageId))pagePicker.clearSelection()
+                    }
+                    PageActionItem{
+                        objectName:"duplicateNotebookPage";text:qsTr("Duplicate");enabled:pageActions.editable
+                        onTriggered:if(pageActions.editable&&canvas.duplicateNotebookPage(pageActions.pageId)){
+                            pagePicker.onlyBookmarks=false;pagePicker.revealActivePage()
+                        }
+                    }
+                    PageActionItem{
+                        objectName:"pageContextDelete";text:qsTr("Delete…");enabled:pageActions.removable
+                        destructive:true;onTriggered:if(pageActions.removable)deletePagesDialog.begin([pageActions.pageId])
+                    }
+                            }
+            }
+            SidebarScrollView {
+                id:appearanceScroll
+                visible:pageActions.section!==""
+                Layout.preferredWidth:pageActions.editorWidth+16
+                Layout.preferredHeight:Math.min(pageActions.height,appearanceList.implicitHeight+16)
+                Layout.alignment:Qt.AlignTop
+                padding:8
+                background:Style.Surface {tones:notebookTones;color:root.uiSurface;border.color:root.uiOutline;border.width:1}
+                contentWidth:availableWidth
+                ColumnLayout {
+                    id:appearanceList
+                    width:appearanceScroll.availableWidth
+                    spacing:SettingGap.related
+                    RowLayout {
+                        Layout.fillWidth:true
+                        Button {
+                            id:appearanceBack
+                            objectName:"pageAppearanceBack"
+                            text:qsTr("Back")
+                            implicitHeight:root.touchTarget
+                            onClicked:pageActions.section=""
+                            TapHandler {
+                                acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                onTapped:appearanceBack.clicked()
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth:true
+                            text:pageActions.section==="color"?qsTr("Page color"):qsTr("Page pattern")
+                            color:root.uiOnSurface;font.weight:Font.Medium
+                        }
+                    }
+                    ColumnLayout {
+                        id:colorEditor
+                        visible:pageActions.section==="color"
+                        Layout.fillWidth:true
+                        spacing:SettingGap.related
+                        readonly property var authored:canvas.documentPaint.catalog?.paper
+                        function loadCurrent(){selector.reload()}
+                        function resetMode(){selector.resetMode()}
+                        function choose(rgb,slot){
+                            pageActions.setColor(rgb,slot)
+                            canvas.clearPaperColorPreview()
+                            selector.reload()
+                        }
+                        ComboBox {
+                            objectName:"pageColorSource"
+                            Layout.fillWidth:true
+                            implicitHeight:root.touchTarget
+                            Accessible.name:qsTr("Paper color source")
+                            model:[qsTr("Device paper"),qsTr("Fixed color")].concat(root.documentSlotKeys.map(key=>root.documentSlot(key).label),
+                                colorEditor.authored?.slot&&!root.documentSlot(colorEditor.authored.slot)?[qsTr("Unavailable palette color")]:[])
+                            currentIndex:!colorEditor.authored?0:!colorEditor.authored.slot?1:root.documentSlotKeys.includes(colorEditor.authored.slot)?2+root.documentSlotKeys.indexOf(colorEditor.authored.slot):model.length-1
+                            onActivated:i=>{
+                                if(i===0)colorEditor.choose(null,null)
+                                else if(i===1)colorEditor.choose(selector.draft.rgb,null)
+                                else {
+                                    const key=root.documentSlotKeys[i-2]
+                                    if(key)colorEditor.choose(root.documentSlot(key).rgb,key)
+                                }
+                            }
+                        }
+
+                        Style.ColorSelector {
+                            id:selector
+                            Layout.fillWidth:true
+                            variant:"full"
+                            tones:notebookTones
+                            touchTarget:root.touchTarget
+                            current:canvas.effectivePaperColor
+                            markCurrent:!!colorEditor.authored&&!colorEditor.authored.slot
+                            swatches:root.paletteEntries(root.activeColorParameter,root.activePaletteName||(!root.activeColorParameter?Colors.defaultSwatches:""))
+                            palettes:root.paletteChoices
+                            paletteKey:root.activePaletteName
+                            swatchPrefix:"pageColorSwatch-"
+                            onPalettePicked:key=>root.selectSwatchPalette(key)
+                            onPreviewed:c=>{
+                                if(pageActions.opened&&pageActions.section==="color"&&pageActions.targetActive)canvas.previewPaperColor(c)
+                            }
+                            onCommitted:c=>colorEditor.choose([c.r,c.g,c.b].map(n=>Math.round(n*255)),null)
+                            onCanceled:canvas.clearPaperColorPreview()
+                        }
+                    }
+                    ColumnLayout {
+                        visible:pageActions.section==="pattern"
+                        Layout.fillWidth:true
+                        spacing:SettingGap.related
+                        Repeater {
+                            model:[[0,1,2],[3,4]]
+                            delegate:Style.ControlGroup {
+                                id:patternGroup
+                                required property var modelData
+                                Layout.fillWidth:true
+                                joinMode:"joined"
+                                outerRadius:12
+                                columns:modelData.length
+                                Repeater {
+                                    model:patternGroup.modelData
+                                    delegate:Button {
+                                        id:patternChoice
+                                        required property int modelData
+                                        Layout.fillWidth:true;Layout.preferredWidth:1;Layout.minimumWidth:0
+                                        implicitHeight:82
+                                        objectName:"pagePatternChoice-"+modelData
+                                        text:[qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")][modelData]
+                                        readonly property bool selected:root.paperStyle.pattern===modelData
+                                        Accessible.name:text
+                                        background:Style.Surface {
+                                            tones:notebookTones
+                                            color:patternChoice.selected||patternChoice.down?root.uiSelected:root.uiSurface
+                                            border.color:patternChoice.selected||patternChoice.activeFocus?root.uiPrimary:root.uiOutline
+                                            border.width:patternChoice.selected?2:1
+                                        }
+                                        contentItem:ColumnLayout {
+                                            spacing:3
+                                            PaperPatternSample {
+                                                pattern:patternChoice.modelData
+                                                Layout.fillWidth:true;Layout.preferredHeight:44
+                                            }
+                                            Label {
+                                                Layout.fillWidth:true;text:patternChoice.text
+                                                horizontalAlignment:Text.AlignHCenter
+                                                font.pixelSize:12;elide:Text.ElideRight
+                                            }
+                                        }
+                                        onClicked:pageActions.setPattern({pattern:modelData})
+                                        TapHandler {
+                                            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                            onTapped:patternChoice.clicked()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        GridLayout {
+                            Layout.fillWidth:true
+                            columns:2
+                            Label{visible:root.paperStyle.pattern>1;text:root.paperStyle.pattern===3?qsTr("Hex side"):qsTr("Horizontal")}
+                            SpinBox {
+                                objectName:"pagePatternSpacingX"
+                                visible:root.paperStyle.pattern>1
+                                Layout.fillWidth:true
+                                from:8;to:512;editable:true
+                                value:Math.round(root.paperStyle.x)
+                                onValueModified:pageActions.setPattern({x:value})
+                            }
+                            Label{visible:root.paperStyle.pattern>0&&root.paperStyle.pattern!==3;text:root.paperStyle.pattern===1?qsTr("Line spacing"):qsTr("Vertical")}
+                            SpinBox {
+                                objectName:"pagePatternSpacingY"
+                                visible:root.paperStyle.pattern>0&&root.paperStyle.pattern!==3
+                                Layout.fillWidth:true
+                                from:8;to:512;editable:true
+                                value:Math.round(root.paperStyle.y)
+                                onValueModified:pageActions.setPattern({y:value})
                             }
                         }
                     }
                 }
             }
-            enabled:!canvas.diagnosticRecording || highlighted
-            onClicked:if(canvas.selectNotebookPage(modelData.id))pageList.pagePicked()
         }
+    }
+
+    Dialog{
+        id:deletePagesDialog
+        objectName:"deleteNotebookPagesDialog"
+        parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;title:qsTr("Delete pages?")
+        property var ids:[]
+        property string notebookId:""
+        function begin(selection){
+            ids=selection.slice()
+            notebookId=canvas.notebookPages.id
+            open()
+        }
+        standardButtons:Dialog.NoButton
+        Label{
+            text:qsTr("Permanently delete %1 selected page(s)? This cannot be undone.").arg(deletePagesDialog.ids.length)
+            width:Math.min(320,root.width-64);wrapMode:Text.WordWrap
+        }
+        footer:DialogButtonBox{
+            Button{
+                objectName:"cancelDeleteNotebookPages";text:qsTr("Cancel");implicitHeight:root.touchTarget
+                onClicked:deletePagesDialog.reject()
+            }
+            Button{
+                objectName:"confirmDeleteNotebookPages";text:qsTr("Delete pages");implicitHeight:root.touchTarget
+                palette.buttonText:"#b3261e";onClicked:deletePagesDialog.accept()
+            }
+        }
+        onAccepted:if(notebookId===canvas.notebookPages.id&&canvas.deleteNotebookPages(ids))pagePicker.clearSelection()
     }
 
     DockUtilityPanel {
@@ -2881,26 +3131,54 @@ ApplicationWindow {
         id:fileMenu
         objectName:"notebookSidebar"
         property string section:"notebook"
-        readonly property bool notebookHome:section==="notebook"&&notebookTabs.currentIndex===0
-        readonly property bool notebookTransfer:section==="notebook"&&notebookTabs.currentIndex===1
-        readonly property bool notebookResources:section==="notebook"&&notebookTabs.currentIndex===2
+        // All three stops belong to the same utility mount and grip.
+        // On very small windows compress the two larger stops rather than
+        // making the management list unreachable.
+        readonly property real expandedWidth:Math.min(desiredWidth,root.sidebarCapacity)
+        readonly property real narrowWidth:Math.min(68,expandedWidth)
+        readonly property real quickWidth:Math.min(264,Math.max(narrowWidth+1,expandedWidth*.72),expandedWidth)
+        responsiveResize:section==="notebook"
+        panelLayouts:section==="notebook"?[
+            {mode:"notebook-narrow",minimum:narrowWidth},
+            {mode:"notebook-quick",minimum:quickWidth},
+            {mode:"notebook-expanded",minimum:expandedWidth}
+        ]:null
+        readonly property bool narrow:section==="notebook"&&root.displayedSidebar.mode==="notebook-narrow"
+        readonly property bool quick:section==="notebook"&&root.displayedSidebar.mode==="notebook-quick"
+        readonly property bool expanded:section==="notebook"&&!narrow&&!quick
+        padding:narrow?4:quick?8:expanded?0:14
+        function showNotebookActions(){
+            section="notebookMore"
+            root.resizeSidebar(expandedWidth)
+        }
+        onExpandedChanged:if(opened&&!root.sidebarResizing&&section==="notebook"){
+            if(!expanded)pagePicker.clearSelection()
+            else Qt.callLater(()=>pagePicker.revealActivePage())
+        }
+        Connections{
+            target:root
+            function onSidebarResizingChanged(){
+                if(fileMenu.opened&&!root.sidebarResizing&&fileMenu.section==="notebook"){
+                    if(!fileMenu.expanded)pagePicker.clearSelection()
+                    else Qt.callLater(()=>pagePicker.revealActivePage())
+                }
+            }
+        }
+        readonly property bool notebookHome:section==="notebook"
+        readonly property bool notebookTransfer:section==="notebookTransfer"
+        readonly property bool notebookResources:section==="notebookResources"
         readonly property bool notebookMore:section==="notebookMore"
         readonly property bool appSettings:section==="settings"
         readonly property bool drawingTips:section==="tips"
         readonly property bool diagnostics:section==="diagnostics"
-        readonly property bool notebookSection:section==="notebook"||notebookMore
+        readonly property bool notebookSection: notebookHome||notebookMore||notebookTransfer||notebookResources
         function openSection(target) {
             if(opened&&section===target){close();return}
             if(settings.opened)settings.close()
             toolLibrary.close()
             paletteManager.close()
             section=target
-            if(target==="notebook")notebookTabs.currentIndex=0
             open()
-        }
-        function showNotebookTab(){
-            if(notebookMore)section="notebook"
-            if(utilityScroll.contentItem)utilityScroll.contentItem.contentY=0
         }
         onSectionChanged:{
             if(utilityScroll.contentItem)utilityScroll.contentItem.contentY=0
@@ -2909,15 +3187,21 @@ ApplicationWindow {
             spacing:8
             RowLayout {
                 Layout.fillWidth:true
+                Layout.leftMargin:fileMenu.expanded?12:0
+                Layout.rightMargin:fileMenu.expanded?8:0
+                Layout.topMargin:fileMenu.expanded?4:0
+                spacing:2
                 IconButton {
-                    visible:fileMenu.diagnostics||fileMenu.drawingTips||fileMenu.notebookMore
+                    visible:fileMenu.diagnostics||fileMenu.drawingTips||(fileMenu.notebookSection&&!fileMenu.notebookHome)
                     glyph:glyphs.arrowRight
                     rotation:180
-                    label:fileMenu.diagnostics||fileMenu.drawingTips?"Back to app settings":"Back to notebook"
+                    objectName:"notebookPagesTab"
+                    label:fileMenu.diagnostics||fileMenu.drawingTips?"Back to app settings":"Back to pages"
                     onClicked:fileMenu.section=fileMenu.diagnostics||fileMenu.drawingTips?"settings":"notebook"
                 }
                 Label {
-                    text:fileMenu.notebookSection ? qsTr("Notebook") : ({
+                    visible:!fileMenu.notebookHome
+                    text:fileMenu.notebookSection ? (fileMenu.notebookResources?qsTr("Resources"):fileMenu.notebookTransfer?qsTr("Import / Export"):qsTr("Notebook actions")) : ({
                         settings:qsTr("App settings"),tips:qsTr("Drawing tips"),diagnostics:qsTr("Diagnostics")
                     })[fileMenu.section]
                     font.pixelSize:23;font.weight:Font.Medium;Layout.fillWidth:true
@@ -2932,89 +3216,112 @@ ApplicationWindow {
                     Layout.minimumWidth:root.touchTarget
                     onClicked:fileMenu.section="tips"
                 }
-                Button {
-                    objectName:"openNotebookSidebarButton"
-                    visible:fileMenu.notebookSection
-                    text:qsTr("Notebooks")
+                ToolButton {
+                    objectName:"moreNotebookActionsButton"
+                    background:Style.Surface {
+                        tones:notebookTones
+                        color:parent.down||parent.hovered?Qt.alpha(root.uiOnSurface,.07):"transparent"
+                    }
+                    padding:0
+                    visible:fileMenu.notebookHome&&fileMenu.expanded
+                    Layout.fillWidth:true;Layout.minimumWidth:0
                     implicitHeight:root.touchTarget
-                    onClicked:notebookExplorerPanel.showExplorer()
+                    Accessible.name:qsTr("%1, notebook actions").arg(canvas.notebookName)
+                    onClicked:fileMenu.showNotebookActions()
+                    contentItem:Label{
+                        objectName:"currentNotebookName";text:canvas.notebookName
+                        elide:Text.ElideRight;font.pixelSize:21;font.weight:Font.Medium
+                        verticalAlignment:Text.AlignVCenter
+                    }
                 }
-                IconButton{glyph:glyphs.close;label:"Close panel";onClicked:fileMenu.close()}
-            }
-            TabBar {
-                id:notebookTabs
-                objectName:"notebookTabs"
-                visible:fileMenu.notebookSection
-                Layout.fillWidth:true
-                onCurrentIndexChanged:fileMenu.showNotebookTab()
-                TabButton{objectName:"notebookPagesTab";text:qsTr("Pages");onClicked:fileMenu.showNotebookTab()}
-                TabButton{objectName:"notebookTransferTab";text:qsTr("Import/Export");onClicked:fileMenu.showNotebookTab()}
-                TabButton{objectName:"notebookResourcesTab";text:qsTr("Resources");onClicked:fileMenu.showNotebookTab()}
-            }
-            RowLayout {
-                visible:fileMenu.notebookHome
-                Layout.fillWidth:true
-                spacing:0
-                IconButton{
-                    objectName:"saveNotebookSidebarButton";glyph:glyphs.save;label:qsTr("Save notebook")
-                    onClicked:canvas.saveWithInlineEdit()
+                NotebookIconButton {
+                    objectName:"notebookHeaderImport"
+                    visible:fileMenu.expanded&&canvas.tools.some(t=>t.file_input&&t.file_input.length)
+                    glyph:glyphs.download;label:qsTr("Import")
+                    onClicked:fileMenu.section="notebookTransfer"
                 }
-                IconButton{
-                    objectName:"shareNotebookButton";glyph:glyphs.share;label:qsTr("Share / Export")
+                NotebookIconButton {
+                    objectName:"notebookHeaderShare"
+                    visible:fileMenu.expanded
+                    glyph:glyphs.share;label:qsTr("Share / Export")
                     enabled:!canvas.diagnosticRecording
                     onClicked:{fileMenu.close();sharePanel.begin()}
                 }
-                IconButton {
-                    objectName:"openSavedViews"
-                    glyph:glyphs.bookmark
-                    label:qsTr("Saved views")
-                    onClicked:savedViewsPanel.open()
-                }
-                IconButton{
-                    objectName:"openFramesIndex"
-                    glyph:"M 4 4 H 20 V 20 H 4 Z M 8 8 H 16 V 16 H 8 Z"
-                    label:qsTr("Frames")
-                    onClicked:framesIndexPanel.begin()
-                }
-                Item{Layout.fillWidth:true}
-                IconButton{
-                    objectName:"moreNotebookActionsButton";glyph:glyphs.more;label:qsTr("More notebook actions")
-                    onClicked:fileMenu.section="notebookMore"
-                }
-            }
-            ColumnLayout {
-                visible:fileMenu.notebookHome
-                Layout.fillWidth:true
-                spacing:2
-                Label {
-                    objectName:"currentNotebookName";text:canvas.notebookName
-                    Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:18;font.weight:Font.DemiBold
+                NotebookIconButton {
+                    objectName:"notebookHeaderSave"
+                    visible:fileMenu.expanded
+                    glyph:glyphs.save;label:qsTr("Save notebook")
+                    onClicked:canvas.saveWithInlineEdit()
                 }
                 Label {
-                    text:canvas.notebookStatus;color:root.uiOnSurfaceVariant;font.pixelSize:12
-                    Layout.fillWidth:true;elide:Text.ElideRight
+                    visible:fileMenu.quick
+                    Layout.fillWidth:true;Layout.minimumWidth:0
+                    text:pagePicker.pages[pagePicker.index]?.title||qsTr("Page %1").arg(pagePicker.index+1)
+                    elide:Text.ElideRight;font.weight:Font.DemiBold
                 }
+                IconButton{
+                    visible:fileMenu.narrow
+                    glyph:glyphs.more;label:qsTr("Notebook actions")
+                    onClicked:fileMenu.showNotebookActions()
+                }
+                IconButton{visible:!fileMenu.narrow&&!fileMenu.expanded;glyph:glyphs.close;label:"Close panel";onClicked:fileMenu.close()}
             }
             ColumnLayout {
                 id:pagePicker
                 objectName:"notebookPagePicker"
                 readonly property bool opened:fileMenu.opened&&fileMenu.notebookHome
-                readonly property bool staysOpen:keepOpen&&root.width>=1000
+                readonly property bool staysOpen:fileMenu.quick||fileMenu.narrow||(keepOpen&&root.width>=1000)
                 visible:fileMenu.notebookHome
                 Layout.fillWidth:true
                 Layout.fillHeight:true
                 spacing:SettingGap.related
                 property bool keepOpen:false
                 property bool onlyBookmarks:false
+                property bool showHidden:true
+                property bool expandedNavigation:false
+                readonly property bool pageControlsVisible:fileMenu.quick||(fileMenu.expanded&&expandedNavigation&&!selectionMode)
+                property string query:""
+                readonly property string normalizedQuery:query.trim().toLowerCase()
+                readonly property bool filtered:onlyBookmarks||!showHidden||normalizedQuery!==""
+                onQueryChanged:clearSelection()
+                onOnlyBookmarksChanged:clearSelection()
+                onShowHiddenChanged:clearSelection()
                 property bool enteringPage:false
                 property string returnPageId:""
                 readonly property int returnPageIndex:pages.findIndex(p=>p.id===returnPageId)
                 readonly property bool canManage:index>=0&&!canvas.diagnosticRecording&&
                     !canvas.fileImportBusy&&!canvas.pageExportBusy
                 readonly property bool canJump:canManage&&pages.length>1
-                readonly property var visiblePages:onlyBookmarks ? pages.filter(p=>p.bookmarked) : pages
-                readonly property int bookmarkCount:pages.filter(p=>p.bookmarked).length
-                readonly property var pages:canvas.notebookPages.pages||[]
+                readonly property var allPages:canvas.notebookPages.pages||[]
+                readonly property var pages:allPages.filter(p=>!p.hidden)
+                readonly property var visiblePages:allPages.filter((p,i)=>{
+                    if(onlyBookmarks&&!p.bookmarked||!showHidden&&p.hidden)return false
+                    if(!normalizedQuery)return true
+                    const number=String(i+1)
+                    if(/^\d+$/.test(normalizedQuery))return number===normalizedQuery
+                    const name=p.title||qsTr("Page %1").arg(number)
+                    const haystack=[name,number,sheetLabel(p),compactSheetLabel(p),patternLabel(p)].join(" ").toLowerCase()
+                    return normalizedQuery.split(/\s+/).every(word=>haystack.includes(word))
+                })
+                readonly property int bookmarkCount:allPages.filter(p=>p.bookmarked).length
+                property var selectedIds:[]
+                readonly property bool selectionMode:selectedIds.length>0
+                readonly property var clipboard:canvas.notebookPages.clipboard||null
+                readonly property var cutIds:clipboard?.kind==="cut"?clipboard.ids:[]
+                readonly property bool selectedHidden:allPages.some(p=>selectedIds.includes(p.id)&&p.hidden)
+                readonly property bool selectedVisible:allPages.some(p=>selectedIds.includes(p.id)&&!p.hidden)
+                readonly property bool canRemoveSelected:selectionMode&&pages.some(p=>!selectedIds.includes(p.id))
+                readonly property string pasteAnchor:selectedIds.length===1?selectedIds[0]:(canvas.notebookPages.active||"")
+                function toggleSelection(id){
+                    if(!fileMenu.expanded||!canManage)return
+                    selectedIds=selectedIds.includes(id)?selectedIds.filter(value=>value!==id):selectedIds.concat([id])
+                }
+                function clearSelection(){selectedIds=[]}
+                function applySelection(hidden){
+                    if(canvas.setNotebookPagesHidden(selectedIds,hidden))clearSelection()
+                }
+                onAllPagesChanged:selectedIds=(selectedIds||[]).filter(id=>allPages.some(p=>p.id===id))
+
                 readonly property int index:pages.findIndex(p=>p.id===canvas.notebookPages.active)
                 readonly property bool boundedPage:index>=0&&pages[index].width_mm>0&&pages[index].height_mm>0
                 readonly property string positionLabel:index<0?"":qsTr("Page %1 of %2").arg(index+1).arg(pages.length)
@@ -3023,7 +3330,7 @@ ApplicationWindow {
                         keepOpen=!!canvas.uiPreference("keepPagesOpen",false)
                         Qt.callLater(()=>{if(opened)revealActivePage()})
                     }else{
-                        onlyBookmarks=false;enteringPage=false
+                        onlyBookmarks=false;showHidden=true;query="";enteringPage=false;clearSelection()
                     }
                 }
                 function close(){if(opened)fileMenu.close()}
@@ -3032,6 +3339,7 @@ ApplicationWindow {
                     function onNotebookChanged(){
                         pagePicker.returnPageId=""
                         pagePicker.enteringPage=false
+                        pagePicker.clearSelection()
                     }
                 }
                 function beginJump(){
@@ -3086,13 +3394,21 @@ ApplicationWindow {
                         canvas.fitNotebookPage(Qt.rect(root.guidanceLeft,top,width,bottom-top),widthOnly)
                 }
                 function reorder(source,destination){
-                    const target=pages[destination]?.id
+                    const target=allPages[destination]?.id
                     if(target&&target!==source)Qt.callLater(()=>{
-                        if(opened&&!onlyBookmarks&&canvas.moveNotebookPage(source,target)){
-                            const next=pages.findIndex(p=>p.id===source)
+                        if(opened&&!filtered&&!selectionMode&&canvas.moveNotebookPage(source,target)){
+                            const next=allPages.findIndex(p=>p.id===source)
                             if(next>=0)notebookPageList.positionViewAtIndex(next,ListView.Contain)
                         }
                     })
+                }
+                function patternLabel(page){
+                    return [qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")][page.pattern||0]||qsTr("Plain")
+                }
+                function compactSheetLabel(page){
+                    if(!(page.width_mm>0))return qsTr("Infinite")
+                    const size=sheetLabel(page)
+                    return /^A\d+ /.test(size)?"DIN "+size.split(" ")[0]:size
                 }
                 function sheetLabel(page){
                     if(!(page.width_mm>0))return "Infinite canvas"
@@ -3105,71 +3421,164 @@ ApplicationWindow {
                         "A"+iso+(page.width_mm>page.height_mm?" landscape":" portrait")
                 }
                 RowLayout {
+                    visible:fileMenu.expanded&&pagePicker.selectionMode
                     Layout.fillWidth:true
                     Label {
-                        text:qsTr("Pages")
+                        text:qsTr("%1 selected").arg(pagePicker.selectedIds.length)
                         Layout.fillWidth:true
                         font.pixelSize:15
                         font.weight:Font.DemiBold
                     }
-                    Button {
-                        objectName:"quickNotebookPage"
-                        text:qsTr("Add matching")
-                        Accessible.name:qsTr("Add matching page")
-                        implicitHeight:root.touchTarget
-                        enabled:pagePicker.canManage
-                        onClicked:if(canvas.continueNotebook()){
-                            if(pagePicker.staysOpen)pagePicker.revealActivePage()
-                            else fileMenu.close()
-                        }
-                    }
-                    IconButton {
-                        objectName:"addNotebookPageButton"
-                        glyph:glyphs.add
-                        label:qsTr("Add page")
-                        enabled:pagePicker.canManage
-                        onClicked:pageSize.begin(true)
+                    IconButton{
+                        visible:pagePicker.selectionMode
+                        glyph:glyphs.close;label:qsTr("Clear page selection")
+                        onClicked:pagePicker.clearSelection()
                     }
                 }
-                RowLayout {
+                RowLayout{
+                    visible:fileMenu.expanded&&(pagePicker.selectionMode||pagePicker.clipboard)
                     Layout.fillWidth:true
-                    CheckBox {
-                        objectName:"showBookmarkedPages"
-                        text:qsTr("Bookmarks (%1)").arg(pagePicker.bookmarkCount)
-                        checked:pagePicker.onlyBookmarks
-                        implicitHeight:root.touchTarget
-                        Accessible.description:qsTr("Show only bookmarked pages.")
-                        onToggled:{
-                            pagePicker.onlyBookmarks=checked
-                            pagePicker.revealActivePage()
-                        }
+                    spacing:2
+                    IconButton{
+                        objectName:"copySelectedNotebookPages"
+                        visible:pagePicker.selectionMode
+                        glyph:"M 8 8 H 20 V 20 H 8 Z M 4 16 V 4 H 16"
+                        label:qsTr("Copy selected pages")
+                        enabled:pagePicker.canManage&&pagePicker.selectionMode
+                        onClicked:if(canvas.copyNotebookPages(pagePicker.selectedIds))pagePicker.clearSelection()
+                    }
+                    IconButton{
+                        objectName:"cutSelectedNotebookPages"
+                        visible:pagePicker.selectionMode
+                        glyph:"M 6 4 A 3 3 0 1 0 6 10 A 3 3 0 1 0 6 4 M 6 14 A 3 3 0 1 0 6 20 A 3 3 0 1 0 6 14 M 8 9 L 21 20 M 8 15 L 21 4"
+                        label:qsTr("Cut selected pages (move on paste)")
+                        enabled:pagePicker.canManage&&pagePicker.selectionMode&&pagePicker.selectedIds.length<pagePicker.allPages.length
+                        onClicked:if(canvas.cutNotebookPages(pagePicker.selectedIds))pagePicker.clearSelection()
+                    }
+                    IconButton{
+                        objectName:"pasteNotebookPages"
+                        glyph:"M 8 5 H 5 V 21 H 19 V 5 H 16 M 8 3 H 16 V 7 H 8 Z"
+                        label:qsTr("Paste pages after selected or current page")
+                        enabled:pagePicker.canManage&&!!pagePicker.clipboard&&!pagePicker.cutIds.includes(pagePicker.pasteAnchor)
+                        onClicked:if(canvas.pasteNotebookPages(pagePicker.pasteAnchor))pagePicker.clearSelection()
+                    }
+                    IconButton{
+                        objectName:"clearNotebookPageClipboard"
+                        visible:!!pagePicker.clipboard
+                        glyph:glyphs.close;label:qsTr("Clear page clipboard")
+                        onClicked:canvas.clearNotebookPageClipboard()
                     }
                     Item{Layout.fillWidth:true}
-                    CheckBox {
-                        objectName:"keepPagesOpen"
-                        text:qsTr("Keep open")
-                        Accessible.name:qsTr("Keep pages open")
-                        Accessible.description:qsTr("Keep the Notebook sidebar open while switching pages.")
-                        visible:root.width>=1000
-                        checked:pagePicker.keepOpen
+                    Button{
+                        objectName:"deleteSelectedNotebookPages"
+                        visible:pagePicker.selectionMode
+                        text:qsTr("Delete")
+                        palette.buttonText:"#b3261e"
+                        enabled:pagePicker.canManage&&pagePicker.canRemoveSelected
                         implicitHeight:root.touchTarget
-                        onToggled:{pagePicker.keepOpen=checked;canvas.setUiPreference("keepPagesOpen",checked)}
+                        onClicked:deletePagesDialog.begin(pagePicker.selectedIds)
                     }
-                    IconButton {
-                        objectName:"bookmarkCurrentPage"
-                        glyph:glyphs.bookmark
-                        readonly property bool marked:pagePicker.pages[pagePicker.index]?.bookmarked ?? false
-                        checkable:true;checked:marked
-                        label:marked?qsTr("Remove bookmark from current page"):qsTr("Bookmark current page")
-                        enabled:pagePicker.canManage
-                        onClicked:canvas.setNotebookPageBookmarked(canvas.notebookPages.active,checked)
+                }
+                RowLayout{
+                    visible:fileMenu.expanded&&pagePicker.selectionMode
+                    Layout.fillWidth:true
+                    Button{
+                        objectName:"hideSelectedNotebookPages";text:qsTr("Hide");Layout.fillWidth:true
+                        implicitHeight:root.touchTarget
+                        enabled:pagePicker.canManage&&pagePicker.canRemoveSelected&&pagePicker.selectedVisible
+                        onClicked:pagePicker.applySelection(true)
+                    }
+                    Button{
+                        objectName:"unhideSelectedNotebookPages";text:qsTr("Unhide");Layout.fillWidth:true
+                        implicitHeight:root.touchTarget
+                        enabled:pagePicker.canManage&&pagePicker.selectedHidden
+                        onClicked:pagePicker.applySelection(false)
                     }
                 }
                 Label{
-                    objectName:"emptyPageBookmarks"
-                    text:qsTr("No bookmarked pages. Bookmark the current page or uncheck Bookmarks to show all pages.")
-                    visible:pagePicker.onlyBookmarks&&!pagePicker.visiblePages.length
+                    visible:fileMenu.expanded&&!!pagePicker.clipboard
+                    Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:12
+                    text:pagePicker.clipboard?.kind==="cut"?qsTr("%1 pages pending move").arg(pagePicker.clipboard.count):
+                        qsTr("%1 pages copied").arg(pagePicker.clipboard?.count||0)
+                    color:root.uiOnSurfaceVariant
+                }
+                RowLayout {
+                    visible:fileMenu.expanded&&!pagePicker.selectionMode
                     Layout.fillWidth:true
+                    Layout.leftMargin:12;Layout.rightMargin:8
+                    spacing:4
+                    Style.SearchField {
+                        id:pageSearch
+                        objectName:"notebookPageSearch"
+                        tones:notebookTones
+                        compact:true
+                        Layout.fillWidth:true;Layout.minimumWidth:0
+                        implicitHeight:root.touchTarget
+                        placeholderText:qsTr("Name, number or size")
+                        text:pagePicker.query
+                        leftPadding:34
+                        // Native editing and programmatic clearing share one query.
+                        onTextChanged:if(pagePicker.query!==text)pagePicker.query=text
+                        ToolGlyph {
+                            anchors.left:parent.left;anchors.leftMargin:9;anchors.verticalCenter:parent.verticalCenter
+                            width:18;height:18;svg:glyphs.search;ink:root.uiOnSurfaceVariant
+                        }
+                    }
+                    NotebookIconButton {
+                        id:pageFilterButton
+                        objectName:"pageFilterButton"
+                        glyph:glyphs.filter
+                        label:qsTr("Page filters")
+                        checked:pagePicker.onlyBookmarks||!pagePicker.showHidden
+                        onClicked:pageFilters.open()
+                        Menu {
+                            id:pageFilters
+                            x:Math.min(0,parent.width-width);y:parent.height
+                            width:Math.min(260,root.width-16)
+                            popupType:Popup.Item
+                            background:Style.Surface {tones:notebookTones;color:root.uiContainer;border.color:root.uiOutline;border.width:1}
+                            PageFilterItem {
+                                objectName:"showBookmarkedPages"
+                                text:qsTr("Bookmarked only (%1)").arg(pagePicker.bookmarkCount)
+                                checkable:true;checked:pagePicker.onlyBookmarks
+                                onTriggered:{pagePicker.onlyBookmarks=!pagePicker.onlyBookmarks;pagePicker.revealActivePage()}
+                            }
+                            PageFilterItem {
+                                text:qsTr("Show hidden pages")
+                                checkable:true;checked:pagePicker.showHidden
+                                onTriggered:pagePicker.showHidden=!pagePicker.showHidden
+                            }
+                            PageFilterItem {
+                                objectName:"keepPagesOpen"
+                                text:qsTr("Keep pages open")
+                                checkable:true;checked:pagePicker.keepOpen
+                                onTriggered:{pagePicker.keepOpen=!pagePicker.keepOpen;canvas.setUiPreference("keepPagesOpen",pagePicker.keepOpen)}
+                            }
+                            PageFilterItem {
+                                objectName:"showPageControls"
+                                text:qsTr("Show page navigation controls")
+                                checkable:true;checked:pagePicker.expandedNavigation
+                                onTriggered:{
+                                    pagePicker.expandedNavigation=!pagePicker.expandedNavigation
+                                    if(!pagePicker.expandedNavigation&&pagePicker.enteringPage)pagePicker.endJump()
+                                }
+                            }
+                            MenuSeparator{}
+                            PageFilterItem {
+                                objectName:"bookmarkCurrentPage"
+                                readonly property bool marked:pagePicker.pages[pagePicker.index]?.bookmarked??false
+                                text:marked?qsTr("Remove current bookmark"):qsTr("Bookmark current page")
+                                enabled:pagePicker.canManage
+                                onTriggered:canvas.setNotebookPageBookmarked(canvas.notebookPages.active,!marked)
+                            }
+                        }
+                    }
+                }
+                Label {
+                    objectName:"emptyPageBookmarks"
+                    text:pagePicker.onlyBookmarks?qsTr("No bookmarked pages match. Change the filters to see all pages."):qsTr("No matching pages.")
+                    visible:fileMenu.expanded&&pagePicker.filtered&&!pagePicker.visiblePages.length
+                    Layout.fillWidth:true;Layout.leftMargin:12;Layout.rightMargin:12
                     wrapMode:Text.WordWrap
                     color:root.uiOnSurfaceVariant
                 }
@@ -3178,14 +3587,163 @@ ApplicationWindow {
                     objectName:"notebookPageList"
                     Layout.fillWidth:true
                     Layout.fillHeight:true
-                    presenting:pagePicker.opened
+                    visible:fileMenu.expanded
+                    presenting:pagePicker.opened&&visible
                     onPagePicked:if(!pagePicker.staysOpen)fileMenu.close()
                 }
+                SidebarScrollView{
+                    id:quickAppearance
+                    objectName:"quickNotebookAppearance"
+                    visible:fileMenu.quick
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    clip:true;contentWidth:availableWidth
+                    ColumnLayout{
+                        width:quickAppearance.availableWidth
+                        spacing:6
+                        Button{
+                            objectName:"quickNotebookColor";Layout.fillWidth:true
+                            implicitHeight:root.touchTarget
+                            text:qsTr("Page color")
+                            enabled:pagePicker.canManage
+                            onClicked:paperSettings.begin(true)
+                            contentItem:RowLayout{
+                                Rectangle{color:canvas.effectivePaperColor;radius:4;width:24;height:24;border.color:root.uiOutline}
+                                Label{text:qsTr("Page color");Layout.fillWidth:true;elide:Text.ElideRight}
+                            }
+                        }
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Rectangle{color:canvas.automaticPatternColor;border.color:root.uiOutline;width:24;height:24;radius:4}
+                            Label{text:qsTr("Pattern color · Auto");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:12;color:root.uiOnSurfaceVariant}
+                        }
+                        PaperPatternSample {
+                            objectName:"quickNotebookPatternPreview"
+                            Layout.fillWidth:true;Layout.preferredHeight:72
+                        }
+                        ComboBox{
+                            objectName:"quickNotebookPattern";Layout.fillWidth:true;implicitHeight:root.touchTarget
+                            Accessible.name:qsTr("Page pattern")
+                            model:[qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")]
+                            currentIndex:root.paperStyle.pattern
+                            enabled:pagePicker.canManage
+                            onActivated:index=>root.applyPaperStyle(Object.assign({},root.paperStyle,{pattern:index}),false)
+                        }
+                        Label{visible:root.paperStyle.pattern!==0;text:qsTr("Spacing");font.pixelSize:12;color:root.uiOnSurfaceVariant}
+                        ComboBox{
+                            objectName:"quickNotebookSpacing";Layout.fillWidth:true;implicitHeight:root.touchTarget
+                            visible:root.paperStyle.pattern!==0;enabled:pagePicker.canManage
+                            Accessible.name:qsTr("Pattern spacing in millimetres")
+                            readonly property var snaps:[5,7,10,15,20]
+                            readonly property real units:96/25.4
+                            model:[qsTr("Custom")].concat(snaps.map(mm=>qsTr("%1 mm").arg(mm)))
+                            currentIndex:{
+                                const pitch=root.paperStyle.pattern===1?root.paperStyle.y:root.paperStyle.x
+                                const i=snaps.findIndex(mm=>Math.abs(pitch-mm*units)<.01)
+                                const equalAxes=Math.abs(root.paperStyle.x-root.paperStyle.y)<.01
+                                return i>=0&&(root.paperStyle.pattern===1||root.paperStyle.pattern===3||equalAxes)?i+1:0
+                            }
+                            onActivated:index=>{
+                                if(index===0){paperSettings.begin();return}
+                                const pitch=snaps[index-1]*units
+                                const style=Object.assign({},root.paperStyle,{y:pitch})
+                                if(root.paperStyle.pattern!==1)style.x=pitch
+                                if(root.paperStyle.pattern===3)style.y=root.paperStyle.y
+                                root.applyPaperStyle(style,false)
+                            }
+                        }
+                        Button{
+                            objectName:"quickNotebookDimensions";Layout.fillWidth:true;implicitHeight:root.touchTarget
+                            text:pagePicker.index<0?qsTr("Page size"):pagePicker.sheetLabel(pagePicker.pages[pagePicker.index])
+                            enabled:pagePicker.canManage
+                            onClicked:pageSize.begin(false)
+                        }
+                    }
+                }
+                Item{visible:fileMenu.narrow;Layout.fillHeight:true}
                 RowLayout {
+                    visible:!fileMenu.narrow&&(fileMenu.quick||!pagePicker.selectionMode)
+                    Layout.fillWidth:true
+                    Layout.leftMargin:fileMenu.expanded?12:0;Layout.rightMargin:fileMenu.expanded?12:0
+                    Layout.bottomMargin:fileMenu.expanded&&!pagePicker.pageControlsVisible?12:0
+                    Item {visible:fileMenu.expanded;Layout.fillWidth:true}
+                    NotebookIconButton {
+                        objectName:"addNotebookPageButton"
+                        visible:pagePicker.pageControlsVisible
+                        glyph:fileMenu.expanded?glyphs.chevronDown:glyphs.add
+                        label:qsTr("Choose new page size")
+                        enabled:pagePicker.canManage
+                        onClicked:pageSize.begin(true)
+                    }
+                    Button {
+                        id:matchingPage
+                        objectName:"quickNotebookPage"
+                        text:fileMenu.expanded?"+":fileMenu.width<230?qsTr("Add"):qsTr("Add matching")
+                        Accessible.name:qsTr("Add matching page")
+                        Accessible.description:qsTr("Press and hold to choose a different page size.")
+                        Layout.fillWidth:fileMenu.quick
+                        Layout.preferredWidth:fileMenu.expanded?56:implicitWidth
+                        Layout.preferredHeight:fileMenu.expanded?56:root.touchTarget
+                        implicitHeight:root.touchTarget
+                        font.pixelSize:fileMenu.expanded?29:14
+                        enabled:pagePicker.canManage
+                        background:Style.Surface {
+                            tones:notebookTones
+                            uniform:true
+                            radius:fileMenu.expanded?height/2:Style.Metrics.baseRadius
+                            color:fileMenu.expanded?(matchingPage.down?Qt.darker(root.uiPrimary,1.15):root.uiPrimary):root.uiSelected
+                        }
+                        contentItem:Label {
+                            text:matchingPage.text
+                            font:matchingPage.font
+                            horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter
+                            color:fileMenu.expanded?notebookTones.onAccent:root.uiOnSurface
+                        }
+                        onPressAndHold:pageSize.begin(true)
+                        TapHandler {
+                            acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                            acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                            gesturePolicy:TapHandler.DragThreshold
+                            enabled:matchingPage.enabled
+                            onTapped:matchingPage.clicked()
+                            onLongPressed:matchingPage.pressAndHold()
+                        }
+                        onClicked:if(!pageSize.opened&&canvas.continueNotebook()){
+                            pagePicker.query="";pagePicker.onlyBookmarks=false
+                            if(pagePicker.staysOpen)pagePicker.revealActivePage()
+                            else fileMenu.close()
+                        }
+                    }
+                }
+                ColumnLayout{
+                    visible:fileMenu.narrow
                     Layout.fillWidth:true
                     IconButton{
-                        objectName:"previousNotebookPage";glyph:glyphs.chevronLeft;label:qsTr("Previous page")
-                        enabled:pagePicker.canJump&&pagePicker.index>0;onClicked:pagePicker.step(-1)
+                        objectName:"narrowNotebookAdd"
+                        Layout.alignment:Qt.AlignHCenter;glyph:glyphs.add;label:qsTr("Add matching page")
+                        enabled:pagePicker.canManage;onClicked:canvas.continueNotebook()
+                    }
+                    NotebookTurnButton{
+                        objectName:"narrowPreviousNotebookPage"
+                        Layout.alignment:Qt.AlignHCenter;delta:-1
+                    }
+                    Button{
+                        objectName:"narrowNotebookPosition"
+                        Layout.fillWidth:true
+                        text:(pagePicker.index+1)+"/"+pagePicker.pages.length
+                        Accessible.name:pagePicker.positionLabel
+                        onClicked:root.requestSidebar("notebook-quick")
+                    }
+                    NotebookTurnButton{
+                        objectName:"narrowNextNotebookPage"
+                        Layout.alignment:Qt.AlignHCenter;delta:1
+                    }
+                }
+                RowLayout {
+                    visible:pagePicker.pageControlsVisible
+                    Layout.fillWidth:true
+                    Layout.leftMargin:fileMenu.expanded?12:0;Layout.rightMargin:fileMenu.expanded?12:0
+                    NotebookTurnButton{
+                        objectName:"previousNotebookPage";delta:-1
                     }
                     ColumnLayout {
                         Layout.fillWidth:true
@@ -3193,27 +3751,21 @@ ApplicationWindow {
                         Button{
                             id:openPageJump
                             objectName:"openPageJump"
-                            text:pagePicker.positionLabel
-                            Accessible.name:qsTr("%1. Go to page").arg(text)
-                            Layout.fillWidth:true
+                            text:fileMenu.quick&&fileMenu.width<230?(pagePicker.index+1)+"/"+pagePicker.pages.length:pagePicker.positionLabel
+                            Accessible.name:qsTr("%1. Go to page").arg(pagePicker.positionLabel)
+                            Layout.fillWidth:true;Layout.minimumWidth:0
                             implicitHeight:root.touchTarget
                             enabled:pagePicker.canJump
                             checked:pagePicker.enteringPage
                             onClicked:if(pagePicker.enteringPage)pagePicker.endJump();else pagePicker.beginJump()
                         }
-                        Label{
-                            visible:canvas.threeFingerPageSwipe
-                            text:qsTr("3 fingers: ← next · → previous");font.pixelSize:11
-                            Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;color:root.uiOnSurfaceVariant
-                        }
                     }
-                    IconButton{
-                        objectName:"nextNotebookPage";glyph:glyphs.chevronRight;label:qsTr("Next page")
-                        enabled:pagePicker.canJump&&pagePicker.index+1<pagePicker.pages.length;onClicked:pagePicker.step(1)
+                    NotebookTurnButton{
+                        objectName:"nextNotebookPage";delta:1
                     }
                 }
                 RowLayout {
-                    visible:pagePicker.enteringPage
+                    visible:pagePicker.enteringPage&&pagePicker.pageControlsVisible
                     Layout.fillWidth:true
                     TextField{
                         id:pageNumberInput
@@ -3245,7 +3797,7 @@ ApplicationWindow {
                 }
                 Button{
                     objectName:"returnFromPageJump"
-                    visible:!pagePicker.enteringPage&&pagePicker.returnPageIndex>=0&&pagePicker.returnPageIndex!==pagePicker.index
+                    visible:pagePicker.pageControlsVisible&&!pagePicker.enteringPage&&pagePicker.returnPageIndex>=0&&pagePicker.returnPageIndex!==pagePicker.index
                     text:qsTr("Back to page %1").arg(pagePicker.returnPageIndex+1)
                     Layout.fillWidth:true
                     implicitHeight:root.touchTarget
@@ -3253,7 +3805,7 @@ ApplicationWindow {
                     onClicked:pagePicker.returnFromJump()
                 }
                 RowLayout {
-                    visible:pagePicker.boundedPage&&!pagePicker.enteringPage
+                    visible:pagePicker.pageControlsVisible&&pagePicker.boundedPage&&!pagePicker.enteringPage
                     enabled:!canvas.diagnosticRecording&&!canvas.fileImportBusy&&!canvas.pageExportBusy
                     Layout.fillWidth:true
                     Button {
@@ -3271,20 +3823,6 @@ ApplicationWindow {
                         Layout.fillWidth:true
                         implicitHeight:root.touchTarget
                         onClicked:pagePicker.fit(true)
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth:true
-                    Button{objectName:"renamePageButton";text:qsTr("Rename");Layout.fillWidth:true;implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:renamePage.begin(false)}
-                    Button{objectName:"editNotebookPageButton";text:qsTr("Size");Layout.fillWidth:true;Accessible.name:qsTr("Page size");implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:pageSize.begin(false)}
-                    Button {
-                        objectName:"duplicateNotebookPage";text:qsTr("Duplicate");Layout.fillWidth:true;implicitHeight:root.touchTarget
-                        enabled:pagePicker.canManage
-                        Accessible.description:qsTr("Duplicate the current page.")
-                        onClicked:if(canvas.duplicateNotebookPage(canvas.notebookPages.active)){
-                            pagePicker.onlyBookmarks=false
-                            pagePicker.revealActivePage()
-                        }
                     }
                 }
             }
@@ -3337,6 +3875,20 @@ ApplicationWindow {
                         enabled:!canvas.diagnosticRecording
                         onClicked:{fileMenu.close();sharePanel.begin()}
                     }
+                    UtilityRow{objectName:"openNotebookSidebarButton";visible:fileMenu.notebookMore;text:qsTr("Notebooks");onClicked:notebookExplorerPanel.showExplorer()}
+                    UtilityRow{objectName:"saveNotebookSidebarButton";visible:fileMenu.notebookMore;text:qsTr("Save notebook");onClicked:canvas.saveWithInlineEdit()}
+                    UtilityRow{objectName:"shareNotebookButton";visible:fileMenu.notebookMore;text:qsTr("Share / Export…");onClicked:{fileMenu.close();sharePanel.begin()}}
+                    UtilityRow{
+                        objectName:"notebookTransferTab";visible:fileMenu.notebookMore&&canvas.tools.some(t=>t.file_input&&t.file_input.length)
+                        text:qsTr("Import / Export…");onClicked:fileMenu.section="notebookTransfer"
+                    }
+                    UtilityRow{
+                        objectName:"notebookResourcesTab";visible:fileMenu.notebookMore&&!!framePresenters.notebookResources
+                        text:qsTr("Resources…");onClicked:fileMenu.section="notebookResources"
+                    }
+                    UtilityRow{objectName:"openSavedViews";visible:fileMenu.notebookMore&&framePresenters.entries.length>0;text:qsTr("Saved views");onClicked:savedViewsPanel.open()}
+                    UtilityRow{objectName:"openFramesIndex";visible:fileMenu.notebookMore&&framePresenters.entries.length>0;text:qsTr("Frames");onClicked:framesIndexPanel.begin()}
+                    UtilityRow{visible:fileMenu.notebookMore;text:qsTr("Add page with custom size");enabled:pagePicker.canManage;onClicked:{fileMenu.section="notebook";pageSize.begin(true)}}
                     UtilityRow{objectName:"renameNotebookButton";visible:fileMenu.notebookMore;text:qsTr("Rename notebook");enabled:pagePicker.canManage;onClicked:{fileMenu.close();renamePage.begin(true)}}
                     Repeater {
                         model:framePresenters.actions
@@ -3765,42 +4317,42 @@ ApplicationWindow {
                 }
                 SwatchPaletteSelector {objectName:"paletteSelector"}
             }
+            Style.ColorSwatches {
+                visible:quickPopup.kind.type==="color"
+                Layout.fillWidth:true;Layout.preferredHeight:implicitHeight
+                entries:quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):[]
+                selected:quickPopup.menuData.panel?.values.color_slot?null:quickPopup.current
+                targetSize:root.touchTarget
+                objectNamePrefix:"preset-"+(quickPopup.parameter?.key||"color")+"-"
+                tones:notebookTones
+                onPicked:rgb=>quickPopup.choose(rgb)
+            }
             Flow {
                 id:presetFlow
-                visible:quickPopup.kind.type==="color"||quickPopup.kind.type==="choice"
+                visible:quickPopup.kind.type==="choice"
                 Layout.fillWidth: true
                 spacing: 4
                 readonly property int choiceColumns:Math.max(1,Math.min(3,(quickPopup.kind.choices||[]).length,Math.floor((width+spacing)/100)))
                 Repeater {
-                    model:quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):
-                        quickPopup.kind.type==="choice"?(quickPopup.kind.choices||[]):[]
+                    model:quickPopup.kind.type==="choice"?(quickPopup.kind.choices||[]):[]
                     delegate: Button {
                         id:presetButton
                         required property var modelData
                         required property int index
                         objectName:"preset-"+quickPopup.parameter.key+"-"+index
                         property var optionValue:modelData[1]
-                        text:quickPopup.kind.type==="color"?"":modelData[0]
-                        Accessible.name:quickPopup.kind.type==="color"?modelData[0]:text
-                        width:quickPopup.kind.type==="color"?root.touchTarget:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
-                        height:quickPopup.kind.type==="choice"?Math.max(48,presetLabel.implicitHeight+(quickPopup.kind.icons?40:16)):48
+                        text:modelData[0]
+                        Accessible.name:text
+                        width:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
+                        height:Math.max(48,presetLabel.implicitHeight+(quickPopup.kind.icons?40:16))
                         implicitWidth:width;implicitHeight:height
                         topInset:0;bottomInset:0;leftInset:0;rightInset:0
                         topPadding:0;bottomPadding:0;leftPadding:0;rightPadding:0
                         readonly property bool labelFits:!presetLabel.truncated && presetLabel.paintedWidth<=presetLabel.width+1 && presetLabel.paintedHeight<=height
                         contentItem:Item {
                             Column {
-                                visible:quickPopup.kind.type!=="color"
                                 width:Math.max(1,presetButton.width-12)
                                 anchors.centerIn:parent;spacing:4
-                                Rectangle {
-                                    anchors.horizontalCenter:parent.horizontalCenter
-                                    visible:quickPopup.kind.type==="number" && (quickPopup.parameter.key==="width" || quickPopup.parameter.key==="opacity")
-                                    width:32;height:quickPopup.parameter.key==="width"?Math.max(1,Math.min(12,Number(presetButton.optionValue))):6
-                                    radius:height/2
-                                    color:root.rgb(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.color : null)
-                                    opacity:quickPopup.parameter.key==="opacity"?Number(presetButton.optionValue):1
-                                }
                                 ChoiceGlyph {
                                     visible:!!quickPopup.kind.icons
                                     anchors.horizontalCenter:parent.horizontalCenter
@@ -3814,15 +4366,10 @@ ApplicationWindow {
                                     text:presetButton.text;color:root.uiOnSurface;font.pixelSize:12
                                 }
                             }
-                            ToolGlyph {
-                                visible:quickPopup.kind.type==="color" && presetButton.highlighted
-                                anchors.centerIn:parent
-                                svg:glyphs.check
-                                ink:visible&&(Number(presetButton.optionValue[0])+Number(presetButton.optionValue[1])+Number(presetButton.optionValue[2])>480)?"#182433":"white"
-                            }
+
                         }
-                        background: Rectangle {radius:quickPopup.kind.type==="color"?6:8;color:quickPopup.kind.type==="color"?root.rgb(presetButton.optionValue):(presetButton.highlighted?root.uiSelected:root.uiContainer);border.width:presetButton.highlighted?3:1;border.color:presetButton.highlighted?root.uiPrimary:root.uiOutline}
-                        highlighted: !(quickPopup.kind.type==="color"&&quickPopup.menuData.panel?.values.color_slot) && JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
+                        background: Rectangle {radius:8;color:presetButton.highlighted?root.uiSelected:root.uiContainer;border.width:presetButton.highlighted?3:1;border.color:presetButton.highlighted?root.uiPrimary:root.uiOutline}
+                        highlighted: JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
                         onClicked: quickPopup.choose(optionValue)
                     }
                 }
@@ -4358,10 +4905,12 @@ ApplicationWindow {
         property rect anchorBox:Qt.rect(0,0,0,0)
         property string targetTool:""
         property string targetKey:""
-        property real hue:0
-        property real saturation:0.5
-        property real brightness:0.5
-        readonly property color selected:Qt.hsva(hue,saturation,brightness,1)
+        Style.ColorDraft {id:brushColorDraft}
+        property alias hue:brushColorDraft.hue
+        property alias saturation:brushColorDraft.saturation
+        property alias brightness:brushColorDraft.brightness
+        readonly property color selected:brushColorDraft.color
+        function loadRgb(v){brushColorDraft.loadRgb(v)}
         width:Math.min(root.width-24,320)
         x:root.popupX(anchorBox,width,height,true)
         y:root.popupY(anchorBox,width,height,true)
@@ -4433,7 +4982,7 @@ ApplicationWindow {
         focus:true
         closePolicy:Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width:Math.min(296,root.width-16)
-        height:Math.min(choices.implicitHeight+pointerSize+16,root.safeHeight)
+        height:Math.min(contextScroll.naturalHeight+pointerSize+16,root.safeHeight)
         x:Math.max(8,Math.min(root.width-width-8,at.x-width/2))
         y:Math.max(root.safeMargin,Math.min(root.height-root.safeBottomMargin-height,
             below?at.y+pointerSize:at.y-height-pointerSize))
@@ -4445,31 +4994,38 @@ ApplicationWindow {
             at=position
             open()
         }
-        // Keep focus on the actual action controls in displayed order, even
-        // across plugin sections. The same row receives keys and AT actions.
-        function focusAction(current, step) {
-            const rows=[]
-            for (let section=0;section<contextSections.count;++section) {
-                const actions=contextSections.itemAt(section).actions
-                for (let i=0;i<actions.count;++i)
-                    rows.push(actions.itemAt(i))
-            }
-            if (!rows.length) return
-            const index=rows.indexOf(current)
-            rows[index<0?(step<0?rows.length-1:0):(index+step+rows.length)%rows.length]
-                .forceActiveFocus(step<0?Qt.BacktabFocusReason:Qt.TabFocusReason)
+        // Stable IDs route the displayed command back to the contributing
+        // provider. ActionList owns focus, keyboard navigation and scrolling.
+        readonly property var actionSections: sections.map((section,sectionIndex)=>({
+            title:section.menu.title,
+            rows:section.menu.choices.map((choice,choiceIndex)=>({
+                id:sectionIndex+":"+choiceIndex,
+                label:choice.label,
+                objectName:choice.pagePaper?"canvasPagePaperAction":"canvasContextAction",
+                accessibleDescription:section.menu.title,
+                enabled:choice.enabled!==false
+            }))
+        }))
+        function invokeAction(id) {
+            const indices=id.split(":").map(Number)
+            const section=sections[indices[0]]
+            const choice=section?.menu.choices[indices[1]]
+            if(!choice||choice.enabled===false)return
+            const tool=section.tool
+            const input=choice.input
+            const slot=choice.clipboardSlot
+            const position=at
+            close()
+            if(choice.pagePaper){paperSettings.begin();return}
+            if(slot||choice.clipboardTool){root.applyPasteChoice(choice,position);return}
+            if(choice.frameAction){framePresenters.invokeFrameContext(choice,position);return}
+            if(framePresenters.invokeContext(tool,input,canvas.mapToItem(null,position.x,position.y)))return
+            if(input.context==="properties")objectInspector.openFor(tool,input)
+            else canvas.action(tool,input)
         }
-        function revealAction(row) {
-            const viewport=contextScroll.contentItem as Flickable
-            const y=row.mapToItem(choices,0,0).y
-            const maxY=Math.max(0,viewport.contentHeight-viewport.height)
-            if (y<viewport.contentY) viewport.contentY=Math.min(maxY,y)
-            else if (y+row.height>viewport.contentY+viewport.height)
-                viewport.contentY=Math.min(maxY,y+row.height-viewport.height)
-        }
-        onOpened: {
+        onOpened:{
             contextScroll.contentItem.contentY=0
-            Qt.callLater(()=>{if(opened)focusAction(null,1)})
+            Qt.callLater(()=>{if(opened)contextScroll.focusAction()})
         }
         onClosed:{
             sections=[]
@@ -4495,76 +5051,21 @@ ApplicationWindow {
                 radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
             }
         }
-        contentItem:SidebarScrollView {
+        contentItem:Style.ActionList {
             id:contextScroll
-            clip:true
-            contentWidth:availableWidth
+            sections:contextBubble.actionSections
+            tones:notebookTones
+            actionRole:Accessible.Button
+            minimumTarget:root.touchTarget
+            titlePixelSize:15
+            flatRows:true
+            penActivation:true
+            wrapTab:true
+            ScrollBar.vertical.policy:ScrollBar.AlwaysOff
             Accessible.role:Accessible.Grouping
             Accessible.name:qsTr("Context actions")
-
-            ColumnLayout {
-                id:choices
-                width:contextBubble.availableWidth
-                spacing:1
-                Repeater {
-                    id:contextSections
-                    model:contextBubble.sections
-                    delegate:ColumnLayout {
-                        id:section
-                        Layout.fillWidth:true
-                        spacing:1
-                        required property var modelData
-                        property alias actions:actionRows
-                        UtilitySection {
-                            text:section.modelData.menu.title
-                            elide:Text.ElideRight
-                            Accessible.role:Accessible.Heading
-                            Accessible.name:text
-                        }
-                        Repeater {
-                            id:actionRows
-                            model:section.modelData.menu.choices
-                            delegate:UtilityRow {
-                                id:actionRow
-                                objectName:modelData.pagePaper?"canvasPagePaperAction":"canvasContextAction"
-                                required property var modelData
-                                text:modelData.label
-                                Accessible.role:Accessible.Button
-                                Accessible.name:text
-                                Accessible.description:section.modelData.menu.title
-                                Accessible.focusable:true
-                                onActiveFocusChanged:if(activeFocus)contextBubble.revealAction(actionRow)
-                                Keys.onDownPressed:contextBubble.focusAction(actionRow,1)
-                                Keys.onUpPressed:contextBubble.focusAction(actionRow,-1)
-                                Keys.onTabPressed:contextBubble.focusAction(actionRow,1)
-                                Keys.onBacktabPressed:contextBubble.focusAction(actionRow,-1)
-                                Keys.onReturnPressed:click()
-                                Keys.onEnterPressed:click()
-                                onClicked:{
-                                    const tool=section.modelData.tool
-                                    const input=modelData.input
-                                    const choice=modelData
-                                    const slot=choice.clipboardSlot
-                                    const at=contextBubble.at
-                                    contextBubble.close()
-                                    if(choice.pagePaper){paperSettings.begin();return}
-                                    if(slot||choice.clipboardTool){
-                                        root.applyPasteChoice(choice,at)
-                                        return
-                                    }
-                                    if(choice.frameAction){
-                                        framePresenters.invokeFrameContext(choice,at)
-                                        return
-                                    }
-                                    if(framePresenters.invokeContext(tool,input,canvas.mapToItem(null,at.x,at.y)))return
-                                    if(input.context==="properties")objectInspector.openFor(tool,input)
-                                    else canvas.action(tool,input)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            PenScroll {parent:contextScroll;viewport:contextScroll.contentItem}
+            onActionRequested:actionId=>contextBubble.invokeAction(actionId)
         }
     }
     // Instance properties are distinct from persistent insertion settings.
@@ -4873,22 +5374,39 @@ ApplicationWindow {
     DockUtilityPanel {
         id:paperSettings
         objectName:"paperSettings"
-        title:"Canvas paper"
+        title:pageColorOnly?qsTr("Page color"):qsTr("Canvas paper")
+        property bool pageColorOnly:false
+        property bool returnToNotebook:false
+        property string returnNotebookMode:"notebook-expanded"
         property bool documentColor:false
         property string slot:""
-        function begin(){
+        property real originalX:32
+        property real originalY:32
+        function begin(colorOnly=false){
+            returnToNotebook=pagePicker.opened
+            returnNotebookMode=root.sidebarPresentation.mode
+            pageColorOnly=!!colorOnly
+            originalX=root.paperStyle.x;originalY=root.paperStyle.y
             paperPattern.currentIndex=root.paperStyle.pattern
             customPaper.checked=root.paperStyle.customColor
             const authored=canvas.documentPaint.catalog?.paper
             slot=authored&&authored.slot?authored.slot:""
             documentColor=!!authored
             paperColor.text=authored?root.hex(authored.fallback):root.paperStyle.color
-            paperX.value=root.paperStyle.x
-            paperY.value=root.paperStyle.y
+            paperX.value=Math.round(root.paperStyle.x)
+            paperY.value=Math.round(root.paperStyle.y)
             open()
         }
         desiredWidth:380
-        onClosed:canvas.forceActiveFocus()
+        onClosed:{
+            const reopen=returnToNotebook,mode=returnNotebookMode
+            returnToNotebook=false
+            pageColorOnly=false
+            canvas.forceActiveFocus()
+            if(reopen)Qt.callLater(()=>{
+                if(!root.sidebarUtility){fileMenu.openSection("notebook");root.requestSidebar(mode)}
+            })
+        }
         contentItem:SidebarScrollView {
             id:paperSettingsScroll
             contentWidth:availableWidth
@@ -4896,18 +5414,19 @@ ApplicationWindow {
                 width:paperSettingsScroll.availableWidth
                 spacing:SettingGap.related
                 Label{text:paperSettings.title;font.pixelSize:22;Layout.fillWidth:true}
-                Label{ text:"Paper is only visible on the canvas. Spacing is in canvas units."; wrapMode:Text.WordWrap; Layout.fillWidth:true; Layout.bottomMargin:SettingGap.setting }
-                UtilitySection {text:qsTr("PATTERN");Layout.leftMargin:0}
+                Label{visible:!paperSettings.pageColorOnly;text:qsTr("Spacing is in canvas units.");wrapMode:Text.WordWrap;Layout.fillWidth:true;Layout.bottomMargin:SettingGap.setting}
+                UtilitySection {visible:!paperSettings.pageColorOnly;text:qsTr("PATTERN");Layout.leftMargin:0}
                 ComboBox {
                     id:paperPattern
                     objectName:"paperPattern"
+                    visible:!paperSettings.pageColorOnly
                     Accessible.name:"Paper pattern"
                     Layout.fillWidth:true
                     model:["Plain","Ruled","Rectangular grid","Hexagonal grid","Dot grid"]
                 }
                 GridLayout {
                     columns:2
-                    visible:paperPattern.currentIndex>0
+                    visible:!paperSettings.pageColorOnly&&paperPattern.currentIndex>0
                     Label {
                         visible:paperX.visible
                         text:paperPattern.currentIndex===3?"Hex side length":"Horizontal spacing"
@@ -4949,11 +5468,11 @@ ApplicationWindow {
                     Layout.fillWidth:true;wrapMode:Text.WordWrap
                     text:"This palette lacks the selected Paper key. Using the saved fallback instead."
                 }
-                CheckBox{id:customPaper;objectName:"customPaper";visible:!paperSettings.documentColor;text:"Custom device color"}
+                CheckBox{id:customPaper;objectName:"customPaper";visible:!paperSettings.pageColorOnly&&!paperSettings.documentColor;text:"Custom device color"}
                 SettingField {
                     id:paperColor
                     objectName:"paperColor"
-                    visible:paperSettings.documentColor||customPaper.checked
+                    visible:paperSettings.documentColor||(!paperSettings.pageColorOnly&&customPaper.checked)
                     Accessible.name:paperSettings.slot?"Paper fallback RGB hex":"Paper RGB hex"
                     placeholderText:"#faf9f4"
                     widthSample:"#WWWWWW"
@@ -4968,7 +5487,7 @@ ApplicationWindow {
                         id:commitPaperStyle
                         objectName:"applyPaperSettings"
                         text:"Apply"
-                        enabled:(!paperSettings.documentColor&&!customPaper.checked)||paperColor.acceptableInput
+                        enabled:(!paperSettings.documentColor&&(paperSettings.pageColorOnly||!customPaper.checked))||paperColor.acceptableInput
                         implicitHeight:root.touchTarget
                         background:Rectangle{radius:16;color:commitPaperStyle.enabled?root.uiPrimary:root.uiContainer}
                         contentItem:Label{text:commitPaperStyle.text;color:commitPaperStyle.enabled?"white":root.uiOnSurface;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
@@ -4979,10 +5498,11 @@ ApplicationWindow {
                                 draft.paper=paper
                                 if(!canvas.setDocumentPaint(draft))return
                             }
-                            if(!root.applyPaperStyle({pattern:paperPattern.currentIndex,
+                            if(!paperSettings.pageColorOnly&&!root.applyPaperStyle({pattern:paperPattern.currentIndex,
                                 customColor:paperSettings.documentColor?root.paperStyle.customColor:customPaper.checked,
                                 color:paperSettings.documentColor?root.paperStyle.color:paperColor.text,
-                                x:paperX.value,y:paperY.value},true))return
+                                x:paperX.value===Math.round(paperSettings.originalX)?paperSettings.originalX:paperX.value,
+                                y:paperY.value===Math.round(paperSettings.originalY)?paperSettings.originalY:paperY.value},true))return
                             paperSettings.close()
                         }
                     }
@@ -5000,9 +5520,8 @@ ApplicationWindow {
         standardButtons:Dialog.Ok|Dialog.Cancel
         property bool notebook:false
         property string pageId:""
-        function begin(wholeNotebook){notebook=wholeNotebook;open()}
+        function begin(wholeNotebook,targetId=canvas.notebookPages.active){notebook=wholeNotebook;pageId=targetId;open()}
         onOpened:{
-            pageId=canvas.notebookPages.active
             renameText.text=notebook?canvas.notebookName:canvas.pageTitle(pageId)
             renameText.forceActiveFocus();renameText.selectAll()
         }
@@ -5021,9 +5540,11 @@ ApplicationWindow {
             pagePicker.index===pagePicker.pages.length-1?qsTr("Add page"):qsTr("Insert after current page")
         property bool adding:true
         property bool returnToNotebook:false
+        property string returnNotebookMode:"notebook-expanded"
         desiredWidth:390
         function begin(add) {
             returnToNotebook=pagePicker.opened
+            returnNotebookMode=root.sidebarPresentation.mode
             if(returnToNotebook)fileMenu.close()
             adding=add
             const current=(canvas.notebookPages.pages||[]).find(p=>p.id===canvas.notebookPages.active)
@@ -5035,10 +5556,10 @@ ApplicationWindow {
         }
         function finish(){close()}
         onClosed:{
-            const reopen=returnToNotebook
+            const reopen=returnToNotebook,mode=returnNotebookMode
             returnToNotebook=false
             if(reopen)Qt.callLater(()=>{
-                if(!root.sidebarUtility)fileMenu.openSection("notebook")
+                if(!root.sidebarUtility){fileMenu.openSection("notebook");root.requestSidebar(mode)}
             })
         }
         contentItem:SidebarScrollView {

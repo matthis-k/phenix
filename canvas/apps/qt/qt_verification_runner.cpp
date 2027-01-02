@@ -19,6 +19,7 @@
 #include <QPdfDocument>
 #include <QPdfWriter>
 #include <QMouseEvent>
+#include <QStyleHints>
 #include <QClipboard>
 #include <QMimeData>
 #include <QAccessible>
@@ -422,6 +423,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
     const bool paperTest=args.contains("--paper-test");
     const bool paletteTest=args.contains("--palette-test");
     const bool notebookTest=args.contains("--notebook-test");
+    const bool notebookManagementTest=args.contains("--notebook-management-test");
     const bool menuTest=args.contains("--menus-test");
     const bool resourceTest=args.contains("--resources-test");
     const bool zoomUxTest=args.contains("--zoom-ux-test");
@@ -432,7 +434,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
     const bool sidebarTest=args.contains("--sidebar-test");
     const bool themeTest=args.contains("--appearance-test");
     if(themeTest)appearance.setTestScheme(Qt::ColorScheme::Light);
-    const bool shellTest=args.contains("--shell-test")||iconTest||paperTest||paletteTest||notebookTest||menuTest||themeTest||sidebarTest||polishTest||resourceTest;
+    const bool shellTest=args.contains("--shell-test")||iconTest||paperTest||paletteTest||notebookTest||notebookManagementTest||menuTest||themeTest||sidebarTest||polishTest||resourceTest;
     const bool gallery=args.contains("--plugin-gallery");
     const int scenarioIndex=args.indexOf("--input-scenario");
     const bool scenario=scenarioIndex>=0 && scenarioIndex+1<args.size();
@@ -2430,12 +2432,14 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const auto nearAngle=[&](double degrees,double margin=.17){
             return std::abs(std::remainder(canvas->viewRotation()/canvas_zoom::degree-degrees,360.))<margin;
         };
+        // The page follows a twist only after these first degrees.
+        constexpr double twist=canvas_zoom::twistThreshold/canvas_zoom::degree;
         const auto prepare=[&](double initial){
             if(!canvas->resetViewRotation()||!canvas->resetViewZoom())return false;
             if(initial==0.)return true;
             frame(State::Pressed,0.,1.,pivot,35);
             // Set the reference angle without arming a detent.
-            frame(State::Updated,initial,1.,pivot,8);
+            frame(State::Updated,initial+std::copysign(twist,std::remainder(initial,360.)),1.,pivot,8);
             cancel();
             return nearAngle(initial);
         };
@@ -2446,7 +2450,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             std::vector<int> catches;
             bool held=false,freeTracks=true;
             for(int i=2;i<=230;i+=2){
-                frame(State::Updated,sign*i,1.,pivot,fast?8:118);
+                frame(State::Updated,sign*(i+twist),1.,pivot,fast?8:118);
                 const auto now=canvas->viewRotationSnapLatched();
                 if(now&&!held)catches.push_back((int(std::lround(canvas->viewRotation()/canvas_zoom::degree))+360)%360);
                 held=now;
@@ -2471,34 +2475,48 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
 
         canvas->setSnapViewRotation(false);
         if(!prepare(0.))return 8;
-        auto *axis=window->findChild<QObject*>("viewportContactAxis");
-        const auto initial=matrix().inverted();
+        auto *guide=window->findChild<QObject*>("viewportGuide");
+        auto *angles=window->findChild<QQuickItem*>("viewportAngleScale");
+        if(!guide||!angles)return 8;
+        settle(260); // The last sweep's marks have faded.
+        const auto pinched=matrix().inverted().map(pivot);
         frame(State::Pressed,0.,1.,pivot,40);
-        if(!check(axis&&nearAngle(0.)&&std::abs(axis->property("angle").toDouble())<1.e-6&&
-                  std::abs(axis->property("orientation").toDouble())<1.e-6,
-                  "horizontal contact line and displayed angle agree at 0 degrees"))return 8;
-        auto *landmarks=window->findChild<QObject*>("viewportZoomLandmarksCanvas");
-        if(!landmarks)return 8;
-        QQmlExpression opacityPolicy(qmlContext(landmarks),landmarks,QStringLiteral(
-            "(() => {"
-            " const r=viewportFeedback.activeRadius;"
-            " const stop=above;"
-            " return stop>0 && detailOpacity(stop,r+20)>detailOpacity(stop,r+110)"
-            " && detailOpacity(stop,r+150)>0 && labelOpacity(stop,r+20)>0"
-            " && labelOpacity(stop,r+150)===0 && labelOpacity(stop,r)===0"
-            " && detailOpacity(8,r+240)>0;"
-            "})()"));
-        if(!check(opacityPolicy.evaluate().toBool()&&!opacityPolicy.hasError(),
-                  "labels fade before rings; exact overlap suppresses the label and far major rings remain visible"))return 8;
+        frame(State::Updated,4.,.89,pivot,150);
+        if(!check(nearAngle(0.,1.e-6)&&std::abs(canvas->viewScale()-.89)<.003&&!angles->isVisible()&&
+                  QLineF(matrix().map(pinched),pivot).length()<.5,
+                  "the small twist in a pinch neither turns the page nor shows the angles"))return 8;
+        frame(State::Updated,25.,.89,pivot,150);
+        const auto label=[&](const char *name){
+            const auto find=[&](auto &&self,QQuickItem *item)->QQuickItem*{
+                if(item->objectName()==QLatin1String(name))return item;
+                for(auto *child:item->childItems())if(auto *found=self(self,child))return found;
+                return nullptr;
+            };
+            return find(find,window->contentItem());
+        };
+        const auto *value=label("viewportAngleValue");
+        const auto *ahead=label("viewportAngleLabel-45"),*behind=label("viewportAngleLabel--45");
+        if(!check(nearAngle(20.)&&angles->isVisible()&&value&&value->property("text").toString()==QStringLiteral("20°")&&
+                  ahead&&ahead->property("text").toString()==QStringLiteral("−45°")&&
+                  behind&&behind->property("text").toString()==QStringLiteral("45°"),
+                  "a clear twist turns the page and reads positive when clockwise"))return 8;
+        // Each mark sits on a line through the pivot, at its page angle.
+        const auto offset=[&](const QQuickItem *item){
+            return item->mapToScene({item->width()/2.,item->height()/2.})-canvas->mapToScene(pivot);
+        };
+        const auto *line=label("viewportAngleMark-45");
+        const auto direction=[&](const QQuickItem *item){
+            const auto at=offset(item);
+            return std::atan2(at.y(),at.x())/canvas_zoom::degree;
+        };
+        const bool marks=std::abs(direction(behind)+25.)<1.&&std::abs(direction(ahead)-65.)<1.&&line&&std::abs(direction(line)-65.)<1.&&std::abs(offset(value).y())<1.;
+        if(!marks)std::fprintf(stderr,"  marks at %.2f and %.2f, value %.2f off the horizontal\n",
+            direction(behind),direction(ahead),offset(value).y());
+        if(!check(marks,"marks turn with the page while the horizontal stays level"))return 8;
         if(!artifacts.isEmpty()){
             QDir().mkpath(artifacts);
-            if(!window->grabWindow().save(artifacts+"/qt-rotation-horizontal-zero.png"))return 8;
+            if(!window->grabWindow().save(artifacts+"/qt-rotation-20.png"))return 8;
         }
-        frame(State::Updated,2.,.89,pivot,150);
-        const auto first=points(0.,1.,pivot), second=points(2.,.89,pivot);
-        for(std::size_t i=0;i<2;++i)
-            if(!check(QLineF(matrix().map(initial.map(first[i])),second[i]).length()<.5,
-                      "free pinch preserves original fingertip anchor even below the old angular dead zone"))return 8;
         cancel();
 
         canvas->setSnapViewRotation(true);
@@ -2510,29 +2528,30 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const auto midAt=[&](QPointF p){return QLineF(matrix().map(midpoint),p).length()<.5;};
         const auto nearZoom=[&](double s){return std::abs(canvas->viewScale()-s)<.003;};
         frame(State::Pressed,0.,1.,pivot,40);
-        frame(State::Updated,50.,.82,pivot,9);
-        frame(State::Updated,84.,.86,pivot,9);
-        frame(State::Updated,88.,.88,pivot,250);
-        frame(State::Updated,91.,.94,pivot,200);
+        frame(State::Updated,55.,.82,pivot,9);
+        frame(State::Updated,89.,.86,pivot,9);
+        frame(State::Updated,93.,.88,pivot,250);
+        frame(State::Updated,96.,.94,pivot,200);
         if(!check(canvas->viewRotationSnapLatched()&&nearAngle(90.)&&nearZoom(.94)&&!canvas->viewZoomSnapLatched()&&midAt(pivot),
                   "zoom continues independently while the angle is held"))return 8;
-        frame(State::Updated,92.,.994,pivot,450);
-        frame(State::Updated,92.2,.995,moved,110);
+        frame(State::Updated,97.,.994,pivot,450);
+        frame(State::Updated,97.2,.995,moved,110);
         const bool both=canvas->viewRotationSnapLatched()&&canvas->viewZoomSnapLatched()&&nearAngle(90.)&&nearZoom(1.)&&midAt(moved);
         if(!both)std::fprintf(stderr,"  angle %.3f (held %d), zoom %.5f (held %d), midpoint error %.3f\n",
             canvas->viewRotation()/canvas_zoom::degree,canvas->viewRotationSnapLatched(),
             canvas->viewScale(),canvas->viewZoomSnapLatched(),QLineF(matrix().map(midpoint),moved).length());
+        const auto circle=[&](double zoom){
+            return std::abs(guide->property("activeRadius").toDouble()-118.*zoom)<.4;
+        };
+        if(!check(both&&circle(1.),"the circle rests on the held zoom, not on the fingers"))return 8;
         if(!check(both,"returning to the starting zoom can hold both snaps while midpoint pans"))return 8;
-        frame(State::Updated,102.,.995,moved,150);
-        frame(State::Updated,108.,1.005,moved,200);
+        frame(State::Updated,107.,.995,moved,150);
+        frame(State::Updated,113.,1.005,moved,200);
         if(!check(!canvas->viewRotationSnapLatched()&&canvas->viewZoomSnapLatched()&&nearAngle(108.)&&nearZoom(1.)&&midAt(moved),
                   "rotation releases and turns while zoom stays held"))return 8;
-        frame(State::Updated,108.,1.08,moved,500);
-        const auto end=points(108.,1.08,moved);
-        if(!check(!canvas->viewRotationSnapLatched()&&!canvas->viewZoomSnapLatched()&&nearAngle(108.)&&nearZoom(1.08)&&
-                  QLineF(matrix().map(startMatrix.map(first[0])),end[0]).length()<.5&&
-                  QLineF(matrix().map(startMatrix.map(first[1])),end[1]).length()<.5,
-                  "after release the two original points return to the real fingertips"))return 8;
+        frame(State::Updated,113.,1.08,moved,500);
+        if(!check(!canvas->viewRotationSnapLatched()&&!canvas->viewZoomSnapLatched()&&nearAngle(108.)&&nearZoom(1.08)&&midAt(moved),
+                  "after release both follow the fingers again around their midpoint"))return 8;
         cancel();
         return 0;
     }
@@ -2660,20 +2679,15 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         frame({{1,State::Released,left},{2,State::Released,left},{3,State::Released,left},{4,State::Released,left}});
         if(!check(active()=="2","four fingers cannot turn a page"))return 8;
 
-        // Pure two-finger pan keeps the guide on the physical contacts, even
-        // while the camera is deciding whether a page landmark can latch.
+        // In a pure two-finger pan nothing zooms, so the circle stays as wide
+        // as the contacts and follows their midpoint.
         const auto panScale=canvas->viewScale();
         const auto panRotation=canvas->viewRotation();
         auto *guide=window->findChild<QQuickItem*>("viewportZoomActiveRing");
-        auto *axis=window->findChild<QQuickItem*>("viewportContactAxis");
+        auto *rings=window->findChild<QQuickItem*>("viewportZoomRings");
         const auto guideTracks=[&](QPointF one,QPointF two){
-            const auto contacts=two-one;
-            const auto angle=axis?axis->property("angle").toDouble():0.;
-            const auto expected=std::atan2(contacts.y(),contacts.x());
-            return guide&&guide->isVisible()&&axis&&axis->isVisible()&&
-                std::abs(std::remainder(angle-expected,3.14159265358979323846))<.035&&
-                axis->property("extension").toDouble()==12.&&
-                std::abs(guide->width()-QLineF(one,two).length())<2.1&&
+            return guide&&guide->isVisible()&&
+                std::abs(guide->width()-QLineF(one,two).length())<4.1&&
                 QLineF(guide->mapToScene({guide->width()/2,guide->height()/2}),(one+two)*.5).length()<2.1;
         };
         const auto recording=qEnvironmentVariable("CANVAS_RECORD_FRAMES_DIR");
@@ -2701,18 +2715,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             return window->grabWindow().save(QString("%1/frame-%2.png").arg(recording).arg(recordingFrame++,4,10,QChar('0')));
         };
         const QPointF one{656.,358.},two{692.,376.},pan{34.,-48.};
-        const auto findRing=[&](auto &&self,QQuickItem *item,const QString &name)->QQuickItem*{
-            if(item->objectName()==name)return item;
-            for(auto *child:item->childItems())if(auto *result=self(self,child,name))return result;
-            return nullptr;
-        };
         frame({{1,State::Pressed,{}},{2,State::Pressed,{}}});
-        auto *landmark=findRing(findRing,window->contentItem(),"viewportZoomGuide-4");
-        auto *landmarksOverlay=findRing(findRing,window->contentItem(),"viewportZoomLandmarksCanvas");
-        auto *localHud=window->findChild<QQuickItem*>("viewportFeedback");
-        if(!check(landmark&&landmark->isVisible()&&landmarksOverlay&&localHud&&guideTracks(one,two),
-                  "a narrow initial contact span starts both the blue guide and landmarks narrow"))return 8;
-        const double narrowWidth=landmark->width();
+        if(!check(rings&&!rings->isVisible()&&guideTracks(one,two),
+                  "a narrow start shows a narrow circle and no zoom levels yet"))return 8;
         if(!artifacts.isEmpty()){
             QDir().mkpath(artifacts);
             if(!window->grabWindow().save(artifacts+"/qt-navigation-narrow-start.png"))return 8;
@@ -2721,11 +2726,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         QWindowSystemInterface::flushWindowSystemEvents();settle();
         const QPointF wideLeft{-50.,0.},wideRight{50.,0.};
         frame({{1,State::Pressed,wideLeft},{2,State::Pressed,wideRight}});
-        const double spanRatio=QLineF(one+wideLeft,two+wideRight).length()/QLineF(one,two).length();
-        if(!check(guideTracks(one+wideLeft,two+wideRight)&&landmark->isVisible()&&localHud->width()<landmark->width()&&
-                  landmarksOverlay->width()>landmark->width()&&landmarksOverlay->clip()&&
-                  std::abs(landmark->width()-narrowWidth*spanRatio)<8.,
-                  "a wider start scales the whole ring set, including arcs outside the local HUD"))return 8;
+        if(!check(guideTracks(one+wideLeft,two+wideRight)&&!rings->isVisible(),
+                  "a wider start shows a wider circle"))return 8;
         if(!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+"/qt-navigation-wide-start.png"))return 8;
         if(!record())return 8;
         QWindowSystemInterface::handleTouchCancelEvent(window,time+=35,device);
@@ -2744,7 +2746,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
         const auto scaleBeforeMotion=canvas->viewScale();
         const auto viewBeforeMotion=canvas->extensionView();
         QWindowSystemInterface::handleTouchCancelEvent(window,time+=35,device);
-        QWindowSystemInterface::flushWindowSystemEvents();settle();
+        QWindowSystemInterface::flushWindowSystemEvents();
+        {QEventLoop fade;QTimer::singleShot(320,&fade,&QEventLoop::quit);fade.exec();}
         if(!check(!guide->isVisible(),"touch cancellation removes the guide and releases the gesture"))return 8;
         // Stationary midpoint isolates ring movement from translation. Start
         // wide enough that there is ample physical separation in both paths.
@@ -2753,20 +2756,18 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             const auto half=(two-one)*1.6;
             frame({{1,State::Pressed,center-half-one},{2,State::Pressed,center+half-two}});
             const auto before=canvas->viewScale();
-            const auto beforeRing=landmark->width();
-            if(beforeRing<=0||!record())return false;
+            const auto startWidth=guide->width();
+            if(!record())return false;
             const auto limit=recording.isEmpty()?3:18;
             for(int i=1;i<=limit;++i){
                 const auto spread=1.+(factor-1.)*i/limit;
                 frame({{1,State::Updated,center-half*spread-one},{2,State::Updated,center+half*spread-two}},70);
-                if(!guideTracks(center-half*spread,center+half*spread)||!record())return false;
+                const auto applied=canvas->viewScale()/before;
+                if(std::abs(guide->width()-startWidth*applied)>4.||!rings->isVisible()||!record())return false;
             }
             const auto after=canvas->viewScale();
-            const auto expected=beforeRing*factor*std::sqrt(before/after);
             if(!check(active()=="2"&&pageCount()==4&&
-                      (factor>1.?after>before:after<before)&&
-                      (factor>1.?landmark->width()>beforeRing:landmark->width()<beforeRing)&&
-                      std::abs(landmark->width()-expected)<3.,
+                      (factor>1.?after>before:after<before),
                       chapter.c_str()))return false;
             if(!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+
                 (factor>1.?"/qt-navigation-pinch-out.png":"/qt-navigation-pinch-in.png")))return false;
@@ -2776,8 +2777,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             canvas->extensionViewChanged();
             return std::abs(canvas->viewScale()-scaleBeforeMotion)<1e-8;
         };
-        if(!pinch(1.85,"pinch-out expands faint landmarks around an unchanged center")||
-           !pinch(.60,"pinch-in contracts faint landmarks around an unchanged center"))return 8;
+        if(!pinch(1.85,"pinching out grows the circle with the applied zoom")||
+           !pinch(.60,"pinching in shrinks the circle with the applied zoom"))return 8;
 
         const auto scale=canvas->viewScale();
         frame({{1,State::Pressed,{}},{2,State::Pressed,{}}});
@@ -3052,7 +3053,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             window,t+=30,p,QPointF(window->mapToGlobal(p.toPoint())),Qt::NoButton,Qt::LeftButton,QEvent::MouseButtonRelease,Qt::NoModifier);
                         settle();return true;
                     };
-                    auto enter=[&]{return click("notebooksActionsButton")&&click("openFramesIndex")&&visible("framesIndexPanel");};
+                    auto enter=[&]{return click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("openFramesIndex")&&visible("framesIndexPanel");};
                     auto rows=[&]{return canvas->indexPlacements({board,diagram});};
                     auto shot=[&](const char *name){return artifacts.isEmpty()||capture(name);};
                     settle();
@@ -3853,7 +3854,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     settle();
                     rotate(Qt::BeginNativeGesture,0.);
                     rotate(Qt::RotateNativeGesture,27.);
-                    if(!check(visible("viewportContactAxis"),"the shared angle rim appears while twisting")||
+                    if(!check(visible("viewportAngleScale"),"the angle marks appear while twisting")||
                        (!artifacts.isEmpty()&&!window->grabWindow().save(artifacts+"/tablet-ux-rotation-level.png")))return 8;
                     rotate(Qt::EndNativeGesture,0.);
                     settle();
@@ -3864,7 +3865,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                               canvas->viewRotation()==previousRotation,
                               "rotation lock is reachable and preserves the current angle"))return 8;
                     auto *rotationReadout=findUi("viewportRotationReadout");
-                    if(!check(!visible("viewportContactAxis")&&rotationReadout&&visible("viewportRotationReadout")&&
+                    if(!check(!visible("viewportAngleScale")&&rotationReadout&&visible("viewportRotationReadout")&&
                               rotationReadout->property("text").toString().contains("27°")&&shot("tablet-ux-rotation-readout"),
                               "canvas status shows the current free rotation")||
                        !check(click("viewportRotationReadout")&&qAbs(canvas->viewRotation())<1.e-8&&
@@ -3877,6 +3878,14 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         canvas->extensionViewChanged();return true;
                     };
                     const QJsonObject zoomView{{"scale",1.},{"offset",QJsonObject{{"x",0.},{"y",0.}}}};
+                    const QJsonObject originView{{"scale",1.7},{"rotation",.4},{"offset",QJsonObject{{"x",600.},{"y",300.}}}};
+                    if(!setView(originView))return 8;
+                    auto *originMarker=findUi("canvasOriginMarker");
+                    const auto originPoint=originMarker?originMarker->property("origin").toPointF():QPointF();
+                    if(!check(originMarker&&originMarker->property("onScreen").toBool()&&
+                              qAbs(originPoint.x()+originMarker->property("x").toDouble()-600.)<.1&&
+                              qAbs(originPoint.y()+originMarker->property("y").toDouble()-300.)<.1,
+                              "origin marker uses the true translated and rotated page transform"))return 8;
                     const auto zoomShot=[&](const QString &file){
                         QEventLoop frame;QTimer::singleShot(45,&frame,&QEventLoop::quit);frame.exec();
                         return artifacts.isEmpty()||window->grabWindow().save(artifacts+'/'+file+".png");
@@ -3886,54 +3895,42 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     rotate(Qt::BeginNativeGesture,0.);
                     rotate(Qt::ZoomNativeGesture,-.06); // 94%, before any snap.
                     const auto *zoomRing=findUi("viewportZoomActiveRing");
-                    const auto *innerLabel=findUi("viewportZoomGuideLabel-0.3333333333333333");
                     const double fixedSize=zoomRing?zoomRing->property("width").toDouble():0.;
-                    if(!check(fixedSize>0.&&innerLabel&&!visible("viewportZoomGuideLabel-0.3333333333333333")&&
-                              visible("viewportZoomGuide-0.75")&&visible("viewportZoomGuide-1")&&
-                              !visible("viewportZoomGuide-3")&&visible("viewportZoomGuide-4")&&
-                              near(canvas->viewScale(),.94)&&zoomShot("tablet-ux-zoom-free-near-unity"),
-                              "nearby stops remain visible, while far minor rings thin before the major landmarks"))return 8;
-                    rotate(Qt::ZoomNativeGesture,.5/.94-1.);
-                    const auto *unityRing=findUi("viewportZoomGuide-1");
-                    const auto *unityLabel=qobject_cast<const QQuickItem *>(findUi("viewportZoomGuideLabel-1"));
-                    const auto *unityShape=qobject_cast<const QQuickItem *>(unityRing);
-                    const auto *cue=findUi("viewportZoomSnapCue");
-                    const auto labelFits=[](const QQuickItem *label,const QQuickItem *ring){
-                        if(!label||!ring)return false;
-                        const QPointF center(ring->width()/2.,ring->height()/2.);
-                        for(const auto x:{0.,label->width()})for(const auto y:{0.,label->height()}) {
-                            const auto corner=label->mapToItem(ring,{x,y})-center;
-                            if(std::hypot(corner.x(),corner.y())>=ring->width()/2.)return false;
-                        }
-                        return true;
+                    const auto zoomValue=[&](const char *text){
+                        const auto *value=findUi("viewportZoomValue");
+                        return value&&value->property("text").toString()==QLatin1String(text);
                     };
-                    if(!check(zoomRing&&unityRing&&unityLabel&&visible("viewportZoomGuide-1")&&
-                              visible("viewportZoomGuideLabel-1")&&
-                              unityLabel->property("text").toString()=="100%"&&
-                              labelFits(unityLabel,unityShape)&&near(canvas->viewScale(),.5)&&
-                              near(zoomRing->property("width").toDouble(),fixedSize)&&
-                              near(unityRing->property("width").toDouble(),std::sqrt(2.)*fixedSize)&&
-                              cue&&cue->property("wasLatched").toBool()&&zoomShot("tablet-ux-zoom-50-and-100"),
-                              "at 50% the current ring is unchanged and 100% uses square-root spacing and labeled inside"))return 8;
+                    // Wheel and trackpad have no finger distance: the circle
+                    // keeps its size and the levels move past it.
+                    const auto ringAt=[&](const char *name,double stop){
+                        const auto *ring=findUi(name);
+                        return ring&&visible(name)&&near(ring->property("width").toDouble(),88.*stop/canvas->viewScale());
+                    };
+                    const auto opacityOf=[&](const char *name){
+                        const auto *item=findUi(name);
+                        return item?item->property("opacity").toDouble():0.;
+                    };
+                    if(!check(near(fixedSize,90.)&&ringAt("viewportZoomGuide-0.75",.75)&&ringAt("viewportZoomGuide-1",1.)&&
+                              ringAt("viewportZoomGuide-1.25",1.25)&&ringAt("viewportZoomGuide-1.5",1.5)&&
+                              opacityOf("viewportZoomGuide-1.5")<opacityOf("viewportZoomGuide-1.25")&&
+                              opacityOf("viewportZoomGuide-1.5")>0.&&near(canvas->viewScale(),.94)&&
+                              zoomShot("tablet-ux-zoom-free-near-unity"),
+                              "free zoom retains more landmarks with progressively fading opacity"))return 8;
+                    rotate(Qt::ZoomNativeGesture,.5/.94-1.);
+                    if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),.5)&&visible("viewportZoomGuide-0.75")&&
+                              opacityOf("viewportZoomGuide-0.5")<1.e-6&&
+                              zoomValue("50%")&&zoomShot("tablet-ux-zoom-50"),
+                              "a held level retains faded neighbours without duplicating the active circle"))return 8;
                     rotate(Qt::ZoomNativeGesture,-.26); // 50% × .74 = 37%.
-                    if(!check(visible("viewportZoomGuideLabel-0.3333333333333333")&&
+                    if(!check(ringAt("viewportZoomGuide-0.3333333333333333",1./3.)&&ringAt("viewportZoomGuide-0.5",.5)&&
                               near(zoomRing->property("width").toDouble(),fixedSize)&&
                               zoomShot("tablet-ux-zoom-37-and-33"),
-                              "deeper pinch brings the smaller 33.3% guide out from the center"))return 8;
-                    rotate(Qt::ZoomNativeGesture,1.25/.37-1.);
-                    zoomRing=findUi("viewportZoomActiveRing");
-                    unityRing=findUi("viewportZoomGuide-1");
-                    if(!check(zoomRing&&unityRing&&visible("viewportZoomGuide-1")&&
-                              near(canvas->viewScale(),1.25)&&near(zoomRing->property("width").toDouble(),fixedSize)&&
-                              near(unityRing->property("width").toDouble(),fixedSize/std::sqrt(1.25))&&cue&&
-                              canvas->viewZoomSnapLatched()&&cue->property("wasLatched").toBool()&&
-                              near(cue->property("lastStop").toDouble(),1.25)&&zoomShot("tablet-ux-zoom-125-and-100"),
-                              "at 125% the 100% guide has moved inward while the fixed ring signals the new snap"))return 8;
+                              "leaving a level brings back its neighbours"))return 8;
                     rotate(Qt::EndNativeGesture,0.);
                     if(!setView(zoomView))return 8;
                     rotate(Qt::BeginNativeGesture,0.);
                     rotate(Qt::ZoomNativeGesture,.324); // 132.4% raw, 4/3 exact.
-                    auto *zoomCenter=findUi("viewportZoomCenterValue");
+                    auto *zoomCenter=findUi("viewportZoomValue");
                     if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),4./3.)&&
                               visible("viewportZoomRings")&&zoomCenter&&zoomCenter->property("text").toString()=="133.3%"&&
                               zoomShot("tablet-ux-zoom-rings"),
@@ -3942,12 +3939,13 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!check(canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),4./3.),
                               "small movement near the guide does not flicker"))return 8;
                     rotate(Qt::RotateNativeGesture,24.);
-                    if(!check(visible("viewportContactAxis")&&visible("viewportZoomRings")&&zoomShot("tablet-ux-zoom-and-rotation"),
-                              "one blue rim shows both zoom and rotation"))return 8;
+                    if(!check(visible("viewportAngleScale")&&visible("viewportZoomRings")&&zoomShot("tablet-ux-zoom-and-rotation"),
+                              "one guide shows both zoom and rotation"))return 8;
                     rotate(Qt::ZoomNativeGesture,.035);
                     if(!check(!canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),1.324*1.013*1.035),
                               "incremental zoom escapes the guide without trapping the camera"))return 8;
                     rotate(Qt::EndNativeGesture,0.);
+                    settle();
                     if(!check(!visible("viewportZoomRings")&&visible("viewportZoomReadout")&&
                               click("viewportZoomReadout")&&near(canvas->viewScale(),1.)&&qAbs(canvas->viewRotation())>.1,
                               "zoom status resets the scale without resetting the angle"))return 8;
@@ -3955,11 +3953,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!setView(zoomView))return 8;
                     rotate(Qt::BeginNativeGesture,0.);rotate(Qt::ZoomNativeGesture,.324);
                     zoomRing=findUi("viewportZoomActiveRing");
-                    const auto *freeGuide=findUi("viewportZoomGuide-1.25");
                     if(!check(!canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),1.324)&&visible("viewportZoomRings")&&
-                              zoomRing&&freeGuide&&visible("viewportZoomGuide-1.25")&&near(freeGuide->property("width").toDouble(),
-                                  zoomRing->property("width").toDouble()*std::sqrt(1.25/1.324)),
-                              "free zoom keeps blended guide proportions when snapping is off"))return 8;
+                              zoomRing&&ringAt("viewportZoomGuide-1.25",1.25),
+                              "free zoom keeps the true guide proportions when snapping is off"))return 8;
                     rotate(Qt::EndNativeGesture,0.);
                     canvas->setSnapViewZoom(true);
                     auto wheelView=zoomView;wheelView["scale"]=.99;
@@ -3977,7 +3973,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     zoomWheel(30);
                     if(!check(!canvas->viewZoomSnapLatched()&&near(canvas->viewScale(),.99*std::pow(1.0015,44)),
                               "wheel zoom releases from accumulated raw motion"))return 8;
-                    settle();
+                    settle();settle(); // Idle, then faded.
                     if(!check(!visible("viewportZoomRings"),"wheel feedback clears after the gesture becomes idle"))return 8;
                     if(zoomUxTest)return 0;
                     if(!setView(priorView))return 8;
@@ -3993,7 +3989,33 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!canvas->renameNotebookPage("3","Diagram")||!canvas->save())return 8;
                     if(!check(click("notebooksActionsButton")&&visible("currentNotebookName")&&shot("tablet-ux-notebook"),
                               "notebook title and document actions are visible")||
-                       !check(visible("notebookPagePicker")&&visible("addNotebookPageButton"),"page controls are in the first Notebook view"))return 8;
+                       !check(visible("notebookPagePicker")&&visible("quickNotebookPage")&&!visible("previousNotebookPage")&&
+                              !visible("addNotebookPageButton"),"expanded notebook defaults to the list and the single add action"))return 8;
+                    // Search is view-only and understands names, ordinal positions,
+                    // and DIN paper sizes. Ordinary grips remain reorder handles.
+                    auto *pageSearch=findUi("notebookPageSearch");
+                    auto *grip=findUi("notebookPageGrip-1");
+                    if(!check(pageSearch&&grip&&grip->property("glyph").toString().contains("M 9 6")&&
+                              click("notebookPageGrip-1")&&
+                              !findUi("notebookPagePicker")->property("selectionMode").toBool(),
+                              "a normal grip depicts reordering and a tap does not enter selection"))return 8;
+                    const auto query=[&](const QString &value){
+                        if(!pageSearch->setProperty("text",value))return false;
+                        settle();return true;
+                    };
+                    if(!check(query("  IDEA BOARD ")&&visible("notebookPage-2")&&!visible("notebookPage-1"),
+                              "page title search ignores case and outer whitespace")||
+                       !check(query("1")&&visible("notebookPage-1")&&!visible("notebookPage-2"),
+                              "numeric page search uses notebook order")||
+                       !check(query("DIN A4")&&visible("notebookPage-1")&&!visible("notebookPage-3")&&
+                              canvas->notebookPages().value("active").toString()=="3",
+                              "paper size search does not turn the page")||
+                       !check(query("missing page")&&visible("emptyPageBookmarks")&&query("")&&visible("notebookPage-3"),
+                              "empty search has feedback and clearing restores the list"))return 8;
+                    if(!check(visible("dockTool-phenix.ink.pen")&&visible("dockTool-phenix.ink.eraser"),
+                              "pen family and eraser remain in the rail while Notebook is open"))return 8;
+                    if(!check(click("pageFilterButton")&&click("showPageControls")&&visible("addNotebookPageButton")&&
+                              visible("previousNotebookPage"),"optional navigation tools remain available"))return 8;
                     const auto pageView=[&]{
                         return canvas_detail::object(canvas_scene("phenix.ink.pen")).value("view").toObject();
                     };
@@ -4052,11 +4074,11 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if(!check(first.startsWith("data:image/png")&&second.startsWith("data:image/png")&&first!=second,
                               "stored pages have distinct thumbnail images")||
                        !check(canvas->notebookPages().value("active").toString()=="3","thumbnails do not switch pages"))return 8;
-                    if(!click("keepPagesOpen")||!click("notebookPage-2")||
+                    if(!click("pageFilterButton")||!click("keepPagesOpen")||!click("notebookPage-2")||
                        !check(visible("notebookPagePicker")&&canvas->notebookPages().value("active").toString()=="2",
                               "wide sidebar stays open while navigating")||!shot("tablet-ux-pages")||
                        !invoke("notebookPagePicker","close"))return 8;
-                    if(!click("notebooksActionsButton")||!click("shareNotebookButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("shareNotebookButton")||
                        !check(visible("shareNotebookPanel")&&shot("tablet-ux-share"),"Share is in the Notebook panel"))return 8;
                     if(!click("chooseExportRegion")||!visible("exportFrameArea"))return 8;
                     m(QEvent::MouseButtonPress,{718,150},Qt::LeftButton,Qt::LeftButton);
@@ -4159,11 +4181,11 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     const auto adjustment=canvas->interaction().value("accept_adjustment");
                     if(!check(!adjustment.isValid()||adjustment.isNull(),"finger tap accepts geometry without Tab"))return 8;
                     const auto title="Field notes "+QFileInfo(dir.path()).fileName().right(6);
-                    if(!click("notebooksActionsButton")||!click("openNotebookSidebarButton")||!click("newNotebookSidebarButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("openNotebookSidebarButton")||!click("newNotebookSidebarButton")||
                        !findUi("notebookNameInput")||!findUi("notebookNameInput")->setProperty("text",title)||
                        !click("createNotebookButton")||!check(canvas->notebookName()==title&&canvas->recentNotebooks().size()>0,
                                                             "new notebook is independent and previous notebook is recent"))return 8;
-                    if(!click("notebooksActionsButton")||!click("openNotebookSidebarButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("openNotebookSidebarButton")||
                        !check(visible("notebookExplorer")&&!visible("notebookPagePicker")&&
                               visible("explorerCurrentNotebook")&&shot("tablet-ux-notebook-explorer"),
                               "the notebook explorer is separate from the current page order"))return 8;
@@ -4182,7 +4204,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     for(int i=0;i<8;++i)
                         if(!canvas->open(QUrl::fromLocalFile(dir.filePath(QString("Scratch %1.canvas").arg(i)))))return 8;
                     const auto resultName=QString("notebookSearchResult-%1").arg(title).toUtf8();
-                    if(!click("notebooksActionsButton")||!click("openNotebookSidebarButton")||
+                    if(!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("openNotebookSidebarButton")||
                        !click("notebookSearchField"))return 8;
                     auto *notebookSearch=findUi("notebookSearchField");
                     if(!notebookSearch||!notebookSearch->property("activeFocus").toBool())return 8;
@@ -4216,7 +4238,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     if((!visible("notebookPagePicker")&&!click("notebooksActionsButton"))||
                         !click("previousNotebookPage")||!check(active()=="1"&&visible("notebookPagePicker"),"previous page keeps page navigation in place")||
                         !click("nextNotebookPage")||!check(active()=="4","next page follows the displayed order")||
-                        !click("previousNotebookPage")||!click("duplicateNotebookPage")||
+                        !click("previousNotebookPage")||!click("notebookPageMore-1")||!click("duplicateNotebookPage")||
                         !check(ids()==QStringList{"1","5","4","2","3"}&&active()=="5"&&canvas->pageTitle("5")=="Lecture notes (copy)",
                                "duplicate selects an independent copy after the original"))return 8;
                     if(!shot("tablet-ux-ordered-pages"))return 8;
@@ -4229,9 +4251,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !check(ids()==QStringList{"1","4","2","5","3"}&&active()=="5",
                               "order, local labels and active page survive reopening"))return 8;
                     if(!click("notebooksActionsButton")||
-                       !click("showBookmarkedPages")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||
                        !check(visible("emptyPageBookmarks"),"empty bookmarks filter explains how to add one")||
-                       !click("bookmarkCurrentPage")||
+                       !click("pageFilterButton")||!click("bookmarkCurrentPage")||
                        !check(!visible("emptyPageBookmarks")&&visible("notebookPage-5")&&
                               !visible("notebookPage-4"),"bookmark filter shows only the bookmarked page"))return 8;
                     if(!click("previousNotebookPage")||
@@ -4240,11 +4262,11 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                        !click("notebookPage-5")||!check(active()=="5","tapping a bookmark jumps to its page"))return 8;
                     if(!invoke("notebookPagePicker","close")||!canvas->open(fixture)||
                        !click("notebooksActionsButton")||
-                       !click("showBookmarkedPages")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||
                        !check(visible("notebookPage-5"),"bookmark survives reopening the notebook")||
-                       !click("bookmarkCurrentPage")||
+                       !click("pageFilterButton")||!click("bookmarkCurrentPage")||
                        !check(visible("emptyPageBookmarks"),"removing a bookmark updates the filtered list")||
-                       !click("showBookmarkedPages")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||
                        !check(visible("notebookPage-5"),"clearing the bookmark filter shows all pages again"))return 8;
                     const auto renameNotebook=[&](const QString &name){
                         return click("moreNotebookActionsButton")&&click("renameNotebookButton")&&
@@ -4265,8 +4287,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     // Add enough pages that the destination cannot be reached on the visible list.
                     for(int i=0;i<10;++i)if(!canvas->addNotebookPage({{"size","infinite"}}))return 8;
                     const auto destination=ids().last();
-                    if(!canvas->selectNotebookPage("5")||!click("bookmarkCurrentPage")||
-                       !click("showBookmarkedPages")||!click("openPageJump"))return 8;
+                    if(!canvas->selectNotebookPage("5")||!click("pageFilterButton")||!click("bookmarkCurrentPage")||
+                       !click("pageFilterButton")||!click("showBookmarkedPages")||!click("openPageJump"))return 8;
                     auto *jumpInput=findUi("pageNumberInput");
                     auto *jumpConfirm=findUi("confirmPageJump");
                     if(!jumpInput||!jumpConfirm||!jumpInput->property("activeFocus").toBool())return 8;
@@ -4298,7 +4320,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     const auto originalActive=active();
                     const auto originalPaper=canvas->pagePaperStyle();
                     const auto editablePath=dir.filePath("Portable review notes.canvas");
-                    if(!invoke("notebookPagePicker","close")||!click("notebooksActionsButton")||!click("shareNotebookButton")||
+                    if(!invoke("notebookPagePicker","close")||!click("notebooksActionsButton")||!click("moreNotebookActionsButton")||!click("shareNotebookButton")||
                        !check(click("saveNotebookCopyButton")&&visible("notebookCopyFileDialog"),
                               "editable notebook copy is available from Share / Export")||
                        !invoke("notebookCopyFileDialog","reject"))return 8;
@@ -4341,7 +4363,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                               "an invalid provider copy never replaces the open notebook"))return 8;
                     return 0;
                 }
-                if(menuTest||resourceTest){
+                if(menuTest||resourceTest||notebookManagementTest){
                     auto check=[](bool ok,const char *label){
                         std::fprintf(stderr,"Menus %s: %s\n",label,ok?"PASS":"FAIL");return ok;
                     };
@@ -4406,6 +4428,147 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             qAbs((right?local.x():local.x()+panel->width())-(right?gutter:dock->width()-gutter))<1;
                     };
                     auto image=[&](const char *name){return artifacts.isEmpty()||capture(name);};
+                    if(notebookManagementTest){
+                        const auto pageCount=[&]{return canvas->notebookPages().value("pages").toList().size();};
+                        const auto active=[&]{return canvas->notebookPages().value("active").toString();};
+                        const auto visibleCount=[&]{
+                            const auto pages=canvas->notebookPages().value("pages").toList();
+                            return std::count_if(pages.cbegin(),pages.cend(),[](const auto &row){return !row.toMap().value("hidden").toBool();});
+                        };
+                        const auto inkCount=[&]{
+                            return canvas->visibleState().value("objects").toObject().value("count").toInt();
+                        };
+                        const auto wait=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+                        const auto longPress=[&](const char *name){
+                            const auto p=point(name);
+                            if(p.x()<0)return false;
+                            event(QEvent::MouseButtonPress,p,Qt::LeftButton,Qt::LeftButton);
+                            wait(QGuiApplication::styleHints()->mousePressAndHoldInterval()+150);
+                            event(QEvent::MouseButtonRelease,p,Qt::LeftButton,Qt::NoButton);
+                            settle();return true;
+                        };
+                        const auto choose=[&](const char *name,int index){
+                            auto *control=findUi(name);
+                            if(!control||!click(name))return false;
+                            QQmlExpression option(qmlContext(control),control,
+                                QStringLiteral("popup.contentItem.itemAtIndex(%1)").arg(index));
+                            auto *row=qobject_cast<QQuickItem*>(option.evaluate().value<QObject*>());
+                            if(!row||!row->isVisible())return false;
+                            const auto p=row->mapToScene({row->width()/2,row->height()/2});
+                            event(QEvent::MouseButtonPress,p,Qt::LeftButton,Qt::LeftButton);
+                            event(QEvent::MouseButtonRelease,p,Qt::LeftButton,Qt::NoButton);
+                            settle();return true;
+                        };
+                        auto *pen=new QPointingDevice("Notebook management stylus",7951,QInputDevice::DeviceType::Stylus,
+                            QPointingDevice::PointerType::Pen,QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,
+                            1,1,QString(),QPointingDeviceUniqueId(),QCoreApplication::instance());
+                        QWindowSystemInterface::registerInputDevice(pen);
+                        const auto penClick=[&](const char *name){
+                            const auto p=point(name);if(p.x()<0)return false;
+                            static ulong time=14000;
+                            for(bool down:{true,false}){
+                                QWindowSystemInterface::handleTabletEvent(window,time+=35,pen,p,
+                                    QPointF(window->mapToGlobal(p.toPoint())),down?Qt::LeftButton:Qt::NoButton,
+                                    down?.5:0.,0,0,0.,0.,0);
+                                QWindowSystemInterface::flushWindowSystemEvents();
+                            }
+                            settle();return true;
+                        };
+                        for(bool right:{false,true}){
+                            window->resize(right?800:1280,right?600:800);
+                            if(!window->setProperty("dockX",right?1.:0.)||
+                               !canvas->open(QUrl::fromLocalFile(dir.filePath(right?"notebook-right.canvas":"notebook-left.canvas"))))return 8;
+                            settle();
+                            if(!canvas->setNotebookPageSize({{"size","iso"},{"number",4},{"pattern",2},{"x",32},{"y",32}})||
+                               !canvas->continueNotebook()||!canvas->continueNotebook()||!click("notebooksActionsButton"))return 8;
+                            auto *panel=findUi("notebookSidebar");
+                            if(!check(panel&&panel->property("expanded").toBool()&&attached("notebookSidebar",right),
+                                      "notebook management opens on the configured dock side"))return 8;
+                            const auto resizeTo=[&](const char *width){
+                                const auto target=panel->property(width).toDouble();
+                                const auto current=window->property("sidebarExtent").toDouble();
+                                const auto from=point("sidebarWidthGrip");
+                                if(from.x()<0)return false;
+                                drag(from,from+QPointF((target-current)*(right?-1.:1.),0));
+                                return qAbs(window->property("sidebarExtent").toDouble()-target)<1.;
+                            };
+                            if(!check(resizeTo("quickWidth")&&panel->property("quick").toBool()&&
+                                      visible("quickNotebookAppearance")&&!visible("notebookPageList")&&
+                                      image(right?"qt-notebook-quick-right":"qt-notebook-quick-left"),
+                                      "the shared grip exposes only current-page quick controls")||
+                               !check(choose("quickNotebookSpacing",2)&&
+                                      qAbs(canvas->pagePaperStyle().value("x").toDouble()-7.*96./25.4)<.01&&
+                                      qAbs(canvas->pagePaperStyle().value("y").toDouble()-7.*96./25.4)<.01&&
+                                      canvas->pagePaperStyle().value("pattern").toInt()==2,
+                                      "7 mm spacing preserves the grid and uses physical units")||
+                               !check(penClick("previousNotebookPage")&&active()=="2"&&inkCount()==0&&
+                                      canvas->pagePaperStyle().value("x").toDouble()==32.,
+                                      "pen page turn preserves the other page's spacing without marking paper")||
+                               !check(resizeTo("narrowWidth")&&panel->property("narrow").toBool()&&
+                                      visible("narrowNotebookPosition")&&image(right?"qt-notebook-narrow-right":"qt-notebook-narrow-left"),
+                                      "the rail retains page position and does not show the list")||
+                               !check(penClick("narrowNextNotebookPage")&&active()=="3"&&inkCount()==0&&
+                                      penClick("narrowPreviousNotebookPage")&&active()=="2"&&inkCount()==0,
+                                      "both narrow page turns accept pen without marking paper")||
+                               !check(resizeTo("expandedWidth")&&panel->property("expanded").toBool()&&
+                                      visible("notebookPageList"),"the same grip restores management"))return 8;
+                            if(!check(!visible("notebookTransferTab")&&!visible("notebookResourcesTab")&&
+                                      !visible("shareNotebookButton")&&click("notebookPageMore-1")&&
+                                      visible("notebookPageActions")&&active()=="2"&&
+                                      findUi("pageContextPaste")&&!findUi("pageContextPaste")->property("enabled").toBool()&&
+                                      image(right?"qt-notebook-context-right":"qt-notebook-context-left")&&
+                                      click("pageContextHidden")&&visibleCount()==2&&pageCount()==3&&active()=="2",
+                                      "per-page context hides the targeted page without navigating or deleting it")||
+                               !check(!canvas->stepNotebookPage(-1)&&active()=="2",
+                                      "ordinary page turn skips the hidden first row"))return 8;
+#ifndef Q_OS_ANDROID
+                            if(!right){
+                                const auto path=dir.filePath("visible-notebook-pages.pdf");
+                                if(!canvas->exportPages(QUrl::fromLocalFile(path),"pdf",{"1","2","3"},{},false))return 8;
+                                for(int i=0;i<200&&canvas->pageExportBusy();++i)wait(25);
+                                QPdfDocument pdf(nullptr);
+                                if(!check(!canvas->pageExportBusy()&&pdf.load(path)==QPdfDocument::Error::None&&pdf.pageCount()==2,
+                                          "rendered PDF omits hidden pages even when explicitly passed"))return 8;
+                                settle();
+                            }
+#endif
+                            if(!check(click("notebookPage-1")&&click("unhideSelectedNotebookPages")&&visibleCount()==3,
+                                      "hidden rows remain selectable in management")||
+                               !check(longPress("notebookPage-1")&&findUi("notebookPageGrip-1")&&
+                                      findUi("notebookPageGrip-1")->property("checkable").toBool()&&
+                                      findUi("notebookPageGrip-1")->property("checked").toBool()&&
+                                      click("cutSelectedNotebookPages")&&pageCount()==3,
+                                      "cut is pending without deleting the original")||
+                               !check(click("pasteNotebookPages")&&pageCount()==3&&active()=="2",
+                                      "pasting a pending cut preserves page identities and active editor"))return 8;
+                            const auto rows=canvas->notebookPages().value("pages").toList();
+                            if(!check(rows[0].toMap().value("id")=="2"&&rows[1].toMap().value("id")=="1"&&
+                                      rows[2].toMap().value("id")=="3","cut preserves ordered identities"))return 8;
+                            // The cut reordered the model while the active editor stayed
+                            // on its first row. The compact viewport can virtualize the
+                            // moved delegate until the list is scrolled to its new index.
+                            // Position the viewport, then exercise the actual pointer and
+                            // confirmation controls rather than invoking page commands.
+                            auto *list=qobject_cast<QQuickItem*>(findUi("notebookPageList"));
+                            if(!list||!list->isVisible()||list->height()<=0)return 8;
+                            QQmlExpression reveal(qmlContext(list),list,
+                                QStringLiteral("forceLayout(); positionViewAtIndex(1,ListView.Center)"));
+                            reveal.evaluate();
+                            settle();
+                            if(!check(!reveal.hasError()&&point("notebookPage-1").x()>=0,
+                                      "the reordered page is reachable in the compact list"))return 8;
+                            if(!check(longPress("notebookPage-1")&&image(right?"qt-page-management-right":"qt-page-management-left")&&
+                                      click("deleteSelectedNotebookPages")&&click("cancelDeleteNotebookPages")&&
+                                      canvas->notebookPages().value("pages").toList()==rows&&active()=="2",
+                                      "cancelled delete preserves every page")||
+                               !check(click("deleteSelectedNotebookPages")&&click("confirmDeleteNotebookPages")&&
+                                      pageCount()==2&&active()=="2"&&
+                                      canvas->notebookPages().value("pages").toList()[1].toMap().value("id")=="3",
+                                      "confirmed delete preserves the remaining active page")||
+                               !invoke("notebookSidebar","close"))return 8;
+                        }
+                        return 0;
+                    }
                     if(resourceTest){
                         appearance.setTestScheme(Qt::ColorScheme::Dark);
                         if(!canvas->open(QUrl::fromLocalFile(dir.filePath("resources-review.canvas"))))return 8;
@@ -4425,7 +4588,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         for(int i=0;i<20&&resources->resourceBusy();++i)settle();
                         if(!check(!resources->resourceBusy()&&QFile::remove(source)&&
                                   resources->addResourceLink("https://example.com/notes")&&resources->resources().size()==2&&
-                                  click("notebooksActionsButton")&&click("notebookResourcesTab")&&visible("resourceSearch"),
+                                  click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&visible("resourceSearch"),
                                   "resource rows include saved files and separate links"))return 8;
                         const auto imageEntry=resources->resources().at(1).toMap();
                         if(!check(imageEntry.value("mime")=="image/png",
@@ -4506,7 +4669,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         const QString diagram="flowchart LR\nStart[Capture] --> End[Reuse]";
                         auto *clipboard=QGuiApplication::clipboard();
                         clipboard->setText(diagram);
-                        if(!check(click("notebooksActionsButton")&&click("notebookResourcesTab")&&
+                        if(!check(click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&
                                   visible("resourceAdd")&&!visible("resourceAddFile")&&!visible("resourceAddLink")&&
                                   image("qt-resources-add-button")&&click("resourceAdd")&&
                                   visible("resourceSourcePicker")&&visible("resourceBrowseFile"),
@@ -4567,7 +4730,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         if(!check(fromFile.value("name")=="Mermaid without extension"&&fromFile.value("mime")=="text/x-mermaid",
                                   "file source automatically selects Mermaid over its plain text fallback"))return 8;
                         clipboard->setImage(sample);
-                        if(!check(click("notebooksActionsButton")&&click("notebookResourcesTab")&&click("resourceAdd")&&
+                        if(!check(click("notebooksActionsButton")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&click("resourceAdd")&&
                                   visible("resourceClipboardChoice-image")&&click("resourceClipboardChoice-image"),
                                   "choose the image interpretation of a clipboard bitmap"))return 8;
                         for(int i=0;i<20&&resources->resourceBusy();++i)settle();
@@ -4594,20 +4757,22 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     };
                     for(int i=0;i<20&&previewSource("notebookThumbnail-3").isEmpty();++i)settle();
                     if(!check(attached("notebookSidebar",false)&&
-                              visible("openNotebookSidebarButton")&&visible("saveNotebookSidebarButton")&&
-                              visible("shareNotebookButton")&&
-                              previewSource("notebookThumbnail-3").startsWith("data:image/png")&&image("qt-notebook-sidebar"),
-                              "notebook is attached with quick file actions and rendered page previews")||
-                       !check(click("notebookTransferTab")&&visible("notebookTabs")&&
-                              visible("exportFromNotebookTab")&&!visible("notebookPagePicker")&&image("qt-notebook-import-export")&&
-                              click("notebookResourcesTab")&&visible("notebookTabs")&&visible("notebookResourceLibrary")&&visible("resourceSearch")&&
+                              visible("notebookPageSearch")&&visible("notebookHeaderSave")&&visible("notebookHeaderShare")&&
+                              !visible("openNotebookSidebarButton")&&!visible("saveNotebookSidebarButton")&&
+                              !visible("shareNotebookButton")&&!visible("notebookTransferTab")&&!visible("notebookResourcesTab")&&
+                              visible("notebookPageMore-3")&&previewSource("notebookThumbnail-3").startsWith("data:image/png")&&image("qt-notebook-sidebar"),
+                              "notebook opens as a page list with compact file actions, not dashboard tabs")||
+                       !check(click("moreNotebookActionsButton")&&visible("saveNotebookSidebarButton")&&visible("shareNotebookButton")&&
+                              click("notebookTransferTab")&&visible("exportFromNotebookTab")&&!visible("notebookPagePicker")&&image("qt-notebook-import-export")&&
+                              click("notebookPagesTab")&&click("moreNotebookActionsButton")&&click("notebookResourcesTab")&&
+                              visible("notebookResourceLibrary")&&visible("resourceSearch")&&
                               !visible("exportFromNotebookTab")&&image("qt-notebook-resources")&&
                               click("notebookPagesTab")&&visible("notebookPagePicker"),
-                              "notebook tabs retain their shell while switching pages, transfer, and resources")||
+                              "optional transfer and resources are reached from notebook actions, not the page list")||
                        !check(click("notebookPage-1")&&canvas->notebookPages().value("active").toString()=="1"&&
                               !visible("notebookSidebar")&&click("notebooksActionsButton"),
                               "the unified Notebook list switches pages directly")||
-                       !check(click("openNotebookSidebarButton")&&visible("notebookExplorer")&&visible("browseNotebookButton")&&
+                       !check(click("moreNotebookActionsButton")&&click("openNotebookSidebarButton")&&visible("notebookExplorer")&&visible("browseNotebookButton")&&
                               !visible("notebookPagePicker")&&image("qt-open-notebook-sidebar")&&
                               invoke("notebookExplorer","close"),"the explorer has its own attached sidebar until Browse")||
                        !check(click("notebooksActionsButton")&&attached("notebookSidebar",false)&&visible("notebookPagePicker")&&
@@ -4757,7 +4922,15 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                         return type&&x&&type->setProperty("currentIndex",pattern)&&x->setProperty("value",spacing)&&invoke("applyPaperSettings","clicked");
                     };
                     auto size=[&](const char *button,int index,int orientation){
-                        if(!picker()||!invoke(button,"clicked"))return false;
+                        if(!picker())return false;
+                        if(qstrcmp(button,"editNotebookPageButton")==0){
+                            const auto active=canvas->notebookPages().value("active").toString();
+                            const auto more=("notebookPageMore-"+active).toUtf8();
+                            if(!invoke(more.constData(),"clicked")||!invoke(button,"triggered")||
+                               !invoke("notebookPageActions","close"))return false;
+                        }else if(qstrcmp(button,"addNotebookPageButton")==0){
+                            if(!invoke("quickNotebookPage","pressAndHold"))return false;
+                        }else if(!invoke(button,"clicked"))return false;
                         auto *model=findUi("notebookSheetSize"),*direction=findUi("notebookSheetOrientation");
                         return model&&direction&&model->setProperty("currentIndex",index)&&direction->setProperty("currentIndex",orientation)&&invoke("applyNotebookSheetSize","clicked");
                     };
@@ -5072,6 +5245,37 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                             return 8;
                         }
                         if(!artifacts.isEmpty()&&!capture(QString("qt-canvas-paper-")+name))return 8;
+                    }
+                    // Render an uncommitted paper color against the existing
+                    // page and its real marks. Both the painter and scene graph
+                    // run this same check; the document and undo state are inert.
+                    {
+                        const auto committed=canvas->documentPaint();
+                        const auto style=canvas->pagePaperStyle();
+                        const auto original=canvas->effectivePaperColor();
+                        const bool undo=canvas->canUndo(),redo=canvas->canRedo();
+                        const QColor preview("#a6c4df");
+                        const auto hasPaperPixels=[&](const QColor &color){
+                            settle();
+                            const auto frame=window->grabWindow();
+                            const auto region=frame.rect().adjusted(frame.width()/3,frame.height()/3,
+                                                                   -frame.width()/3,-frame.height()/3);
+                            int base=0;
+                            for(int y=region.top();y<=region.bottom();++y)
+                                for(int x=region.left();x<=region.right();++x)
+                                    if(frame.pixelColor(x,y)==color)++base;
+                            return !frame.isNull()&&base>region.width()*region.height()/2;
+                        };
+                        const auto unchanged=[&]{
+                            return canvas->documentPaint()==committed&&canvas->pagePaperStyle()==style&&
+                                   canvas->effectivePaperColor()==original&&canvas->canUndo()==undo&&canvas->canRedo()==redo;
+                        };
+                        canvas->previewPaperColor(preview);
+                        if(!hasPaperPixels(preview)||!unchanged()||
+                           (!artifacts.isEmpty()&&!capture("qt-canvas-paper-live-preview")))return 8;
+                        canvas->clearPaperColorPreview();
+                        if(!hasPaperPixels(original)||!unchanged()||
+                           (!artifacts.isEmpty()&&!capture("qt-canvas-paper-preview-canceled")))return 8;
                     }
                     // Exercise the named chip and the live Qt pointer route,
                     // not a programmatically pre-enabled parameter. Check a

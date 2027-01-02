@@ -622,9 +622,9 @@ Rectangle {
             id:sidebarUtilitySlot
             Layout.column:1;Layout.row:0;Layout.columnSpan:2
             Layout.fillHeight:true
-            Layout.minimumWidth:adaptive.sidebarExtent
-            Layout.preferredWidth:adaptive.sidebarExtent
-            Layout.maximumWidth:adaptive.sidebarExtent
+            Layout.minimumWidth:adaptive.displayedSidebarExtent
+            Layout.preferredWidth:adaptive.displayedSidebarExtent
+            Layout.maximumWidth:adaptive.displayedSidebarExtent
             visible:!!adaptive.sidebarUtility
             clip:true
         }

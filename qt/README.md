@@ -50,6 +50,27 @@ change the layout's existing spacing. Set zero spacing for a truly flush join.
 outer corners round; hover/focus remain local to each button. Incomplete grids,
 spans, unrelated visual children, and arbitrary nested layouts aren't auto-joined.
 
+## Shared rows and settings fields
+
+Use `ActionRow` in host-owned menus and `ActionList` for model-driven sections with keyboard, focus and scroll behavior. `flat` / `flatRows` suit an existing panel surface, and row-level object names support host automation without forking delegates. `penActivation` is opt-in for hosts requiring explicit stylus activation. Host actions and semantic labels stay in the host.
+
+Use `PlainTextField` with `compact`, `unit`, `widthSample` and `targetHeight` for compact settings fields with large input targets. The default form presentation remains unchanged.
+
+## Color selection
+
+`ColorSelector` is a host-neutral color selection family. Supply a current QColor, palette choices and swatches; handle `previewed`, `committed`, and `canceled` in the domain owner. The control never writes settings or documents. Its variants share one `ColorDraft` and the same panel/swatches:
+
+| variant | layout |
+| --- | --- |
+| compact | current-color button opens full editor |
+| quick | current-color button and quick palette; full editor opens on demand |
+| palette | embedded palette only |
+| full | embedded editor, with selectable palette/wheel/RGB/HSL/HSV views and validated hex |
+
+The editor offers model-specific visual controls: HSL uses a polar hue/saturation disk at reference lightness; HSV uses a hue gradient and saturation/value plane. Every channel-based mode uses the shared vertical `ValueSlider` in a three-column row with a shared `PlainTextField` for direct numeric entry, without spin steppers. RGB gradients reflect the other channels and HSL/HSV gradients reflect the current hue and saturation. Hex remains directly editable. The optional gradient styling on `ValueSlider` retains its existing split-track shape and solid-color default. The original wheel with a saturation/value plane remains available for compatibility. All graphical gestures preview during drag and commit once on release.
+
+Set `modes` to restrict the full editor (including a single fixed mode). On a narrow surface modes become a selector instead of cramped tabs. Palette data is supplied by the host; linked colors and device defaults remain host policy. The approved radial and brush dialog may keep their distinct layouts while sharing color conversion and swatch primitives. Discrete selections emit one commit; a wheel/plane drag emits provisional previews and commits on release, or restores the previous draft on cancellation.
+
 ## Palettes and fallback
 
 `PhenixConfig` and the reusable tone/surface components are in `Phenix.Style`.

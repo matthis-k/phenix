@@ -3,6 +3,7 @@ canvas-qt-smoke|-|--smoke-test
 canvas-qt-document-palette|-|--palette-test
 canvas-qt-paper|-|--paper-test
 canvas-qt-mixed-notebook|-|--notebook-test
+canvas-qt-notebook-management|-|--notebook-management-test
 canvas-qt-pdf-import|-|--pdf-import-test
 canvas-qt-construction-variants|-|--construction-variants-test
 canvas-qt-menus|-|--menus-test

@@ -7,9 +7,9 @@ pub fn scope_parameter(label:&'static str)->Parameter{
     let icon=|path,accent|ChoiceIcon{path,accent};
     Parameter::icon_choices("scope",label,json!("auto"),vec![
         ("Auto",json!("auto"),icon("M 4 19 L 10 5 L 16 19 M 6.5 13 H 13.5 M 19 8 V 15 M 16 11.5 H 22",None)),
-        ("Artwork",json!("artwork"),icon("M 4.5 19.5 L 19.5 4.5",None)),
-        ("Construction",json!("construction"),icon("M 4 12 H 20 M 12 4 V 20",None)),
-        ("Both",json!("both"),icon("M 4.5 19.5 L 19.5 4.5 M 4 12 H 20 M 12 4 V 20",None))])
+        ("Artwork",json!("artwork"),icon("M 3 17 C 5 5 9 6 12 13 S 18 20 21 7",None)),
+        ("Construction",json!("construction"),icon("M 4 19 L 12 5 L 20 19 Z",None)),
+        ("Both",json!("both"),icon("M 3 16 C 4.5 8 7 8 9 13 S 11 17 12 13 M 13 19 L 17 9 L 21 19 Z",None))])
         .quick("M 4 19 L 10 5 L 16 19 M 6.5 13 H 13.5 M 19 8 V 15 M 16 11.5 H 22")
         .describe("Auto follows the last drawing or construction tool. Choose a scope to override it.")
 }

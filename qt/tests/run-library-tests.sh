@@ -9,6 +9,6 @@ qml_path=()
 if [[ -n "${PHENIX_QML_IMPORT_PATH:-}" ]]; then
     qml_path=(-import "$PHENIX_QML_IMPORT_PATH")
 fi
-for name in ActionAffordance ConfirmationStress DisclosureClip EdgeDragHandle FilteredChoiceLifecycle FocusInk LocalControlPalette MarqueeMotion MotionPalette NarrowMenus PopupPalette SharedControls SharedMenus SurfaceLayers ThemeBinding; do
+for name in ColorSelection ActionAffordance ConfirmationStress DisclosureClip EdgeDragHandle FilteredChoiceLifecycle FocusInk LocalControlPalette MarqueeMotion MotionPalette NarrowMenus PopupPalette SharedControls SharedMenus SurfaceLayers ThemeBinding; do
     "$runner" "${qml_path[@]}" -import "$module_dir" -input "$module_dir/tests/tst_$name.qml"
 done

@@ -1,0 +1,323 @@
+{
+  "version": 1,
+  "name": "notebook-quick-pages",
+  "description": "Use the notebook grip and quick add with real mouse, pen and touch input; page turns do not create ink.",
+  "window": [
+    1280,
+    800
+  ],
+  "steps": [
+    {
+      "do": "tool",
+      "tool": "phenix.ink.pen"
+    },
+    {
+      "do": "pen",
+      "points": [
+        [
+          500,
+          350
+        ],
+        [
+          650,
+          450
+        ]
+      ]
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "1",
+        "page.count": 1,
+        "objects.count": 1
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebooksActionsButton",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-expanded"
+    },
+    {
+      "do": "click",
+      "control": "sidebarWidthGrip",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-quick"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebookPage",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "page.count": 2,
+        "page.visible_count": 2,
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
+      "control": "previousNotebookPage",
+      "with": "pen"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "1",
+        "objects.count": 1,
+        "drawing": false
+      }
+    },
+    {
+      "do": "click",
+      "control": "nextNotebookPage"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
+      "control": "sidebarWidthGrip",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "notebookPageMore-1",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-context"
+    },
+    {
+      "do": "click",
+      "control": "pageContextPattern",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-pattern-cascade"
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-2",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "1",
+        "objects.count": 1,
+        "paper.pattern": 2,
+        "drawing": false
+      }
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-4",
+      "with": "mouse"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "paper.pattern": 4,
+        "objects.count": 1
+      }
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-0",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "pageAppearanceBack"
+    },
+    {
+      "do": "click",
+      "control": "pageContextColor",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-color-cascade"
+    },
+    {
+      "do": "click",
+      "control": "colorMode-wheel",
+      "with": "touch"
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-custom-color"
+    },
+    {
+      "do": "click",
+      "control": "colorMode-palette",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "pageColorSwatch-0",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "paper.authored": true,
+        "objects.count": 1,
+        "drawing": false
+      }
+    },
+    {
+      "do": "click",
+      "control": "pageAppearanceBack"
+    },
+    {
+      "do": "click",
+      "control": "pageContextHidden",
+      "with": "mouse"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "page.count": 2,
+        "page.visible_count": 1,
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebookPageMore-1",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "pageContextHidden",
+      "with": "mouse"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "page.count": 2,
+        "page.visible_count": 2,
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebookPage-1",
+      "with": "touch",
+      "hold_ms": 1100
+    },
+    {
+      "do": "screenshot",
+      "name": "notebook-page-selection"
+    },
+    {
+      "do": "click",
+      "control": "hideSelectedNotebookPages"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "2",
+        "page.count": 2,
+        "page.visible_count": 1,
+        "objects.count": 0
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebookPage-1",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "unhideSelectedNotebookPages"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.count": 2,
+        "page.visible_count": 2
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebookPage-1",
+      "with": "mouse",
+      "hold_ms": 1100
+    },
+    {
+      "do": "click",
+      "control": "copySelectedNotebookPages"
+    },
+    {
+      "do": "click",
+      "control": "pasteNotebookPages"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.active": "3",
+        "page.count": 3,
+        "page.visible_count": 3,
+        "objects.count": 1
+      }
+    },
+    {
+      "do": "click",
+      "control": "notebookPage-1",
+      "with": "mouse",
+      "hold_ms": 1100
+    },
+    {
+      "do": "click",
+      "control": "deleteSelectedNotebookPages"
+    },
+    {
+      "do": "click",
+      "control": "cancelDeleteNotebookPages"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.count": 3,
+        "page.active": "3",
+        "objects.count": 1
+      }
+    },
+    {
+      "do": "click",
+      "control": "deleteSelectedNotebookPages"
+    },
+    {
+      "do": "click",
+      "control": "confirmDeleteNotebookPages"
+    },
+    {
+      "do": "expect",
+      "state": {
+        "page.count": 2,
+        "page.active": "3",
+        "objects.count": 1
+      }
+    }
+  ]
+}
