@@ -760,7 +760,6 @@ You talk to the chat you opened, and it reports what the agents found.
 | `session.review` | Tools to let two models work on one change until both approve it, and to let several models review the project together |
 | `session.shell` | With `--shell`, a tool to run any command |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
-| `session.project-map` | A map of the `--agent-project`: its folders, their size, what they are and use. Only in `phenix-agent-full` |
 | `session.chat-search` | The agents' tools `code-search` and `code-size` in the chat itself, for the `--agent-project`. Only in `phenix-agent-full` |
 
 Remove an entry from `plugins.json` to remove the feature. Agents and reviews go on
@@ -796,9 +795,9 @@ phenix-agent run --frontend acp --session-root /private/session-root \
 
 - `--agent-project` lets agents read the project **without asking you for each
   file**, and send its content to their provider. This includes untracked files.
-  With `session.project-map`, the chat itself also gets the map.
-  With `session.chat-search`, it can also search the project **without asking you**. A search
-  leaves out files whose name suggests a secret, such as `.env` or private keys.
+  With `session.chat-search`, the chat itself can also search the project **without
+  asking you**. A search leaves out files whose name suggests a secret, such as `.env`
+  or private keys.
 - Agents write only in private worktrees below the session root (Linux). They start
   from the last commit, so uncommitted changes are missing. The host commits their
   work after each turn to a branch `phenix/NAME-ID`. It never touches your checkout
