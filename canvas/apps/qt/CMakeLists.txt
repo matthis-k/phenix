@@ -183,6 +183,7 @@ qt_add_qml_module(phenix-canvas
     SOURCES clipboard_snapshot.h ${CANVAS_PLUGIN_SOURCES}
     QML_FILES Main.qml SectionCard.qml NotebookCloseGuard.qml NotebookExplorer.qml ${CANVAS_PLUGIN_QML} FramePresenterHost.qml FramePlacementLayer.qml FramesIndex.qml VectorAction.qml FrameGlyphs.js CanvasInlineText.qml CanvasSettingField.qml SettingsSpacing.js ToolLabels.js ThemePalette.js ThemePaletteEditor.qml SidebarLayout.js
         ToolPopupPresenterHost.qml CanvasToolIcon.qml CanvasChoiceIcon.qml CanvasStrokePreview.qml
+        NotebookQuickStrip.qml NotebookPageMenu.qml AddPageButton.qml PageShape.qml PaperPatternSample.qml PageSpacingSlider.qml
         SidebarNavigation.qml SidebarPresenterHost.qml ViewportGuide.qml CanvasRailButton.qml CanvasDrawingTips.qml CanvasSemanticTrack.qml
         CanvasPenScroll.qml CanvasScrollView.qml CanvasListView.qml CanvasFlickable.qml CanvasStylusSlider.qml GuideAngleDial.qml
     RESOURCES examples/ToolPopup.qml examples/Sidebar.qml ${CANVAS_PLUGIN_RESOURCES}

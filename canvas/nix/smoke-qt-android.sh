@@ -301,14 +301,13 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert last["payload"]["texture"] is not None, "Expected a persisted graphite stroke"
 PY
 adb exec-out screencap -p > qt-android-gpu-graphite.png
-# The notebook has three width stops. Exercise its actual expanded page
+# The notebook has two widths. Exercise its actual expanded page
 # browser instead of depending on which width was last used by the tool dock.
 open_expanded_notebook() {
     if accessible_center "notebookPageSearch" >/dev/null 2>&1; then
         return 0
     fi
-    if ! accessible_center "quickNotebookPage" >/dev/null 2>&1 &&
-        ! accessible_center "narrowNotebookAdd" >/dev/null 2>&1; then
+    if ! accessible_center "quickNotebookPosition" >/dev/null 2>&1; then
         tap_accessible "Notebook"
     fi
     if ! accessible_center "notebookPageSearch" >/dev/null 2>&1; then

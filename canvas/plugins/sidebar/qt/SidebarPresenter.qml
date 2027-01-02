@@ -25,7 +25,7 @@ Rectangle {
     }
     component PreviewTrack: CanvasStrokePreview {services:dock.adaptive}
     component ToolGlyph: CanvasToolIcon {theme:dock.adaptive}
-    component ChoiceGlyph: CanvasChoiceIcon {}
+    component ChoiceGlyph: CanvasChoiceIcon {ink:adaptive.uiOnSurface;accentInk:adaptive.uiFocus}
     component SemanticTrack: CanvasSemanticTrack {services:dock.adaptive}
     component StylusSlider: CanvasStylusSlider {}
     component SidebarScrollView: CanvasScrollView {}
@@ -321,7 +321,7 @@ Rectangle {
                         id:quickEntry
                         required property var modelData
                         property var descriptor:modelData
-                        property bool segmented:descriptor.kind.type==="choice" && !adaptive.isToggle(descriptor) && descriptor.kind.choices.length>=2 && descriptor.kind.choices.length<=3
+                        property bool segmented:descriptor.kind.type==="choice" && !adaptive.isToggle(descriptor) && descriptor.kind.choices.length>=2 && descriptor.kind.choices.length<=4
                         readonly property bool angle:descriptor.kind.type==="number" && descriptor.slider_style==="angle"
                         readonly property bool fontSize:descriptor.slider_style==="font_size"
                         readonly property bool direct: descriptor.kind.type==="number" && !descriptor.integer &&
@@ -347,7 +347,9 @@ Rectangle {
                                         required property int index
                                         objectName:"quick-segment-"+quickEntry.descriptor.key+"-"+index
                                         width:adaptive.sideDock?quickEntry.width-4:(quickEntry.width-4)/segmentLayout.columns
-                                        height:adaptive.touchTarget
+                                        // Two label lines need more than the square target.
+                                        height:Math.max(adaptive.touchTarget,segmentContent.implicitHeight+10)
+                                        padding:0
                                         // Selection is owned by the parameter value. Do not
                                         // allow a second click on the chosen segment to toggle it off.
                                         checkable:false
@@ -360,8 +362,12 @@ Rectangle {
                                             radius:6;color:segment.checked?adaptive.uiSelected:"transparent"
                                             border.width:segment.checked?1:0;border.color:adaptive.uiFocus
                                         }
-                                        contentItem:Column{
-                                            spacing:1
+                                        contentItem:Item{
+                                          Column{
+                                            id:segmentContent
+                                            anchors.verticalCenter:parent.verticalCenter
+                                            width:parent.width
+                                            spacing:2
                                             ChoiceGlyph{
                                                 anchors.horizontalCenter:parent.horizontalCenter
                                                 visible:!!quickEntry.descriptor.kind.icons
@@ -371,10 +377,12 @@ Rectangle {
                                             Label{
                                                 width:parent.width
                                                 text:quickEntry.descriptor.compact?.choices?.[segment.index] || segment.modelData[0]
-                                                color:adaptive.uiOnSurface;font.pixelSize:9
+                                                color:adaptive.uiOnSurface;font.pixelSize:11;minimumPixelSize:9
+                                                fontSizeMode:Text.HorizontalFit
                                                 wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
                                                 horizontalAlignment:Text.AlignHCenter
                                             }
+                                          }
                                         }
                                         onClicked:adaptive.applyParameter(adaptive.activeTool,quickEntry.descriptor.key,modelData[1])
                                     }

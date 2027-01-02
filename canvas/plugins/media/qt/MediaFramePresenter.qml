@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import Phenix.Canvas
+import Phenix.Style as Style
 
 Item {
     id: media
@@ -276,8 +277,12 @@ Item {
                     onClicked: media.chrome.hidePanel()
                 }
             }
-            ComboBox {
+            Style.ChoiceGroup {
                 id: webMediaKind
+                tones: media.chrome.tones
+                touchTarget: media.chrome.touchTarget
+                currentIndex: 0
+                onActivated: index => currentIndex = index
                 objectName: "webMediaKind"
                 Layout.fillWidth: true
                 Accessible.name: qsTr("Media type")

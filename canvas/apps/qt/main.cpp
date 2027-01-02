@@ -97,7 +97,7 @@ bool loadShell(QQmlApplicationEngine &engine, SystemAppearance &appearance,
 #if defined(CANVAS_BUILD_VERIFICATION)
     // Exercise the actual provider when running the shell/visual tests.
     if(QCoreApplication::arguments().contains("--shell-test")||QCoreApplication::arguments().contains("--icon-test")){
-        const auto id=QJsonDocument(QJsonArray{QStringLiteral("M 3 12 H 21"),QStringLiteral("M 12 12 V 3")}).toJson(QJsonDocument::Compact).toBase64(QByteArray::Base64UrlEncoding|QByteArray::OmitTrailingEquals);
+        const auto id=QJsonDocument(QJsonArray{QStringLiteral("M 3 12 H 21"),QStringLiteral("M 12 12 V 3"),QStringLiteral("#526173"),QStringLiteral("#287858")}).toJson(QJsonDocument::Compact).toBase64(QByteArray::Base64UrlEncoding|QByteArray::OmitTrailingEquals);
         QSize extent;
         const auto first=icons->requestImage(QString::fromLatin1(id),&extent,QSize(144,144));
         const auto second=icons->requestImage(QString::fromLatin1(id),nullptr,QSize(144,144));

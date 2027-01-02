@@ -279,6 +279,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(qreal systemBottomInset READ systemBottomInset NOTIFY systemBottomInsetChanged)
     Q_PROPERTY(QColor effectivePaperColor READ effectivePaperColor NOTIFY paperAppearanceChanged)
     Q_PROPERTY(QColor automaticPatternColor READ automaticPatternColor NOTIFY paperAppearanceChanged)
+    Q_PROPERTY(QColor patternColor READ patternColor NOTIFY paperAppearanceChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
@@ -447,7 +448,8 @@ public:
         return {{"paper",m_defaultPaper.name()},{"pencil",m_defaultPencil.name()},{"pasteboard",pageDeskColor().name()}};
     }
     QColor effectivePaperColor() const {return effectivePaper().color;}
-    QColor automaticPatternColor() const {return effectivePaper().mark();}
+    QColor automaticPatternColor() const {return effectivePaper().automaticMark();}
+    QColor patternColor() const {return effectivePaper().mark();}
     // Ephemeral display-only paper. Never change document paint, palette
     // policy, page thumbnails, undo history, or autosave during a drag.
     Q_INVOKABLE void previewPaperColor(const QColor &color){
@@ -460,6 +462,23 @@ public:
         if(!m_previewPaper.isValid())return;
         m_previewPaper=QColor();
         setFillColor(m_sheet.isEmpty()?displayPaper().color:pageDeskColor());
+        repaintDocumentPaint();
+    }
+    Q_INVOKABLE void previewPatternColor(const QColor &color){
+        if(!m_open||!color.isValid()||color.alpha()!=255||m_previewRule==color)return;
+        m_previewRule=color;
+        repaintDocumentPaint();
+    }
+    // Same contract as the color preview: shown, never stored.
+    Q_INVOKABLE void previewPaperStyle(const QVariantMap &values){
+        const auto next=canvas_paper::Style::fromPreferences(values);
+        if(!m_open||(m_previewGrid&&*m_previewGrid==next))return;
+        m_previewGrid=next;
+        repaintDocumentPaint();
+    }
+    Q_INVOKABLE void clearPatternPreview(){
+        if(!m_previewGrid&&!m_previewRule.isValid())return;
+        m_previewGrid.reset();m_previewRule=QColor();
         repaintDocumentPaint();
     }
     void setPaletteDrawingDefaults(const QVariantMap &values) {
@@ -951,12 +970,30 @@ public:
     Q_INVOKABLE bool deleteNotebookPages(const QStringList &ids){
         return changeNotebookPage({{"action","delete_pages"},{"ids",ids}});
     }
+    // Why the last deletion failed: only then is a final one worth offering.
+    Q_INVOKABLE bool notebookDeletionTooLarge()const{
+        return object(canvas_notebook_pages()).value("delete_too_large").toBool();
+    }
+    // For pages that are too large to keep for an undo.
+    Q_INVOKABLE bool deleteNotebookPagesForever(const QStringList &ids){
+        return changeNotebookPage({{"action","delete_pages"},{"ids",ids},{"permanent",true}});
+    }
+    Q_INVOKABLE bool restoreDeletedNotebookPages(){
+        return changeNotebookPage({{"action","restore_pages"}});
+    }
+    Q_INVOKABLE void forgetDeletedNotebookPages(){
+        if(!m_open||m_pages.value("restorable").toInt()==0)return;
+        // This runs on a timer. It changes no page, so the stroke or pinch
+        // in progress and a running export go on.
+        if(canvas_notebook_page_action(payload(QVariantMap{{"action","forget_deleted_pages"}}).constData()))m_pages["restorable"]=0;
+    }
     Q_INVOKABLE bool setNotebookPagesHidden(const QStringList &ids,bool hidden){
         return changeNotebookPage({{"action","hide_pages"},{"ids",ids},{"hidden",hidden}});
     }
     Q_INVOKABLE bool clearNotebookPageClipboard(){
         return changeNotebookPage({{"action","clear_page_clipboard"}});
     }
+    Q_INVOKABLE bool hasContact()const{return m_drawing||m_touchContacts;}
     Q_INVOKABLE bool setNotebookPageSize(QVariantMap options){
         options["action"]="layout";
         const bool wasInfinite=m_sheet.isEmpty();
@@ -1335,8 +1372,8 @@ public:
             p->setClipPath(sheet,Qt::IntersectClip);
             p->fillPath(sheet,displayPaper().color);
         }
-        if(m_paper.pattern!=canvas_paper::Pattern::Plain && !m_hybrid)
-            canvas_paper::paint(p,displayPaper(),view,boundingRect());
+        if(const auto shown=displayPaper();shown.pattern!=canvas_paper::Pattern::Plain && !m_hybrid)
+            canvas_paper::paint(p,shown,view,boundingRect());
         p->setWorldTransform(view, true);
         QSet<QString> hidden;
         for (const auto &id : m_preview.value("hidden_objects").toArray()) hidden.insert(key(id));
@@ -1657,6 +1694,8 @@ protected:
         return false;
     }
     bool eventFilter(QObject *watched, QEvent *event) override;
+    bool popupPen(QTabletEvent *e);
+    bool overPopup(QPointF scene) const;
     bool handleTablet(QTabletEvent *e,NativePenContact native);
 private:
     QVariantList extensionContextSections(QPointF pos,bool selected=false,bool allowCreation=false){
@@ -1778,7 +1817,7 @@ private:
         m_error = message; emit errorChanged(); return false;
     }
     void resetPageScene(){
-        clearPaperColorPreview();
+        clearPaperColorPreview();clearPatternPreview();
         ++m_pageEpoch;
         m_zoomSettle.stop();m_prefetchIdle.stop();
         m_rasterInteractive=false;m_zoomPreview=false;m_prefetchRequested=false;m_prefetchDelta={};
@@ -1981,11 +2020,16 @@ private:
     canvas_paper::Style effectivePaper() const {
         auto style=m_paper;
         style.color=m_documentPaper.isValid()?m_documentPaper:devicePaperColor();
+        style.rule=m_documentRule;
         return style;
     }
     canvas_paper::Style displayPaper() const {
         auto style=effectivePaper();
         if(m_previewPaper.isValid())style.color=m_previewPaper;
+        if(m_previewRule.isValid())style.rule=m_previewRule;
+        if(m_previewGrid){
+            style.pattern=m_previewGrid->pattern;style.x=m_previewGrid->x;style.y=m_previewGrid->y;
+        }
         return style;
     }
     // Request a complete item paint after the new background and scene
@@ -2000,6 +2044,8 @@ private:
         if(next==m_documentPaint)return false;
         const auto rgb=data.value("paper_rgb").toArray();
         m_documentPaper=rgb.size()==3?QColor(rgb[0].toInt(),rgb[1].toInt(),rgb[2].toInt()):QColor();
+        const auto rule=data.value("pattern_rgb").toArray();
+        m_documentRule=rule.size()==3?QColor(rule[0].toInt(),rule[1].toInt(),rule[2].toInt()):QColor();
         m_documentPaint=next;
         queuePaletteForeground();
         syncPaperFill();
@@ -3551,9 +3597,9 @@ private:
         };
         auto *paper=static_cast<QSGSimpleRectNode*>(retain("paper",[&]{return new QSGSimpleRectNode;}));
         paper->setRect(boundingRect());paper->setColor(displayPaper().color);
-        if(m_paper.pattern!=canvas_paper::Pattern::Plain) {
+        if(const auto shown=displayPaper();shown.pattern!=canvas_paper::Pattern::Plain) {
             auto *marks=static_cast<canvas_paper::SceneMarks*>(retain("paper-marks",[]{return new canvas_paper::SceneMarks;}));
-            marks->sync(displayPaper(),view,boundingRect());
+            marks->sync(shown,view,boundingRect());
         }
         using Paint=std::function<void(QPainter*)>;
         std::vector<Paint> run;
@@ -4060,6 +4106,8 @@ private:
     canvas_paper::Style m_paper;
     QVariantMap m_documentPaint;
     QColor m_previewPaper;
+    std::optional<canvas_paper::Style> m_previewGrid;
+    QColor m_previewRule,m_documentRule;
     QColor m_documentPaper,m_defaultPaper,m_defaultPencil,m_pageDesk=QColor("#666b75");
     bool m_customDevicePaper=false;
     quint64 m_paperAppearanceRevision=0;
@@ -4105,7 +4153,7 @@ private:
     QJSValue m_extensionPasteHandler;
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion,m_auxiliaryInputExclusion,m_inlineInputExclusion;
     QString m_inlineHiddenObject;
-    std::optional<qint64> m_uiTabletDevice;
+    std::optional<qint64> m_uiTabletDevice,m_popupPenDevice;
     struct FrontendPenTap {qint64 device;QPointF origin;QString tool;bool moved=false;};
     std::optional<FrontendPenTap> m_frontendPenTap;
     QVariantList m_tools;

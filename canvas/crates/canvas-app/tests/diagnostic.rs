@@ -95,6 +95,6 @@ fn semantic_replay_remembers_authoring_context_for_auto_selection()->canvas_core
     let replayed=recording.replay("test-build",canvas_standard::contributions()?)?;
     assert_eq!(replayed.selection(),&[reference].into());
     assert_eq!(replayed.document(),&doc);
-    assert!(replayed.interaction_status(normal)?.unwrap().hint.starts_with("Construction"));
+    assert!(replayed.interaction_status(normal)?.unwrap().hint.starts_with("Geometry"));
     Ok(())
 }

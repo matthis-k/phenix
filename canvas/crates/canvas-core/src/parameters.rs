@@ -6,12 +6,12 @@ use serde_json::json;
 pub fn scope_parameter(label:&'static str)->Parameter{
     let icon=|path,accent|ChoiceIcon{path,accent};
     Parameter::icon_choices("scope",label,json!("auto"),vec![
-        ("Auto",json!("auto"),icon("M 4 19 L 10 5 L 16 19 M 6.5 13 H 13.5 M 19 8 V 15 M 16 11.5 H 22",None)),
-        ("Artwork",json!("artwork"),icon("M 3 17 C 5 5 9 6 12 13 S 18 20 21 7",None)),
-        ("Construction",json!("construction"),icon("M 4 19 L 12 5 L 20 19 Z",None)),
-        ("Both",json!("both"),icon("M 3 16 C 4.5 8 7 8 9 13 S 11 17 12 13 M 13 19 L 17 9 L 21 19 Z",None))])
-        .quick("M 4 19 L 10 5 L 16 19 M 6.5 13 H 13.5 M 19 8 V 15 M 16 11.5 H 22")
-        .describe("Auto follows the last drawing or construction tool. Choose a scope to override it.")
+        ("Auto",json!("auto"),icon("M 10 5 Q 11 12 18 13 Q 11 14 10 21 Q 9 14 2 13 Q 9 12 10 5 Z",Some("M 19 3 V 8 M 16.5 5.5 H 21.5"))),
+        ("Drawing",json!("artwork"),icon("M 3 16 C 4 7 10 2 11 7 C 12 12 5 19 8 20 C 12 21 14 8 17 9 C 20 10 14 17 17 18 C 19 18.5 20 16.5 21 15",None)),
+        ("Geometry",json!("construction"),icon("M 7.5 3.5 L 12 11 H 3 Z M 21 7.5 A 3.7 3.7 0 1 1 13.6 7.5 A 3.7 3.7 0 1 1 21 7.5 Z M 7 14.5 H 17 V 21 H 7 Z",None)),
+        ("Both",json!("both"),icon("M 3 8 C 4 3 10 0.4 11 3 C 12 5.9 5 9.7 8 10.2 C 12 10.8 14 3.7 17 4.2 C 20 4.8 14 8.6 17 9.1 C 19 9.4 20 8.3 21 7.5 M 7 13.5 L 11.5 21 H 2.5 Z M 14.5 14 H 21 V 20.5 H 14.5 Z",None))])
+        .quick("M 10 5 Q 11 12 18 13 Q 11 14 10 21 Q 9 14 2 13 Q 9 12 10 5 Z M 19 3 V 8 M 16.5 5.5 H 21.5")
+        .describe("Auto follows the tool you used last. Drawing is ink and finished shapes, Geometry is construction lines.")
 }
 
 /// Familiar orientations on a continuous, clockwise bearing scale.

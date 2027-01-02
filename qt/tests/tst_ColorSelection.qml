@@ -24,10 +24,11 @@ Item {
         }
         function test_variantsAndModes() {
             compare(selector.draft.hex,"#1e66f5")
-            for (const mode of ["wheel","rgb","hsl","hsv","palette"]) {
+            for (const mode of ["rgb","hsl","hsv","wheel"]) {
                 selector.selectMode(mode)
                 compare(selector.activeMode,mode)
                 compare(selector.draft.hex,"#1e66f5")
+                verify(findChild(findChild(selector,"inlineColorEditor"),"colorSwatch-1").visible,mode+" keeps the palette")
             }
             compare(commits.count,0)
             for(const variant of ["quick","compact","palette","full"]){
@@ -79,7 +80,7 @@ Item {
         function test_visualGestures(data) {
             selector.selectMode(data.mode)
             const item=findChild(findChild(selector,"inlineColorEditor"),data.name)
-            tryVerify(()=>item && item.visible && item.width>100)
+            tryVerify(()=>item && item.visible && Math.max(item.width,item.height)>100)
             const vertical = data.name === "colorHslLightness" || data.name.startsWith("colorRgbTrack-")
             if(vertical) compare(item.orientation,Qt.Vertical)
             mousePress(item,item.width*.5,item.height*.5)
@@ -146,7 +147,7 @@ Item {
             selector.choose([230,69,83])
             compare(commits.count,1)
             compare(selector.draft.hex,"#e64553")
-            compare(selector.activeMode,"palette")
+            compare(selector.activeMode,"wheel")
         }
     }
 }

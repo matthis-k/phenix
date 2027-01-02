@@ -74,16 +74,22 @@ nothing to write.
 
 ## Qt page workflow
 
-Open **Notebook** and use the same outer sidebar grip as the tool panel.
-The narrow rail offers page turns, the quick strip has current-page paper
-appearance and add matching at the bottom, and the expanded panel has
-rendered thumbnails and page management. The title opens notebook actions.
-In the expanded list the active page is highlighted. Tap a thumbnail to open it. Use the drag grips (or
-Up/Down on a focused grip) to reorder pages, and **Bookmarks** to filter them.
-On a wide display, **Keep open** leaves the list visible while you switch
-pages. **Add matching** inserts a blank page after the current one with the same
-size, pattern and authored paper palette. **Add page** opens the size chooser.
-**Rename**, **Size**, and **Duplicate** act on the active page in the same list.
+Open **Notebook** and use the same outer sidebar grip as the tool panel. It
+has two widths and reopens at the last one.
+
+The **quick strip** shows the current page: paper color, line color, pattern,
+spacing and size. Tap a tile to open its editor beside the strip; the page
+itself previews every change, which is stored once on release. At the
+bottom are the page turns, the page number (tap it for the list) and **+**,
+which adds a page like this one. Hold **+** to choose the new page's size.
+
+The **page list** has rendered thumbnails, search and bookmarks. Tap a page to
+open it; the list stays open unless **Keep pages open** is turned off in the
+filter menu. Drag the grips (or use Up/Down on a focused grip) to reorder. The
+**...** menu of a page holds color, pattern, size, hide, rename, bookmark,
+duplicate, copy, cut, paste and delete. Choosing an appearance for another page
+opens that page first, so that the change is always visible.
+
 Swipe left with three fingers on the canvas for the next page, or right
 for the previous page. The page changes once on release and never wraps.
 Swiping left from the last page opens the size chooser; it does not add
@@ -110,8 +116,10 @@ point to their original notebook-local targets.
 Hidden rows stay in management and editable notebook copies, but ordinary
 navigation and rendered export omit them. Hiding or deleting the active page
 chooses the next visible page, or the preceding one if no next page remains.
-At least one visible page must remain. Delete requires confirmation and is not
-part of drawing undo; all storage edits and replacement-editor preparation are
+At least one visible page must remain. Delete acts at once and offers **Undo**
+for a few seconds, which puts the same pages back in place. It asks first only
+if the pages are too large to keep a copy (256 MiB). It is not part of drawing
+undo; all storage edits and replacement-editor preparation are
 transactional, so a failed operation leaves pages and the live editor intact.
 A link or saved view whose target was deleted stays addressed to that ID;
 the target is unavailable, rather than silently redirecting to a different

@@ -210,9 +210,9 @@ impl Tool for Select {
     fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
         let secondary=detach_crossing_choice(ctx,ctx.selection);
         let hint=if secondary.is_some(){"Follows both guides"}else{match selection_scope(ctx){
-            Scope::Artwork=>"Artwork · tap or drag to select",
-            Scope::Construction=>"Construction · tap or drag to select",
-            Scope::Both=>"Artwork and construction · tap or drag to select",
+            Scope::Artwork=>"Drawing · tap or drag to select",
+            Scope::Construction=>"Geometry · tap or drag to select",
+            Scope::Both=>"Drawing and geometry · tap or drag to select",
         }};
         Ok(Some(canvas_core::InteractionStatus{hint:hint.into(),pending:false,cancel:None,back:None,confirm:None,accept_adjustment:None,secondary}))
     }

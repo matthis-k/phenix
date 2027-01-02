@@ -58,6 +58,8 @@ Use `PlainTextField` with `compact`, `unit`, `widthSample` and `targetHeight` fo
 
 ## Color selection
 
+Use `ChoiceGroup` for one choice out of a few fixed ones: joined buttons that stay in sight, with an optional picture each and even rows. It emits `activated(index)` and never changes `currentIndex`, so bind that to the real value. Keep a list or menu for long or open-ended sets.
+
 `ColorSelector` is a host-neutral color selection family. Supply a current QColor, palette choices and swatches; handle `previewed`, `committed`, and `canceled` in the domain owner. The control never writes settings or documents. Its variants share one `ColorDraft` and the same panel/swatches:
 
 | variant | layout |
@@ -65,7 +67,7 @@ Use `PlainTextField` with `compact`, `unit`, `widthSample` and `targetHeight` fo
 | compact | current-color button opens full editor |
 | quick | current-color button and quick palette; full editor opens on demand |
 | palette | embedded palette only |
-| full | embedded editor, with selectable palette/wheel/RGB/HSL/HSV views and validated hex |
+| full | embedded editor: wheel, RGB, HSL or HSV with validated hex on top, the palette always below |
 
 The editor offers model-specific visual controls: HSL uses a polar hue/saturation disk at reference lightness; HSV uses a hue gradient and saturation/value plane. Every channel-based mode uses the shared vertical `ValueSlider` in a three-column row with a shared `PlainTextField` for direct numeric entry, without spin steppers. RGB gradients reflect the other channels and HSL/HSV gradients reflect the current hue and saturation. Hex remains directly editable. The optional gradient styling on `ValueSlider` retains its existing split-track shape and solid-color default. The original wheel with a saturation/value plane remains available for compatibility. All graphical gestures preview during drag and commit once on release.
 
