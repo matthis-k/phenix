@@ -160,9 +160,8 @@ let
   };
   # The control plugin provides scenario commands without the full developer
   # runner, which assumes all tool families (including media) are present.
-  releaseVerification = mkPhenixCanvas {
-    plugins = shippedPlugins ++ [ canvasPlugins.control ];
-  };
+  scenarioPlugins = shippedPlugins ++ [ canvasPlugins.control ];
+  releaseVerification = mkPhenixCanvas { plugins = scenarioPlugins; };
   qtChecks =
     pkgs.runCommand "phenix-canvas-qt-checks"
       {
@@ -206,16 +205,6 @@ let
         python3 ${./tools/canvas-mcp/tests/session.py} \
           "${canvasMcp}/bin/canvas-mcp" "${qtVerification}/bin/phenix-canvas"
       '';
-  releaseScenarios = pkgs.linkFarm "canvas-release-scenarios" [
-    {
-      name = "pen.json";
-      path = ./scenarios/pen.json;
-    }
-    {
-      name = "pen-pressure.json";
-      path = ./scenarios/pen-pressure.json;
-    }
-  ];
   # Canvas without plugins, with an external plugin, and the shipping tools.
   plugins =
     let
@@ -244,7 +233,7 @@ let
       export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
       bash ${./nix/test-plugins.sh} ${src} ${empty}/bin/phenix-canvas ${stamp}/bin/phenix-canvas "$out"
       # Exercise the actual release composition, not just the full test build.
-      bash ${./nix/test-scenarios.sh} ${releaseVerification}/bin/phenix-canvas ${releaseScenarios} "$out/release"
+      bash ${./nix/test-scenarios.sh} ${releaseVerification}/bin/phenix-canvas ${./scenarios} "$out/release"
     '';
   # Build the shared Qt application for Android with an installed Qt
   # host/Android kit pair; no separate legacy Android implementation.
@@ -256,17 +245,29 @@ let
       pkgs.coreutils
     ];
     text = ''
-      abi="$1"
-      if [[ -z "$abi" ]] || [[ "$abi" != "arm64-v8a" && "$abi" != "x86_64" ]]; then
-        echo "usage: phenix-canvas-apk <arm64-v8a|x86_64>" >&2
+      abi="''${1:-}"
+      mode="''${2:-}"
+      if [[ "$abi" != "arm64-v8a" && "$abi" != "x86_64" ]] ||
+         [[ -n "$mode" && "$mode" != "--scenarios" ]] || (( $# > 2 )); then
+        echo "usage: phenix-canvas-apk <arm64-v8a|x86_64> [--scenarios]" >&2
         exit 2
       fi
-      export PHENIX_QT_ANDROID_BUILD_DIR="$PWD/build/qt-android-$abi"
-      export PHENIX_QT_ANDROID_DIST_DIR="$PWD/dist"
+      source=${pluginSource.sourceFor shippedPlugins}
+      suffix=""
+      if [[ "$mode" == "--scenarios" ]]; then
+        source=${pluginSource.sourceFor scenarioPlugins}
+        suffix="-scenarios"
+        # This APK never substitutes for the shipping APK or its user data.
+        export PHENIX_ANDROID_ISOLATED_REVIEW=ON
+        export PHENIX_ANDROID_REVIEW_PACKAGE=dev.phenix.canvas.scenarios
+        export PHENIX_ANDROID_REVIEW_LABEL="Phenix Canvas Scenarios"
+      fi
+      export PHENIX_QT_ANDROID_BUILD_DIR="$PWD/build/qt-android-$abi$suffix"
+      export PHENIX_QT_ANDROID_DIST_DIR="$PWD/dist$suffix"
       export PHENIX_GRADLE_HOME="''${PHENIX_GRADLE_HOME:-$PWD/build/gradle-qt}"
       export PHENIX_CANVAS_REVISION="''${PHENIX_CANVAS_REVISION:-${self.rev}}"
       exec nix develop --accept-flake-config "${phenix}#canvas-qt-android" --command \
-        bash "${pluginSource.sourceFor shippedPlugins}/nix/build-qt-android.sh" "$abi"
+        bash "$source/nix/build-qt-android.sh" "$abi"
     '';
   };
   signLocal = pkgs.writeShellApplication {

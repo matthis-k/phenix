@@ -98,11 +98,28 @@ impl Notebook {
         }
     }
 
+    /// Copy operations must see the editor's exact revision, not a peer's edits.
+    pub(super) fn read_current<T>(&self, action: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        if let Some(editor) = &self.editor {
+            let mut file = editor.lock().map_err(|_| "notebook lock poisoned")?;
+            file.check_path(&self.path)?;
+            let version = file.version;
+            let tx = file.db.transaction()?;
+            active_id(&tx)?;
+            require_revision(&tx, version)?;
+            action(&tx)
+        } else {
+            self.read(action)
+        }
+    }
+
     pub fn open_editor(path: &Path) -> Result<(Self, Page)> {
         let mut book = Self { path: path.into(), editor: None };
         let mut file = EditorFile::open(&book, Identity::from_path(path)?)?;
         let tx = file.db.transaction()?;
-        let page = read_page(&tx, active_id(&tx)?)?;
+        let id = active_id(&tx)?;
+        require_visible_page(&tx, id)?;
+        let page = read_page(&tx, id)?;
         let version = data_version(&tx)?;
         tx.commit()?;
         file.version = version;
@@ -133,14 +150,31 @@ impl Notebook {
     }
     /// Copy the originally opened file, including inactive pages. Overlay the
     /// pending page on the copy, even if the primary moved or a peer changed it.
-    pub fn recovery_copy(&self, path: &Path, page: PageId, doc: &Document) -> Result<()> {
+    /// If a peer deleted the page, restore its identity in the copy only.
+    pub fn recovery_copy(&self, path: &Path, page: PageInfo, doc: &Document) -> Result<()> {
+        doc.validate()?;
         let editor = self.editor.as_ref().ok_or("missing editor file")?;
         Self::copy_database(path, |output| {
             let file = editor.lock().map_err(|_| "notebook lock poisoned")?;
             Self::backup_to(&file.db, output)
         }, |copy| copy.write(|tx| {
-            let info=read_page(tx,page)?.info;
-            tx.save_page(page,doc)?;
+            let catalog = read_catalog(tx)?;
+            let info = if let Some(entry) = catalog.pages.iter().find(|entry| entry.id == page.id) {
+                PageInfo { id: entry.id, layout: entry.layout }
+            } else {
+                if catalog.pages.len() >= MAX_PAGES {
+                    return Err("notebook page count exceeds limit".into());
+                }
+                // Restore this logical page (not a new copy of another page).
+                // Its original ID keeps notebook-local links meaningful.
+                tx.execute(
+                    "INSERT INTO page (id,position,title,layout,data) VALUES (?1,?2,'',?3,'')",
+                    params![page.id.0, catalog.pages.len(), encode_layout(page.layout)?],
+                )?;
+                page
+            };
+            tx.save_page(info.id,doc)?;
+            store_page_hidden(tx, info.id, false)?;
             tx.select(&Page{info,document:doc.clone()})
         }))
     }

@@ -11,7 +11,11 @@
 #include <QQmlError>
 #include <QQmlExpression>
 #include <QtQml/qqmlextensionplugin.h>
+// Both shared QML modules are statically linked, including in the Android
+// application library. Register them explicitly instead of depending on
+// platform-specific QML plugin discovery or linker retention.
 Q_IMPORT_QML_PLUGIN(Phenix_UiPlugin)
+Q_IMPORT_QML_PLUGIN(Phenix_StylePlugin)
 #include <QLibraryInfo>
 #include <cstdio>
 #include <QEventLoop>
@@ -83,7 +87,7 @@ bool loadShell(QQmlApplicationEngine &engine, SystemAppearance &appearance,
     else {
         // Written by the build from the plugin list.
         QFile built(QStringLiteral(":/canvas/slots.json"));
-        if(!built.open(QIODevice::ReadOnly)){std::fprintf(stderr,"The plugin slots are missing\n");return false;}
+        if(!built.open(QIODevice::ReadOnly)){qCritical("The plugin slots are missing");return false;}
         filled=QJsonDocument::fromJson(built.readAll()).object().toVariantMap();
     }
     engine.setInitialProperties({{QStringLiteral("systemAppearance"), QVariant::fromValue(&appearance)},
@@ -104,12 +108,15 @@ bool loadShell(QQmlApplicationEngine &engine, SystemAppearance &appearance,
 #endif
     QObject::connect(&engine,&QQmlApplicationEngine::warnings, &engine,
         [](const QList<QQmlError> &errors){
-            for(const auto &error:errors)std::fprintf(stderr,"QML: %s\n",qPrintable(error.toString()));
+            for(const auto &error:errors)qWarning("QML: %s",qPrintable(error.toString()));
         });
-    std::fprintf(stderr,"QML imports: %s\n",qPrintable(engine.importPathList().join("; ")));
+    // The linked QML modules are authoritative on every platform. Deployment
+    // bundles (including Android's incomplete qmldir copies) remain fallbacks.
+    engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+    qInfo("QML imports: %s",qPrintable(engine.importPathList().join("; ")));
     engine.loadFromModule("Phenix.Canvas","Main");
     if(engine.rootObjects().isEmpty()){
-        std::fprintf(stderr,"QML root missing\n");return false;
+        qCritical("QML root missing");return false;
     }
     return true;
 }
@@ -145,7 +152,7 @@ int main(int argc,char **argv) {
     QQmlApplicationEngine engine;
     if(!loadShell(engine,appearance))return 1;
     auto *canvas=engine.rootObjects().first()->findChild<CanvasItem *>("canvasSurface");
-    if(!canvas){std::fprintf(stderr,"Canvas surface missing\n");return 2;}
+    if(!canvas){qCritical("Canvas surface missing");return 2;}
     if(args.contains("--appearance-watch")){
         QTimer debounce;
         debounce.setSingleShot(true);

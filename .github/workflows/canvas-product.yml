@@ -120,6 +120,9 @@ jobs:
           python3 nix/verify-qt-package.py ./result-product/bin/phenix-canvas qt-package/runtime.json "$GITHUB_SHA" --closure qt-package/closure.json
           release_source="$(nix build .#phenix-canvas.src --no-link --print-out-paths)"
           nix develop .#canvas-qt --command cargo tree --manifest-path "$release_source/Cargo.toml" --locked -p canvas-app --target x86_64-unknown-linux-gnu -e normal,build > qt-package/rust-dependencies.txt
+      - name: Gate publication on the shared desktop release scenarios
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: nix build .#checks.x86_64-linux.canvas-plugins --print-build-logs
       - uses: actions/upload-artifact@v4
         with:
           name: qt-linux-package-inventory
@@ -244,11 +247,20 @@ jobs:
           - abi: arm64-v8a
             qt: android_arm64_v8a
             artifact: phenix-canvas-apk
+            dist: dist
           - abi: x86_64
             qt: android_x86_64
             artifact: phenix-canvas-emulator-apk
+            dist: dist
+            test: bash nix/smoke-qt-android.sh dist/phenix-canvas.apk
+          - abi: x86_64
+            qt: android_x86_64
+            artifact: phenix-canvas-scenario-apk
+            mode: --scenarios
+            dist: dist-scenarios
+            test: bash nix/test-scenarios-android.sh dist-scenarios/phenix-canvas.apk scenarios qt-android-scenarios
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       QT_ANDROID_VERSION: '6.10.3'
     steps:
@@ -293,7 +305,7 @@ jobs:
           PHENIX_CANVAS_REVISION: ${{ github.sha }}
           PHENIX_GRADLE_HOME: ${{ runner.temp }}/phenix-gradle
           PHENIX_GRADLE_OFFLINE: ${{ steps.gradle-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-        run: nix run .#canvas-apk -- "${{ matrix.abi }}"
+        run: nix run .#canvas-apk -- "${{ matrix.abi }}" ${{ matrix.mode }}
       - name: Enable KVM for local Qt emulator smoke
         if: env.CANVAS_PRIVATE_TABLET_BUILD == 'true' && matrix.abi == 'x86_64'
         run: |
@@ -311,7 +323,7 @@ jobs:
           emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           working-directory: canvas
-          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=4096 bash nix/smoke-qt-android.sh dist/phenix-canvas.apk
+          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=4096 ${{ matrix.test }}
       - name: Smoke test 16 KiB private APK without uploading it
         if: env.CANVAS_PRIVATE_TABLET_BUILD == 'true' && matrix.abi == 'x86_64'
         uses: reactivecircus/android-emulator-runner@v2
@@ -323,20 +335,21 @@ jobs:
           emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           working-directory: canvas
-          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=16384 bash nix/smoke-qt-android.sh dist/phenix-canvas.apk
+          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=16384 ${{ matrix.test }}
       - uses: actions/upload-artifact@v4
         if: env.CANVAS_PRIVATE_TABLET_BUILD != 'true'
         with:
           name: ${{ matrix.artifact }}
           path: |
-            canvas/dist/phenix-canvas.apk
-            canvas/dist/build-reference.txt
-            canvas/dist/package.json
-            canvas/dist/rust-dependencies.txt
-            canvas/dist/signature.txt
+            canvas/${{ matrix.dist }}/phenix-canvas.apk
+            canvas/${{ matrix.dist }}/build-reference.txt
+            canvas/${{ matrix.dist }}/package.json
+            canvas/${{ matrix.dist }}/rust-dependencies.txt
+            canvas/${{ matrix.dist }}/signature.txt
           if-no-files-found: error
   qt-android-smoke:
     if: >-
+      always() && !cancelled() &&
       github.ref_name != 'integration/tablet-paper-palette-review' &&
       github.head_ref != 'integration/tablet-paper-palette-review' &&
       github.ref_name != 'integration/tablet-actions-review' &&
@@ -351,13 +364,21 @@ jobs:
           - target: google_apis_ps16k
             page_size: 16384
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      # Run whichever candidate exists even if the other build failed.
+      # The two launchers still fail the job for missing/unverified APKs.
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: phenix-canvas-emulator-apk
           path: canvas/smoke-qt
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: phenix-canvas-scenario-apk
+          path: canvas/scenario-qt
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -376,15 +397,22 @@ jobs:
           emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           working-directory: canvas
-          script: CANVAS_ANDROID_EXPECT_PAGE_SIZE=${{ matrix.page_size }} bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas.apk
+          script: >-
+            bash -c 'status=0; export CANVAS_ANDROID_EXPECT_PAGE_SIZE=${{ matrix.page_size }};
+            bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas.apk || status=1;
+            bash nix/test-scenarios-android.sh scenario-qt/phenix-canvas.apk scenarios qt-android-scenarios || status=1;
+            exit "$status"'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qt-android-screenshot-${{ matrix.page_size }}
-          path: canvas/qt-android-*.png
+          path: |
+            canvas/qt-android-*.png
+            canvas/qt-android-failure.log
+            canvas/qt-android-scenarios/
           if-no-files-found: ignore
   publish-apk:
-    needs: [qt-android, qt-android-smoke]
+    needs: [qt, qt-package, qt-android, qt-android-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
