@@ -449,6 +449,9 @@ TestCase {
         const row = search("power off").rows[0];
         compare(row.title, "Shut Down");
         compare(row.risk.activation, "confirm-and-explicit-prefix");
+        compare(row.metadata.statusHint, "Type :shut down");
+        compare(search(":shut down").rows[0].title, "Shut Down");
+        compare(search(":shut down").rows[0].metadata.statusHint, undefined);
         verify(!runSystem("power off", false).success);
         verify(!runSystem("power off", true).success);
         verify(!runSystem(":power off", false).success);

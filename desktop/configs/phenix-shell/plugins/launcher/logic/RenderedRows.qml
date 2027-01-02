@@ -251,6 +251,9 @@ Singleton {
             interactions: node.interactions || null
         };
 
+        // Enter does nothing without the prefix, so say how to run it.
+        if (hasAction && activation?.requiresExplicitPrefix && ctx.directive?.prefix !== ":")
+            row.metadata.statusHint = qsTr("Type :%1").arg(row.title.toLowerCase());
         if (hasReplaceQuery) {
             row.recipes = { activate: [["edit-query", { mode: "replace", from: "metadata.replaceQuery" }]] };
         } else if (row.control && row.control.kind === "slider") {
