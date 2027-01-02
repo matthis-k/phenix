@@ -3,11 +3,12 @@
 use crate::{
     command,
     git::Worktree,
+    sandbox,
     tools::{self, offer},
 };
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
-use phenix_sessions::{Context, Files, Parts, Project};
+use phenix_sessions::{Context, Files, Parts, Project, Service};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -119,11 +120,19 @@ pub fn left_out(tree: &Worktree) -> Option<String> {
 }
 
 fn execute(
+    service: &Service,
     argv: &[String],
     tree: &Worktree,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(bool, String), String> {
-    let mut command = Command::new(&argv[0]);
+    let mut command = if service.is_confined() {
+        // Otherwise an agent could use a check to read what its shell cannot.
+        let mut command = sandbox::command(service, &tree.path)?;
+        command.arg(&argv[0]);
+        command
+    } else {
+        Command::new(&argv[0])
+    };
     command.args(&argv[1..]).current_dir(&tree.path).env_clear();
     for name in ENVIRONMENT {
         if let Some(value) = std::env::var_os(name) {
@@ -139,6 +148,7 @@ fn execute(
 /// Run some checks, one after the other. They cannot change the files, except
 /// ignored ones such as build caches.
 pub fn run(
+    service: &Service,
     project: &Project,
     tree: &Worktree,
     names: &[String],
@@ -155,7 +165,7 @@ pub fn run(
         let began = Instant::now();
         let result = tree.stage().and_then(|()| {
             let before = tree.ignored()?;
-            let result = execute(argv, tree, cancelled);
+            let result = execute(service, argv, tree, cancelled);
             // Also after a stop, or its leftovers would count as a model's work.
             tree.restore()?;
             let made = tree
@@ -202,6 +212,7 @@ pub fn offer_checks(context: &Context, parts: Parts) -> Result<Parts, CallbackEr
     );
     let (project, path) = (project.clone(), path.clone());
     let (service, own) = (context.service.clone(), context.session.clone());
+    let confined = service.clone();
     // A check puts the files back as they were, also what somebody writes now.
     let other_writes = move || {
         let parent = own.parent.as_deref().unwrap_or_default();
@@ -223,7 +234,7 @@ pub fn offer_checks(context: &Context, parts: Parts) -> Result<Parts, CallbackEr
                 return Err("somebody else writes in this worktree now; try again later".into());
             }
             let ends = || cancelled() || other_writes();
-            let checks = run(&project, &tree, &[arguments.name], &ends);
+            let checks = run(&confined, &project, &tree, &[arguments.name], &ends);
             let check = checks.first().ok_or("stopped")?;
             let mut text = check.describe();
             // Reports leave this out, but whoever ran the check wants to read it.
@@ -253,12 +264,12 @@ mod tests {
         ]);
         let project = Project { path, checks };
         let names = ["bad".into(), "good".into()];
-        let results = run(&project, &tree, &names, &|| false);
+        let results = run(&Service::new(), &project, &tree, &names, &|| false);
         assert!(!results[0].passed && results[0].output.contains("reason"));
         assert!(results[1].passed, "{}", results[1].output);
         let began = Instant::now();
         let stop = || began.elapsed() > Duration::from_millis(200);
-        let results = run(&project, &tree, &["slow".into()], &stop);
+        let results = run(&Service::new(), &project, &tree, &["slow".into()], &stop);
         assert!(!results[0].passed);
         assert!(began.elapsed() < Duration::from_secs(10));
         fs::remove_dir_all(project.path.parent().unwrap()).unwrap();
@@ -283,13 +294,28 @@ mod tests {
         ]);
         let project = Project { path, checks };
         let junk = tree.path.join("junk");
-        run(&project, &tree, &["stopped".into()], &|| junk.exists());
+        run(
+            &Service::new(),
+            &project,
+            &tree,
+            &["stopped".into()],
+            &|| junk.exists(),
+        );
         assert!(!junk.exists());
         let text = fs::read_to_string(tree.path.join("file")).unwrap();
         assert!(text.starts_with("one"), "{text}");
         assert!(!tree.path.with_extension("check.log").exists());
 
-        assert!(run(&project, &tree, &["server".into()], &|| false)[0].passed);
+        assert!(
+            run(
+                &Service::new(),
+                &project,
+                &tree,
+                &["server".into()],
+                &|| false
+            )[0]
+            .passed
+        );
         thread::sleep(Duration::from_millis(700));
         assert!(!tree.path.join("late").exists());
         // The cache is the check's, the other file is not.

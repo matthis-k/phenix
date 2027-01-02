@@ -1,9 +1,10 @@
 //! A shell for the user's chats and for agents that write in a worktree. Every
-//! command runs with the user's permissions, and nobody is asked.
+//! command runs with the user's permissions, and nobody is asked. Secrets are hidden.
 use crate::{
     checks::Busy,
     command::{self, Output},
     git::Worktree,
+    sandbox,
 };
 use phenix_agent::tools::Tool;
 use phenix_graph::{ResourceGrant, ValidatedResourceSet};
@@ -12,7 +13,6 @@ use phenix_sessions::{Context, Files, Parts, Project, Service, SessionPlugin};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -21,8 +21,8 @@ pub const SHELL: &str = "shell";
 const NIX_SHELL: &str = "phenix-agent-shell";
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const KEEP: (usize, usize) = (8 * 1024, 16 * 1024);
-/// A variable with such a name probably holds a secret. This avoids accidents;
-/// a command can still read every file of the user.
+/// A variable with such a name probably holds a secret. The sandbox
+/// hides files only.
 const SECRET: [&str; 6] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"];
 
 pub struct Shell;
@@ -74,12 +74,12 @@ impl Terminal {
         let log = self
             .logs
             .join(format!("shell-{}-{number}.log", self.session));
-        let mut command = Command::new("sh");
+        let mut command = sandbox::command(&self.service, directory)?;
         command
+            .arg("sh")
             // Phenix keeps its own files private. Files of the project are not.
             .args(["-c", "umask 022; exec \"$0\" -c \"$1\"", self.program])
             .arg(script)
-            .current_dir(directory)
             // Nobody can answer a pager or a prompt.
             .envs([("TERM", "dumb"), ("PAGER", "cat"), ("GIT_PAGER", "cat")])
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -163,6 +163,9 @@ impl SessionPlugin for Shell {
              shell without input: `cd` and variables do not last, and what still runs in the \
              background is ended. A command may take {} minutes. The middle of a long output is \
              left out. Commands have the permissions of the user and nobody checks them first. \
+             Files with keys, passwords and sign-ins are hidden, also `.env` files that are not \
+             in Git, and so are `sudo`, the desktop and the user's keys for SSH. Do not try to \
+             get around that: say what you need. \
              Delete, publish or send something only if the user asked for that.",
             TIMEOUT.as_secs() / 60
         );

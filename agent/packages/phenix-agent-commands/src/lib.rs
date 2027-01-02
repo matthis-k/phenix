@@ -116,6 +116,31 @@ enum Ownership {
     Shared,
 }
 
+/// A wrong path would protect nothing, so it is an error.
+fn protected(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let resolve = |path: &PathBuf| {
+        path.canonicalize()
+            .map_err(|error| io::Error::other(format!("--protect {}: {error}", path.display())))
+    };
+    paths.iter().map(resolve).collect()
+}
+
+/// Commands need it, so say at the start if it does not work here.
+fn check_sandbox() -> io::Result<()> {
+    let output = std::process::Command::new("bwrap")
+        .args(["--unshare-pid", "--dev-bind", "/", "/", "--proc", "/proc"])
+        .args(["--", "sh", "-c", "exit 0"])
+        .output();
+    let problem = match output {
+        Ok(output) if output.status.success() => return Ok(()),
+        Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        Err(error) => error.to_string(),
+    };
+    Err(io::Error::other(format!(
+        "--shell and --protect need bubblewrap to hide files: {problem}"
+    )))
+}
+
 /// Prevents two processes from executing tools against the same history. The OS
 /// releases the lock on process exit.
 #[cfg(unix)]
@@ -449,6 +474,10 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         let Run::Hosting(serve) = frontend else {
             return Err(format!("the front end {:?} requires --provider", args.frontend).into());
         };
+        let protected = protected(&args.protect)?;
+        if args.shell || !protected.is_empty() {
+            check_sandbox()?;
+        }
         let project = if grants.is_empty() {
             None
         } else if args.session_root.is_none() {
@@ -457,7 +486,9 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
             )
             .into());
         } else {
-            Some(project::directory(&grants, args.ask_every_read)?)
+            let mut project = project::directory(&grants, args.ask_every_read)?;
+            project.protected.clone_from(&protected);
+            Some(project)
         };
         let mut accounts = args.grant_account;
         // A rotating browser registration requires one stable, locked owner.
@@ -534,6 +565,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
                 factory: Box::new(management::Starter(management.clone())),
                 plugins: phenix_sessions::plugins(plugins),
                 project: agents,
+                protected,
                 shell: args.shell.then(std::env::current_dir).transpose()?,
                 directory: root.canonicalize()?,
             })?;
@@ -542,6 +574,9 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     }
     if !args.agents.is_empty() {
         return Err(io::Error::other("agent options do not go with --provider").into());
+    }
+    if !args.protect.is_empty() {
+        return Err(io::Error::other("--protect does not go with --provider").into());
     }
     if args.shell {
         return Err(io::Error::other("--shell does not go with --provider").into());

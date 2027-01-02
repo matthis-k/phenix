@@ -58,9 +58,13 @@ pub struct RunArgs {
     #[arg(long)]
     pub ask_every_read: bool,
     /// Let chats, and agents that write, run any command with your permissions.
-    /// Nothing asks you first.
+    /// Nothing asks you first. Files with keys and passwords are hidden; this needs
+    /// bubblewrap.
     #[arg(long, requires = "session_root")]
     pub shell: bool,
+    /// Hide this file or directory as well from chats and agents (repeatable).
+    #[arg(long, value_name = "PATH", requires = "session_root")]
+    pub protect: Vec<PathBuf>,
     #[command(flatten)]
     pub identity: SessionIdentityArgs,
     #[command(flatten)]

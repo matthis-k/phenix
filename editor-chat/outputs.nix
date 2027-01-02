@@ -17,8 +17,11 @@ let
   # The editor forwards ACP. It owns no provider sign-in, model or permission.
   launcher = pkgs.writeShellApplication {
     name = "phenix-nvim-agent";
-    # The agent looks for it on PATH.
-    runtimeInputs = [ phenix-agent-shell ];
+    # The agent looks for them on PATH.
+    runtimeInputs = [
+      phenix-agent-shell
+      pkgs.bubblewrap
+    ];
     text = ''
       umask 077
       # The name is older than this launcher. Sign-ins and chats are here.
@@ -37,6 +40,11 @@ let
       [ -z "''${PHENIX_MAX_TOOL_CALLS:-}" ] || limits=(--max-tool-calls "$PHENIX_MAX_TOOL_CALLS")
       shell=()
       [ -z "''${PHENIX_SHELL:-}" ] || shell=(--shell)
+      # Separated by colons, as in PATH.
+      if [ -n "''${PHENIX_PROTECT:-}" ]; then
+        IFS=: read -ra protected <<< "$PHENIX_PROTECT"
+        for path in "''${protected[@]}"; do shell+=(--protect "$path"); done
+      fi
       reads=()
       [ -z "''${PHENIX_ASK_EVERY_READ:-}" ] || reads=(--ask-every-read)
       exec ${phenix-agent}/bin/phenix-agent run \

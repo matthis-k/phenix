@@ -816,9 +816,20 @@ write one in their worktree. It works without `--agent-project` too. Agents that
 get none.
 
 - Every command runs **with your permissions and without asking you**. It can read, change
-  and send everything that you can, so the questions about `.env` and other secrets do not
-  protect them any more. Text that a model reads, such as a web page, can mislead it into
-  running something. There is no sandbox yet.
+  and send everything that is not hidden. Text that a model reads, such as a web page, can
+  mislead it into running something.
+- Secrets are hidden with bubblewrap, which must be on `PATH`: keys, sign-ins, browser
+  profiles and shell histories in your home directory, `/run/secrets`, this program's own
+  data, and files in the project that are not in Git and look like secrets, such as
+  `.env`. The list is in [`sandbox.rs`](../phenix-orchestrator/src/sandbox.rs).
+- `--protect PATH` hides more. It also works without `--shell`: the project's checks cannot
+  open the file, agents cannot read it, and a chat asks you first. A file that Git tracks
+  stays readable in worktrees and in Git's history.
+- `sudo`, the keyring, the desktop and Docker are out of reach too, because each of them
+  leads to the secrets. So is `git push` with an SSH key.
+- **The Nix daemon is not out of reach. If you are in its `trusted-users`, a command can become
+  root through it.** A command can also change a file that you run later, such as `~/.bashrc` or
+  a Git hook. This protects from accidents, not from a program made to break out.
 - Each command is a new shell without input. It ends after 10 minutes, together with what
   it left in the background.
 - Variables whose names suggest secrets, such as `OPENAI_API_KEY`, are not passed on.

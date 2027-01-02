@@ -379,6 +379,7 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
                 checks: BTreeMap::from([(check.into(), command)]),
             }),
             shell: Some(root.join("project")),
+            protected: vec![root.join("project/notes")],
             directory: root.into(),
         })
         .unwrap();
@@ -1403,7 +1404,9 @@ fn work_of_an_interrupted_writer_is_checked_and_reviewed() {
 
 #[test]
 fn checks_that_a_stop_interrupted_run_again() {
-    let check = "echo >> ../ran; if [ -e ../slow ]; then sleep 60; fi; true";
+    // A check can write to the project, but not to the program's own directory.
+    let check = "cd \"$(git rev-parse --git-common-dir)\"; echo >> ran; \
+                 if [ -e slow ]; then sleep 60; fi; true";
     let test = Test::with_check("recheck", ("good", check), |session, input| {
         match (session, input) {
             (MAIN, "go") => review("again"),
@@ -1422,15 +1425,14 @@ fn checks_that_a_stop_interrupted_run_again() {
             _ => say("noted"),
         }
     });
-    let trees = test.root.join("worktrees");
-    fs::create_dir_all(&trees).unwrap();
-    fs::write(trees.join("slow"), "").unwrap();
-    let ran = || fs::read(trees.join("ran")).map_or(0, |ran| ran.len());
+    let shared = test.root.join("project/.git");
+    fs::write(shared.join("slow"), "").unwrap();
+    let ran = || fs::read(shared.join("ran")).map_or(0, |ran| ran.len());
     test.write("go");
     test.turn();
     test.wait(|| ran() == 1);
     test.service.stop(&test.child("again-1-one").id);
-    fs::remove_file(trees.join("slow")).unwrap();
+    fs::remove_file(shared.join("slow")).unwrap();
     test.wait(|| {
         test.write("what happened");
         let (messages, _) = test.turn();
@@ -2003,6 +2005,49 @@ fn chats_and_writing_agents_run_commands_where_they_work() {
     let logs = fs::read_dir(&test.root).unwrap();
     let logs = logs.filter(|entry| entry.as_ref().unwrap().path().extension().is_some());
     assert_eq!(logs.count(), 0);
+}
+
+#[test]
+fn commands_and_checks_cannot_open_secrets() {
+    let look = "cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\"; \
+                cat .env notes ../private /proc/$PPID/environ; echo; \
+                cat plain; : > made; readlink /proc/self/ns/net";
+    let test = Test::with_check("secrets", ("look", look), move |session, input| {
+        match (session, input) {
+            (MAIN, "go") => Act::Call("shell", json!(look)),
+            (MAIN, text) if text.contains("status: 0") => Act::Call(
+                "agent-start",
+                json!({"name": "writer", "task": "write", "files": "write"}),
+            ),
+            ("writer", text) if text.starts_with("write") => {
+                Act::Call("run-check", json!({"name": "look"}))
+            }
+            (_, text) => Act::Say(text.into()),
+        }
+    });
+    let project = test.root.join("project");
+    for (name, text) in [
+        ("project/.env", "HIDDEN"),
+        ("project/notes", "HIDDEN"),
+        ("private", "HIDDEN"),
+        ("project/plain", "readable"),
+    ] {
+        fs::write(test.root.join(name), text).unwrap();
+    }
+    test.write("go");
+    test.turn();
+    test.turn();
+    let network = fs::read_link("/proc/self/ns/net").unwrap();
+    let exchanges = test.exchanges.lock().unwrap();
+    for session in [MAIN, "writer"] {
+        let own = exchanges.iter().filter(|one| one.session == session);
+        let text: String = own.map(|one| one.received.as_str()).collect();
+        assert!(!text.contains("HIDDEN"), "{text}");
+        assert!(text.contains("readable"), "{text}");
+        assert!(text.contains(network.to_str().unwrap()), "{text}");
+    }
+    assert!(project.join("made").exists());
+    assert_eq!(fs::read_to_string(project.join(".env")).unwrap(), "HIDDEN");
 }
 
 #[test]

@@ -462,7 +462,7 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
     change.checks.clear();
     if turn.result.outcome == Outcome::Complete {
         let names: Vec<_> = project.checks.keys().cloned().collect();
-        let checks = checks::run(project, &tree, &names, turn.cancelled);
+        let checks = checks::run(context.service, project, &tree, &names, turn.cancelled);
         for check in &checks {
             text.push('\n');
             text.push_str(&check.describe());

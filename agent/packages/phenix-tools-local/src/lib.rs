@@ -191,11 +191,18 @@ fn directory_tools(
     };
     let mut readable = Workspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let mut plugin = "phenix-tools.env.local.workspace";
-    if let FileAccess::ApprovedRead(approval) = &access {
-        let approval = approval.clone();
-        readable = readable.with_approval(move |tool, value| approval.consume(tool, value));
-        plugin = "phenix-tools.env.project.workspace";
-    }
+    let access = match access {
+        FileAccess::ApprovedRead(approval) => {
+            readable = readable.with_approval(move |tool, value| approval.consume(tool, value));
+            plugin = "phenix-tools.env.project.workspace";
+            FileAccess::Read
+        }
+        FileAccess::ReadUnless(refused) => {
+            readable = readable.with_approval(move |_, value| !refused(value));
+            FileAccess::Read
+        }
+        access => access,
+    };
     let resources = ValidatedResourceSet::try_new(vec![ResourceGrant::new(WORKSPACE, readable)])?;
     let tools = tools.with_plugin(
         plugin,
@@ -204,7 +211,9 @@ fn directory_tools(
     );
     let editable = EditableWorkspace::new(root.try_clone()?).map_err(io::Error::other)?;
     let (editable, removes) = match access {
-        FileAccess::Read | FileAccess::ApprovedRead(_) => return Ok(tools),
+        FileAccess::Read | FileAccess::ReadUnless(_) | FileAccess::ApprovedRead(_) => {
+            return Ok(tools);
+        }
         FileAccess::Write => (editable, false),
         FileAccess::Worktree(check) => (editable.while_permitted(check), true),
     };

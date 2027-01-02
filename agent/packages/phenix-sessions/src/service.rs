@@ -414,6 +414,9 @@ pub struct Setup {
     /// Sessions may run any command with the user's permissions. The user's chats
     /// run them here, others in their worktree.
     pub shell: Option<PathBuf>,
+    /// Canonical paths that no tool of a session may open without asking, in
+    /// addition to those that look like secrets.
+    pub protected: Vec<PathBuf>,
     /// Private directory for plugin data.
     pub directory: PathBuf,
 }
@@ -738,6 +741,17 @@ impl Service {
     /// Where the user's chats run commands; see [`Setup::shell`].
     pub fn shell(&self) -> Option<&PathBuf> {
         self.setup()?.shell.as_ref()
+    }
+
+    /// See [`Setup::protected`].
+    pub fn protected(&self) -> &[PathBuf] {
+        self.setup().map_or(&[], |setup| &setup.protected)
+    }
+
+    /// Whether commands that sessions cause run where secrets are hidden. Only the
+    /// user's own checks do without.
+    pub fn is_confined(&self) -> bool {
+        self.shell().is_some() || !self.protected().is_empty()
     }
 
     pub fn directory(&self) -> Option<&PathBuf> {

@@ -186,6 +186,7 @@ fn offer_in(
         return Ok(parts);
     };
     let project = project.path.clone();
+    let hidden = context.service.protected().to_vec();
     let files = move || git::Files::of(&project, root.as_deref());
     let path = || {
         (
@@ -208,7 +209,8 @@ fn offer_in(
             if pattern.is_empty() {
                 return Err("give a pattern".into());
             }
-            let (found, more) = searched()?.search(&pattern, below(&path)?, FOUND, cancelled)?;
+            let (found, more) =
+                searched()?.search(&pattern, below(&path)?, &hidden, FOUND, cancelled)?;
             Ok(search(&found, more).into())
         },
     )?;
@@ -252,7 +254,8 @@ mod tests {
         fs::write(path.join("ignored"), "needle\n").unwrap();
         std::os::unix::fs::symlink("/etc/passwd", path.join("link")).unwrap();
         let files = git::Files::of(&path, None).unwrap();
-        let find = |pattern: &str, limit| files.search(pattern, ".", limit, &|| false).unwrap();
+        let find =
+            |pattern: &str, limit| files.search(pattern, ".", &[], limit, &|| false).unwrap();
         assert_eq!(
             find("need.e", 99),
             ("new.rs:2:    needle();\n".into(), false)
@@ -263,12 +266,14 @@ mod tests {
         fs::create_dir_all(path.join("deep/.ssh")).unwrap();
         for secret in [".env", "deep/.env.local", "deep/.ssh/config", "Key.PEM"] {
             fs::write(path.join(secret), "password\n").unwrap();
-            let found = files.search("password", secret, 99, &|| false).unwrap();
+            let found = files
+                .search("password", secret, &[], 99, &|| false)
+                .unwrap();
             assert_eq!(found, (String::new(), false), "{secret}");
         }
         fs::write(path.join("credentials.rs"), "password\n").unwrap();
         assert_eq!(find("password", 99).0, "credentials.rs:1:password\n");
-        assert!(files.search("(", ".", 99, &|| false).is_err());
+        assert!(files.search("(", ".", &[], 99, &|| false).is_err());
         let text = size(&path, &files.list(".").unwrap(), &|| false);
         assert!(text.contains("1      3  1 (2)  new.rs"), "{text}");
         assert!(

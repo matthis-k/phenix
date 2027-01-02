@@ -26,6 +26,7 @@ mod joint;
 mod log;
 mod map;
 mod review;
+mod sandbox;
 mod shell;
 mod tools;
 
