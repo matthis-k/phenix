@@ -77,10 +77,10 @@ impl Terminal {
         let mut command = {
             let permissions = self.service.permissions();
             let permissions = match &self.place {
-                Place::Chat(_) => &permissions.chats,
-                Place::Worktree(..) => &permissions.agents,
+                Place::Chat(_) => vec![&permissions.chats],
+                Place::Worktree(..) => vec![&permissions.agents, &permissions.chats],
             };
-            sandbox::command(&self.service, permissions, directory)?
+            sandbox::command(&self.service, &permissions, directory)?
         };
         command
             .arg("sh")

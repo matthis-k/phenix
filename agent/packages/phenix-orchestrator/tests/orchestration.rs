@@ -357,6 +357,8 @@ fn permissions(root: &Path) -> Sandboxes {
             .files
             .insert(project.join("sub/deep"), Access::None);
     }
+    // Only the chat could pass this on.
+    checks.files.insert(project.join(".env"), Access::Read);
     checks.files.insert(project, Access::Read);
     checks.network = false;
     sandboxes
@@ -1426,10 +1428,13 @@ fn work_of_an_interrupted_writer_is_checked_and_reviewed() {
 
 #[test]
 fn checks_that_a_stop_interrupted_run_again() {
-    // A check can write to the project, but not to the program's own directory.
-    let check = "cd \"$(git rev-parse --git-common-dir)\"; echo >> ran; \
-                 if [ -e slow ]; then sleep 60; fi; true";
-    let test = Test::with_check("recheck", ("good", check), |session, input| {
+    let shared = std::env::temp_dir().join(format!("phenix-recheck-{}", std::process::id()));
+    fs::create_dir_all(&shared).unwrap();
+    let check = format!(
+        "cd {}; echo >> ran; if [ -e slow ]; then sleep 60; fi; true",
+        shared.display()
+    );
+    let test = Test::with_check("recheck", ("good", &check), |session, input| {
         match (session, input) {
             (MAIN, "go") => review("again"),
             (MAIN, "again") => Act::Call("review-continue", json!({"name": "again", "rounds": 1})),
@@ -1447,7 +1452,6 @@ fn checks_that_a_stop_interrupted_run_again() {
             _ => say("noted"),
         }
     });
-    let shared = test.root.join("project/.git");
     fs::write(shared.join("slow"), "").unwrap();
     let ran = || fs::read(shared.join("ran")).map_or(0, |ran| ran.len());
     test.write("go");
@@ -1467,6 +1471,7 @@ fn checks_that_a_stop_interrupted_run_again() {
     assert!(report.contains("both approve commit"), "{report}");
     assert!(report.contains("Check good passed"), "{report}");
     assert_eq!(ran(), 2);
+    fs::remove_dir_all(shared).unwrap();
 }
 
 #[test]

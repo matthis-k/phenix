@@ -72,7 +72,7 @@ const SYSTEM: [&str; 7] = [
 ];
 
 /// What no command may open, unless the user has a rule for that path. Paths that do not exist are left out.
-fn hidden(service: &Service, projects: &[&Path]) -> Result<Vec<PathBuf>, String> {
+fn hidden(projects: &[&Path]) -> Result<Vec<PathBuf>, String> {
     let home = std::env::home_dir().unwrap_or_default();
     let mut paths: Vec<PathBuf> = HOME.iter().map(|name| home.join(name)).collect();
     paths.extend(SYSTEM.map(PathBuf::from));
@@ -91,7 +91,6 @@ fn hidden(service: &Service, projects: &[&Path]) -> Result<Vec<PathBuf>, String>
     for project in projects {
         paths.extend(git::untracked_secrets(project)?);
     }
-    paths.extend(service.directory().cloned());
     let found = paths.iter().filter(|path| !path.as_os_str().is_empty());
     Ok(found.filter_map(|path| path.canonicalize().ok()).collect())
 }
@@ -122,10 +121,11 @@ fn can_change(directory: &Path) -> bool {
     )
 }
 
-/// The start of a command in `directory`. The caller adds the program.
+/// The start of a command in `directory`. It may do what all `permissions` allow: its
+/// own, and those of the sessions that can start it. The caller adds the program.
 pub fn command(
     service: &Service,
-    permissions: &Permissions,
+    permissions: &[&Permissions],
     directory: &Path,
 ) -> Result<Command, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", directory.display());
@@ -133,26 +133,31 @@ pub fn command(
     let project = service.project().map(|project| project.path.as_path());
     let mut projects = vec![directory.as_path()];
     projects.extend(project.filter(|path| *path != directory));
-    let hidden = hidden(service, &projects)?;
+    let hidden = hidden(&projects)?;
 
-    let mut rules = permissions.clone();
-    for path in hidden {
-        rules.files.entry(path).or_insert(Access::None);
-    }
+    // Only who may open a secret can pass that on.
+    let with_secrets = permissions.iter().map(|permissions| {
+        let mut rules = (*permissions).clone();
+        for path in &hidden {
+            rules.files.entry(path.clone()).or_insert(Access::None);
+        }
+        rules
+    });
+    let rules = with_secrets.reduce(|rules, limit| rules.within(&limit));
+    let mut rules = rules.ok_or("no permissions")?;
     // Chats and sign-ins of this program are next to the worktrees.
-    let private = service
-        .directory()
-        .and_then(|path| path.canonicalize().ok());
-    let private = private.unwrap_or_default();
+    let private = service.directory().ok_or("no private directory")?;
+    let private = private.canonicalize().map_err(failed)?;
+    rules.files.insert(private.clone(), Access::None);
     let below_private = |path: &Path| path.starts_with(&private) && path != private;
     // Git in a worktree also writes to the project.
     let git = project.map(|path| path.join(".git"));
     let git = git.filter(|path| path.exists() && !directory.starts_with(path.parent().unwrap()));
     for path in [Some(directory.clone()), git].into_iter().flatten() {
-        // A rule for the directory itself is the user's choice.
+        // A rule for the directory itself, or for the project, is the user's choice.
         match rules.rule(&path) {
             None | Some((_, Access::Write)) => continue,
-            Some((above, Access::Read)) if above == path => continue,
+            Some((above, Access::Read)) if above == path || Some(above) == project => continue,
             Some((above, Access::None))
                 if !(private.starts_with(above) && below_private(&path)) =>
             {

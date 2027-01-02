@@ -843,7 +843,7 @@ of sandbox:
   "all": { "files": { "~": "read", "~/.cache": "write", "~/notes": "none" } },
   "chats": { "files": { "~/.ssh": "read" } },
   "agents": { "network": false },
-  "checks": { "files": { "~/notes": "read" } }
+  "checks": { "files": { "~/.cache": "read" } }
 }
 ```
 
@@ -853,8 +853,9 @@ of sandbox:
 - `all` applies to every sandbox that has no rule of its own for the same path. The directory in
   which a command runs can always be written, unless a rule names that directory itself.
 - The kernel applies the rules, so they hold for every program that a command starts, such as
-  `cat`, `sed` or a script, and cannot be undone from inside. An agent or a check that a chat
-  starts has the rules of its own section, not those of the chat.
+  `cat`, `sed` or a script, and cannot be undone from inside.
+- What a chat starts can do no more than the chat: agents also have the rules of `chats`, and
+  checks also those of `agents`, because agents can run them.
 - Rules only take away from your own permissions. They apply from the next start, and a path that
   does not exist is an error.
 - `"network": false` also cuts off `localhost`. Nix can still fetch, because its daemon runs

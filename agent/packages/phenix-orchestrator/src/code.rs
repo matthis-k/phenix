@@ -188,8 +188,8 @@ fn offer_in(
     let project = project.path.clone();
     let permissions = context.service.permissions();
     let permissions = match context.session.parent {
-        None => &permissions.chats,
-        Some(_) => &permissions.agents,
+        None => permissions.chats.clone(),
+        Some(_) => permissions.of_agents(),
     };
     let rules = permissions.files.iter();
     let rules = rules.filter(|(_, access)| **access == Access::None);
