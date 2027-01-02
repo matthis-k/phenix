@@ -123,7 +123,8 @@ local function configure_snacks(Snacks)
                     unselected = "  ",
                 },
             },
-            ui_select = true,
+            -- The menu of the chat plugin answers `vim.ui.select`, so every question looks the same.
+            ui_select = false,
             layout = {
                 cycle = true,
                 preset = function ()

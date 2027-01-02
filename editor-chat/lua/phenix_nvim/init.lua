@@ -19,6 +19,9 @@ function M.setup(options)
   for name, view in pairs(resolved.tool_views) do
     tool_view.register(name, view)
   end
+  if resolved.select then
+    vim.ui.select = function(...) return require("phenix_nvim.ui.select").select(...) end
+  end
   runtime.configure(resolved)
   compose.ensure(state.compose)
   transcript.start()

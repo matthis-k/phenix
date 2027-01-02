@@ -10,6 +10,13 @@
 ---@field action? PhenixKeymapAction
 ---@field opts? table
 
+-- A window that keeps its buffer, such as a list, has no next one.
+local function other_buffer(command)
+  return function()
+    if not vim.wo.winfixbuf then vim.cmd(command) end
+  end
+end
+
 ---@type PhenixKeymap[]
 local maps = {
   {
@@ -56,10 +63,10 @@ local maps = {
 
   { mode = { "n", "x", "o" }, lhs = "n", rhs = "'Nn'[v:searchforward]", opts = { expr = true, desc = "Next search result" } },
   { mode = { "n", "x", "o" }, lhs = "N", rhs = "'nN'[v:searchforward]", opts = { expr = true, desc = "Prev search result" } },
-  { mode = "n", lhs = "H", rhs = "<cmd>bprevious<CR>", opts = { desc = "Prev buffer" } },
-  { mode = "n", lhs = "L", rhs = "<cmd>bnext<CR>", opts = { desc = "Next buffer" } },
-  { mode = "n", lhs = "gB", rhs = "<cmd>bprevious<CR>", opts = { desc = "Prev buffer" } },
-  { mode = "n", lhs = "gb", rhs = "<cmd>bnext<CR>", opts = { desc = "Next buffer" } },
+  { mode = "n", lhs = "H", rhs = other_buffer("bprevious"), opts = { desc = "Prev buffer" } },
+  { mode = "n", lhs = "L", rhs = other_buffer("bnext"), opts = { desc = "Next buffer" } },
+  { mode = "n", lhs = "gB", rhs = other_buffer("bprevious"), opts = { desc = "Prev buffer" } },
+  { mode = "n", lhs = "gb", rhs = other_buffer("bnext"), opts = { desc = "Next buffer" } },
 
   { mode = "i", lhs = ",", rhs = ",<C-g>u", opts = { desc = "Comma (& undo-break)" } },
   { mode = "i", lhs = ".", rhs = ".<C-g>u", opts = { desc = "Dot (& undo-break)" } },

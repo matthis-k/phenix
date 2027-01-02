@@ -6,87 +6,8 @@ local function notify_error(message)
   end
 end
 
-local function finish_once(callback)
-  local settled = false
-  return function(...)
-    if settled then
-      return
-    end
-    settled = true
-    callback(...)
-  end
-end
-
-local function fallback_select(items, options, callback)
-  local done = finish_once(callback)
-  local prompt = options.prompt or "Select"
-  local lines = { prompt }
-  local width = #prompt
-  for index, item in ipairs(items) do
-    local line = string.format("%d. %s", index, tostring(item))
-    table.insert(lines, line)
-    width = math.max(width, #line)
-  end
-  width = math.max(20, math.min(width + 2, math.max(20, vim.o.columns - 4)))
-  local height = #lines
-  local row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1)
-  local col = math.max(0, math.floor((vim.o.columns - width) / 2))
-  local buffer = vim.api.nvim_create_buf(false, true)
-  vim.bo[buffer].buftype = "nofile"
-  vim.bo[buffer].bufhidden = "wipe"
-  vim.bo[buffer].swapfile = false
-  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
-  vim.bo[buffer].modifiable = false
-  local win = vim.api.nvim_open_win(buffer, true, {
-    relative = "editor",
-    style = "minimal",
-    border = require("phenix_nvim.ui.auth").border(),
-    width = width,
-    height = height,
-    row = row,
-    col = col,
-  })
-  if #items > 0 then
-    vim.api.nvim_win_set_cursor(win, { 2, 0 })
-  end
-
-  local function choose(index)
-    local choice = items[index]
-    done(choice, choice ~= nil and index or nil)
-    if vim.api.nvim_win_is_valid(win) then
-      pcall(vim.api.nvim_win_close, win, true)
-    end
-  end
-
-  vim.keymap.set("n", "<CR>", function()
-    choose(vim.api.nvim_win_get_cursor(win)[1] - 1)
-  end, { buf = buffer, nowait = true, silent = true })
-  vim.keymap.set("n", "<Esc>", function()
-    choose(0)
-  end, { buf = buffer, nowait = true, silent = true })
-  vim.keymap.set("n", "q", function()
-    choose(0)
-  end, { buf = buffer, nowait = true, silent = true })
-  for index = 1, math.min(#items, 9) do
-    vim.keymap.set("n", tostring(index), function()
-      choose(index)
-    end, { buf = buffer, nowait = true, silent = true })
-  end
-  vim.api.nvim_create_autocmd("WinClosed", {
-    pattern = tostring(win),
-    once = true,
-    callback = function()
-      done(nil, nil)
-    end,
-  })
-end
-
 local function select(items, options, callback)
-  if vim.ui ~= nil and type(vim.ui.select) == "function" then
-    vim.ui.select(items, options, callback)
-  else
-    fallback_select(items, options, callback)
-  end
+  vim.ui.select(items, options, callback)
 end
 
 local function input(options, callback)
@@ -303,10 +224,13 @@ function M.acp_permission(event, callback)
   local title = (event.tool_call and event.tool_call.title) or "Requested operation"
   if type(title) ~= "string" or title:find("%c") then callback(nil); return end
   return require("phenix_nvim.ui.auth").select(options, {
-    title = event.session_title and ("Phenix permission · " .. event.session_title)
-      or "Phenix permission",
-    wrap_prompt = true,
     prompt = title,
+    phenix = {
+      title = event.session_title and ("Permission · " .. event.session_title) or "Permission",
+      -- Every path and destination must be visible before any approval.
+      text = title,
+      sudden = true,
+    },
     format_item = function(item) return item.name or item.optionId end,
   }, function(selected)
     callback(selected and selected.optionId or nil)

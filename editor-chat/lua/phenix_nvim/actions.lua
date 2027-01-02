@@ -480,16 +480,18 @@ function M.close_session()
     return
   end
   local chat = surface.deck.current
-  if not compose.is_empty(chat.compose)
-    and vim.fn.confirm("Discard the prompt that you did not send?", "&Discard\n&Keep", 2) ~= 1
-  then
-    return
+  local function remove()
+    sidebar.remove_chat(chat, surface)
+    compose.clear(chat.compose)
+    if chat.session_id and runtime.release_session and not sidebar.has_chat(chat.session_id) then
+      runtime.release_session(chat.session_id)
+    end
   end
-  sidebar.remove_chat(chat, surface)
-  compose.clear(chat.compose)
-  if chat.session_id and runtime.release_session and not sidebar.has_chat(chat.session_id) then
-    runtime.release_session(chat.session_id)
-  end
+  if compose.is_empty(chat.compose) then return remove() end
+  local keep, discard = "Keep the chat open", "Close it and discard the prompt"
+  vim.ui.select({ keep, discard }, { prompt = "You did not send this prompt" }, function(choice)
+    if choice == discard and sidebar.surface_for_chat(chat) == surface then remove() end
+  end)
 end
 
 ---Show a session in this window: the chat that already has it, else the empty

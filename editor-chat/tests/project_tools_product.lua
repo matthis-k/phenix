@@ -17,10 +17,12 @@ frontend.setup({ command = assert(arg[1]), args = {
 local id = await(runtime.new_session).session_id
 local key, prompted, select = nil, 0, ui.select
 ui.select = function(items, opts, cb)
-  assert(opts.title == "Phenix permission")
+  assert(opts.phenix.title == "Permission")
   assert(items[1].optionId == "deny" and items[2].optionId == "allow"
     and items[3].optionId == "allow-chat" and #items == 3)
   opts.force_native = true
+  -- Nobody types here, so it need not wait for a pause.
+  opts.phenix.sudden = false
   local dialog = select(items, opts, cb)
   local lines = vim.api.nvim_buf_get_lines(dialog.buffer, 0, -1, false)
   assert(table.concat(lines):find("sample.txt", 1, true))

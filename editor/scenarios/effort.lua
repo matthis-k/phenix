@@ -38,7 +38,7 @@ return scenario("choose the effort of a model", {
   -- The running chat goes on with another effort.
   keys("<Esc><Space>pE", { interval_ms = 50 }),
   wait_for("Effort of OpenCode Go / GLM 5.3-Flash"),
-  expect("low  ✓"),
+  expect("✓ 2 low"),
   look(),
   keys("<Esc>"),
   wait_for_no("Effort of OpenCode Go"),

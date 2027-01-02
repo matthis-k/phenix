@@ -100,8 +100,10 @@ return scenario("review what an agent changed", {
   look(),
 
   keys("A"),
-  wait_for("Merge "),
-  keys("m"),
+  -- The cursor starts on "Cancel".
+  wait_for({ type = "window", title = "into your checkout?", current = true }),
+  look(),
+  keys("2"),
   wait_for("Merged greeting"),
   lua([[assert(vim.fn.readfile("project/src/main.lua")[3] == "print(greet.greeting(arg[1]))")]]),
   wait_for("Nothing needs you"),

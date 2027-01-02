@@ -6,7 +6,8 @@ local notices = {}
 vim.notify = function(message) notices[#notices + 1] = message end
 local offered, choose, title
 vim.ui.select = function(items, options, callback)
-  offered, choose, title = items, callback, options.title
+  offered = vim.tbl_map(options.format_item, items)
+  choose, title = callback, options.phenix and options.phenix.title
 end
 
 vim.cmd("Phenix")
@@ -103,7 +104,7 @@ host.press("H")
 host.send({ id = "ask", method = "session/request_permission", params = { sessionId = "w-1",
   toolCall = { toolCallId = "1", title = "Write a file" },
   options = { { optionId = "once", name = "Allow once", kind = "allow_once" } } } })
-host.eventually(function() return title == "Phenix permission · review the parser" end, title)
+host.eventually(function() return title == "Permission · review the parser" end, title)
 assert(host.bar("transcript"):find("3 review th.-◆"), host.bar("transcript"))
 choose(nil)
 host.eventually(function() return not host.bar("transcript"):find("◆", 1, true) end)

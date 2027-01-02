@@ -21,7 +21,7 @@ return scenario("go through what needs me", {
   wait_for("◆ 1 needs you"),
 
   new_chat(3, "Deploy the service"),
-  wait_for("Phenix permission"),
+  wait_for("Permission"),
   wait_for("◆ 2 need you"),
   look(),
 
@@ -34,7 +34,7 @@ return scenario("go through what needs me", {
 
   -- The most urgent first, then the next one.
   keys("<Space>pj"),
-  wait_for({ type = "window", filetype = "phenix-auth", current = true }),
+  wait_for({ type = "window", filetype = "phenix-select", current = true }),
   keys("<CR>"),
   wait_for("Deployed."),
   keys("<Esc><Space>pj"),

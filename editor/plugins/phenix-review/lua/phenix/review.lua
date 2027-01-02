@@ -557,6 +557,19 @@ local function send(review)
   end)
 end
 
+---Ask before something that a slip must not start. The cursor starts on "Cancel".
+---@param facts string[] what the user should know first
+local function confirm(review, question, facts, yes, done)
+  local commit = review.change.commit
+  vim.ui.select({ "Cancel", yes }, {
+    prompt = table.concat(vim.list_extend(vim.deepcopy(facts), { question }), " "),
+    phenix = #facts > 0 and { title = question, text = table.concat(facts, "\n") } or nil,
+  }, function(choice)
+    -- What was asked about can change while the question is open.
+    if choice == yes and reviews[review.tab] == review and review.change.commit == commit then done() end
+  end)
+end
+
 local function approve(review)
   local change = review.change
   if change.kind ~= nil then return warn("Only a branch can be merged from here") end
@@ -570,15 +583,15 @@ local function approve(review)
     if not check.passed then doubts[#doubts + 1] = ("Check %s failed."):format(check.name) end
   end
   if #review.record.notes > 0 then doubts[#doubts + 1] = "You have comments that you did not send." end
-  doubts[#doubts + 1] = ("Merge %s into your checkout?"):format(change.commit:sub(1, 12))
-  if vim.fn.confirm(table.concat(doubts, "\n"), "&Merge\n&Cancel", 2) ~= 1 then return end
-  local merged, problem = git.merge(change.project, change.commit)
-  if not merged then return warn(problem) end
-  record.forget(change)
-  close(review)
-  vim.cmd.checktime()
-  decided()
-  say("Merged " .. change.name)
+  confirm(review, ("Merge %s into your checkout?"):format(change.commit:sub(1, 12)), doubts, "Merge", function()
+    local merged, problem = git.merge(change.project, change.commit)
+    if not merged then return warn(problem) end
+    record.forget(change)
+    close(review)
+    vim.cmd.checktime()
+    decided()
+    say("Merged " .. change.name)
+  end)
 end
 
 local function discard(review)
@@ -586,14 +599,15 @@ local function discard(review)
   if change.kind ~= nil then return warn("Only the branch of an agent can be deleted from here") end
   if change.reply == nil then return warn("This branch is not from an agent, so it is yours to delete") end
   if change.running then return warn("Somebody still works on this change") end
-  if vim.fn.confirm(("Delete branch %s with the work of %s?"):format(change.branch, change.name),
-    "&Delete\n&Cancel", 2) ~= 1 then return end
-  local removed, problem = git.discard(change.project, change.branch, change.commit)
-  if not removed then return warn(problem) end
-  record.forget(change)
-  close(review)
-  decided()
-  say(("Deleted. For now `git branch NAME %s` still brings it back"):format(change.commit:sub(1, 12)))
+  confirm(review, ("Delete branch %s?"):format(change.branch), { "It has the work of " .. change.name .. "." }, "Delete",
+    function()
+      local removed, problem = git.discard(change.project, change.branch, change.commit)
+      if not removed then return warn(problem) end
+      record.forget(change)
+      close(review)
+      decided()
+      say(("Deleted. For now `git branch NAME %s` still brings it back"):format(change.commit:sub(1, 12)))
+    end)
 end
 
 ---@class phenix.review.Task what an agent can do with a diff for the user
@@ -764,7 +778,9 @@ local function help()
   -- The border is the user's 'winborder'; a title needs one.
   local bordered = vim.o.winborder ~= "" and vim.o.winborder ~= "none"
   local win = vim.api.nvim_open_win(buffer, true, { relative = "editor", style = "minimal",
-    title = bordered and " Review " or nil, width = width, height = #HELP, row = 3, col = math.max(0, (vim.o.columns - width) / 2) })
+    title = bordered and " Review " or nil, width = width, height = #HELP, row = math.max(0, math.floor((vim.o.lines - #HELP - 3) / 2)),
+    col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)) })
+  vim.wo[win][0].winfixbuf = true
   for _, lhs in ipairs({ "q", "<Esc>", "g?" }) do
     vim.keymap.set("n", lhs, function() vim.api.nvim_win_close(win, true) end, { buf = buffer, nowait = true })
   end
@@ -918,7 +934,9 @@ local function create_window(review)
     cursorline = true, list = true, listchars = "tab:→ ,trail:·,nbsp:␣", conceallevel = 0, spell = false,
     foldenable = true, foldmethod = "manual", foldminlines = 0, foldcolumn = "0",
     foldtext = "v:lua.require'phenix.review.page'.foldtext()", winhighlight = "Folded:PhenixReviewHead",
-    fillchars = "eob: ,fold: ", scrolloff = 3 }) do
+    fillchars = "eob: ,fold: ", scrolloff = 3,
+    -- A key for the next buffer must not put a file here, where the keys would edit it.
+    winfixbuf = true }) do
     vim.wo[review.window][0][name] = value
   end
 end

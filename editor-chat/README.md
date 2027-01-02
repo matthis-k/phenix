@@ -146,6 +146,27 @@ Phenix tries again at the reset time. ChatGPT tells none, so there Phenix tries 
 and 30 minutes and then every hour. The wait ends when you close Neovim; the prompt stays
 in the chat, and you can send it again.
 
+## Menus and questions
+
+All menus and questions have the same keys. The lower border names the ones
+that do something now, and `?` lists all.
+
+| Key | Action |
+| --- | --- |
+| `j`, `k`, arrows, `gg`, `G`, `3j` | Move |
+| Enter, or a number beside an answer | Choose |
+| `/` | Filter; Esc clears it |
+| `q`, Esc | Close, or cancel the question |
+
+A menu ignores every other key, also if you or a plugin mapped it, and what
+follows at once: `<leader>px` does not press `x`. Click outside a menu to close
+it. A question that comes by itself, such as a permission, waits until you stop
+typing. You can leave it open with `<C-w>` or the mouse and come back.
+
+`require("phenix_nvim").setup({ select = true })` uses the same menu for every
+`vim.ui.select`. Phenix Neovim does. To build a window of your own, see
+`lua/phenix_nvim/ui/view.lua`.
+
 ## Models and accounts
 
 No environment variable is needed. Use `:Phenix new`, enter a prompt, then run `:Phenix send`.

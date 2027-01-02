@@ -337,32 +337,19 @@ assert(result.model_id == "sonnet")
 -- Filtering at the top searches inside folders. Escape clears it.
 picker.forget(client)
 open()
-tree.press("/")
-assert(vim.bo.filetype == "phenix-tree-filter")
-vim.api.nvim_buf_set_lines(0, 0, -1, false, { "router two" })
-vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
-local list = vim.fn.bufnr("%") - 1
-for _, win in ipairs(vim.api.nvim_list_wins()) do
-  local buffer = vim.api.nvim_win_get_buf(win)
-  if vim.bo[buffer].filetype == "phenix-tree" then list = buffer end
-end
-assert(vim.deep_equal(vim.tbl_map(vim.trim, vim.api.nvim_buf_get_lines(list, 0, -1, false)),
-  { "OpenRouter/Model Two   m-2" }), vim.inspect(vim.api.nvim_buf_get_lines(list, 0, -1, false)))
-tree.press("<Esc>")
-assert(tree.open())
-shows("Claude plan ")
-tree.press("/")
-vim.api.nvim_buf_set_lines(0, 0, -1, false, { "sonnet" })
-vim.api.nvim_exec_autocmds("TextChanged", { buffer = 0 })
-tree.press("<CR>")
-origin()
-assert(result.model_id == "sonnet" and settled == 1)
-
--- Neovim reports no text change while more keys wait, as in a paste or macro.
--- Enter and the arrows must still see what was typed.
 local function keys(text)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(text, true, false, true), "tx", false)
 end
+keys("/router two")
+assert(vim.deep_equal(vim.tbl_map(vim.trim, tree.lines()), { "OpenRouter/Model Two   m-2" }), vim.inspect(tree.lines()))
+keys("<Esc>")
+assert(tree.open())
+shows("Claude plan ")
+keys("/sonnet<CR>")
+origin()
+assert(result.model_id == "sonnet" and settled == 1)
+
+-- Enter and the arrows see what was typed, however fast it came.
 open()
 keys("/router two<CR>")
 assert(result and result.model_id == "m-2" and settled == 1, vim.inspect(result))

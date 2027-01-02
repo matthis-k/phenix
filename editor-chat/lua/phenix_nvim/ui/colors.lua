@@ -3,6 +3,8 @@ local M = {}
 
 -- Secondary text. Some themes make comments too faint to read in a list.
 M.MUTED = "PhenixMuted"
+-- The selected row of a menu. The line of the cursor is made for text, and hard to see here.
+M.SELECTED = "PhenixSelected"
 -- What is used up of a limit, by the group of the rest.
 M.TRACKS = {
   DiagnosticOk = "PhenixUsageOk",
@@ -28,6 +30,7 @@ local function define()
   local base = normal.bg or (light and 0xffffff or 0x000000)
   local text = normal.fg or (light and 0x000000 or 0xffffff)
   vim.api.nvim_set_hl(0, M.MUTED, { fg = mix(base, text, 0.55), ctermfg = 8 })
+  vim.api.nvim_set_hl(0, M.SELECTED, { bg = mix(base, text, 0.14), cterm = { reverse = true } })
   for group, track in pairs(M.TRACKS) do
     local color = vim.api.nvim_get_hl(0, { name = group, link = false }).fg or text
     vim.api.nvim_set_hl(0, track, { fg = mix(base, color, 0.25), ctermfg = 8 })

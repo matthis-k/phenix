@@ -9,6 +9,8 @@ local defaults = {
   side = "right",
   width = 0.4,
   compose_height = 8,
+  -- Answer every `vim.ui.select` of Neovim with the menu of this plugin.
+  select = false,
   ---@type table<string, phenix.ToolView> how calls of a tool look, by its name
   tool_views = {},
 }

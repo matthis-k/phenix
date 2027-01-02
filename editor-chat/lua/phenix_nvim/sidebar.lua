@@ -1,5 +1,5 @@
 local config = require("phenix_nvim.config")
-local auth_ui = require("phenix_nvim.ui.auth")
+local view = require("phenix_nvim.ui.view")
 local state = require("phenix_nvim.state")
 local runtime = require("phenix_nvim.runtime")
 local session_title = require("phenix_nvim.session_title")
@@ -1133,7 +1133,7 @@ vim.api.nvim_create_autocmd("WinEnter", {
   group = group,
   callback = function()
     local win = vim.api.nvim_get_current_win()
-    if auth_ui.restoring_focus(win) then return end
+    if view.restoring_focus(win) then return end
     local surface = surface_for_window(win)
     if surface == nil or surface.closing then
       M.reconcile()

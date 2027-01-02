@@ -1197,9 +1197,9 @@ function M.choose_effort(options, callback)
       if options.level == "default" then apply(nil)
       elseif options.level == nil then
         local names = vim.list_extend({ "default" }, efforts)
-        vim.ui.select(names, { prompt = "Effort of " .. label, format_item = function(level)
-          return level .. (level == (wanted.effort or "default") and "  ✓" or "")
-        end }, function(level)
+        vim.ui.select(names, { prompt = "Effort of " .. label, phenix = {
+          current = function(level) return level == (wanted.effort or "default") end,
+        } }, function(level)
           if level == nil then callback(nil, { kind = "cancelled", message = "Effort unchanged" })
           else apply(level ~= "default" and level or nil) end
         end)

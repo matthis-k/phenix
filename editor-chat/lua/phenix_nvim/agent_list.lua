@@ -1,10 +1,10 @@
 -- The agents of an orchestrator: what each does, for how long and what it changed.
 local agents = require("phenix_nvim.agents")
-local live_float = require("phenix_nvim.live_float")
-local rows = require("phenix_nvim.transcript.rows")
-local waiting = require("phenix_nvim.waiting")
+local rows = require("phenix_nvim.ui.rows")
 local runtime = require("phenix_nvim.runtime")
 local theme = require("phenix_nvim.transcript.theme")
+local view = require("phenix_nvim.ui.view")
+local waiting = require("phenix_nvim.waiting")
 
 local M = {}
 
@@ -48,7 +48,7 @@ local function content(root, started, width)
     local entry, right = entries[index], {}
     for column = 2, 4 do
       if widths[column] > 0 then
-        right[#right + 1] = { (#right > 0 and "   " or "") .. pad(entry[column], widths[column], true), "Comment" }
+        right[#right + 1] = { (#right > 0 and "   " or "") .. pad(entry[column], widths[column], true), "PhenixMuted" }
       end
     end
     local row = rows.fit({ { " " }, worker.mark, { " " },
@@ -60,7 +60,7 @@ local function content(root, started, width)
   end
   local shared = agents.shared_files(workers)
   if #shared > 0 then
-    result[#result + 1] = { { "" }, key = "gap" }
+    result[#result + 1] = { { "" } }
     for _, file in ipairs(shared) do
       local row = rows.fit({ { " ! ", "DiagnosticWarn" }, { file.path, "Directory" },
         { "  changed by " .. table.concat(file.names, ", "), "DiagnosticWarn" } }, width)
@@ -73,27 +73,34 @@ end
 
 ---@param root string the session that started them
 function M.open(root)
-  local count = vim.tbl_count(runtime.workers(root))
-  local float
-  local function draw(width)
-    return content(root, (agents.transcript(root) or {}).started or {}, width)
+  local function go(self, session_id)
+    self.finish(function() agents.open(session_id) end)
   end
-  float = live_float.open({ title = "Subagents", filetype = "phenix-agents", width = math.min(100, vim.o.columns - 4),
-    height = math.min(math.max(count + 3, 6), vim.o.lines - 6), every = 1000,
-    footer = "Enter open   x stop   o orchestrator   t timeline   q close" }, draw)
-  local function go(session_id)
-    float.close()
-    agents.open(session_id)
-  end
-  float.map({
-    ["<CR>"] = function(row) if row and row.session then go(row.session) end end,
-    o = function() go(root) end,
-    t = function() float.close(); require("phenix_nvim.timeline").open(root) end,
-    x = function(row)
-      if not (row and row.session) then return end
-      if waiting.waits(runtime.agent(row.session)) then waiting.choose(row.session)
-      else runtime.cancel(row.session) end
+  local function on_agent(_, row) return row ~= nil and row.session ~= nil end
+  view.open({
+    title = "Subagents",
+    filetype = "phenix-agents",
+    width = 100,
+    every = 1000,
+    subscribe = agents.subscribe,
+    draw = function(self)
+      local shown = content(root, (agents.transcript(root) or {}).started or {}, self.width())
+      if #shown == 0 then shown = { { { " No subagents run for this chat.", "PhenixMuted" } } } end
+      return { rows = shown }
     end,
+    keys = {
+      { "<CR>", "open", function(self, row) if row and row.session then go(self, row.session) end end,
+        when = on_agent },
+      { "x", "stop", function(_, row)
+        if not (row and row.session) then return end
+        if waiting.waits(runtime.agent(row.session)) then waiting.choose(row.session)
+        else runtime.cancel(row.session) end
+      end, when = on_agent },
+      { "o", "orchestrator", function(self) go(self, root) end },
+      { "t", "timeline", function(self)
+        self.finish(function() require("phenix_nvim.timeline").open(root) end)
+      end },
+    },
   })
 end
 

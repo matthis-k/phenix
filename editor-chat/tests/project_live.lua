@@ -21,7 +21,7 @@ local destination = "openrouter / openrouter/free"
 local expected = 'Share with ' .. destination .. ' · root "' .. project .. '" · project / workspace-read · "sample.txt"'
 local original = ui.select
 ui.select = function(items, opts, cb)
-  if opts.title == "Phenix permission" then
+  if opts.phenix and opts.phenix.title == "Permission" then
     if not approved and opts.prompt == expected and items[2].optionId == "allow"
       and items[2].kind == "allow_once" then
       approved = true
@@ -97,7 +97,7 @@ sidebar.close()
 runtime.disconnect()
 local select = vim.ui.select
 vim.ui.select = function(items, opts, cb)
-  assert(opts.prompt == "Phenix sessions" and #items == 1 and vim.startswith(items[1], "Call the project"))
+  assert(opts.prompt == "Phenix sessions" and #items == 1 and vim.startswith(opts.format_item(items[1]), "Call the project"))
   cb(items[1])
 end
 vim.cmd("Phenix session select")

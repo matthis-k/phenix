@@ -64,7 +64,7 @@ local function draw_hints(document)
     if target ~= nil then row, column = marker_position(view, item) end
     if row ~= nil then
       vim.api.nvim_buf_set_extmark(view.buffer, hint_namespace, row, column + #M.marker(item), {
-        virt_text = { { reference.hint(target), "Comment" } }, virt_text_pos = "inline",
+        virt_text = { { reference.hint(target), "PhenixMuted" } }, virt_text_pos = "inline",
         right_gravity = false,
       })
     end

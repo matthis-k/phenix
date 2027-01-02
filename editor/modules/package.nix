@@ -224,7 +224,7 @@
               name = "phenix-ai.nvim";
               data = phenixAiNvim;
               config = ''
-                require("phenix_nvim").setup({ auto_connect = true })
+                require("phenix_nvim").setup({ auto_connect = true, select = true })
               '';
             };
           })

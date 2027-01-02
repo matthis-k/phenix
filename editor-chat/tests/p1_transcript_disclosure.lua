@@ -4,7 +4,7 @@ vim.deprecate = function(name)
   error("deprecated API: " .. name)
 end
 local tool_view = require("phenix_nvim.transcript.tool_view")
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 local buffer = require("phenix_nvim.transcript.buffer")
 
 local function shown(node, mode, width)
