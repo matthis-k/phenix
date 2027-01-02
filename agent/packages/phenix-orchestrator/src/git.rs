@@ -504,9 +504,8 @@ impl Worktree {
         run(git().args(["add", "--update", "--", "."]), None)?;
         if !new.is_empty() {
             run(
-                git()
-                    .args(["--literal-pathspecs", "add"])
-                    .args(["--pathspec-from-file=-", "--pathspec-file-nul"]),
+                // `add` compares every name with every file.
+                git().args(["update-index", "--add", "--replace", "-z", "--stdin"]),
                 Some(&new.join("\0")),
             )?;
         }
