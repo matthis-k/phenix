@@ -41,6 +41,27 @@ pub struct Options {
     running: usize,
     turns: usize,
     tokens: u64,
+    #[serde(default)]
+    start: Starts,
+}
+
+/// When the model of a chat starts agents. It is told so; nothing checks it.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Starts {
+    /// Agents cost more than one model that does the work itself.
+    #[default]
+    Asked,
+    Free,
+}
+
+impl Starts {
+    fn instructions(self) -> &'static str {
+        match self {
+            Self::Asked => ASKED,
+            Self::Free => FREE,
+        }
+    }
 }
 
 /// The last complete report of each agent, by session ID.
@@ -48,6 +69,7 @@ type Reports = Arc<Mutex<BTreeMap<String, String>>>;
 
 pub struct Agents {
     limits: Limits,
+    starts: Starts,
     reports: Reports,
 }
 
@@ -60,15 +82,25 @@ impl Agents {
                 turns: options.turns,
                 tokens: options.tokens,
             },
+            starts: options.start,
             reports: Reports::default(),
         }
     }
 }
 
-const ORCHESTRATOR: &str = "\
+const ASKED: &str = "\
+You can start agents: other sessions, each with its own model and conversation. Start \
+them, or a review by several models, only when the user asks for it, in this chat or in \
+instructions for the project. Otherwise do the work yourself. If agents would clearly \
+help, say so in one sentence and let the user decide.";
+
+const FREE: &str = "\
 You can start agents: other sessions, each with its own model and conversation. \
 Use them for work that can run in parallel or that needs another model, and do small \
-things yourself. Before you start any, write a short plan for yourself: the goal, the \
+things yourself.";
+
+const ORCHESTRATOR: &str = "\
+Before you start any, write a short plan for yourself: the goal, the \
 separate parts, who does which, and when it is done. Begin with two or three agents and \
 add more only for separate work.
 
@@ -414,6 +446,7 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
         let reply = Reply {
             session: session.id.clone(),
             intro: "I reviewed your change. Please work on these points:".into(),
+            restarted: None,
         };
         Change::new(session.display_name(), &tree, &before, reply)
     });
@@ -478,7 +511,11 @@ impl SessionPlugin for Agents {
         parts.skills.push(Skill {
             id: "orchestrator".into(),
             description: "How to use agents".into(),
-            instructions: format!("{ORCHESTRATOR}\n\n{}", abilities(context.service)),
+            instructions: format!(
+                "{} {ORCHESTRATOR}\n\n{}",
+                self.starts.instructions(),
+                abilities(context.service)
+            ),
         });
         parts = changes::offer_explain_diff(context, parts)?;
         parts = changes::offer_review_diff(context, parts)?;

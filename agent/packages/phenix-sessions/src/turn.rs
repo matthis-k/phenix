@@ -4,7 +4,10 @@ use phenix_agent::{
     AgentEvent, ToolCall, ToolOutcome,
     conversation::{Conversation, ConversationPoll},
     frontend::{TurnLimitExceeded, TurnLimits, worker::JobWorker},
-    model::{ModelProblem, Need, status::ProviderReport},
+    model::{
+        ModelProblem, Need,
+        status::{ProviderReport, Usage},
+    },
 };
 use phenix_graph::{Failure, FailureKind};
 use phenix_kernel::{CallbackError, Kernel};
@@ -112,6 +115,9 @@ pub struct Stats {
     pub last_output_tokens: Option<u64>,
     /// Sum over every model response of the turn, without cached input.
     pub tokens: Option<u64>,
+    /// How many model responses reported their usage, and the sum of it.
+    pub responses: u64,
+    pub usage: Usage,
     pub elapsed: Duration,
 }
 
@@ -537,6 +543,8 @@ impl Progress {
         };
         self.stats.last_input_tokens = usage.input_tokens;
         self.stats.last_output_tokens = usage.output_tokens;
+        self.stats.responses += 1;
+        self.stats.usage.add(usage);
         if let Some(tokens) = tokens(report) {
             *self.stats.tokens.get_or_insert(0) += tokens;
         }

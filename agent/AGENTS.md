@@ -1,6 +1,6 @@
 # Agent guidance
 
-`agent/` owns the AI runtime, graph semantics and first-party compositions. Check `editor-chat/` and `editor/` for protocol or package changes. The [root guidance](https://github.com/matthis-k/phenix/blob/dev/AGENTS.md) applies here too.
+`agent/` owns the AI runtime, graph semantics and first-party compositions. Check `editor-chat/` and `editor/` for protocol or package changes. The [root guidance](https://github.com/matthis-k/phenix/blob/main/AGENTS.md) applies here too.
 
 ## Before changing code
 
@@ -29,6 +29,6 @@ When editing documentation, apply [writing-for-agents](https://github.com/mattpo
 
 ## Code review
 
-For Rust changes, apply the [Phenix quality guide](https://github.com/matthis-k/phenix/blob/dev/docs/code-quality.md).
+For Rust changes, apply the [Phenix quality guide](https://github.com/matthis-k/phenix/blob/main/docs/code-quality.md).
 Keep product policy in plugins and protocol details in adapters. Trace cancellation and failure through the public contract before generalizing it.
 Use the `code-quality` artifact to investigate warnings. Its findings are advisory.

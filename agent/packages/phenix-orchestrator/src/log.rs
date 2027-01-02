@@ -87,10 +87,14 @@ impl Listener for Recorder {
                     Outcome::Failed(problem) => ("failed", Some(problem.message.clone())),
                 };
                 let stats = &result.stats;
+                let usage = &stats.usage;
                 let record = json!({
                     "type": "turn", "session": session, "from": state.from.remove(session),
                     "outcome": outcome, "problem": problem, "tools": stats.tool_calls,
                     "failed_tools": stats.failed_tools, "tokens": stats.tokens,
+                    "responses": stats.responses, "input": usage.input_tokens,
+                    "cached": usage.cached_input_tokens, "cache_written": usage.cache_write_tokens,
+                    "output": usage.output_tokens, "thinking": usage.reasoning_tokens,
                     "ms": stats.elapsed.as_millis() as u64,
                 });
                 self.write(state, record);
@@ -253,6 +257,7 @@ fn summary(id: &str, records: &[&Value]) -> Value {
         "outcome": end.map_or(json!("not finished"), |end| end["outcome"].clone()),
         "rounds": rounds.len(), "added": added, "removed": sum("removed"),
         "rewritten": twice,
+        "rewritten_uncounted": rounds.iter().find_map(|round| round["uncounted"].as_str()),
         "rewritten_percent": (twice * 100).checked_div(added).unwrap_or(0),
         "models": models, "findings_that_came_back": returned,
         "rounds_that_closed_nothing": idle,
@@ -279,6 +284,9 @@ fn render(run: &Value) -> String {
          later ({} % of the added ones)",
         run["added"], run["removed"], run["rewritten"], run["rewritten_percent"]
     );
+    if let Some(error) = run["rewritten_uncounted"].as_str() {
+        let _ = writeln!(text, "  not all replaced lines could be counted: {error}");
+    }
     for (model, numbers) in run["models"].as_object().into_iter().flatten() {
         let _ = writeln!(
             text,

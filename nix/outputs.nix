@@ -79,6 +79,7 @@ in
         flat "apps" system
         // lib.optionalAttrs (system == "x86_64-linux") {
           phenix-agent = app "${agent.packages.${system}.phenix-agent}/bin/phenix-agent";
+          phenix-agent-full = app "${agent.packages.${system}.phenix-agent-full}/bin/phenix-agent";
           phenix-canvas = canvas.apps.${system}.phenix-canvas;
         };
     };

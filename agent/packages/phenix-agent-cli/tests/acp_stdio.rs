@@ -691,8 +691,7 @@ fn a_client_sees_why_a_session_is_blocked_until_the_user_solves_it() {
     // Stands in for `claude` and answers with the lines in the file `answer`.
     const CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && echo '{"loggedIn":true,"authMethod":"claude.ai"}' && exit
-cat >/dev/null
-cat "$(dirname "$0")/answer"
+while read -r line; do cat "$(dirname "$0")/answer"; done
 "#;
     let root = std::env::temp_dir().join(format!("phenix-blocked-{}", std::process::id()));
     std::fs::DirBuilder::new()
@@ -798,8 +797,10 @@ fn a_usage_limit_moves_a_chat_to_a_listed_model_or_lets_it_wait() {
 [ "$1" = auth ] && echo '{"loggedIn":true,"authMethod":"claude.ai"}' && exit
 for argument; do case "$argument" in --model=*) model=${argument#--model=};; esac; done
 [ -z "$model" ] && exit 1
-cat > "$(dirname "$0")/request-$model"
+while read -r line; do
+printf '%s\n' "$line" > "$(dirname "$0")/request-$model"
 cat "$(dirname "$0")/answer-$model"
+done
 "#;
     let root = std::env::temp_dir().join(format!("phenix-limited-{}", std::process::id()));
     let sessions = root.join("sessions");
