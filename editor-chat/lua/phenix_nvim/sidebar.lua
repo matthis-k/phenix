@@ -282,8 +282,10 @@ local function float_config(surface, role)
   local attached = attachment_rows(surface, size)
   -- The prompt's bar has two rows if there is enough to say. Neovim gives a
   -- window bar one, so the first is the title of a border without sides.
-  local title = role == "compose" and size.compose_height > 3
-    and winbar.prompt_title(surface, size.width) or nil
+  local title, edge
+  if role == "compose" and size.compose_height > 3 then
+    title, edge = winbar.prompt_title(surface, size.width)
+  end
   local row, height = 0, size.transcript_height - attached
   if role == "attachments" then
     row, height = height, attached
@@ -299,7 +301,7 @@ local function float_config(surface, role)
     width = size.width,
     height = height,
     style = "minimal",
-    border = title and { "", { " ", "WinBar" }, "", "", "", "", "", "" } or "none",
+    border = title and { "", edge, "", "", "", "", "", "" } or "none",
     title = title,
     focusable = true,
     zindex = role == "transcript" and 60 or 61,

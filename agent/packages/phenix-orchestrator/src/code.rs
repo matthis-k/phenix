@@ -6,12 +6,12 @@ use crate::{
 };
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
-use phenix_sessions::{Context, Files, Parts};
+use phenix_sessions::{Context, Files, Parts, SessionPlugin};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
     fs,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const FOUND: usize = 32 * 1024;
@@ -155,15 +155,35 @@ fn search(found: &str, more: bool) -> String {
     text
 }
 
+/// Give the user's own chat these tools, too. Without them a model lists folder
+/// after folder and reads whole files to find a name.
+pub struct ChatSearch;
+
+impl SessionPlugin for ChatSearch {
+    fn extend(&self, context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
+        match context.session.parent {
+            Some(_) => Ok(parts),
+            None => offer_in(context, None, parts),
+        }
+    }
+}
+
 /// Give a session that can read the project these tools, too.
 pub fn offer_code(context: &Context, parts: Parts) -> Result<Parts, CallbackError> {
+    match &context.session.files {
+        Files::None => Ok(parts),
+        Files::Project => offer_in(context, None, parts),
+        Files::Worktree(path) => offer_in(context, Some(path.clone()), parts),
+    }
+}
+
+fn offer_in(
+    context: &Context,
+    root: Option<PathBuf>,
+    parts: Parts,
+) -> Result<Parts, CallbackError> {
     let Some(project) = context.service.project() else {
         return Ok(parts);
-    };
-    let root = match &context.session.files {
-        Files::None => return Ok(parts),
-        Files::Project => None,
-        Files::Worktree(path) => Some(path.clone()),
     };
     let project = project.path.clone();
     let files = move || git::Files::of(&project, root.as_deref());
@@ -178,7 +198,8 @@ pub fn offer_code(context: &Context, parts: Parts) -> Result<Parts, CallbackErro
     let parts = offer(
         parts,
         "code-search",
-        "Search the project's files for a pattern. Returns path:line:text.",
+        "Search the project's files for a pattern. Returns path:line:text. Files that look like \
+         secrets are left out.",
         &[
             ("pattern", tools::text("Extended regular expression"), true),
             path(),
@@ -239,6 +260,14 @@ mod tests {
         assert_eq!(find("no such", 99), (String::new(), false));
         assert_eq!(find("root:", 99), (String::new(), false));
         assert!(find(".", 5).1);
+        fs::create_dir_all(path.join("deep/.ssh")).unwrap();
+        for secret in [".env", "deep/.env.local", "deep/.ssh/config", "Key.PEM"] {
+            fs::write(path.join(secret), "password\n").unwrap();
+            let found = files.search("password", secret, 99, &|| false).unwrap();
+            assert_eq!(found, (String::new(), false), "{secret}");
+        }
+        fs::write(path.join("credentials.rs"), "password\n").unwrap();
+        assert_eq!(find("password", 99).0, "credentials.rs:1:password\n");
         assert!(files.search("(", ".", 99, &|| false).is_err());
         let text = size(&path, &files.list(".").unwrap(), &|| false);
         assert!(text.contains("1      3  1 (2)  new.rs"), "{text}");

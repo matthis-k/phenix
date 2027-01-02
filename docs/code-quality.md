@@ -47,7 +47,7 @@ to compare two working designs.
 
 ## Reading the report
 
-Use the [shared reporter](https://github.com/matthis-k/phenix-flake-ci/issues/81) to locate review candidates. The report can identify a dependency declaration or a missing safety note. It cannot prove a design sound, decide when two policies should be shared or rank repositories. Keep the following judgments separate.
+Use the [reporter](../ci/quality/README.md) to locate review candidates. The report can identify a dependency declaration or a missing safety note. It cannot prove a design sound, decide when two policies should be shared or rank repositories. Keep the following judgments separate.
 
 - Ask a reader to explain a normal case and a failure before running the code. Record accuracy separately from time.
 - Count independent decision points that must change together. Distinguish production edits from tests, deployment wiring and regenerated files.

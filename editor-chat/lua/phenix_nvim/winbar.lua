@@ -2,6 +2,7 @@
 -- about the session: its tab, what it does, its agents. The prompt's bar is
 -- about the next message: the model, what pays for it, how much of that is
 -- left, and what goes along. Nothing is in both.
+local colors = require("phenix_nvim.ui.colors")
 local runtime = require("phenix_nvim.runtime")
 local session_title = require("phenix_nvim.session_title")
 local usage = require("phenix_nvim.usage")
@@ -55,15 +56,15 @@ local function joined(items)
   return parts
 end
 
+---Like every line of a chat, a row starts at the left edge.
 ---The first pair of a left and a right side that fits, on one row of `width`.
 ---@param choices { [1]: phenix.BarPart[], [2]: phenix.BarPart[] }[] the best one first
 local function row(choices, width)
   for index, choice in ipairs(choices) do
     local left, right = choice[1], choice[2]
-    local gap = width - 2 - width_of(left) - width_of(right)
+    local gap = width - 1 - width_of(left) - width_of(right)
     if gap >= (#left > 0 and #right > 0 and 2 or 0) or index == #choices then
-      local parts = { { " ", "WinBar" } }
-      vim.list_extend(parts, left)
+      local parts = vim.list_extend({}, left)
       table.insert(parts, { (" "):rep(math.max(1, gap)), "WinBar" })
       vim.list_extend(parts, right)
       table.insert(parts, { " ", "WinBar" })
@@ -146,7 +147,10 @@ local function tab(surface, index, chat, title_width)
   local title = short(chat.session_id ~= nil and session_title.title(chat.session_id) or "new chat",
     title_width)
   local current = chat == surface.deck.current
-  local parts = { { string.format(" %d %s ", index, title), current and "TabLineSel" or "WinBar" } }
+  local label = string.format("%d %s ", index, title)
+  -- The first one starts at the left edge.
+  if index > 1 then label = " " .. label end
+  local parts = { { label, current and "TabLineSel" or "WinBar" } }
   -- The right side says it for the shown chat.
   if not current then
     local status = chat.session_id ~= nil and runtime.status(chat.session_id) or {}
@@ -310,13 +314,20 @@ end
 
 ---The row above the prompt's window bar, if there is enough for two.
 ---@return table[]? title for `nvim_win_set_config`
+---@return table? edge what the border above the window consists of
 function M.prompt_title(surface, width)
   local rows = prompt_rows(surface, width)
-  -- Neovim starts a title one cell in, which is the space that a row begins with.
+  if rows[2] == nil then return nil end
   -- The colors lie on the background of the bar below.
-  return rows[2] and vim.tbl_map(function(part)
-    return { part[1], { "WinBar", part[2] } }
-  end, vim.list_slice(rows[1], 2)) or nil
+  local title = vim.tbl_map(function(part) return { part[1], { "WinBar", part[2] } } end, rows[1])
+  -- Neovim starts a title one cell in and shows the border before it. So the
+  -- border is the first character, and the title covers the rest of it.
+  local text, group = rows[1][1][1], rows[1][1][2]
+  local first = vim.fn.strcharpart(text, 0, 1, true)
+  -- A border can't be wider than a cell.
+  if vim.fn.strdisplaywidth(first) ~= 1 then return title, { " ", "WinBar" } end
+  title[1][1] = text:sub(#first + 1)
+  return title, { first, colors.ON_BAR[group] or "WinBar" }
 end
 
 local function refresh_window(win, view)
@@ -358,7 +369,7 @@ end
 
 ---The bar of the window with what is attached to the prompt.
 function M.attachments(count, width)
-  local title = { { " Attached", "WinBar" }, { " " .. count, "Comment" } }
+  local title = { { "Attached", "WinBar" }, { " " .. count, "Comment" } }
   local keys = { { "dd removes ", "Comment" } }
   local gap = width - width_of(title) - width_of(keys)
   if gap < 1 then return format(title) end

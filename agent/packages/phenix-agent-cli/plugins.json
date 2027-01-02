@@ -302,8 +302,7 @@
       "auth": "anonymous",
       "protocol": {
         "chat-completions": {
-          "route": "chat/completions",
-          "parallel_tool_calls_parameter": false
+          "route": "chat/completions"
         }
       }
     }

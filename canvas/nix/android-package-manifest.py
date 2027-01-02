@@ -32,16 +32,30 @@ def main():
     parser.add_argument("revision")
     parser.add_argument("abi", choices=("x86_64", "arm64-v8a"))
     parser.add_argument("kit_avformat", nargs="?", type=Path)
+    parser.add_argument("--plugin-list", type=Path,
+                        help="Resolved build plugin list; media requires libavformat")
     args = parser.parse_args()
     result = inventory(args.apk, args.revision, args.abi)
     if args.action == "record":
         if args.kit_avformat is None:
             parser.error("record requires the Qt kit's libavformat.so")
-        with args.kit_avformat.open("rb") as stream:
-            expected = digest(stream)
-        if not any(lib["path"] == f"lib/{args.abi}/libavformat.so" and lib["sha256"] == expected
-                   for lib in result["native_libraries"]):
-            parser.exit(1, "The packaged libavformat differs from the aligned Qt kit binary\n")
+        # A media-free composition can omit the codec. If it is bundled for
+        # any reason, it must still be the exact aligned Qt kit binary.
+        media_required = True
+        if args.plugin_list is not None:
+            plugins = json.loads(args.plugin_list.read_text(encoding="utf-8"))
+            if not isinstance(plugins, list) or not all(isinstance(item, str) for item in plugins):
+                parser.error("plugin list must be an array of plugin IDs")
+            media_required = "media" in plugins
+        avformat = [lib for lib in result["native_libraries"]
+                    if lib["path"] == f"lib/{args.abi}/libavformat.so"]
+        if not avformat and media_required:
+            parser.exit(1, "The media composition requires libavformat.so in the APK\n")
+        if avformat:
+            with args.kit_avformat.open("rb") as stream:
+                expected = digest(stream)
+            if len(avformat) != 1 or avformat[0]["sha256"] != expected:
+                parser.exit(1, "The packaged libavformat differs from the aligned Qt kit binary\n")
         args.manifest.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     elif json.loads(args.manifest.read_text(encoding="utf-8")) != result:
         parser.exit(1, "APK, ABI or source revision differs from the build manifest\n")

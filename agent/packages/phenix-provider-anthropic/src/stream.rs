@@ -46,6 +46,7 @@ pub(crate) fn start(
             };
             match message.stop_reason {
                 Some(StopReason::EndTurn | StopReason::StopSequence) => {
+                    lock(&turn).finish(message);
                     return Ok((status, ModelOutput::Complete));
                 }
                 Some(StopReason::ToolUse) => {
@@ -79,6 +80,7 @@ fn usage(message: &Message) -> Usage {
             .map(|tokens| tokens + cached.unwrap_or(0) + written.unwrap_or(0)),
         output_tokens: count(Some(usage.output_tokens)),
         cached_input_tokens: cached,
+        cache_write_tokens: written,
         reasoning_tokens: usage
             .output_tokens_details
             .as_ref()

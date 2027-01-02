@@ -65,7 +65,7 @@ impl EditableWorkspace {
     }
 
     fn create_directories(&self, path: &str) -> Result<(), String> {
-        let mut dir = self.0.open(".", true)?;
+        let mut dir = self.0.directory(".")?;
         for part in path.split('/').filter(|part| *part != ".") {
             match fs::mkdirat(&dir, part, Mode::RWXU) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
@@ -93,7 +93,7 @@ impl EditableWorkspace {
         let parent = path.parent().and_then(Path::to_str).unwrap_or("");
         let dir = self
             .0
-            .open(if parent.is_empty() { "." } else { parent }, true)?;
+            .directory(if parent.is_empty() { "." } else { parent })?;
         let name = path.file_name().ok_or("invalid file name")?;
         fs::unlinkat(&dir, name, AtFlags::empty()).map_err(|error| error.to_string())?;
         Ok("Deleted".into())
@@ -124,7 +124,7 @@ impl EditableWorkspace {
         if self.1.is_some() {
             self.create_directories(parent)?;
         }
-        let dir = self.0.open(parent, true)?;
+        let dir = self.0.directory(parent)?;
         let mut nonce = [0_u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| "temporary name unavailable")?;
         let temporary = format!(".phenix-create-{:032x}", u128::from_ne_bytes(nonce));
@@ -172,7 +172,9 @@ impl EditableWorkspace {
             return Err("file exceeds edit limit".into());
         }
         let text = String::from_utf8(bytes).map_err(|_| "file is not UTF-8")?;
-        let position = text.find(&args.old).ok_or("expected text not found")?;
+        let position = text.find(&args.old).ok_or(
+            "expected text not found; give it as in the file, without the line numbers of a read",
+        )?;
         // Overlapping matches are also ambiguous.
         let next = position + text[position..].chars().next().unwrap().len_utf8();
         if text[next..].contains(&args.old) {
@@ -203,7 +205,10 @@ pub fn edit_tool() -> Tool {
         WRITABLE,
         |workspace: &EditableWorkspace, args: Edit| workspace.edit(args),
     )
-    .description("Replace one unique exact text match in an existing granted workspace file")
+    .description(
+        "Replace one unique exact text match in an existing granted workspace file. Leave out the \
+         line numbers that a read adds, such as 40|",
+    )
 }
 
 pub fn remove_tool() -> Tool {

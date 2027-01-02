@@ -67,6 +67,7 @@ pub(super) fn start(
                 sent => sent?,
             };
             if answer.calls.is_empty() {
+                lock(&turn).finish(answer);
                 return Ok((status, ModelOutput::Complete));
             }
             if let Some(tool) = lock(&turn).accept(answer)? {
@@ -167,6 +168,7 @@ impl Decoder {
                 input_tokens: usage["prompt_tokens"].as_u64(),
                 output_tokens: usage["completion_tokens"].as_u64(),
                 cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+                cache_write_tokens: usage["prompt_tokens_details"]["cache_write_tokens"].as_u64(),
                 reasoning_tokens: usage["completion_tokens_details"]["reasoning_tokens"].as_u64(),
             });
         }

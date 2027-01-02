@@ -87,10 +87,14 @@ impl Listener for Recorder {
                     Outcome::Failed(problem) => ("failed", Some(problem.message.clone())),
                 };
                 let stats = &result.stats;
+                let usage = &stats.usage;
                 let record = json!({
                     "type": "turn", "session": session, "from": state.from.remove(session),
                     "outcome": outcome, "problem": problem, "tools": stats.tool_calls,
                     "failed_tools": stats.failed_tools, "tokens": stats.tokens,
+                    "responses": stats.responses, "input": usage.input_tokens,
+                    "cached": usage.cached_input_tokens, "cache_written": usage.cache_write_tokens,
+                    "output": usage.output_tokens, "thinking": usage.reasoning_tokens,
                     "ms": stats.elapsed.as_millis() as u64,
                 });
                 self.write(state, record);

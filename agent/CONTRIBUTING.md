@@ -1,6 +1,6 @@
 # Contributing to Phenix AI
 
-Follow the [shared guide](https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md).
+Follow the [shared guide](https://github.com/matthis-k/phenix/blob/main/CONTRIBUTING.md).
 
 ## Phenix AI-specific checks
 
