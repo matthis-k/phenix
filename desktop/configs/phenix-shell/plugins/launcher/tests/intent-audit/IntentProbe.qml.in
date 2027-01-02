@@ -231,6 +231,16 @@ TestCase {
         }
     }
 
+    function test_prefix_without_text() {
+        for (const text of ["@file", "@file ", "@files", "@files "])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["files", "Type a file name, or ~/ to browse", false]]);
+        for (const text of ["@calc", "@calc ", "@calculator", "@calculator ", "="])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["calculator", "Type a calculation", false]]);
+        verify(search("@app ").rows.every(row => row.source === "desktop"));
+    }
+
     function browse(query, names, complete = true) {
         files.stopListing();
         verify(files.listFolder(query, () => {}));

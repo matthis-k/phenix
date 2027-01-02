@@ -29,7 +29,8 @@ ProcessBackendBase {
     priority: 60
     maxResults: 5
     routes: [
-        { pattern: "^@files?\\s+(.*)", priority: 60, combine: "exclusive", afterEmpty: "stop" },
+        { prefix: "@file", priority: 60, combine: "exclusive", afterEmpty: "stop" },
+        { prefix: "@files", priority: 60, combine: "exclusive", afterEmpty: "stop" },
         { pattern: "^~?/(.*)", priority: 60, combine: "exclusive", afterEmpty: "stop" }
     ]
 
@@ -51,7 +52,17 @@ ProcessBackendBase {
         if (intent && root.listing?.query !== rawQuery)
             return root.intentResults(intent, rawQuery);
         const path = FileIntent.browse(rawQuery, root.searchRoot);
-        return path ? root.folderResults(path, rawQuery) : null;
+        return path ? root.folderResults(path, rawQuery) : root.emptySearch(rawQuery);
+    }
+
+    // "@file" before anything to look for.
+    function emptySearch(rawQuery) {
+        const discovery = { request: rawQuery, score: 0.99 };
+        return root.backendRootDto([root.nodeDto({
+            id: "file:search-hint", kind: "status", icon: root.helpIcon,
+            label: qsTr("Type a file name, or ~/ to browse"), behavior: { selectable: false },
+            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }), meta: { discovery }
+        })], { behavior: { providerDiscovery: true } });
     }
 
     function cancelSearch(query, generation) {
