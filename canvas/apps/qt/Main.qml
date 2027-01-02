@@ -430,6 +430,7 @@ ApplicationWindow {
             return updated
         }),activePaletteName)
     }
+    function canvasHasContact(){return canvas.hasContact()}
     readonly property var documentSlots:canvas.documentPaint.slots||({})
     readonly property var documentSlotKeys:Object.keys(documentSlots)
     function documentSlot(key) {
