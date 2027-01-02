@@ -50,7 +50,7 @@ end
 local function joined(items)
   local parts = {}
   for _, item in ipairs(items) do
-    if #parts > 0 then table.insert(parts, { " · ", "Comment" }) end
+    if #parts > 0 then table.insert(parts, { " · ", "PhenixMuted" }) end
     table.insert(parts, item)
   end
   return parts
@@ -95,7 +95,7 @@ local function activity(status)
   elseif status.connection == "connecting" then
     return "DiagnosticWarn", "◌ connecting"
   elseif status.connection ~= "ready" then
-    return "Comment", "○ not connected"
+    return "PhenixMuted", "○ not connected"
   elseif status.asks then
     return "DiagnosticInfo", "◆ waiting for you"
   elseif waiting.waits(agent) then
@@ -114,7 +114,7 @@ local function activity(status)
   elseif status.execution_state == "failed" or agent.last == "failed" then
     return "DiagnosticError", "× last turn failed", agent.problem
   elseif status.execution_state == "stopped" or agent.last == "stopped" then
-    return "Comment", "○ stopped"
+    return "PhenixMuted", "○ stopped"
   end
   return "DiagnosticOk", "● ready"
 end
@@ -161,7 +161,7 @@ local function tab(surface, index, chat, title_width)
       or chat.unread and { "● ", "DiagnosticInfo" }
     if glyph then table.insert(parts, glyph) end
   end
-  table.insert(parts, { "│", "Comment" })
+  table.insert(parts, { "│", "PhenixMuted" })
   return clickable(surface, index, format(parts)), width_of(parts)
 end
 
@@ -201,7 +201,7 @@ local function tabs(surface, room)
       parts[index], total = value, total + width
     end
     if total <= room then
-      return table.concat(parts) .. clickable(surface, 0, segment("Comment", " + ")), total
+      return table.concat(parts) .. clickable(surface, 0, segment("PhenixMuted", " + ")), total
     end
   end
   local first, last = shown, shown
@@ -220,8 +220,8 @@ local function tabs(surface, room)
       end
     end
   end
-  if first > 1 then value, total = segment("Comment", "‹ ") .. value, total + 2 end
-  if last < #chats then value, total = value .. segment("Comment", " ›"), total + 2 end
+  if first > 1 then value, total = segment("PhenixMuted", "‹ ") .. value, total + 2 end
+  if last < #chats then value, total = value .. segment("PhenixMuted", " ›"), total + 2 end
   return value, total
 end
 
@@ -261,7 +261,7 @@ local function model_row(status, limit, width)
   local provider, model = (status.model_name or ""):match("^(.-) / ([^/].*)$")
   model = model or status.model_name
   local name = model and model ~= "" and { short(model, 40), "Special" } or { "Prompt", "Title" }
-  local billed = joined({ name, provider and { short(provider, 24), "Comment" } })
+  local billed = joined({ name, provider and { short(provider, 24), "PhenixMuted" } })
   if limit == nil or limit.label == nil then
     return row({ { billed, {} }, { { name }, {} },
       { { { short(name[1], width - 3), name[2] } }, {} } }, width)
@@ -300,7 +300,7 @@ local function next_message_row(status, limit, width)
     return row(choices, width)
   end
   local reset = limit and limit.reset
-    and { { "resets " .. limit.reset, limit.level == "low" and LEVELS.low or "Comment" } } or {}
+    and { { "resets " .. limit.reset, limit.level == "low" and LEVELS.low or "PhenixMuted" } } or {}
   if #along == 0 and #reset == 0 then return nil end
   return row({ { along, reset }, { {}, reset }, { along, {} } }, width)
 end
@@ -369,8 +369,8 @@ end
 
 ---The bar of the window with what is attached to the prompt.
 function M.attachments(count, width)
-  local title = { { "Attached", "WinBar" }, { " " .. count, "Comment" } }
-  local keys = { { "dd removes ", "Comment" } }
+  local title = { { "Attached", "WinBar" }, { " " .. count, "PhenixMuted" } }
+  local keys = { { "dd removes ", "PhenixMuted" } }
   local gap = width - width_of(title) - width_of(keys)
   if gap < 1 then return format(title) end
   return format(title) .. (" "):rep(gap) .. format(keys)

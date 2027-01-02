@@ -25,7 +25,8 @@ return scenario("follow agents in the conversation", {
   expect("✓ docs    done"),
   expect("lua/parser.lua  changed by docs, parser"),
   look(),
-  on("tester", "x"),
+  -- What waits for the user comes first, where the cursor is.
+  keys("x"),
   wait_for("✓ tester  stopped"),
 
   keys("t"),

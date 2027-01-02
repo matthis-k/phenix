@@ -75,6 +75,10 @@ impl Painter {
 
     fn glyphs(&self, canvas: &mut Canvas, text: &str, x: usize, y: usize, color: u32) {
         for character in text.chars().filter(|c| !c.is_whitespace()) {
+            if let Some(edges) = edges(character) {
+                self.bars(canvas, edges, x, y, color);
+                continue;
+            }
             let known = self.fonts.iter().find(|(font, _)| font.glyph_id(character).0 != 0);
             // Variation selectors and joiners have no picture of their own.
             let Some((font, scale)) = known else { continue };
@@ -93,6 +97,43 @@ impl Painter {
             }
         }
     }
+
+    /// Thin bars along the edges of a cell, which join with those of the next cells.
+    fn bars(&self, canvas: &mut Canvas, edges: Edges, x: usize, y: usize, color: u32) {
+        let (wide, high) = ((CELL / 8).max(1), (self.height / 8).max(1));
+        if edges.top {
+            canvas.fill(x, y, CELL, high, color);
+        }
+        if edges.bottom {
+            canvas.fill(x, y + self.height - high, CELL, high, color);
+        }
+        if edges.left {
+            canvas.fill(x, y, wide, self.height, color);
+        }
+        if edges.right {
+            canvas.fill(x + CELL - wide, y, wide, self.height, color);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Edges {
+    top: bool,
+    bottom: bool,
+    left: bool,
+    right: bool,
+}
+
+/// The characters of a border at the outer edge. Terminals draw them on their
+/// own, because few fonts have the corners.
+fn edges(character: char) -> Option<Edges> {
+    Some(Edges {
+        top: matches!(character, '▔' | '🭽' | '🭾'),
+        bottom: matches!(character, '▁' | '🭼' | '🭿'),
+        left: matches!(character, '▏' | '🭽' | '🭼'),
+        right: matches!(character, '▕' | '🭾' | '🭿'),
+    })
+    .filter(|edges| edges.top || edges.bottom || edges.left || edges.right)
 }
 
 enum Pass {

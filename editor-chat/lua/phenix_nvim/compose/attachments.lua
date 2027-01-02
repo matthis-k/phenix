@@ -76,7 +76,7 @@ local function highlight(view)
       vim.api.nvim_buf_set_extmark(view.buffer, namespace, title.row, title.first,
         { end_col = last, hl_group = group, priority = priority })
     end
-    mark(title.last, "Comment", 100)
+    mark(title.last, "PhenixMuted", 100)
     mark(title.marker, "PhenixReferenceMark", 110)
     if id == view.pointed then mark(title.last, "PhenixReference", 120) end
   end

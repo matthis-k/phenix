@@ -880,10 +880,8 @@ end
 ---@return boolean whether there is one
 function M.focus_permission(session_id)
   for _, entry in pairs(state.permissions) do
-    local buffer = entry.session == session_id and entry.dialog and entry.dialog.buffer
-    local win = buffer and vim.fn.win_findbuf(buffer)[1]
-    if win ~= nil then
-      vim.api.nvim_set_current_win(win)
+    if entry.session == session_id and entry.dialog and entry.dialog.focus then
+      entry.dialog.focus()
       return true
     end
   end
@@ -1197,9 +1195,9 @@ function M.choose_effort(options, callback)
       if options.level == "default" then apply(nil)
       elseif options.level == nil then
         local names = vim.list_extend({ "default" }, efforts)
-        vim.ui.select(names, { prompt = "Effort of " .. label, format_item = function(level)
-          return level .. (level == (wanted.effort or "default") and "  ✓" or "")
-        end }, function(level)
+        vim.ui.select(names, { prompt = "Effort of " .. label, phenix = {
+          current = function(level) return level == (wanted.effort or "default") end,
+        } }, function(level)
           if level == nil then callback(nil, { kind = "cancelled", message = "Effort unchanged" })
           else apply(level ~= "default" and level or nil) end
         end)

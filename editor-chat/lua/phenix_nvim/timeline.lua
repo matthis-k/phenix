@@ -1,11 +1,11 @@
 -- Everything that an orchestrator and its agents said and did, in the order of
 -- time, one line each.
 local agents = require("phenix_nvim.agents")
-local live_float = require("phenix_nvim.live_float")
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 local runtime = require("phenix_nvim.runtime")
 local theme = require("phenix_nvim.transcript.theme")
 local tool_view = require("phenix_nvim.transcript.tool_view")
+local view = require("phenix_nvim.ui.view")
 
 local M = {}
 
@@ -84,7 +84,7 @@ local function row_of(entry, open, name_width, started, width)
   local mode = open and "human" or "compact"
   local clock = entry.time > 0 and os.date("%H:%M:%S", math.floor(entry.time / 1000)) or "   –    "
   local name = rows.truncate(entry.from, name_width)
-  local row = { { " " .. clock .. " ", "Comment" }, { name, name_color(entry.from, started) },
+  local row = { { " " .. clock .. " ", "PhenixMuted" }, { name, name_color(entry.from, started) },
     { (" "):rep(name_width - vim.fn.strdisplaywidth(name)) } }
   local details = {}
   if node.kind == "tool" then
@@ -97,7 +97,7 @@ local function row_of(entry, open, name_width, started, width)
   else
     row[#row + 1] = { open and " ▾ " or " ▸ ", "PhenixToolMarker" }
     if entry.to then
-      vim.list_extend(row, { { "→ ", "Comment" }, { entry.to .. "  ", name_color(entry.to, started) } })
+      vim.list_extend(row, { { "→ ", "PhenixMuted" }, { entry.to .. "  ", name_color(entry.to, started) } })
     end
     row[#row + 1] = { open and "" or rows.preview(entry.text), node.kind == "diagnostic" and "DiagnosticWarn" or nil }
     if entry.from == "You" then row.fill = "PhenixUserMessage" end
@@ -124,9 +124,9 @@ function M.open(root)
     return vim.tbl_filter(function(session) return session.transcript ~= nil end, result)
   end
 
-  local function draw(width)
-    local all = sessions()
-    if #all == 0 then return { { { " This chat is empty.", "Comment" }, key = "" } } end
+  local function draw(self)
+    local all, width = sessions(), self.width()
+    if #all == 0 then return { rows = { { { " This chat is empty.", "PhenixMuted" }, key = "" } } } end
     local started, name_width = all[1].transcript.started, #ROOT
     for _, session in ipairs(all) do
       name_width = math.max(name_width, vim.fn.strdisplaywidth(session.name))
@@ -146,48 +146,50 @@ function M.open(root)
     local bar = { only and "only " .. only or "everyone" }
     if untimed then bar[#bar + 1] = "older turns have no time, so they stand first, one agent after the other" end
     for name, problem in pairs(problems) do bar[#bar + 1] = name .. " is missing: " .. problem end
-    return result, table.concat(bar, " · ")
+    return { rows = result, bar = { { table.concat(bar, " · "), "PhenixMuted" } } }
   end
 
-  local float
-  float = live_float.open({ title = "Timeline", filetype = "phenix-timeline", tail = true,
-    width = vim.o.columns - 6, height = vim.o.lines - 6,
-    footer = "Enter whole text   f only this agent   gd its chat   a agents   q close" }, draw)
-  float.map({
-    ["<CR>"] = function(row)
-      if not row or not row.entry then return end
-      local key = row.entry.session .. row.entry.node.id
-      opened[key] = not opened[key] or nil
-      -- The cursor goes to the line that opened, also from inside.
-      for index, shown in ipairs(float.rows) do
-        if shown.key == key then vim.api.nvim_win_set_cursor(float.win, { index, 0 }) end
-      end
-      float.refresh()
-    end,
-    f = function(row)
-      local entry = row and row.entry
-      only = only == nil and entry and (entry.node.agent or entry.to or entry.from) or nil
-      float.refresh()
-    end,
-    gd = function(row)
-      if not row or not row.entry then return end
-      local session = row.entry.session
-      for id, agent in pairs(runtime.workers(root)) do
-        if agent.name == row.entry.node.agent then session = id end
-      end
-      float.close()
-      agents.open(session)
-    end,
-    a = function()
-      float.close()
-      require("phenix_nvim.actions").show_agents()
-    end,
+  local shown = view.open({
+    title = "Timeline",
+    filetype = "phenix-timeline",
+    reading = true,
+    tail = true,
+    height = math.huge,
+    width = math.huge,
+    subscribe = agents.subscribe,
+    draw = draw,
+    keys = {
+      { "<CR>", "whole text", function(self, row)
+        if not row or not row.entry then return end
+        local key = row.entry.session .. row.entry.node.id
+        opened[key] = not opened[key] or nil
+        -- The cursor goes to the line that opened, also from inside.
+        self.select(key)
+        self.refresh()
+      end },
+      { "f", "only this agent", function(self, row)
+        local entry = row and row.entry
+        only = only == nil and entry and (entry.node.agent or entry.to or entry.from) or nil
+        self.refresh()
+      end, help = "only this agent, or everyone again" },
+      { "gd", "its chat", function(self, row)
+        if not row or not row.entry then return end
+        local session = row.entry.session
+        for id, agent in pairs(runtime.workers(root)) do
+          if agent.name == row.entry.node.agent then session = id end
+        end
+        self.finish(function() agents.open(session) end)
+      end },
+      { "a", "agents", function(self)
+        self.finish(function() require("phenix_nvim.actions").show_agents() end)
+      end },
+    },
   })
   runtime.follow_workers(root, nil, function(id, problem)
     problems[(runtime.agent(id) or {}).name or id] = problem.message or "it could not be loaded"
-    float.refresh()
+    shown.refresh()
   end)
-  return float
+  return shown
 end
 
 return M

@@ -26,10 +26,11 @@ package.loaded["phenix_nvim.runtime"] = runtime
 package.loaded["phenix_nvim.sessions"] = nil
 session_title.reset()
 
-local selected_items, selected_callback
+local selected_items, selected_labels, selected_callback
 local original_select = vim.ui.select
 vim.ui.select = function(items, options, callback)
   selected_items, selected_callback = items, callback
+  selected_labels = vim.tbl_map(options.format_item, items)
   assert(options.prompt == "Phenix sessions")
 end
 local sessions = require("phenix_nvim.sessions")
@@ -37,7 +38,7 @@ local picked, pick_error
 sessions.choose(function(value, error)
   picked, pick_error = value, error
 end)
-assert(vim.deep_equal(selected_items, { "session 1", "session 2" }))
+assert(vim.deep_equal(selected_labels, { "session 1", "session 2" }))
 selected_callback(nil)
 assert(picked == nil and pick_error == nil and #resume_calls == 0)
 sessions.choose(function(value, error)
@@ -52,7 +53,7 @@ vim.notify = function(message) notify_message = message end
 picked, pick_error = nil, nil
 runtime.list_sessions = function(callback) callback({ sessions = {}, partial = true }) end
 sessions.choose(function(value, error) picked, pick_error = value, error end)
-assert(vim.deep_equal(selected_items, { "session 1", "session 2" }))
+assert(vim.deep_equal(selected_labels, { "session 1", "session 2" }))
 selected_callback(selected_items[1])
 assert(picked == "opaque-a" and pick_error == nil and resume_calls[2] == "opaque-a")
 notify_message = nil

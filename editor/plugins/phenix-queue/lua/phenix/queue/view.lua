@@ -119,7 +119,9 @@ function M.open()
   if buffer == nil or not vim.api.nvim_buf_is_valid(buffer) then create() end
   win = vim.api.nvim_open_win(buffer, true, { split = "left", win = -1, width = WIDTH })
   for name, value in pairs({ number = false, relativenumber = false, signcolumn = "no", foldcolumn = "0",
-    statuscolumn = "", wrap = false, cursorline = true, winfixwidth = true, list = false }) do
+    statuscolumn = "", wrap = false, cursorline = true, winfixwidth = true, list = false,
+    -- A key for the next buffer must not put a file into this narrow window.
+    winfixbuf = true }) do
     vim.wo[win][0][name] = value
   end
   M.render()

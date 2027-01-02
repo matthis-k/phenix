@@ -135,6 +135,15 @@ function M.transcript(session_id)
   return known.nodes
 end
 
+---Hear about changes of any session.
+---@param changed fun()
+---@return fun() stop
+function M.subscribe(changed)
+  return runtime.on_event(function(kind)
+    if kind == "sessions" or kind == "status" then changed() end
+  end)
+end
+
 ---Go to the chat of a session, and to its question if it has one.
 function M.open(session_id)
   require("phenix_nvim.actions").load_session(session_id, function() runtime.focus_permission(session_id) end)

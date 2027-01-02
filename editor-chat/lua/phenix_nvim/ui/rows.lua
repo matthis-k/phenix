@@ -1,5 +1,4 @@
--- Rows of the transcript: what a view of a tool call returns, and how that
--- becomes text and highlights.
+-- Rows of text with highlight groups, as every list and the transcript draws them.
 local M = {}
 
 ---A piece of a row and its highlight group.
@@ -16,8 +15,9 @@ local function width_of(text)
   return vim.fn.strdisplaywidth(text)
 end
 
----@param chunks phenix.Chunk[]
-local function total(chunks)
+---The cells that chunks take.
+---@param chunks phenix.Chunk[]?
+function M.width(chunks)
   local width = 0
   for _, chunk in ipairs(chunks or {}) do
     width = width + width_of(chunk[1])
@@ -46,6 +46,32 @@ end
 function M.clean(text)
   text = tostring(text):gsub("\27%[[0-9;?]*%a", ""):gsub("\r\n", "\n"):gsub("\t", "    ")
   return (text:gsub("[%z\1-\9\11-\31\127]", "�"))
+end
+
+---The lines of a text in at most `width` cells. Every character stays, so a path
+---without spaces is cut into pieces instead of being shortened.
+---@return string[]
+function M.wrap(text, width)
+  width = math.max(1, width)
+  local lines = {}
+  for _, paragraph in ipairs(vim.split(M.clean(text), "\n", { plain = true })) do
+    local line, used = "", 0
+    for index = 0, vim.fn.strchars(paragraph) - 1 do
+      local character = vim.fn.strcharpart(paragraph, index, 1)
+      local cells = width_of(character)
+      if used + cells > width then
+        local before, after = line:match("^(.* )([^ ]*)$")
+        if before and width_of(before) >= width / 2 then
+          lines[#lines + 1], line, used = before, after, width_of(after)
+        else
+          lines[#lines + 1], line, used = line, "", 0
+        end
+      end
+      line, used = line .. character, used + cells
+    end
+    lines[#lines + 1] = line
+  end
+  return lines
 end
 
 ---The first line with words, for a summary.
@@ -79,7 +105,7 @@ function M.text(text, options)
     rows[index] = { { lines[index], options.group }, fill = options.fill, markdown = options.markdown }
   end
   if #lines > limit then
-    rows[#rows + 1] = { { ("… %d more lines, 3 shows all"):format(#lines - limit), "Comment" } }
+    rows[#rows + 1] = { { ("… %d more lines, 3 shows all"):format(#lines - limit), "PhenixMuted" } }
   end
   return rows
 end
@@ -93,7 +119,7 @@ function M.fit(row, width)
     result[index] = nil
   end
   result.right = nil
-  local room = width - total(row.right) - (row.right and 2 or 0)
+  local room = width - M.width(row.right) - (row.right and 2 or 0)
   local used = 0
   for _, chunk in ipairs(row) do
     local text = M.clean(chunk[1]):gsub("\n", " ")
@@ -105,7 +131,7 @@ function M.fit(row, width)
     result[#result + 1] = { text, chunk[2] }
   end
   if row.right then
-    result[#result + 1] = { (" "):rep(math.max(1, width - used - total(row.right) - 1)) }
+    result[#result + 1] = { (" "):rep(math.max(1, width - used - M.width(row.right) - 1)) }
     vim.list_extend(result, row.right)
   end
   return result

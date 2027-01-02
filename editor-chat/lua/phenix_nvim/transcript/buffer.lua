@@ -3,7 +3,7 @@ local disclosure = require("phenix_nvim.disclosure")
 local image = require("phenix_nvim.image")
 local pictures = require("phenix_nvim.pictures")
 local reference = require("phenix_nvim.reference")
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 local tool_view = require("phenix_nvim.transcript.tool_view")
 require("phenix_nvim.transcript.theme")
 require("phenix_nvim.transcript.views")
@@ -573,7 +573,7 @@ local function style_user_extras(view, node, start_row, lines)
         mime_type = entry.picture.mime_type, max_rows = PICTURE_ROWS, width = picture_width(view) })
     end
     vim.api.nvim_buf_set_extmark(target, style_namespace, first + index - 1, 0,
-      { end_col = #entry.line, hl_group = "Comment", priority = 111 })
+      { end_col = #entry.line, hl_group = "PhenixMuted", priority = 111 })
     if entry.target ~= nil then
       markers[#markers + 1] = entry.target
     end
@@ -593,7 +593,7 @@ local function style_user_extras(view, node, start_row, lines)
         end
         if index > text_row then
           vim.api.nvim_buf_set_extmark(target, style_namespace, start_row + index - 1, last,
-            { virt_text = { { reference.hint(wanted), "Comment" } }, virt_text_pos = "inline" })
+            { virt_text = { { reference.hint(wanted), "PhenixMuted" } }, virt_text_pos = "inline" })
         end
         first, last = line:find(marker, last + 1, true)
       end
@@ -741,7 +741,7 @@ function M.draw_queued(view)
     if vim.fn.strdisplaywidth(body) > room then
       body = vim.fn.strcharpart(body, 0, room) .. "…"
     end
-    table.insert(lines, { { "Waiting: ", "DiagnosticWarn" }, { body, "Comment" } })
+    table.insert(lines, { { "Waiting: ", "DiagnosticWarn" }, { body, "PhenixMuted" } })
   end
   if #lines > 0 then
     vim.api.nvim_buf_set_extmark(target, queue_namespace, vim.api.nvim_buf_line_count(target) - 1, 0,
@@ -945,7 +945,7 @@ local function style_node(view, node, start_row, lines)
     fill(bad and "PhenixFailure" or "PhenixWarning")
     title(bad and "DiagnosticError" or "DiagnosticWarn")
   else
-    title(node.kind == "review" and "DiagnosticInfo" or "Comment")
+    title(node.kind == "review" and "DiagnosticInfo" or "PhenixMuted")
   end
 end
 

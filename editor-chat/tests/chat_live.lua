@@ -80,7 +80,7 @@ frontend.disconnect()
 assert(not projection(), "old projection survived disconnect")
 local original_select = vim.ui.select
 vim.ui.select = function(items, opts, cb)
-  assert(opts.prompt == "Phenix sessions" and #items == 1 and vim.startswith(items[1], greeting:sub(1, 20)))
+  assert(opts.prompt == "Phenix sessions" and #items == 1 and vim.startswith(opts.format_item(items[1]), greeting:sub(1, 20)))
   cb(items[1])
 end
 vim.cmd("Phenix session select")

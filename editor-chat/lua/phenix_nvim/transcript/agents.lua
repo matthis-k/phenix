@@ -1,6 +1,6 @@
 -- The work with agents after a prompt, in one line of the chat: how many work and
 -- what they do. The list and the timeline have the rest.
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 local theme = require("phenix_nvim.transcript.theme")
 
 local M = {}
@@ -41,7 +41,7 @@ function M.rows(group, projection, workers, width)
     return { worker.name, theme.agent(projection.started[worker.name]) }
   end
   local function add(...)
-    if #row > 2 then row[#row + 1] = { " · ", "Comment" } end
+    if #row > 2 then row[#row + 1] = { " · ", "PhenixMuted" } end
     vim.list_extend(row, { ... })
   end
   -- Who needs the user, by name, then how many work and what they do.
@@ -55,7 +55,7 @@ function M.rows(group, projection, workers, width)
   local first = true
   for _, worker in ipairs(busy) do
     if worker.kind == "running" then
-      vim.list_extend(row, { { first and "   " or " · ", "Comment" }, name(worker), { ": " .. worker.doing, "Comment" } })
+      vim.list_extend(row, { { first and "   " or " · ", "PhenixMuted" }, name(worker), { ": " .. worker.doing, "PhenixMuted" } })
       first = false
     end
   end

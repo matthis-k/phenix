@@ -23,9 +23,9 @@ function M.choose_model(client, session_or_callback, callback, select_ui)
     (select_ui or vim.ui.select)(options, {
       prompt = "Phenix model",
       format_item = function(item)
-        local marker = item.id == catalog.selected and "✓ " or "  "
-        return marker .. (item.name or item.id)
+        return item.name or item.id
       end,
+      phenix = { current = function(item) return item.id == catalog.selected end },
     }, function(item)
       if not item then
         callback(nil, { kind = "cancelled", message = "Model selection cancelled" })

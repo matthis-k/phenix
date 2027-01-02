@@ -2,7 +2,7 @@ vim.deprecate = function(name)
   error("deprecated API: " .. name)
 end
 local buffer = require("phenix_nvim.transcript.buffer")
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 local tool_view = require("phenix_nvim.transcript.tool_view")
 local key = {}
 local projection = { order = { "first", "middle", "last" }, nodes = {} }

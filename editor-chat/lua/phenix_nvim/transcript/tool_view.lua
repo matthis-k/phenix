@@ -1,7 +1,7 @@
 -- How tool calls look in the transcript. Each tool can have a view of its own;
 -- the ones that come with the chat are in `views.lua` and use the same
 -- `register` as any other plugin.
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 
 local M = {}
 
@@ -91,7 +91,7 @@ local function plain_details(call, limit)
   elseif call.input ~= nil then
     add("input", call.input)
   else
-    result[1] = { { "input: ", "PhenixToolLabel" }, { "the agent did not send it", "Comment" } }
+    result[1] = { { "input: ", "PhenixToolLabel" }, { "the agent did not send it", "PhenixMuted" } }
   end
   local out, err = M.output(call)
   if out ~= nil then
@@ -113,7 +113,7 @@ local plain = {
       input = key ~= nil and next(input, key) == nil and input[key] or nil
     end
     return { { call.name, "PhenixToolName" },
-      { input ~= nil and "  " .. rows.first_line(readable(input)) or "", "Comment" } }
+      { input ~= nil and "  " .. rows.first_line(readable(input)) or "", "PhenixMuted" } }
   end,
   details = function(call) return plain_details(call, LIMIT) end,
 }
@@ -172,7 +172,7 @@ function M.details(node, mode)
     return ask("details", call)
   end
   local where = call.environment and ("  in " .. call.environment) or ""
-  local result = { { { "tool: ", "PhenixToolLabel" }, { call.name }, { where, "Comment" } } }
+  local result = { { { "tool: ", "PhenixToolLabel" }, { call.name }, { where, "PhenixMuted" } } }
   return vim.list_extend(result, plain_details(call))
 end
 

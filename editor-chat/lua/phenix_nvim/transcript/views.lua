@@ -1,6 +1,6 @@
 -- Views for the tools that are common. Another plugin replaces one of them with
 -- `require("phenix_nvim").tool_view(name, view)`.
-local rows = require("phenix_nvim.transcript.rows")
+local rows = require("phenix_nvim.ui.rows")
 local tool_view = require("phenix_nvim.transcript.tool_view")
 
 local OUTPUT = 14
@@ -32,7 +32,7 @@ end
 
 local function named(verb, subject, more)
   return { { verb .. " ", "PhenixToolName" }, { rows.first_line(subject), "PhenixToolSubject" },
-    { more and "  " .. more or "", "Comment" } }
+    { more and "  " .. more or "", "PhenixMuted" } }
 end
 
 -- What a tool answered, or that there is nothing yet.
@@ -47,7 +47,7 @@ local function answer(call, options)
     vim.list_extend(result, rows.text(err, { limit = OUTPUT, group = "DiagnosticWarn" }))
   end
   if #result == 0 then
-    result[1] = { { call.state == "running" and "running…" or "no output", "Comment" } }
+    result[1] = { { call.state == "running" and "running…" or "no output", "PhenixMuted" } }
   end
   return result
 end
@@ -142,7 +142,7 @@ local function change(old, new)
   if #result > CHANGE + 1 then
     local left = #result - CHANGE
     result = vim.list_slice(result, 1, CHANGE)
-    result[#result + 1] = { { ("… %d more lines, 3 shows all"):format(left), "Comment" } }
+    result[#result + 1] = { { ("… %d more lines, 3 shows all"):format(left), "PhenixMuted" } }
   end
   return result, added, removed
 end
@@ -212,12 +212,12 @@ tool_view.register("agent-stop", {
 })
 
 tool_view.register("agent-list", {
-  summary = function() return { { "· looked at its agents", "Comment" } } end,
+  summary = function() return { { "· looked at its agents", "PhenixMuted" } } end,
 })
 
 tool_view.register("agent-models", {
   summary = function(call)
     local search = argument(call, "search")
-    return { { "· looked for models" .. (search ~= "" and ": " .. rows.first_line(search) or ""), "Comment" } }
+    return { { "· looked for models" .. (search ~= "" and ": " .. rows.first_line(search) or ""), "PhenixMuted" } }
   end,
 })
