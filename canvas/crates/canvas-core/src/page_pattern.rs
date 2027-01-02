@@ -201,7 +201,9 @@ pub fn edit_lattice(grid: PaperGrid, pattern: PaperPattern, patch: &Value) -> Op
         let from = if pattern == PaperPattern::Ruled { y } else { x };
         (x, y) = (x * spacing / from, y * spacing / from);
     }
-    let [x, y] = [units("width").unwrap_or(x), units("height").unwrap_or(y)].map(|side| side.clamp(MIN_SIDE, MAX_SIDE));
+    let [x, y] = [units("width").unwrap_or(x), units("height").unwrap_or(y)]
+        // Millimetres must not turn 24 units into 23.999999999999996.
+        .map(|side| ((side * 1e10).round() / 1e10).clamp(MIN_SIDE, MAX_SIDE));
     PaperGrid::from_pattern(pattern, x, y)
 }
 
