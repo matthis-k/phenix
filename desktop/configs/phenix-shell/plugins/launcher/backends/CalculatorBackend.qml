@@ -38,6 +38,7 @@ LauncherBackendBase {
     }
 
     function rootNode(query, context) {
+        if (root.isEmptyScope(query, context)) return root.hintRoot(qsTr("Type a calculation"), context);
         return root.backendRootDto(resultNodes(query, context), {
             behavior: { requestBoundResults: true, providerDiscovery: true }
         });
@@ -48,11 +49,6 @@ LauncherBackendBase {
     function resultNodes(query, context) {
         const explicitlyScoped = !!(context && context.directive && context.directive.active
             && (context.directive.backendIds || []).includes(root.backendId));
-        if (explicitlyScoped && !query?.raw?.trim()) return [root.node({
-            id: "calculator:hint", kind: "status", label: qsTr("Type a calculation"), icon: root.helpIcon,
-            behavior: { selectable: false }, evaluationProfile: EvalProfiles.calculatorProfile(),
-            meta: { discovery: { request: context.directive.raw, score: 0.99 } }
-        })];
         if (!query) return [];
         const terms = (query.tokens || []).map(token => token.normalized).filter(Boolean);
         const candidates = provider.search({ text: query.raw, tokens: terms, explicitlyScoped: explicitlyScoped });

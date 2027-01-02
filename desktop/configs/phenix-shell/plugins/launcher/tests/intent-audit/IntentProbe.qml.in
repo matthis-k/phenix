@@ -238,7 +238,72 @@ TestCase {
         for (const text of ["@calc", "@calc ", "@calculator", "@calculator ", "="])
             compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
                 [["calculator", "Type a calculation", false]]);
-        verify(search("@app ").rows.every(row => row.source === "desktop"));
+        for (const text of ["@app", "@app ", "@apps"])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["desktop", "Type the name of an app", false]]);
+        for (const text of ["@web", "@web "])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["web", "Type something to search the web for", false]]);
+    }
+
+    function test_colon_lists_groups_that_open() {
+        const rows = search(":").rows;
+        for (const title of ["Audio", "Brightness", "Dashboard", "Networking", "Phenix", "Power Mode", "Session"]) {
+            const row = rows.find(item => item.title === title);
+            verify(row && row.selectable, title);
+            const query = row.metadata.replaceQuery;
+            compare(query, ":" + title.toLowerCase() + " ");
+            verify(search(query).rows.some(item => item.title === title), query);
+        }
+    }
+
+    // CommandExecutor gives payloads with a service to that service, and only
+    // the others to the backend, which runs these.
+    function test_phenix_actions_reach_the_backend() {
+        const payloads = [];
+        const collect = node => {
+            payloads.push(...[node.action].concat(Object.values(node.switchActions || {}))
+                .map(action => action?.payload ?? action).filter(Boolean));
+            (node.children || []).forEach(collect);
+        };
+        actions.phenixActions.roots({}).forEach(collect);
+        verify(payloads.length >= 5);
+        for (const action of payloads) {
+            compare(action.service, undefined, JSON.stringify(action));
+            verify(["exec", "terminal", "devmode"].includes(action.op), JSON.stringify(action));
+        }
+    }
+
+    Audio.AudioModels { id: audioModels }
+    function test_playing_and_recording_streams() {
+        const node = (id, isSink, isStream) => ({ id, isSink, isStream, audio: {} });
+        const nodes = [node("speakers", true, false), node("microphone", false, false),
+            node("player", true, true), node("recorder", false, true)];
+        const ids = name => audioModels[name](nodes).map(item => item.id);
+        compare(ids("audioSinks"), ["speakers"]);
+        compare(ids("audioSources"), ["microphone"]);
+        compare(ids("outputStreams"), ["player"]);
+        compare(ids("inputStreams"), ["recorder"]);
+    }
+
+    function test_mute_outputs_and_unmute() {
+        commandRecorder.calls = [];
+        const titles = ["mute", "unmute", "mute usb headset", "unmute firefox"].map(text => {
+            verify(runSystem(text, false).success, text);
+            return search(text).rows[0].title;
+        });
+        compare(titles, ["Mute Built-in Speakers", "Unmute Built-in Speakers", "Mute USB Headset", "Unmute Firefox"]);
+        compare(commandRecorder.calls, [
+            { service: "audio", op: "setMuted", nodeId: "speakers", muted: true },
+            { service: "audio", op: "setMuted", nodeId: "speakers", muted: false },
+            { service: "audio", op: "setMuted", nodeId: "usb", muted: true },
+            { service: "audio", op: "setApplicationMuted", applicationKey: "id:org.mozilla.firefox", muted: false }
+        ]);
+    }
+
+    function test_audio_lists_outputs_and_apps() {
+        const group = search(":audio ").rows.find(row => (row.children || []).length);
+        compare(group.children.map(row => row.title).sort(), ["Built-in Speakers", "Firefox", "USB Headset"]);
     }
 
     function browse(query, names, complete = true) {
@@ -923,7 +988,7 @@ TestCase {
             compare(rows[0].actions[0].payload.entryId, "firefox.desktop", q);
             compare(rows[0].children.length, q.endsWith(" ") ? 2 : 0, q);
         }
-        const mute = search("firefox mute").rows[0].children[0];
+        const mute = search("firefox mute").rows[0];
         compare(mute.title, "Mute Firefox");
         compare(mute.defaultAction.id, "on");
         compare(mute.actions.find(action => action.id === "on").payload.nodeId, "firefox");

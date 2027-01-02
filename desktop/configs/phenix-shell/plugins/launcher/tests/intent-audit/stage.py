@@ -12,7 +12,7 @@ for name in ("logic", "policies", "backends", "worker", "providers"):
 shutil.copy(source / "PolicyRegistry.qml", launcher)
 shutil.copytree(source.parents[1] / "utils", launcher.parents[1] / "utils")
 for name in ("network/NetworkActions.qml", "network/WifiConnectQuery.js", "vpn/VpnActions.qml", "vpn/VpnConnectQuery.js", "bluetooth/BluetoothActions.qml", "bluetooth/BluetoothDeviceQuery.js",
-             "audio/AudioActions.qml", "notifications/NotificationActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
+             "audio/AudioActions.qml", "audio/AudioModels.qml", "notifications/NotificationActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
     (launcher.parent / name).parent.mkdir(exist_ok=True)
     shutil.copy(source.parent / name, launcher.parent / name)
 (launcher / "qmldir").write_text("singleton PolicyRegistry 1.0 PolicyRegistry.qml\n")
