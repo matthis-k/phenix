@@ -364,6 +364,21 @@ fn permissions(root: &Path) -> Sandboxes {
     sandboxes
 }
 
+fn test_skills() -> phenix_skills::Collection {
+    const PLAN: &str = "---\nname: plan\ndescription: Plan it\ndisable-model-invocation: true\n\
+                        ---\nCall the Skill tool with \"ask\".";
+    const ASK: &str = "---\nname: ask\ndescription: Use when unsure\n---\nAsk one question.";
+    let skills = &[
+        ("plan", &[("SKILL.md", PLAN)][..]),
+        ("ask", &[("SKILL.md", ASK)]),
+    ];
+    const ALL: &[(&str, phenix_skills::Files)] = &[
+        ("plan", &[("SKILL.md", PLAN)]),
+        ("ask", &[("SKILL.md", ASK)]),
+    ];
+    phenix_skills::Collection::embedded("test", ALL)
+}
+
 /// Load the plugins, as every start of the program does.
 fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command): (&str, &str)) {
     let mut catalog = phenix_plugin::PluginCatalog::new();
@@ -378,7 +393,10 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
     let limits = r#"{"running": 2}"#;
     let agents = phenix_orchestrator::agents(limits).unwrap();
     let review = phenix_orchestrator::review(r#"{"rounds": 3}"#).unwrap();
+    let skills = phenix_skills::skills(r#"{"user": [], "kinds": ["agent"]}"#).unwrap();
     let loaded = [
+        load("skills", Box::new(skills)),
+        load("test-skills", Box::new(test_skills())),
         load("agents", Box::new(agents)),
         load("review", Box::new(review)),
         load("shell", Box::new(phenix_orchestrator::shell().unwrap())),
@@ -2108,4 +2126,49 @@ fn an_agent_that_only_reads_has_no_shell() {
     };
     assert!(tools(MAIN).contains(&"shell".into()));
     assert!(!tools("reader").contains(&"shell".into()));
+}
+
+#[test]
+fn a_chat_loads_the_skill_that_the_user_started_and_the_ones_that_it_names() {
+    let test = Test::new("skills", |session, text| match (session, text) {
+        (MAIN, "/plan a shed") => Act::Call("skill", json!({"name": "plan"})),
+        (MAIN, text) if text.starts_with("Call the Skill tool") => {
+            Act::Call("skill", json!({"name": "ask"}))
+        }
+        (MAIN, "Ask one question.") => Act::Call(
+            "agent-start",
+            json!({"name": "helper", "task": "/plan alone"}),
+        ),
+        ("helper", "error: only the user can start \"plan\"") => say("refused"),
+        ("helper", _) => Act::Call("skill", json!({"name": "plan"})),
+        _ => say("done"),
+    });
+    test.write("/plan a shed");
+    test.turn();
+    let first = &test.exchanges(MAIN)[0];
+    let seen = first.context.as_ref().unwrap();
+    assert!(seen.instructions.contains("- ask: Use when unsure"));
+    // The task of an agent is not a message of the user.
+    test.wait(|| test.exchanges("helper").iter().any(|e| e.sent == "refused"));
+    let agent = &test.exchanges("helper")[0];
+    let seen = agent.context.as_ref().unwrap();
+    assert!(seen.instructions.contains("- ask:") && !seen.instructions.contains("- plan:"));
+    let log = fs::read_dir(test.root.join("log")).unwrap();
+    let log: String = log
+        .map(|file| fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect();
+    let uses: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|record: &Value| record["type"] == "skill")
+        .collect();
+    let named = |index: usize| (&uses[index]["skill"], &uses[index]["named_by_user"]);
+    assert_eq!(named(0), (&json!("plan"), &json!(true)));
+    assert_eq!(named(1), (&json!("ask"), &json!(false)));
+    assert!(
+        uses[2]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("only the user")
+    );
 }

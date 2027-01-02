@@ -16,6 +16,7 @@ members = [
   "packages/phenix-history",
   "packages/phenix-tools-local",
   "packages/phenix-sessions",
+  "packages/phenix-skills",
   "packages/phenix-credentials",
   "packages/phenix-credentials-secret-service",
   "packages/phenix-provider",

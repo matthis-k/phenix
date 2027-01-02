@@ -17,6 +17,7 @@ phenix-frontend-terminal = { path = "../phenix-frontend-terminal" }
 phenix-history = { path = "../phenix-history" }
 phenix-tools-local = { path = "../phenix-tools-local" }
 phenix-orchestrator = { path = "../phenix-orchestrator" }
+phenix-skills = { path = "../phenix-skills" }
 phenix-provider = { path = "../phenix-provider" }
 phenix-provider-anthropic = { path = "../phenix-provider-anthropic" }
 phenix-provider-claude-code = { path = "../phenix-provider-claude-code" }

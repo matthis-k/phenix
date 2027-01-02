@@ -33,6 +33,11 @@
 
     # Keeps its own nixpkgs so that Hyprland's binary cache applies.
     hyprland.url = "github:hyprwm/Hyprland/v0.57.2";
+    # Published agent skills, used as they are. Its license is MIT.
+    skills-mattpocock = {
+      url = "git+https://github.com/mattpocock/skills?shallow=1";
+      flake = false;
+    };
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
       inputs.nixpkgs.follows = "nixpkgs";

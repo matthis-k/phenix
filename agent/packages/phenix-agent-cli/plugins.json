@@ -45,6 +45,23 @@
       "command.run"
     ]
   },
+  "session.skills": {
+    "package": "phenix-skills",
+    "entry": "phenix_skills::skills",
+    "requires": [
+      "command.run"
+    ],
+    "options": {
+      "user": [
+        "~/.config/phenix/skills",
+        "~/.agents/skills"
+      ],
+      "kinds": [
+        "agent",
+        "writer"
+      ]
+    }
+  },
   "session.history-search": {
     "package": "phenix-history",
     "entry": "phenix_history::search",

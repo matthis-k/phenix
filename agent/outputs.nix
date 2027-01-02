@@ -2,6 +2,7 @@
   self,
   nixpkgs,
   nix-index-database,
+  skills-mattpocock,
   pluginList,
   ...
 }:
@@ -64,7 +65,18 @@ let
     lockFile = ./Cargo.lock;
     allowBuiltinFetchGit = true;
   };
-  standardCatalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json;
+  standardCatalog = lib.importJSON ./packages/phenix-agent-cli/plugins.json // {
+    # Not in the file, because only Nix knows where the skills are.
+    "skills.mattpocock" = {
+      package = "phenix-skills";
+      entry = "phenix_skills::directory";
+      requires = [ "session.skills" ];
+      options = {
+        id = "mattpocock";
+        path = "${skills-mattpocock}";
+      };
+    };
+  };
   # What `phenix-agent-full` has on top of `phenix-agent`.
   fullCatalog = standardCatalog // lib.importJSON ./packages/phenix-agent-cli/plugins.full.json;
   # The plugins of this repository, for the list `mkPhenixAgent` takes. The ID
@@ -319,6 +331,8 @@ in
         { nativeBuildInputs = [ self.packages.${system}.phenix-agent ]; }
         ''
           phenix-agent provider list
+          phenix-agent skills grilling
+          phenix-agent skills | grep -- '- wayfinder: '
           printf 'smoke\n' | phenix-agent run --frontend terminal --provider fake --database :memory:
           touch $out
         '';

@@ -756,6 +756,7 @@
         "nixpkgs": "nixpkgs_2",
         "plugins-pick-resession-nvim": "plugins-pick-resession-nvim",
         "rust-overlay": "rust-overlay",
+        "skills-mattpocock": "skills-mattpocock",
         "stylix": "stylix",
         "zen-flake": "zen-flake"
       }
@@ -778,6 +779,23 @@
         "owner": "oxalica",
         "repo": "rust-overlay",
         "type": "github"
+      }
+    },
+    "skills-mattpocock": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798898474,
+        "narHash": "sha256-JaOayUthoHKKptmZxid/ekSCH29BWl9XzyKJjmMY1/A=",
+        "ref": "refs/heads/main",
+        "rev": "0e33f2a861af32d7811f77f3ba76fdbd6726e003",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/mattpocock/skills"
+      },
+      "original": {
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/mattpocock/skills"
       }
     },
     "stylix": {
