@@ -16,6 +16,8 @@ The core is a library of mechanisms. Plugins choose semantics and publish tools;
 | Reusable settings/panels | ParameterPanel, RowPanel |
 | Dynamic guidance | InteractionStatus |
 
+For user-visible actions, follow the [UX acceptance contract](ux-acceptance.md): direct feedback, real-canvas previews, atomic commit/cancel and progressive disclosure.
+
 ## Routing
 
 A physical device adapter produces normalized pointer samples. Touch begins on an explicit selected control or tool-accepted region, otherwise navigates if finger drawing is disabled. Two fingers take over for navigation. The core first checks object controls, then the active tool's gesture. A stationary hold asks for a local context menu; deliberate finger holds can fall back to all opted-in global providers. Local menus have precedence to avoid competing with the current explicit edit. Global providers return separate sections; every action retains its contributed tool ID and opaque payload. The host does not interpret operation names. A hold that yields a menu cancels the provisional gesture without committing it.

@@ -33,6 +33,7 @@ The shipping desktop package and `canvas-apk` use the ordered allowlist
 [`plugins/release.json`](../plugins/release.json). The initial release is brush-first:
 ink provides the tools, sidebar and wheel provide their UI. Enable another
 plugin there only after its tool family is reviewed and explicitly accepted.
+Use the [shared UX acceptance contract](ux-acceptance.md) for each tool and plugin surface before product acceptance.
 The full development inventory remains in [`plugins/list.json`](../plugins/list.json)
 and is used by `canvas-verification`, the MCP server and cross-plugin tests.
 To leave a plugin out of a custom build:

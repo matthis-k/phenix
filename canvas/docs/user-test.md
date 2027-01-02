@@ -30,6 +30,8 @@ Product acceptance is an independent decision.
 
 ## Product acceptance register
 
+Use the [shared UX acceptance contract](ux-acceptance.md) to record action expectations, visual/behavioral evidence, cancellation, and individual approval for every tool.
+
 Only explicit approval from the product owner counts as viable. CI passing, prototypes working, or an earlier "ready for test" description is not product approval. The source of truth for approved tool IDs is `approved` in each plugin's `ToolCatalog`; the shell exposes readiness in the tool library and inspector. Every other contribution defaults to Work in progress.
 
 | Feature | Product status | Remaining feedback |
