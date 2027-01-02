@@ -2715,6 +2715,7 @@ ApplicationWindow {
             onTapped:{pageFilters.close();filterEntry.triggered()}
         }
     }
+    PagePatternModel {id:pagePatternModel;services:root;surface:canvas}
     NotebookPageMenu {
         id:pageActions
         objectName:"notebookPageActions"
@@ -2722,6 +2723,7 @@ ApplicationWindow {
         services:root
         surface:canvas
         book:pagePicker
+        patternSource:pagePatternModel
         tones:notebookTones
         rightDock:root.dockX>0.5
         onRenameRequested:id=>renamePage.begin(false,id)
@@ -3138,7 +3140,8 @@ ApplicationWindow {
                     })
                 }
                 function patternLabel(page){
-                    return [qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")][page.pattern||0]||qsTr("Plain")
+                    const patterns=pagePatternModel.patterns
+                    return (patterns.find(p=>p.id===page.page_pattern)||patterns[page.pattern||0])?.label||""
                 }
                 function compactSheetLabel(page){
                     if(!(page.width_mm>0))return qsTr("Infinite")
@@ -3320,9 +3323,8 @@ ApplicationWindow {
                     visible:fileMenu.quick
                     Layout.fillWidth:true;Layout.fillHeight:true
                     services:root
-                    paperStyle:root.paperStyle
+                    patternSource:pagePatternModel
                     paper:canvas.effectivePaperColor
-                    rule:canvas.patternColor
                     page:pagePicker.pages[pagePicker.index]
                     sizeLabel:page?pagePicker.compactSheetLabel(page).replace("DIN ","DIN\n"):""
                     position:pagePicker.index+1
@@ -3330,8 +3332,6 @@ ApplicationWindow {
                     editable:pagePicker.canManage
                     activeSection:pageActions.opened&&pageActions.direct?pageActions.section:""
                     onEditRequested:(section,anchor)=>pageActions.toggleEditor(section,anchor)
-                    onSpacingPreviewed:style=>canvas.previewPaperStyle(style)
-                    onSpacingCommitted:style=>{root.applyPaperStyle(style,false);canvas.clearPatternPreview()}
                     onAddRequested:pagePicker.addPage()
                     onAddSizeRequested:anchor=>pagePicker.addPageAndChooseSize(anchor)
                     onPagesRequested:root.requestSidebar("notebook-expanded")
@@ -5018,7 +5018,8 @@ ApplicationWindow {
             returnNotebookMode=root.sidebarPresentation.mode
             pageColorOnly=!!colorOnly
             originalX=root.paperStyle.x;originalY=root.paperStyle.y
-            paperPattern.currentIndex=root.paperStyle.pattern
+            // A plugin's pattern is not one of the choices here and stays.
+            paperPattern.currentIndex=pagePatternModel.index<paperPattern.model.length?pagePatternModel.index:-1
             customPaper.checked=root.paperStyle.customColor
             const authored=canvas.documentPaint.catalog?.paper
             slot=authored&&authored.slot?authored.slot:""
@@ -5129,7 +5130,9 @@ ApplicationWindow {
                                 draft.paper=paper
                                 if(!canvas.setDocumentPaint(draft))return
                             }
-                            if(!paperSettings.pageColorOnly&&!root.applyPaperStyle({pattern:paperPattern.currentIndex,
+                            if(!paperSettings.pageColorOnly&&paperPattern.currentIndex>=0&&paperPattern.currentIndex!==pagePatternModel.index&&
+                                !canvas.setPagePattern(pagePatternModel.patterns[paperPattern.currentIndex].id,{}))return
+                            if(!paperSettings.pageColorOnly&&!root.applyPaperStyle({pattern:paperPattern.currentIndex<0?root.paperStyle.pattern:paperPattern.currentIndex,
                                 customColor:paperSettings.documentColor?root.paperStyle.customColor:customPaper.checked,
                                 color:paperSettings.documentColor?root.paperStyle.color:paperColor.text,
                                 x:paperX.value===Math.round(paperSettings.originalX)?paperSettings.originalX:paperX.value,

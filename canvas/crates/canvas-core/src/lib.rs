@@ -715,6 +715,8 @@ pub trait ObjectType: Send + Sync {
 }
 mod palette;
 mod paint;
+mod page_pattern;
+pub use page_pattern::*;
 pub use paint::{ColorPin, PaintStop, PathPaint};
 pub use palette::*;
 mod changes;
@@ -830,6 +832,7 @@ pub struct Contributions {
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
     catalogs: Vec<ContributionHandle<ToolCatalog>>,
     requests: BTreeMap<String, ContributionHandle<PluginRequest>>,
+    page_patterns: Vec<ContributionHandle<PagePattern>>,
     hit_bounds:std::sync::Mutex<BTreeMap<u64,(Object,Option<[f64;4]>)>>,
     geometry_cache:std::sync::Mutex<GeometryCache>,
     selection_hulls:std::sync::Mutex<selection_frame::HullCache>,
@@ -865,7 +868,7 @@ impl Contributions {
             intersection_solvers:self.intersection_solvers.clone(),
             mathematical_conversions:self.mathematical_conversions.clone(),
             objects:self.objects.clone(),tools:self.tools.clone(),
-            workspaces:self.workspaces.clone(),catalogs:self.catalogs.clone(),requests:self.requests.clone(),
+            workspaces:self.workspaces.clone(),catalogs:self.catalogs.clone(),requests:self.requests.clone(),page_patterns:self.page_patterns.clone(),
             ..Self::default()
         }
     }
@@ -903,6 +906,13 @@ impl Contributions {
                     PluginRequest::KIND => {
                         let handle = snapshot.get::<PluginRequest>(id).ok_or("invalid plugin request")?;
                         if result.requests.insert(id.into(), handle).is_some() { return Err(format!("ambiguous plugin request {id}").into()); }
+                    }
+                    PagePattern::KIND => {
+                        let handle = snapshot.get::<PagePattern>(id).ok_or("invalid page pattern")?;
+                        if result.page_pattern(id).is_some() { return Err(format!("ambiguous page pattern {id}").into()); }
+                        // Defaults must satisfy the pattern's own limits.
+                        handle.resolve(&Value::Null)?;
+                        result.page_patterns.push(handle);
                     }
                     ToolCatalog::KIND => {
                         result.catalogs.push(snapshot.get::<ToolCatalog>(id).ok_or("invalid tool catalog")?);
@@ -1278,7 +1288,7 @@ impl Editor {
         Ok(false)
     }
     /// Read-only tool context, also available for host queries and diagnostics.
-    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { fallback_paper:self.fallback_paper,paper_grid:self.paper_grid,profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,spatial:Some(&self.spatial),input_precision:self.input_precision,screen_extent:self.screen_extent, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:self.clipboard.as_ref(),clipboard_owner:Some(&self.clipboard_owner) } }
+    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { fallback_paper:self.fallback_paper,paper_grid:self.contributions.capture_grid(&self.document,self.paper_grid),profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,spatial:Some(&self.spatial),input_precision:self.input_precision,screen_extent:self.screen_extent, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:self.clipboard.as_ref(),clipboard_owner:Some(&self.clipboard_owner) } }
     pub fn parameter_sweep(&self,id:&str,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
         viewport.validate()?;
         // Settings illustrations have their own reference camera, not the
@@ -1495,7 +1505,7 @@ impl Editor {
         let mut focus=self.focus.clone();
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { initial_spatial:Some(&self.spatial),gesture_origin:origin, fallback_paper:self.fallback_paper,paper_grid:self.paper_grid,profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,input_precision:self.input_precision,screen_extent:self.screen_extent, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard,clipboard_owner:Some(&self.clipboard_owner) })?;
+        edit(tool.0.as_ref(),&mut ToolContext { initial_spatial:Some(&self.spatial),gesture_origin:origin, fallback_paper:self.fallback_paper,paper_grid:self.contributions.capture_grid(&self.document,self.paper_grid),profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,input_precision:self.input_precision,screen_extent:self.screen_extent, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard,clipboard_owner:Some(&self.clipboard_owner) })?;
         // Pure viewport/selection/settings operations do not change the
         // already-validated document. Avoid attachment scans, envelope
         // validation and provider lookups in these frequent transactions.
@@ -1647,7 +1657,7 @@ impl Editor {
               if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
-                if apply_control(&mut ToolContext{initial_spatial:None,gesture_origin:None,fallback_paper:self.fallback_paper,paper_grid:self.paper_grid,profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard,clipboard_owner:Some(&self.clipboard_owner)},&hit,command).is_ok()
+                if apply_control(&mut ToolContext{initial_spatial:None,gesture_origin:None,fallback_paper:self.fallback_paper,paper_grid:self.contributions.capture_grid(&self.document,self.paper_grid),profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard,clipboard_owner:Some(&self.clipboard_owner)},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok()
                     && reconcile_geometry_bindings(&self.contributions,&self.document,&mut next).is_ok(){
                     // Render only changed groups. Unchanged objects stay in
@@ -1658,7 +1668,7 @@ impl Editor {
                     let scene=render_filtered(&next,&self.contributions,Some(&changed))?;
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{fallback_paper:self.fallback_paper,paper_grid:self.paper_grid,profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:clipboard.as_ref(),clipboard_owner:Some(&self.clipboard_owner)};
+                    let read=ToolRead{fallback_paper:self.fallback_paper,paper_grid:self.contributions.capture_grid(&self.document,self.paper_grid),profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:clipboard.as_ref(),clipboard_owner:Some(&self.clipboard_owner)};
                     // Tool overlays may include geometry-relative affordances
                     // (for example ports on the resized container).
                     result.paths=self.overlay_for(id,&read)?;

@@ -9,9 +9,9 @@ import "SettingsSpacing.js" as SettingGap
 ColumnLayout {
     id:strip
     required property var services
-    required property var paperStyle
+    // The current pattern and its values, see PagePatternModel.
+    required property var patternSource
     required property color paper
-    required property color rule
     // One catalog entry, or undefined while no page is open.
     required property var page
     required property string sizeLabel
@@ -21,24 +21,29 @@ ColumnLayout {
     // The editor that is open beside the strip, if any.
     property string activeSection:""
     signal editRequested(string section, Item anchor)
-    signal spacingPreviewed(var style)
-    signal spacingCommitted(var style)
     signal addRequested()
     signal addSizeRequested(Item anchor)
     signal pagesRequested()
     signal turnRequested(int delta)
 
-    readonly property bool ruled:paperStyle.pattern>0
+    // Colors stand beside the page color. The first number gets the slider,
+    // further settings show their value and open the pattern editor.
+    readonly property var quickSettings:patternSource.settings.filter(s=>s.quick)
+    readonly property var paints:quickSettings.filter(s=>s.kind.type==="page_paint")
+    readonly property var slider:quickSettings.find(s=>s.kind.type==="number")||null
+    readonly property var others:quickSettings.filter(s=>s!==slider&&!paints.includes(s))
     spacing:0
 
     component Tile:ItemDelegate {
         id:tile
         required property string section
         property string caption:""
-        readonly property bool open:strip.activeSection===section
+        property bool marksOpen:true
+        readonly property bool open:marksOpen&&strip.activeSection===section
         default property alias preview:slot.data
         property real previewHeight:46
-        objectName:"quickNotebook-"+section
+        property string name:section
+        objectName:"quickNotebook-"+name
         Layout.fillWidth:true
         implicitHeight:Math.max(strip.services.touchTarget,previewHeight+34)
         enabled:strip.editable
@@ -105,46 +110,74 @@ ColumnLayout {
                 Accessible.name:qsTr("Page color")
                 Swatch {color:strip.paper}
             }
-            Tile {
-                section:"rule";caption:qsTr("Lines")
-                Accessible.name:qsTr("Pattern color")
-                enabled:strip.editable&&strip.ruled
-                Swatch {color:strip.rule}
+            Repeater {
+                model:strip.paints
+                delegate:Tile {
+                    id:paintTile
+                    required property var modelData
+                    section:"paint:"+modelData.key;name:modelData.key
+                    caption:modelData.compact?.label||modelData.label
+                    Accessible.name:strip.patternSource.title(modelData)
+                    Swatch {color:strip.patternSource.paint(paintTile.modelData)}
+                }
             }
             Tile {
                 section:"pattern"
-                caption:[qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")][strip.paperStyle.pattern]||""
+                caption:strip.patternSource.pattern.label
                 Accessible.name:qsTr("Page pattern: %1").arg(caption)
                 previewHeight:50
                 PaperPatternSample {
                     objectName:"quickNotebookPatternPreview"
                     anchors.fill:parent
-                    paper:strip.paper;rule:strip.rule
-                    pattern:strip.paperStyle.pattern
-                    spacingX:spacingSlider.shownStyle.x;spacingY:spacingSlider.shownStyle.y
+                    source:strip.patternSource
+                    paper:strip.paper
+                    layers:strip.patternSource.layers
                 }
                 Rectangle {anchors.fill:parent;color:"transparent";border.width:1;border.color:strip.services.uiIndicator}
             }
-            Label {
-                objectName:"quickNotebookSpacingValue"
+            Loader {
+                active:!!strip.slider
+                visible:active
                 Layout.fillWidth:true;Layout.topMargin:4
-                visible:strip.ruled
-                text:qsTr("Spacing")+"\n"+spacingSlider.shownText
-                horizontalAlignment:Text.AlignHCenter
-                font.pixelSize:12;color:strip.services.uiOnSurface
+                sourceComponent:ColumnLayout {
+                    spacing:SettingGap.related
+                    Label {
+                        objectName:"quickNotebookSpacingValue"
+                        Layout.fillWidth:true
+                        text:strip.slider.label+"\n"+numberSlider.shownText
+                        horizontalAlignment:Text.AlignHCenter
+                        font.pixelSize:12;color:strip.services.uiOnSurface
+                    }
+                    PageSettingSlider {
+                        id:numberSlider
+                        objectName:"quickNotebookSpacing"
+                        services:strip.services
+                        source:strip.patternSource
+                        setting:strip.slider
+                        editable:strip.editable
+                        Layout.alignment:Qt.AlignHCenter
+                        Layout.preferredWidth:strip.services.touchTarget;Layout.preferredHeight:116
+                        orientation:Qt.Vertical
+                    }
+                }
             }
-            PageSpacingSlider {
-                id:spacingSlider
-                objectName:"quickNotebookSpacing"
-                services:strip.services
-                paperStyle:strip.paperStyle
-                editable:strip.editable
-                visible:strip.ruled
-                Layout.alignment:Qt.AlignHCenter
-                Layout.preferredWidth:strip.services.touchTarget;Layout.preferredHeight:116
-                orientation:Qt.Vertical
-                onPreviewed:style=>strip.spacingPreviewed(style)
-                onCommitted:style=>strip.spacingCommitted(style)
+            Repeater {
+                model:strip.others
+                delegate:Tile {
+                    id:valueTile
+                    required property var modelData
+                    readonly property string value:strip.patternSource.text(modelData,strip.patternSource.values[modelData.key]??modelData.default)
+                    section:"pattern";name:modelData.key;marksOpen:false
+                    caption:modelData.compact?.label||modelData.label
+                    Accessible.name:strip.patternSource.title(modelData)+": "+value
+                    previewHeight:30
+                    Label {
+                        anchors.fill:parent
+                        text:valueTile.value.split(" ")[0]
+                        horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter
+                        font.pixelSize:18;color:strip.services.uiOnSurface
+                    }
+                }
             }
             Tile {
                 section:"size";caption:qsTr("Size")

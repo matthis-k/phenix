@@ -172,6 +172,8 @@ pub struct PageEntry {
     /// Empty if the page has no title of its own.
     pub title: String,
     pub bookmarked: bool,
+    /// The ID of a plugin's page pattern, if the page uses one.
+    pub pattern: Option<String>,
     /// Hidden pages remain in the catalog, but are not navigable or exported.
     pub hidden: bool,
 }

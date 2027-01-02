@@ -161,6 +161,8 @@ let
   # The control plugin provides scenario commands without the full developer
   # runner, which assumes all tool families (including media) are present.
   scenarioPlugins = shippedPlugins ++ [ canvasPlugins.control ];
+  # To try on a tablet before it is accepted into the release composition.
+  reviewPlugins = shippedPlugins ++ [ canvasPlugins.two-tone ];
   releaseVerification = mkPhenixCanvas { plugins = scenarioPlugins; };
   qtChecks =
     pkgs.runCommand "phenix-canvas-qt-checks"
@@ -202,6 +204,8 @@ let
       ''
         export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
         bash ${./nix/test-scenarios.sh} "${qtVerification}/bin/phenix-canvas" ${./scenarios} "$out"
+        # A page pattern that only the development composition has.
+        bash ${./nix/test-scenarios.sh} "${qtVerification}/bin/phenix-canvas" ${./plugins/two-tone/scenarios} "$out/two-tone"
         python3 ${./tools/canvas-mcp/tests/session.py} \
           "${canvasMcp}/bin/canvas-mcp" "${qtVerification}/bin/phenix-canvas"
       '';
@@ -248,8 +252,8 @@ let
       abi="''${1:-}"
       mode="''${2:-}"
       if [[ "$abi" != "arm64-v8a" && "$abi" != "x86_64" ]] ||
-         [[ -n "$mode" && "$mode" != "--scenarios" ]] || (( $# > 2 )); then
-        echo "usage: phenix-canvas-apk <arm64-v8a|x86_64> [--scenarios]" >&2
+         [[ -n "$mode" && "$mode" != "--scenarios" && "$mode" != "--review" ]] || (( $# > 2 )); then
+        echo "usage: phenix-canvas-apk <arm64-v8a|x86_64> [--scenarios|--review]" >&2
         exit 2
       fi
       source=${pluginSource.sourceFor shippedPlugins}
@@ -261,6 +265,11 @@ let
         export PHENIX_ANDROID_ISOLATED_REVIEW=ON
         export PHENIX_ANDROID_REVIEW_PACKAGE=dev.phenix.canvas.scenarios
         export PHENIX_ANDROID_REVIEW_LABEL="Phenix Canvas Scenarios"
+      elif [[ "$mode" == "--review" ]]; then
+        # Installs beside the user's app and cannot touch its notebooks.
+        source=${pluginSource.sourceFor reviewPlugins}
+        suffix="-review"
+        export PHENIX_ANDROID_ISOLATED_REVIEW=ON
       fi
       export PHENIX_QT_ANDROID_BUILD_DIR="$PWD/build/qt-android-$abi$suffix"
       export PHENIX_QT_ANDROID_DIST_DIR="$PWD/dist$suffix"

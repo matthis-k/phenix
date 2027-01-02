@@ -185,6 +185,7 @@ dependencies = [
  "canvas-selection",
  "canvas-table",
  "canvas-text",
+ "canvas-two-tone",
  "canvas-wireframe",
  "phenix-plugin",
  "serde_json",
@@ -212,6 +213,14 @@ dependencies = [
  "skrifa",
  "unicode-bidi",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "canvas-two-tone"
+version = "0.1.0"
+dependencies = [
+ "canvas-core",
+ "phenix-plugin",
 ]
 
 [[package]]

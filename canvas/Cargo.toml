@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "crates/canvas-verification", "plugins/navigation", "plugins/selection", "plugins/media", "plugins/layers", "plugins/table", "plugins/diagram", "plugins/text", "plugins/wireframe"]
+members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "crates/canvas-verification", "plugins/navigation", "plugins/selection", "plugins/media", "plugins/layers", "plugins/table", "plugins/diagram", "plugins/text", "plugins/wireframe", "plugins/two-tone"]
 exclude = ["tools/canvas-mcp"]
 
 [workspace.package]
@@ -22,6 +22,7 @@ canvas-table = { path = "plugins/table" }
 canvas-diagram = { path = "plugins/diagram" }
 canvas-wireframe = { path = "plugins/wireframe" }
 canvas-text = { path = "plugins/text" }
+canvas-two-tone = { path = "plugins/two-tone" }
 canvas-core = { path = "crates/canvas-core" }
 canvas-ink = { path = "plugins/ink" }
 canvas-geometry = { path = "plugins/geometry" }

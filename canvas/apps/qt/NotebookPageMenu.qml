@@ -15,6 +15,7 @@ Popup {
     // The notebook panel: page list, selection and labels.
     required property var book
     required property Style.Tones tones
+    required property var patternSource
     property bool rightDock:false
     signal renameRequested(string id)
     signal deleteRequested(string id)
@@ -27,6 +28,9 @@ Popup {
     property string section:""
     // Opened by the quick strip: one editor, no list to go back to.
     property bool direct:false
+    // The editor that led to this one.
+    property string returnTo:""
+    readonly property var paintSetting:section.startsWith("paint:")?patternSource.setting(section.slice(6)):undefined
     property real anchorY:0
     readonly property real gap:10
     readonly property real panelEdge:rightDock?services.guidanceRight:services.guidanceLeft
@@ -55,11 +59,11 @@ Popup {
     onTargetActiveChanged:if(opened&&showsEditor&&!targetActive)close()
     function clearPreviews() {
         surface.clearPaperColorPreview()
-        surface.clearPatternPreview()
+        patternSource.clear()
     }
     onSectionChanged:clearPreviews()
     onAboutToHide:clearPreviews()
-    onClosed:{section="";direct=false}
+    onClosed:{section="";direct=false;returnTo=""}
 
     function present(id,anchor) {
         pageId=id
@@ -84,11 +88,13 @@ Popup {
         if(section===action){section="";return}
         // Editors change the page in view, so bring the right one there.
         if(pageId!==surface.notebookPages.active&&!surface.selectNotebookPage(pageId))return
+        returnTo=""
         section=action
-        if(action==="color"||action==="rule")colorSelector.reload()
+        if(action!=="pattern"&&action!=="size")colorSelector.reload()
     }
-    function setPattern(change) {
-        if(targetActive)services.applyPaperStyle(Object.assign({},services.paperStyle,change),false)
+    function editPaint(key) {
+        edit("paint:"+key)
+        returnTo="pattern"
     }
     function setSize(options) {
         if(targetActive)surface.setNotebookPageSize(options)
@@ -103,7 +109,7 @@ Popup {
         Layout.fillWidth:true
         padding:8
         flat:true
-        branchActive:highlighted||(section!==""&&(menu.section===section||section==="pattern"&&menu.section==="rule"))
+        branchActive:highlighted||(section!==""&&(menu.section===section||section==="pattern"&&!!menu.paintSetting))
         submenu:section!==""
         trailingTextColor:menu.services.uiOnSurfaceVariant
         penActivation:true
@@ -270,12 +276,12 @@ Popup {
                     Layout.fillWidth:true
                     CanvasRailButton {
                         objectName:"pageAppearanceBack"
-                        readonly property bool fromPattern:menu.section==="rule"&&!menu.direct
+                        readonly property bool fromPattern:menu.returnTo!==""
                         visible:fromPattern||!menu.direct&&!menu.cascade
                         services:menu.services
                         glyph:menu.services.presenterGlyphs.chevronLeft
                         label:qsTr("Back")
-                        onClicked:if(fromPattern)menu.edit("pattern");else menu.section=""
+                        onClicked:if(fromPattern)menu.edit(menu.returnTo);else menu.section=""
                         TapHandler {
                             acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
                             acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
@@ -285,7 +291,7 @@ Popup {
                     Label {
                         Layout.fillWidth:true;Layout.leftMargin:6;Layout.minimumHeight:32
                         verticalAlignment:Text.AlignVCenter
-                        text:({color:qsTr("Page color"),rule:qsTr("Pattern color"),
+                        text:menu.paintSetting?menu.patternSource.title(menu.paintSetting):({color:qsTr("Page color"),
                             pattern:qsTr("Page pattern"),size:qsTr("Page size")})[menu.section]||""
                         color:menu.services.uiOnSurface;font.weight:Font.Medium
                         Accessible.role:Accessible.Heading
@@ -293,20 +299,18 @@ Popup {
                 }
                 ColumnLayout {
                     id:colorEditor
-                    readonly property bool forPattern:menu.section==="rule"
-                    readonly property string key:forPattern?"pattern":"paper"
-                    readonly property var authored:menu.surface.documentPaint.catalog?.[key]
+                    readonly property bool forPattern:!!menu.paintSetting
+                    readonly property var authored:forPattern?menu.patternSource.state.values?.[menu.paintSetting.key]:menu.surface.documentPaint.catalog?.paper
                     readonly property var slots:menu.services.documentSlotKeys
                     visible:menu.section==="color"||forPattern
                     Layout.fillWidth:true
                     spacing:SettingGap.inline
                     function store(rgb,slot) {
                         if(!menu.opened||!visible||!menu.targetActive)return
-                        const draft=menu.services.paintDraft()
                         const paint=rgb?{slot:slot||null,fallback:Array.from(rgb)}:null
-                        if(JSON.stringify(draft[key]??null)!==JSON.stringify(paint)){
-                            draft[key]=paint
-                            menu.surface.setDocumentPaint(draft)
+                        if(JSON.stringify(authored??null)!==JSON.stringify(paint)){
+                            if(forPattern)menu.patternSource.store({[menu.paintSetting.key]:paint})
+                            else menu.surface.setDocumentPaint(Object.assign(menu.services.paintDraft(),{paper:paint}))
                         }
                         menu.clearPreviews()
                         colorSelector.reload()
@@ -332,7 +336,7 @@ Popup {
                         variant:"full"
                         tones:menu.tones
                         touchTarget:menu.services.touchTarget
-                        current:colorEditor.forPattern?menu.surface.patternColor:menu.surface.effectivePaperColor
+                        current:colorEditor.forPattern?menu.patternSource.paint(menu.paintSetting):menu.surface.effectivePaperColor
                         markCurrent:!!colorEditor.authored&&!colorEditor.authored.slot
                         swatches:menu.services.paletteEntries(menu.services.activeColorParameter,menu.services.activePaletteName||"")
                         palettes:menu.services.paletteChoices
@@ -342,7 +346,7 @@ Popup {
                         onPreviewed:c=>{
                             if(!menu.opened||!menu.targetActive)return
                             if(menu.section==="color")menu.surface.previewPaperColor(c)
-                            else if(menu.section==="rule")menu.surface.previewPatternColor(c)
+                            else if(menu.paintSetting)menu.patternSource.preview({[menu.paintSetting.key]:{slot:null,fallback:[c.r,c.g,c.b].map(n=>Math.round(n*255))}})
                         }
                         onCommitted:c=>colorEditor.store([c.r,c.g,c.b].map(n=>Math.round(n*255)),null)
                         onCanceled:menu.clearPreviews()
@@ -350,7 +354,6 @@ Popup {
                 }
                 ColumnLayout {
                     id:patternEditor
-                    readonly property var style:menu.services.paperStyle
                     visible:menu.section==="pattern"
                     Layout.fillWidth:true
                     spacing:SettingGap.inline
@@ -359,75 +362,29 @@ Popup {
                         objectNamePrefix:"pagePatternChoice-"
                         Accessible.name:qsTr("Page pattern")
                         columns:3
-                        model:[qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")]
-                        currentIndex:patternEditor.style.pattern
+                        model:menu.patternSource.patterns.map(p=>p.label)
+                        currentIndex:menu.patternSource.index
                         preview:Component {
                             PaperPatternSample {
-                                pattern:parent?.choiceIndex??0
+                                source:menu.patternSource
                                 paper:menu.surface.effectivePaperColor
-                                rule:menu.surface.patternColor
-                                spacingX:spacing.shownStyle.x;spacingY:spacing.shownStyle.y
+                                layers:menu.patternSource.sample(menu.patternSource.patterns[parent?.choiceIndex??0]?.id??"")
                             }
                         }
-                        onActivated:index=>menu.setPattern({pattern:index})
+                        onActivated:index=>{if(menu.targetActive)menu.patternSource.store({},menu.patternSource.patterns[index].id)}
                         // With a mouse or a hovering pen, the page shows it before the click.
                         onHoveredChoice:index=>{
-                            if(index<0)menu.surface.clearPatternPreview()
-                            else if(menu.targetActive)menu.surface.previewPaperStyle(Object.assign({},patternEditor.style,{pattern:index}))
+                            if(index<0)menu.patternSource.clear()
+                            else if(menu.targetActive)menu.patternSource.preview({},menu.patternSource.patterns[index].id)
                         }
                     }
-                    RowLayout {
-                        visible:patternEditor.style.pattern>0
-                        Layout.fillWidth:true;Layout.topMargin:SettingGap.inline
-                        Label {Layout.fillWidth:true;Layout.leftMargin:6;text:qsTr("Spacing");color:menu.services.uiOnSurface}
-                        Label {Layout.rightMargin:6;text:spacing.shownText;color:menu.services.uiOnSurfaceVariant}
-                    }
-                    PageSpacingSlider {
-                        id:spacing
-                        objectName:"pagePatternSpacing"
-                        visible:patternEditor.style.pattern>0
+                    PagePatternSettings {
                         services:menu.services
-                        paperStyle:patternEditor.style
+                        source:menu.patternSource
+                        tones:menu.tones
                         editable:menu.targetActive
-                        tickGroup:"page-menu"
-                        Layout.fillWidth:true;Layout.preferredHeight:menu.services.touchTarget
-                        onPreviewed:style=>menu.surface.previewPaperStyle(style)
-                        onCommitted:style=>{menu.services.applyPaperStyle(style,false);menu.surface.clearPatternPreview()}
-                    }
-                    // Grids and dots may be uneven.
-                    RowLayout {
-                        visible:patternEditor.style.pattern===2||patternEditor.style.pattern===4
-                        Layout.fillWidth:true
-                        component MillimetreBox:SpinBox {
-                            id:box
-                            required property string axis
-                            Layout.fillWidth:true;Layout.preferredWidth:1;Layout.minimumWidth:0
-                            implicitHeight:menu.services.touchTarget
-                            // Tenths of a millimetre.
-                            from:22;to:1354;stepSize:5;editable:true
-                            value:Math.round(patternEditor.style[axis]/spacing.unitsPerMillimetre*10)
-                            textFromValue:(value,locale)=>Number(value/10).toLocaleString(locale,"f",1)
-                            valueFromText:(text,locale)=>{
-                                try{return Math.round(Number.fromLocaleString(locale,text.trim())*10)}catch(e){return box.value}
-                            }
-                            validator:DoubleValidator{bottom:2.2;top:135.4;decimals:1;notation:DoubleValidator.StandardNotation}
-                            onValueModified:menu.setPattern({[axis]:value/10*spacing.unitsPerMillimetre})
-                        }
-                        MillimetreBox {objectName:"pagePatternSpacingX";axis:"x";Accessible.name:qsTr("Column width in millimetres")}
-                        Label {text:"×";color:menu.services.uiOnSurfaceVariant}
-                        MillimetreBox {objectName:"pagePatternSpacingY";axis:"y";Accessible.name:qsTr("Row height in millimetres")}
-                        Label {text:"mm";Layout.rightMargin:6;color:menu.services.uiOnSurfaceVariant}
-                    }
-                    MenuRow {
-                        objectName:"pageContextPatternColor"
-                        visible:!menu.direct&&patternEditor.style.pattern>0
-                        section:"rule";text:qsTr("Pattern color")
-                        leading:Component {
-                            Rectangle {
-                                implicitWidth:26;implicitHeight:26;radius:6
-                                color:menu.surface.patternColor;border.width:1;border.color:menu.services.uiIndicator
-                            }
-                        }
+                        Layout.fillWidth:true;Layout.topMargin:SettingGap.inline
+                        onPaintRequested:key=>menu.editPaint(key)
                     }
                 }
                 ColumnLayout {

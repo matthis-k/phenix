@@ -508,6 +508,8 @@ pub fn draw_alignment_guides(guides:&[(Point,Point)],view:Viewport,out:&mut Vec<
     }
 }
 impl ToolRead<'_> {
+    /// The lattice that tools snap to, which a contributed pattern may provide.
+    pub fn paper_lattice(&self)->crate::paper::PaperGrid{self.paper_grid}
     /// Contrast-adjusted guide accent, independent of authored brush colors.
     pub fn construction_accent(&self)->Color{
         crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper).blue

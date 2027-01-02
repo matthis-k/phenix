@@ -319,6 +319,15 @@ bool CanvasItem::nativeDiagnosticReplay(const QByteArray &bytes,const QString &s
     const QColor fallback(meta.value("paper_fallback").toString());
     if(fallback.isValid()&&fallback.alpha()==255)m_paper.color=fallback;
     refreshDocumentPaint();
+    if(!m_documentPaint.value("catalog").toMap().contains("page_pattern")){
+        // The recording holds the lattice, the replayed notebook does not.
+        m_patternLayers.reset();
+        if(const auto rgb=m_documentPaint.value("pattern_rgb").toList();rgb.size()==3){
+            auto layers=m_paper.layers();
+            for(auto &layer:layers)layer.color=QColor(rgb[0].toInt(),rgb[1].toInt(),rgb[2].toInt());
+            m_patternLayers=layers;
+        }
+    }
     syncPaperFill();
     reload(true);
     // Keep scoped synthetic devices alive across the entire replay.

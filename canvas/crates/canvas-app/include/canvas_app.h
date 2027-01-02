@@ -76,6 +76,10 @@ bool canvas_set_quick_draw(bool enabled);
 bool canvas_screen_extent(double width,double height);
 bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor, double rotation);
 char *canvas_document_paint(void);
+// Page patterns on offer with their settings, and the open page's choice.
+char *canvas_page_pattern(void);
+char *canvas_page_pattern_preview(const char *id,const char *settings_json);
+bool canvas_set_page_pattern(const char *id,const char *settings_json);
 bool canvas_set_document_paint(const char *catalog_json);
 // Ask the Rust part of a plugin: {"ok":true,"value":...} or {"ok":false,"error":...}.
 char *canvas_plugin_request(const char *id,const char *input_json);

@@ -248,6 +248,12 @@ jobs:
             qt: android_arm64_v8a
             artifact: phenix-canvas-apk
             dist: dist
+          # Installs beside the user's app, for trying a change on a tablet.
+          - abi: arm64-v8a
+            qt: android_arm64_v8a
+            artifact: phenix-canvas-review-apk
+            mode: --review
+            dist: dist-review
           - abi: x86_64
             qt: android_x86_64
             artifact: phenix-canvas-emulator-apk

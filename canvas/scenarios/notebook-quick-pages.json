@@ -195,7 +195,7 @@
     },
     {
       "do": "click",
-      "control": "pageContextPatternColor",
+      "control": "pagePatternSetting-rule",
       "with": "pen"
     },
     {

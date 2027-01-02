@@ -65,6 +65,10 @@ impl PaperPattern {
     }
 }
 
+/// Far beyond the settings on offer, so that a pattern can combine a lattice
+/// with a multiple of it.
+const MAX_PITCH: f64 = 8192.;
+
 #[derive(Clone, Copy, Debug)]
 pub struct PaperGrid {
     pub pattern: PaperPattern,
@@ -101,8 +105,8 @@ impl PaperGrid {
     pub fn from_pattern(pattern: PaperPattern, x: f64, y: f64) -> Option<Self> {
         (x.is_finite() && y.is_finite()).then(|| Self {
             pattern,
-            x: x.clamp(8., 512.),
-            y: y.clamp(8., 512.),
+            x: x.clamp(8., MAX_PITCH),
+            y: y.clamp(8., MAX_PITCH),
             extent: None,
         })
     }
@@ -125,7 +129,7 @@ impl PaperGrid {
         })
     }
 
-    pub(crate) fn configuration(self)->(u32,f64,f64){(self.pattern as u32,self.x,self.y)}
+    pub fn configuration(self)->(u32,f64,f64){(self.pattern as u32,self.x,self.y)}
     pub fn spacing(self) -> [f64; 2] {
         [self.x, self.y]
     }
