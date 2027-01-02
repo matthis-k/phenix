@@ -74,7 +74,7 @@ impl Terminal {
         let log = self
             .logs
             .join(format!("shell-{}-{number}.log", self.session));
-        let mut command = Command::new(self.program);
+        let mut command = Command::new("sh");
         command
             // Phenix keeps its own files private. Files of the project are not.
             .args(["-c", "umask 022; exec \"$0\" -c \"$1\"", self.program])

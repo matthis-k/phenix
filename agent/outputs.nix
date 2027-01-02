@@ -467,7 +467,21 @@ in
         cargo test --locked --offline -p phenix-graph --no-default-features --doc
       '';
     };
-    integration = test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
+    integration =
+      let
+        packages = [ "phenix-kernel" ] ++ integrationPackages;
+      in
+      mkRust {
+        name = "integration";
+        inherit packages;
+        command = ''
+          cargo test --locked --offline ${lib.concatMapStringsSep " " (p: "-p ${p}") packages} --all-targets
+          # The same commands through the shell that the editor's chat uses.
+          PATH=${agent-shell}/bin:$PATH PHENIX_SHELL_STATE=$TMPDIR/agent-shell \
+            cargo test --locked --offline -p phenix-orchestrator --test orchestration run_commands
+          test -d "$TMPDIR/agent-shell/bin"
+        '';
+      };
   };
   devShells.${system}.default = pkgs.mkShell {
     packages = [
