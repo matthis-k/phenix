@@ -449,7 +449,10 @@ TestCase {
         const row = search("power off").rows[0];
         compare(row.title, "Shut Down");
         compare(row.risk.activation, "confirm-and-explicit-prefix");
-        compare(row.metadata.statusHint, "Type :shut down");
+        compare(row.metadata.statusHint, "Type : first");
+        compare(search("reboot").rows[0].metadata.statusHint, "Type : first");
+        compare(search("session ").rows[0].children.filter(child => child.metadata.statusHint).map(child => child.title).sort(),
+            ["Hibernate", "Log Out", "Reboot", "Shut Down"]);
         compare(search(":shut down").rows[0].title, "Shut Down");
         compare(search(":shut down").rows[0].metadata.statusHint, undefined);
         verify(!runSystem("power off", false).success);

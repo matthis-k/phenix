@@ -733,7 +733,8 @@ UI.Surface {
 
     function defaultActionLabelFor(row) {
         if (!row || !row.actions) return "";
-        if (row.metadata?.actionHint) return row.metadata.actionHint;
+        const hint = row.metadata?.statusHint || row.metadata?.actionHint;
+        if (hint) return hint;
         return defaultActionFor(row)?.label || "";
     }
 

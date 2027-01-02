@@ -2,6 +2,7 @@ pragma Singleton
 import QtQml
 import Quickshell
 import qs.services
+import "ActivationGate.qml"
 import "Tokenize.qml"
 import "Evidence.qml"
 import "Evaluate.qml"
@@ -252,8 +253,9 @@ Singleton {
         };
 
         // Enter does nothing without the prefix, so say how to run it.
-        if (hasAction && activation?.requiresExplicitPrefix && ctx.directive?.prefix !== ":")
-            row.metadata.statusHint = qsTr("Type :%1").arg(row.title.toLowerCase());
+        if (hasAction && ActivationGate.activationModeForNode(node).includes("explicit-prefix")
+                && ctx.directive?.prefix !== ":")
+            row.metadata.statusHint = qsTr("Type : first");
         if (hasReplaceQuery) {
             row.recipes = { activate: [["edit-query", { mode: "replace", from: "metadata.replaceQuery" }]] };
         } else if (row.control && row.control.kind === "slider") {
