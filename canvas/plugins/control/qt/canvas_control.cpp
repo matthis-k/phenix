@@ -16,6 +16,7 @@
 #include <deque>
 #include <iostream>
 #include <mutex>
+#include <private/qhighdpiscaling_p.h>
 #include <qpa/qwindowsysteminterface.h>
 #include <string>
 #include <thread>
@@ -257,7 +258,10 @@ private:
         if(!QRectF(QPointF(),QSizeF(m_window->size())).contains(p))
             fail(QStringLiteral("[%1, %2] is outside the %3x%4 window").arg(p.x()).arg(p.y()).arg(m_window->width()).arg(m_window->height()));
     }
-    QPointF global(const QPointF &p)const{return QPointF(m_window->mapToGlobal(QPoint(0,0)))+p;}
+    // The platform reports native pixels, which differ from window
+    // coordinates on a scaled screen such as a tablet's.
+    QPointF local(const QPointF &p)const{return QHighDpi::toNativeLocalPosition(p,m_window);}
+    QPointF global(const QPointF &p)const{return QHighDpi::toNativeGlobalPosition(QPointF(m_window->mapToGlobal(QPoint(0,0)))+p,m_window);}
 
     void pen(const QJsonObject &command,QJsonObject &result){
         onlyFields(command,{"points","pressure","tilt","button","hover","duration_ms","hold_ms","frames","samples","modifiers"});
@@ -270,11 +274,11 @@ private:
         const Qt::MouseButtons barrel=name.isEmpty()?Qt::NoButton:Qt::RightButton;
         const auto modifiers=held(command);
         const auto send=[&](const Sample &sample,Qt::MouseButtons buttons){
-            QWindowSystemInterface::handleTabletEvent(m_window,m_stamp,&m_pen,sample.at,global(sample.at),buttons,
+            QWindowSystemInterface::handleTabletEvent(m_window,m_stamp,&m_pen,local(sample.at),global(sample.at),buttons,
                 buttons?sample.pressure:0.,tilt.x(),tilt.y(),0.,0.,0,modifiers);
             QWindowSystemInterface::flushWindowSystemEvents();
         };
-        QWindowSystemInterface::handleTabletEnterLeaveProximityEvent(m_window,++m_stamp,&m_pen,true,path.first().at,global(path.first().at));
+        QWindowSystemInterface::handleTabletEnterLeaveProximityEvent(m_window,++m_stamp,&m_pen,true,local(path.first().at),global(path.first().at));
         send(path.first(),Qt::NoButton);
         // The barrel is pressed before the tip lands and released after it lifts.
         const auto contact=hover?barrel:barrel|Qt::LeftButton;
@@ -283,13 +287,13 @@ private:
         travel(path.size(),command,result,[&](qsizetype i){send(path[i],contact);});
         if(!hover&&barrel)send({path.last().at,0.},barrel);
         if(contact)send(path.last(),Qt::NoButton);
-        if(!hover)QWindowSystemInterface::handleTabletEnterLeaveProximityEvent(m_window,++m_stamp,&m_pen,false,path.last().at,global(path.last().at));
+        if(!hover)QWindowSystemInterface::handleTabletEnterLeaveProximityEvent(m_window,++m_stamp,&m_pen,false,local(path.last().at),global(path.last().at));
         QWindowSystemInterface::flushWindowSystemEvents();
     }
 
     void mouseEvent(const QPointF &p,Qt::MouseButtons buttons,Qt::MouseButton button,QEvent::Type type,Qt::KeyboardModifiers modifiers){
         QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
-            m_window,++m_stamp,p,global(p),buttons,button,type,modifiers);
+            m_window,++m_stamp,local(p),global(p),buttons,button,type,modifiers);
     }
     void mouse(const QJsonObject &command,QJsonObject &result){
         onlyFields(command,{"points","button","hover","duration_ms","hold_ms","frames","samples","modifiers"});
