@@ -354,6 +354,8 @@ impl Binding {
     /// Decode arguments that follow [`Self::parameters`]. This requests the
     /// tool; it does not run it.
     pub fn call(&self, arguments: &Value) -> Result<ToolCall, Failure> {
+        let meant = self.meant(arguments);
+        let arguments = meant.as_ref().unwrap_or(arguments);
         let value = arguments
             .as_object()
             .filter(|object| object.len() == 1)
@@ -365,6 +367,44 @@ impl Binding {
             arguments: self.arguments.decode(value.clone())?,
         })
     }
+
+    /// Models stumble over `value` in a few ways that leave no doubt about what
+    /// they meant. Returns the arguments as they should have been.
+    fn meant(&self, arguments: &Value) -> Option<Value> {
+        let schema = self.arguments.json_schema();
+        let written = arguments.get("value").filter(|_| is_single(arguments));
+        let inner = written
+            .and_then(Value::as_str)
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if schema["type"] == "string" {
+            // {"value": "{\"value\": \"src\"}"}
+            return inner.filter(|inner| is_single(inner) && inner["value"].is_string());
+        }
+        let fields = schema["properties"].as_object()?;
+        let fits = |value: &Value| {
+            value.as_object().is_some_and(|object| {
+                let required = schema["required"].as_array().into_iter().flatten();
+                !object.is_empty()
+                    && object.keys().all(|key| fields.contains_key(key))
+                    && required
+                        .filter_map(Value::as_str)
+                        .all(|key| object.contains_key(key))
+            })
+        };
+        // The arguments of the tool as text, as text within `value`, or
+        // without `value` around them.
+        let inner = inner.map(|inner| match inner.get("value") {
+            Some(value) if is_single(&inner) && !fits(&inner) => value.clone(),
+            _ => inner,
+        });
+        let plain = (written.is_none() && fits(arguments)).then(|| arguments.clone());
+        let value = inner.filter(fits).or(plain)?;
+        Some(json!({"value": value}))
+    }
+}
+
+fn is_single(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| object.len() == 1)
 }
 
 fn fail(message: impl Into<String>) -> Failure {
@@ -446,6 +486,53 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         drop(encode_error);
         assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn arguments_count_when_it_is_clear_what_the_model_meant() {
+        #[derive(ContractValue, serde::Serialize, serde::Deserialize)]
+        #[contract(schema = "test.search")]
+        struct Search {
+            pattern: String,
+            #[serde(default)]
+            path: String,
+        }
+        let schema = json!({
+            "type": "object",
+            "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}},
+            "required": ["pattern"],
+        });
+        let binding = Binding {
+            environment: "local".into(),
+            descriptor: ToolDescriptor {
+                name: "search".into(),
+                description: String::new(),
+                arguments: Search::schema(),
+                result: String::schema(),
+            },
+            arguments: Codec::serde::<Search>(schema),
+            result: text(),
+        };
+        let right = json!({"pattern": "a", "path": "src"});
+        for written in [
+            json!({"value": right}),
+            json!({"value": right.to_string()}),
+            json!({"value": json!({"value": right}).to_string()}),
+            right.clone(),
+        ] {
+            let call = binding.call(&written).unwrap();
+            assert_eq!(binding.arguments.encode(&call.arguments).unwrap(), right);
+        }
+        for wrong in [
+            json!({"path": "src"}),
+            json!({"pattern": "a", "other": 1}),
+            json!({"pattern": 1}),
+            json!({"value": "a"}),
+            json!({"value": right, "path": "src"}),
+            json!({}),
+        ] {
+            assert!(binding.call(&wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
