@@ -36,37 +36,21 @@ QtObject {
             id: "brightness",
             display: {
                 title: qsTr("Brightness"),
-                subtitle: root.brightness.available ? qsTr("Screen brightness") : qsTr("Backlight unavailable"),
+                subtitle: brightness.available ? qsTr("Screen brightness") : qsTr("Backlight unavailable"),
                 icon: "display-brightness-symbolic",
-                iconColor: root.brightness.accent
+                iconColor: brightness.accent
             },
-            match: {
-                aliases: ["brightness", "backlight", "screen"],
-                evaluationProfile: host.profiles.group()
+            match: { aliases: ["backlight", "screen", "level"] },
+            interactions: host.pageInteractions(qsTr("Power & Display"), { service: "dashboard", tab: "energy" }),
+            control: {
+                kind: "slider",
+                target: "brightness",
+                from: 0,
+                to: 100,
+                step: 5,
+                value: brightness.value
             },
-            template: "flat-action-group",
-            behavior: { filterChildren: true },
-            children: [{
-                id: "brightness-volume",
-                display: {
-                    title: qsTr("Brightness"),
-                    subtitle: root.brightness.available ? (root.brightness.value + "%") : qsTr("Unavailable"),
-                    icon: "display-brightness-symbolic",
-                    iconColor: root.brightness.accent
-                },
-                match: {
-                    aliases: ["brightness", "level", "slider"],
-                    fields: { subtitle: false }
-                },
-                control: {
-                    kind: "slider",
-                    target: "brightness",
-                    from: 0,
-                    to: 100,
-                    step: 5,
-                    value: root.brightness.value
-                }
-            }]
+            behavior: { filterable: true }
         }];
     }
 }

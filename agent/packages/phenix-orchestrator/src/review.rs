@@ -558,6 +558,7 @@ impl Run {
             "commit": commit, "changed": changed, "files": change.files,
             "added": change.added, "removed": change.removed,
             "rewrote_other": change.rewrote_other, "rewrote_own": change.rewrote_own,
+            "uncounted": change.uncounted,
             "raised": raised, "closed": progress.changes.closed,
             "reopened": progress.changes.reopened, "open": progress.open_findings().len(),
             "checks": progress.checks.iter().map(Check::record).collect::<Vec<_>>(),
@@ -584,6 +585,13 @@ impl Run {
                 self.name,
                 self.tree.branch()
             ),
+            restarted: Some(format!(
+                "I reviewed the change of review {} (branch {}). That review ended with the \
+                 last program and cannot continue. Start a new one with review-start, with \
+                 that branch as base and these points as the task, word for word:",
+                self.name,
+                self.tree.branch()
+            )),
         };
         let mut change = Change::new(&self.name, &self.tree, &self.base, reply);
         change.set_commit(&self.tree, progress.commit.clone());
@@ -1007,7 +1015,9 @@ impl SessionPlugin for Reviews {
             move |name: &str| {
                 let found = lock(&runs).get(&key(&id, name)).cloned();
                 found.ok_or_else(|| {
-                    "no such review since this program started; its branch still exists".to_owned()
+                    "no such review since this program started. The branch of an earlier one \
+                     still exists: start a new review with it as base"
+                        .to_owned()
                 })
             }
         };

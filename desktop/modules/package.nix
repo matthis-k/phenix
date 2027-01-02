@@ -156,6 +156,7 @@
           brightnessctl
           coreutils
           fd
+          findutils
           gawk
           glib
           gnugrep
@@ -180,16 +181,19 @@
       shellRuntimeCommands = [
         "annotate"
         "awk"
+        "bash"
         "brightnessctl"
         "busctl"
         "cat"
         "df"
         "fd"
+        "find"
         "gio"
         "grimblast"
         "head"
         "ip"
         "loginctl"
+        "ls"
         "mkdir"
         "nmcli"
         "notify-send"

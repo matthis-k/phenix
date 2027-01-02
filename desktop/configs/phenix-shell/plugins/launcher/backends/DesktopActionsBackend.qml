@@ -5,6 +5,7 @@ import "actions" as Actions
 import "../providers" as Providers
 import "../logic/SystemActionCommands.js" as SystemCommands
 import "../../../services/domains" as Model
+import "../logic/EntryData.js" as EntryData
 import "../logic/EvaluationProfiles.js" as EvalProfiles
 
 TreeBackendBase {
@@ -87,6 +88,7 @@ TreeBackendBase {
     }
 
     function scopeRoot(query, context) {
+        if (root.isEmptyScope(query, context) && context.directive.prefix === ":") return groupList(query, context);
         for (const extension of root.extensions) {
             const result = extension.scopeRoot?.(query, context, root);
             if (result) return result;
@@ -96,6 +98,16 @@ TreeBackendBase {
             tokens: (query.tokens || []).map(token => token.normalized)
         });
         return candidates ? root.intentRoot(candidates, query, context) : null;
+    }
+
+    // ":" alone: every group, which Enter opens.
+    function groupList(query, context) {
+        return root.intentRoot(root.effectiveTreeRoots().map(group => {
+            const display = EntryData.displayFor(group);
+            return { id: "group." + group.id, title: display.title, subtitle: display.subtitle,
+                icon: display.icon, iconColor: display.iconColor, actionLabel: qsTr("Open"),
+                payload: { replaceQuery: ":" + display.title.toLowerCase() + " " } };
+        }), query, context);
     }
 
     function queryText(query) { return systemActions.normalize(query?.raw); }
@@ -125,7 +137,7 @@ TreeBackendBase {
         const id = "desktop-actions:" + candidate.id.replace(/\./g, ":");
         const meta = { explicitSelection: explicitSelection || candidate.explicitSelection === true,
             exactNavigation: candidate.navigation === true, exactSystemIntent: candidate.exactSystemIntent === true,
-            showSubtitle: !!candidate.subtitle, discovery: { request, score } };
+            showSubtitle: !!candidate.subtitle, replaceQuery: candidate.payload?.replaceQuery ?? "", discovery: { request, score } };
         if (candidate.kind === "heading") {
             const children = candidate.children.map((child, index) =>
                 intentNode(child, request, true, 0.96 - 0.04 * index));
@@ -142,8 +154,8 @@ TreeBackendBase {
             candidate.actionLabel ?? candidate.action.label, command) : null;
         if (action) action.default = true;
         return root.nodeDto({
-            id, label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
-            iconColor: candidate.accent ? Config.styling[candidate.accent] : null,
+            id, kind: action ? "backend-result" : "status", label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
+            iconColor: candidate.accent ? Config.styling[candidate.accent] : candidate.iconColor ?? null,
             evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
             actionList: action ? [action] : [], behavior: { selectable: !!action },
             dangerous: !!candidate.risk, risk: candidate.risk || null, meta
@@ -312,18 +324,8 @@ TreeBackendBase {
         if (TestMode.isActive)
             return;
 
-        var payload = action && action.payload || {};
-        if (!payload.service)
-            return;
-
-        switch (payload.service) {
-        case "desktop":
-            runDesktopPayload(payload);
-            break;
-        }
-    }
-
-    function runDesktopPayload(payload) {
+        // Payloads with a service go to LauncherServiceCommands instead.
+        const payload = action?.payload ?? {};
         if (payload.op === "exec" && payload.command) {
             Quickshell.execDetached({ command: payload.command });
         } else if (payload.op === "terminal") {
@@ -337,7 +339,10 @@ TreeBackendBase {
                 launchTerminalPaused(qsTr("Enable dev mode"), "if [ -x /run/current-system/specialisation/dev/bin/switch-to-configuration ]; then sudo /run/current-system/specialisation/dev/bin/switch-to-configuration test; else printf '%s\\n' 'dev specialization is not available'; exit 1; fi");
             else
                 launchTerminalPaused(qsTr("Disable dev mode"), "sudo /run/current-system/bin/switch-to-configuration test");
+        } else {
+            return false;
         }
+        return true;
     }
 
     function launchTerminal(command) {

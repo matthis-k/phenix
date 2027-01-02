@@ -12,7 +12,7 @@ for name in ("logic", "policies", "backends", "worker", "providers"):
 shutil.copy(source / "PolicyRegistry.qml", launcher)
 shutil.copytree(source.parents[1] / "utils", launcher.parents[1] / "utils")
 for name in ("network/NetworkActions.qml", "network/WifiConnectQuery.js", "vpn/VpnActions.qml", "vpn/VpnConnectQuery.js", "bluetooth/BluetoothActions.qml", "bluetooth/BluetoothDeviceQuery.js",
-             "audio/AudioActions.qml", "notifications/NotificationActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
+             "audio/AudioActions.qml", "audio/AudioModels.qml", "notifications/NotificationActions.qml", "power/BrightnessActions.qml", "power/PowerActions.qml"):
     (launcher.parent / name).parent.mkdir(exist_ok=True)
     shutil.copy(source.parent / name, launcher.parent / name)
 (launcher / "qmldir").write_text("singleton PolicyRegistry 1.0 PolicyRegistry.qml\n")
@@ -39,8 +39,8 @@ module("Quickshell", {
     "Quickshell": (True, 'QtObject { function env(key) { return ""; } }'),
 })
 module("Quickshell.Io", {
-    "Process": (False, "QtObject { property var stdout; property bool running; signal exited(int code, int status) }"),
-    "SplitParser": (False, "QtObject { signal read(string data) }"),
+    "Process": (False, "QtObject { property var stdout; property var stderr; property bool running; signal exited(int code, int status); function exec(options) {} }"),
+    "SplitParser": (False, "QtObject { property string splitMarker; signal read(string data) }"),
     "StdioCollector": (False, "QtObject { property bool waitForEnd; property string text; signal streamFinished() }"),
 })
 module("qs.services", {

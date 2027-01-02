@@ -25,6 +25,11 @@ LauncherBackendBase {
         { priority: 0, combine: "shared", afterEmpty: "fallthrough" }
     ]
 
+    function rootNode(query, context) {
+        if (root.isEmptyScope(query, context)) return root.hintRoot(qsTr("Type something to search the web for"), context);
+        return root.backendRootDto(root.resultNodes(query, context));
+    }
+
     function resultNodes(query, context) {
         const directive = context?.directive;
         const explicitlyScoped = directive?.active === true && (directive.backendIds || []).includes(root.backendId);

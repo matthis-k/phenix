@@ -1221,7 +1221,16 @@ fn two_models_swap_until_both_approve_the_same_commit() {
         );
         service.published(&session.id)
     };
-    assert_eq!(again(), session.published);
+    let (mut restored, mut published) = (again(), session.published);
+    let reply =
+        |state: &mut BTreeMap<String, Value>| state.get_mut("change").unwrap()["reply"].take();
+    let intro = reply(&mut restored)["intro"].take();
+    // It cannot continue then, so the user's points start a new one.
+    let intro = intro.as_str().unwrap();
+    assert!(intro.contains("cannot continue") && intro.contains("review-start"));
+    assert!(intro.contains(branch.trim()), "{intro}");
+    reply(&mut published);
+    assert_eq!(restored, published);
     git(
         &test.root.join("project"),
         &["merge", "--quiet", branch.trim()],

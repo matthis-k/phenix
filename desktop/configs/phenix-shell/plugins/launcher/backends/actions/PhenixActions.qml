@@ -50,10 +50,10 @@ QtObject {
                 displayPolicy: { discoverable: true, breadcrumbMode: "when-parent-dominates" }
             },
             children: [
-                action("switch", qsTr("Switch System"), qsTr("Switch this system to the current flake"), "system-run-symbolic", Config.styling.primaryAccent, { service: "desktop", op: "terminal", pausedTitle: qsTr("phenix switch"), command: "phenix switch" }, { actionId: "phenix-switch", aliases: ["switch", "rebuild"], risk: { level: "privileged", activation: "confirm" } }),
-                action("ai", qsTr("AI"), qsTr("Open Pi in the Phenix workspace"), "utilities-terminal-symbolic", Config.styling.secondaryAccent, { service: "desktop", op: "terminal", command: "phenix ai" }, { actionId: "phenix-ai", aliases: ["ai", "pi"] }),
-                action("git", qsTr("Git"), qsTr("Open lazygit in the repo"), "git-symbolic", Config.styling.info, { service: "desktop", op: "terminal", command: "cd \"$PHENIX_FLAKE\" && lazygit" }, { actionId: "phenix-git", aliases: ["git", "log", "lg", "lazygit"] }),
-                action("reload_shell", qsTr("Reload Shell"), qsTr("Restart the phenix-shell user service"), "view-refresh-symbolic", Config.styling.warning, { service: "desktop", op: "exec", command: ["phenix", "reload-shell"] }, { actionId: "phenix-reload-shell", aliases: ["reload", "shell", "restart", "phenix-shell"] }),
+                action("switch", qsTr("Switch System"), qsTr("Switch this system to the current flake"), "system-run-symbolic", Config.styling.primaryAccent, { op: "terminal", pausedTitle: qsTr("phenix switch"), command: "phenix switch" }, { actionId: "phenix-switch", aliases: ["switch", "rebuild"], risk: { level: "privileged", activation: "confirm" } }),
+                action("ai", qsTr("AI"), qsTr("Chat with the agent in the Phenix repository"), "utilities-terminal-symbolic", Config.styling.secondaryAccent, { op: "terminal", command: "cd \"$PHENIX_FLAKE\" && nvim '+Phenix new'" }, { actionId: "phenix-ai", aliases: ["ai", "chat", "agent"] }),
+                action("git", qsTr("Git"), qsTr("Open lazygit in the repo"), "git-symbolic", Config.styling.info, { op: "terminal", command: "cd \"$PHENIX_FLAKE\" && lazygit" }, { actionId: "phenix-git", aliases: ["git", "log", "lg", "lazygit"] }),
+                action("reload_shell", qsTr("Reload Shell"), qsTr("Restart the phenix-shell user service"), "view-refresh-symbolic", Config.styling.warning, { op: "exec", command: ["phenix", "reload-shell"] }, { actionId: "phenix-reload-shell", aliases: ["reload", "shell", "restart", "phenix-shell"] }),
                 {
                     id: "devmode",
                     display: {
@@ -72,7 +72,7 @@ QtObject {
                             title: qsTr("Toggle"),
                             state: null,
                             aliases: ["toggle", "switch"],
-                            payload: { service: "desktop", op: "devmode" }
+                            payload: { op: "devmode" }
                         },
                         on: {
                             id: "on",
@@ -84,7 +84,7 @@ QtObject {
                                 subtitle: qsTr("Switch to the development specialization"),
                                 icon: "applications-development-symbolic"
                             },
-                            payload: { service: "desktop", op: "devmode", enabled: true }
+                            payload: { op: "devmode", enabled: true }
                         },
                         off: {
                             id: "off",
@@ -96,7 +96,7 @@ QtObject {
                                 subtitle: qsTr("Return to the default specialization"),
                                 icon: "applications-development-symbolic"
                             },
-                            payload: { service: "desktop", op: "devmode", enabled: false }
+                            payload: { op: "devmode", enabled: false }
                         }
                     }
                 }

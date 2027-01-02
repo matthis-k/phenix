@@ -1,5 +1,6 @@
 import QtCore
-import Quickshell.Io
+import QtQml
+import Quickshell
 import qs.services
 import "../logic/"
 import "../logic/EvaluationProfiles.js" as EvalProfiles
@@ -14,38 +15,9 @@ ProcessBackendBase {
     readonly property var tracer: Logger.scope("backend.files", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.files", { category: "backend" })
 
-    property FileQueryParser fileQueryParser: FileQueryParser {}
-    property FilePathResolver filePathResolver: FilePathResolver {}
     property string searchRoot: StandardPaths.writableLocation(StandardPaths.HomeLocation).toString().replace("file://", "")
     property var applicationEntries: []
     readonly property var exactAppNames: (applicationEntries || []).map(entry => String(entry.name || "").toLowerCase())
-    property var lazyNodeCache: ({})
-    property var lazyScanPath: ""
-    property var lazyScanCallback: null
-
-    readonly property var fixtureFileList: TestMode.isActive ? (loadFixtureFiles() || []) : []
-
-    function loadFixtureFiles() {
-        try {
-            var path = TestMode.fixturePath("FILES");
-            if (!path) return [];
-            var data = TestMode.loadFixtureSync(path);
-            return Array.isArray(data) ? data : [];
-        } catch (e) {
-            return [];
-        }
-    }
-
-    function fixtureRootNode(queryText) {
-        var list = root.fixtureFileList || [];
-        var children = list.map(function(f, i) {
-            return root.nodeForPath(f.path, i, f.name, null, null, true);
-        });
-        return root.backendRootDto(children, {
-            subtitle: qsTr("Fixture results (%1)").arg(children.length),
-            evaluationProfile: EvalProfiles.fileProfile()
-        });
-    }
 
     category: qsTr("Files")
 
@@ -57,102 +29,286 @@ ProcessBackendBase {
     priority: 60
     maxResults: 5
     routes: [
-        { pattern: "^@files?\\s+(.*)", priority: 60, combine: "exclusive", afterEmpty: "stop" },
+        { prefix: "@file", priority: 60, combine: "exclusive", afterEmpty: "stop" },
+        { prefix: "@files", priority: 60, combine: "exclusive", afterEmpty: "stop" },
         { pattern: "^~?/(.*)", priority: 60, combine: "exclusive", afterEmpty: "stop" }
     ]
-
-    property Process lazyScanner: Process {
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: {
-                var path = root.lazyScanPath;
-                var cb = root.lazyScanCallback;
-                root.lazyScanPath = "";
-                root.lazyScanCallback = null;
-                if (cb) {
-                    var nodes = root.parseDirectoryOutput(text, path);
-                    root.lazyNodeCache[path] = nodes;
-                    cb(nodes);
-                }
-            }
-        }
-        onExited: function(code) {
-            if (code !== 0 && root.lazyScanCallback) {
-                var cb = root.lazyScanCallback;
-                root.lazyScanPath = "";
-                root.lazyScanCallback = null;
-                cb([]);
-            }
-        }
-    }
-
-    function scanDirectory(path, callback) {
-        tracer.debug("scanDirectory", function() { return { path: path, cached: !!root.lazyNodeCache[path] }; });
-        if (root.lazyNodeCache[path]) {
-            Qt.callLater(function() { callback(root.lazyNodeCache[path]); });
-            return;
-        }
-        if (root.lazyScanPath === path) return;
-        root.lazyScanPath = path;
-        root.lazyScanCallback = callback;
-        root.lazyScanner.exec({ command: ["fd", ".", path, "--absolute-path", "--max-depth", "1", "--printf", "%p|%y\n"] });
-    }
-
-    function parseDirectoryOutput(text, dirPath) {
-        var lines = (text || "").trim().split("\n").filter(function(l) { return l.length > 0; });
-        return lines.map(function(line, idx) {
-            var parts = line.split("|");
-            var fpath = parts[0] || "";
-            var type = parts[1] || "";
-            return root.nodeForPath(fpath, idx, undefined, undefined, undefined, type === "d");
-        });
-    }
 
     function shouldParticipate(rawQuery, directive, query) {
         const raw = String(rawQuery || "").trim();
 
         if (directive && directive.active)
             return (directive.backendIds || []).includes(root.backendId);
-        if (FileIntent.request(raw, root.searchRoot, root.exactAppNames))
-            return true;
-
-        if (raw[0] === "/" || raw[0] === "~" || raw.indexOf("file://") === 0 || /^@files?(\s|$)/.test(raw))
-            return true;
-
-        var result = raw.indexOf("~ ") === 0 && raw.length > 2;
-        tracer.trace("shouldParticipate", function() { return { rawQuery: rawQuery, result: result }; });
-        return result;
+        return !!FileIntent.request(raw, root.searchRoot, root.exactAppNames)
+            || !!FileIntent.browse(raw, root.searchRoot);
     }
 
     function rootNode(query, context) {
         const rawQuery = context && context.directive && context.directive.active ? context.directive.raw : (query ? query.raw : "");
-        tracer.debug("rootNode", function() { return { rawQuery: rawQuery, testMode: TestMode.isActive }; });
         if (!shouldParticipate(rawQuery, context ? context.directive : null, query))
             return null;
 
-        const request = FileIntent.request(rawQuery, root.searchRoot, root.exactAppNames);
-        if (request)
-            return root.intentResults(request, rawQuery);
+        const intent = FileIntent.request(rawQuery, root.searchRoot, root.exactAppNames);
+        if (intent && root.listing?.query !== rawQuery)
+            return root.intentResults(intent, rawQuery);
+        const path = FileIntent.browse(rawQuery, root.searchRoot);
+        return path ? root.folderResults(path, rawQuery) : root.hintRoot(qsTr("Type a file name, or ~/ to browse"), context);
+    }
 
-        if (TestMode.isActive)
-            return root.fixtureRootNode(rawQuery);
+    function cancelSearch(query, generation) {
+        root.stopCommand();
+        root.stopListing();
+    }
 
-        var parsed = root.fileQueryParser.parseFileQuery(rawQuery);
-
-        if (parsed.mode === "path-explore" || parsed.mode === "mixed" || parsed.mode === "direct-path") {
-            var result = buildExploreResults(parsed);
-            print("FILES BACKEND: path-explore result children=" + (result ? (result.children || []).length : 0) + " mode=" + parsed.mode + " path=" + parsed.concretePath);
-            return result;
+    function resultsAsync(query, callback) {
+        root.notes = {};
+        root.revealed = "";
+        root.stopListing();
+        const intent = FileIntent.request(query, root.searchRoot, root.exactAppNames);
+        if (!intent) {
+            root.stopCommand();
+            if (!root.listFolder(query, callback)) callback({ op: "reset", items: [] });
+            return;
         }
+        root.runCommand(query, update => {
+            // "~/My Documents" can also be a path with a space, when there is
+            // no folder ~/My to search in.
+            if (intent.mode === "directory" && update.error === "search-failed" && root.listFolder(query, callback)) return;
+            callback(update);
+        });
+    }
 
-        if (parsed.mode === "flat-search") {
-            var result = buildFlatSearchResults(parsed, query, context);
-            print("FILES BACKEND: flat-search result children=" + (result ? (result.children || []).length : 0));
-            return result;
+    property FolderListing listing: null
+    property var lastListed: null
+    // Drawing a row costs far more than reading a name, so a folder starts with
+    // about what fits on the screen and grows on request.
+    readonly property int pageSize: 12
+    property int shownEntries: pageSize
+    property Component listingComponent: Component { FolderListing {} }
+
+    function stopListing() {
+        if (!root.listing) return;
+        // Shown until the next listing has something, so typing does not flicker.
+        if (root.listing.entries.length) root.lastListed = { folder: root.listing.folder, entries: root.listing.entries };
+        root.listing.destroy();
+        root.listing = null;
+    }
+
+    function listFolder(query, callback) {
+        const path = FileIntent.browse(query, root.searchRoot);
+        if (!path) return false;
+        root.shownEntries = root.pageSize;
+        root.startListing(query, path, listing => callback({ op: "reset", items: [], partial: !listing.complete }));
+        return true;
+    }
+
+    function startListing(query, path, onUpdated) {
+        const next = root.listingComponent.createObject(root, { query, folder: path.folder, filter: path.filter });
+        next.updated.connect(() => { if (root.listing === next) onUpdated(next); });
+        root.listing = next;
+        next.start();
+    }
+
+    function refresh() { root.controller.searchRequested(root.controller.query, root.controller.generation); }
+
+    function showMore() {
+        root.shownEntries += 2 * root.pageSize;
+        root.refresh();
+    }
+
+    // The folder changed. The names that are already shown stay until the new
+    // ones are there.
+    function reload() {
+        const query = root.listing?.query || "";
+        const path = FileIntent.browse(query, root.searchRoot);
+        root.stopListing();
+        if (path && query === root.controller.query) root.startListing(query, path, () => root.refresh());
+        root.refresh();
+    }
+
+    // What an action did, by path, until the text changes: { text, undo }.
+    property var notes: ({})
+    // A path that was just made here, which shows even in a long folder.
+    property string revealed: ""
+    property string cutUri: ""
+    property Component operationComponent: Component { FileOperation {} }
+
+    function note(path, text, undo) {
+        root.notes = Object.assign({}, root.notes, { [path]: { text, undo: undo || null } });
+        root.refresh();
+    }
+
+    // Run one of file-actions.sh. A problem shows at the path, or as a
+    // notification if the launcher has moved on.
+    function run(path, args, done) {
+        const query = root.controller.query;
+        root.operationComponent.createObject(root, {
+            args,
+            onDone: (output, problem) => {
+                const here = root.controller.query === query;
+                if (problem && here) root.note(path, problem);
+                else if (problem) Quickshell.execDetached({ command: ["notify-send", "--app-name", root.name, root.displayPath(path), problem] });
+                else done(output, here);
+            }
+        });
+    }
+
+    function reveal(path) {
+        root.revealed = path;
+        root.controller.navigation?.expectSelection("row:file:" + path);
+        root.reload();
+    }
+
+    function details(text) {
+        const [size, modified, access, owner, more] = text.split("\t");
+        const when = new Date(Number(modified) * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat);
+        const what = access.startsWith("l") ? qsTr("Link to %1").arg(more)
+            : access.startsWith("d") ? (more === "1" ? qsTr("1 item") : qsTr("%1 items").arg(more))
+            : Qt.locale().formattedDataSize(Number(size));
+        return [what, when, access.slice(1) + " " + owner].join(" · ");
+    }
+
+    function uri(path) { return "file://" + path.split("/").map(encodeURIComponent).join("/"); }
+
+    function putOnClipboard(path, cut) {
+        root.cutUri = cut ? root.uri(path) : "";
+        Quickshell.execDetached({ command: ["wl-copy", "--type", "text/uri-list", root.uri(path) + "\r\n"] });
+        root.note(path, cut ? qsTr("Cut, ready to paste") : qsTr("Copied, ready to paste"));
+    }
+
+    // False if the action is not one of these.
+    function changeFile(id, path, payload) {
+        const folder = path.slice(0, path.lastIndexOf("/") + 1);
+        if (id === "copy-file" || id === "cut-file") {
+            root.putOnClipboard(path, id === "cut-file");
+        } else if (id === "delete-file") {
+            root.run(path, ["trash", path], (record, here) => {
+                if (here) root.note(path, qsTr("In the trash"), record ? ["restore", record, path] : null);
+            });
+        } else if (id === "undo-file") {
+            root.run(path, root.notes[path].undo, (output, here) => {
+                if (!here) return;
+                root.notes = Object.assign({}, root.notes, { [path]: undefined });
+                root.reload();
+            });
+        } else if (id === "rename-file") {
+            const target = folder + payload.answer;
+            if (target === path) return true;
+            root.run(path, ["rename", path, payload.answer], (output, here) => {
+                if (!here) return;
+                // A search does not run again, so its row says what happened.
+                if (root.listing) root.reveal(target);
+                else root.note(path, qsTr("Renamed to “%1”").arg(payload.answer), ["rename", target, path.slice(folder.length)]);
+            });
+        } else if (id === "new-folder") {
+            root.run(path, ["new-folder", path, payload.answer], (output, here) => {
+                if (here) root.controller.queryReplacementRequested(payload.typed + payload.answer + "/");
+            });
+        } else if (id === "paste-files") {
+            root.note(path, qsTr("Pasting…"));
+            root.run(path, ["paste", path, root.cutUri], (name, here) => {
+                if (!here) return;
+                root.note(path, "");
+                root.reveal(path + name);
+            });
+        } else if (id === "file-details") {
+            root.run(path, ["details", path], (output, here) => { if (here) root.note(path, root.details(output)); });
+        } else {
+            return false;
         }
+        return true;
+    }
 
-        print("FILES BACKEND: no matching mode=" + parsed.mode);
-        return null;
+    // An action with an icon stands in the strip of the selected row.
+    function stripAction(id, label, icon, path, options) {
+        const action = root.actionDto(id, label, { path, actionId: id });
+        action.icon = icon;
+        action.strip = true;
+        if (id !== "open") action.dismiss = "keep";
+        return Object.assign(action, options);
+    }
+
+    function openAction(path) { return root.stripAction("open", qsTr("Open", "action: open file"), "document-open-symbolic", path); }
+
+    function fileActions(path, label, isFolder) {
+        const act = root.stripAction;
+        const undo = root.notes[path]?.undo;
+        if (undo) return [act("undo-file", qsTr("Undo"), "edit-undo-symbolic", path)];
+        const stem = isFolder ? -1 : label.lastIndexOf(".");
+        return [
+            root.openAction(path),
+            act("copy-file", qsTr("Copy"), "edit-copy-symbolic", path, { role: "copy-file", shortcut: "Alt+C" }),
+            act("cut-file", qsTr("Cut"), "edit-cut-symbolic", path, { shortcut: "Alt+X" }),
+            act("rename-file", qsTr("Rename"), "document-edit-symbolic", path,
+                { shortcut: "Alt+R", ask: { text: label, selected: stem > 0 ? stem : label.length } }),
+            act("delete-file", qsTr("Delete"), "user-trash-symbolic", path, { destructive: true }),
+            act("file-details", qsTr("Details"), "dialog-information-symbolic", path, { shortcut: "Alt+I" }),
+            ...(isFolder ? [] : [root.actionDto("open-folder", qsTr("Open Folder"), { path: path, actionId: "open-folder" })]),
+            root.actionDto("copy-path", qsTr("Copy Path"), { path: path, actionId: "copy-path" })
+        ];
+    }
+
+    function currentFolderActions(path) {
+        const act = root.stripAction;
+        const create = act("new-folder", qsTr("New folder"), "folder-new-symbolic", path.folder,
+            { shortcut: "Alt+N", ask: { text: "", hint: qsTr("Name of the new folder") } });
+        create.payload.typed = path.typed;
+        return [
+            Object.assign(root.openAction(path.folder), { default: true }),
+            act("paste-files", qsTr("Paste"), "edit-paste-symbolic", path.folder, { shortcut: "Alt+V" }),
+            create,
+            act("file-details", qsTr("Details"), "dialog-information-symbolic", path.folder, { shortcut: "Alt+I" })
+        ];
+    }
+
+    function folderResults(path, rawQuery) {
+        const current = root.listing?.query === rawQuery ? root.listing : null;
+        const started = !!current && (current.complete || current.entries.length > 0);
+        const entries = started ? current.entries
+            : root.lastListed?.folder === path.folder
+                ? root.lastListed.entries.filter(entry => entry.key.includes(path.filter.toLowerCase())) : [];
+        const profile = EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] });
+        const found = (node, index) => {
+            node.evaluationProfile = profile;
+            node.match.evaluationProfile = profile;
+            node.meta.discovery = { request: rawQuery, score: 0.98 - index * 0.001 };
+            return node;
+        };
+        const shown = entries.slice(0, root.shownEntries);
+        const made = root.revealed ? entries.find(entry => path.folder + entry.name === root.revealed) : null;
+        if (made && !shown.includes(made)) shown[shown.length - 1] = made;
+        const children = shown.map((entry, index) => {
+            const node = root.nodeForPath(path.folder + entry.name, index, entry.name, "", entry.isFolder ? "folder" : "", entry.isFolder);
+            // Enter opens; Tab writes the path, which goes into a folder.
+            node.meta.completion = path.typed + entry.name + (entry.isFolder ? "/" : "");
+            if (entry.isFolder) node.meta.completionHint = qsTr("Go into folder");
+            return found(node, index);
+        });
+        const status = (id, label, options) => children.push(found(root.nodeDto(Object.assign(
+            { id, label, kind: "status", icon: root.helpIcon }, options)), children.length));
+        if (started && current.complete && !children.length) {
+            status("file:folder-status", current.failed ? qsTr("This folder can't be read")
+                : path.filter ? qsTr("Nothing here matches “%1”").arg(path.filter)
+                : current.hiddenCount ? qsTr("Only hidden files. Type a dot to see them.") : qsTr("This folder is empty"),
+                { behavior: { selectable: false } });
+        } else if (started && current.complete && current.matchCount > children.length) {
+            const next = entries[children.length];
+            const label = qsTr("%1 more").arg(current.matchCount - children.length);
+            const more = root.actionDto("show-more", qsTr("Show more"), { actionId: "show-more" });
+            more.dismiss = "keep";
+            // It has the key of the entry that will take its place, so that
+            // entry is selected once the list has grown.
+            if (next) status("file:" + path.folder + next.name, label, { actionList: [more] });
+            else status("file:folder-status", qsTr("%1. Type a name to find them.").arg(label), { behavior: { selectable: false } });
+        }
+        const note = root.notes[path.folder]?.text || "";
+        const group = root.discoveryGroupDto(rawQuery, "file:folder:" + path.folder,
+            root.displayPath(path.folder.replace(/(.)\/$/, "$1")), children, 0.99, null, "folder-open",
+            { maxChildren: children.length, subtitle: note, showSubtitle: !!note,
+                meta: { path: path.folder, partial: !current?.complete } });
+        // With a filter, Enter is meant for the first match, not the folder.
+        if (!path.filter) group.actionList = root.currentFolderActions(path);
+        return root.backendRootDto([group], { behavior: { providerDiscovery: true } });
     }
 
     function pendingExactFileCheck(rawQuery) {
@@ -194,79 +350,6 @@ ProcessBackendBase {
     // command builder has read it.
     function queryText(text) { return text || ""; }
 
-    function buildExploreResults(parsed) {
-        tracer.debug("buildExploreResults", function() { return { mode: parsed.mode, concretePath: parsed.concretePath }; });
-        var children = [];
-        if (parsed.concretePath) {
-            var home = StandardPaths.writableLocation(StandardPaths.HomeLocation).toString().replace("file://", "");
-            var display = parsed.concretePath.replace(home, "~");
-            var resolution = root.filePathResolver.resolveFileQuery(parsed, root.maxResults);
-
-            var nodeOpts = {
-                id: "file:" + parsed.concretePath,
-                kind: parsed.isDirectory !== false ? "directory-result" : "file-result",
-                label: parsed.concretePath.split("/").pop(),
-                subtitle: display,
-                path: parsed.concretePath,
-                keywords: [parsed.concretePath, parsed.concretePath.split("/").pop()],
-                showWhenQueryEmpty: true
-            };
-
-            if (resolution && resolution.resolution) {
-                nodeOpts.meta = {
-                    path: parsed.concretePath,
-                    fileResolution: resolution.resolution
-                };
-                if (resolution.resolution.unresolvedTokens && resolution.resolution.unresolvedTokens.length > 0)
-                    nodeOpts.subtitle = display + " (? " + resolution.resolution.unresolvedTokens.map(function(t) { return t.raw; }).join(" ") + ")";
-                if (resolution.resolution.alternatives && resolution.resolution.alternatives.length > 0)
-                    nodeOpts.alternatives = resolution.resolution.alternatives;
-            }
-
-            children.push(root.nodeDto(nodeOpts));
-        }
-
-        return root.backendRootDto(children, {
-            subtitle: "Path Explorer",
-            evaluationProfile: EvalProfiles.fileProfile()
-        });
-    }
-
-    function buildFlatSearchResults(parsed, query, context) {
-        tracer.debug("buildFlatSearchResults", function() { return { mode: parsed.mode, hasDirective: !!(context?.directive?.active) }; });
-        const rawQuery = context && context.directive && context.directive.active ? context.directive.raw : (query ? query.raw : "");
-        const pathQuery = expandHome(fileQueryText(rawQuery));
-        const seenPaths = {};
-        const children = [];
-
-        var resolution = root.filePathResolver.resolveFileQuery(parsed, root.maxResults);
-
-        if (pathQuery.length > 0) {
-            const parts = pathQuery.split("/");
-            const filename = parts[parts.length - 1] || "";
-            const looksLikeDir = filename.indexOf(".") === -1;
-            var node = nodeForPath(pathQuery, 0, undefined, undefined, undefined, looksLikeDir);
-            if (resolution && resolution.resolution)
-                node.meta = node.meta || {}, node.meta.fileResolution = resolution.resolution;
-            children.push(node);
-            seenPaths[pathQuery] = true;
-        }
-
-        (root.compositeResults || []).forEach(function(result, index) {
-            const metadata = result.metadata || {};
-            const path = metadata.path || result.subtitle || result.title || "";
-            if (!path || seenPaths[path])
-                return;
-            seenPaths[path] = true;
-            children.push(nodeForPath(path, index + 1, result.title, result.subtitle, result.icon));
-        });
-
-        return root.backendRootDto(children, {
-            subtitle: root.compositeQuery ? qsTr("Results for %1").arg(root.compositeQuery) : root.helpDescription,
-            evaluationProfile: EvalProfiles.fileProfile()
-        });
-    }
-
     function nodeForPath(path, index, title, subtitle, icon, isDir) {
         const parts = path.split("/");
         const label = title || parts[parts.length - 1] || path;
@@ -274,60 +357,27 @@ ProcessBackendBase {
             id: "file:" + path,
             kind: isDir ? "directory-result" : "file-result",
             label: label,
-            subtitle: subtitle || displayPath(path),
+            subtitle: root.notes[path]?.text || (subtitle ?? displayPath(path)),
             icon: icon || iconForPath(path),
             path: path,
             keywords: [path, label],
             showWhenQueryEmpty: true,
             usageCount: Math.max(0, root.maxResults - index),
             lastUsedDaysAgo: 9999,
-            actionList: [
-                root.actionDto("open", qsTr("Open", "action: open file"), { path: path, actionId: "open" }),
-                root.actionDto("open-folder", qsTr("Open Folder"), { path: path, actionId: "open-folder" }),
-                root.actionDto("copy-path", qsTr("Copy Path"), { path: path, actionId: "copy-path" })
-            ],
-            meta: { path: path }
+            actionList: root.fileActions(path, label, !!isDir),
+            meta: { path: path, showSubtitle: !!root.notes[path]?.text }
         };
-        if (isDir) {
-            opts.children = root.lazyNodeCache[path] || [];
-            opts.lazy = opts.children.length === 0;
-        }
         return root.nodeDto(opts);
     }
 
     function buildCommand(queryText) {
         const intent = FileIntent.request(queryText, root.searchRoot, root.exactAppNames);
-        if (intent) return FileIntent.command(intent, root.maxResults);
-        const text = fileQueryText(queryText);
-        if (!text)
-            return [];
-
-        const path = text[0] === "/" || text[0] === "~" ? expandHome(text) : root.searchRoot + "/" + text;
-        const slash = path.lastIndexOf("/");
-        const folder = slash > 0 ? path.slice(0, slash) : "/";
-        const name = slash >= 0 ? path.slice(slash + 1) : path;
-        return ["fd", "--absolute-path", "--max-results", root.maxResults.toString(), "--print0",
-            ...(name ? ["--fixed-strings", "--", name, folder] : ["--", ".", folder])];
-    }
-
-    function fileQueryText(queryText) {
-        const text = String(queryText || "").trim();
-        if (text.indexOf("file://") === 0)
-            return text.slice(7);
-        return text.replace(/^@files?(\s+|$)/, "").trim();
+        return FileIntent.command(intent, root.maxResults);
     }
 
     function parseOutput(text, queryText) {
         const paths = (text || "").split("\0").filter(path => path.startsWith("/"));
         return paths.slice(0, root.maxResults).map((path, index) => resultForPath(path, index));
-    }
-
-    function expandHome(path) {
-        if (path === "~")
-            return StandardPaths.writableLocation(StandardPaths.HomeLocation).toString().replace("file://", "");
-        if (path.indexOf("~/") === 0)
-            return StandardPaths.writableLocation(StandardPaths.HomeLocation).toString().replace("file://", "") + path.slice(1);
-        return path;
     }
 
     function displayPath(path) {
@@ -364,6 +414,11 @@ ProcessBackendBase {
 
     function activate(result, action) {
         tracer.info("activate", function() { return { path: result?.metadata?.path || action?.payload?.path, actionId: action?.id }; });
+        if (action?.id === "show-more") {
+            root.showMore();
+            return;
+        }
+        if (action && root.changeFile(action.id, action.payload?.path || result?.metadata?.path, action.payload)) return;
         if (TestMode.isActive) {
             print("FILES BACKEND: test mode, skipping file activation");
             return;

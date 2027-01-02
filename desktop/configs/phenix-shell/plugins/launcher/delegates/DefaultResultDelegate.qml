@@ -43,6 +43,9 @@ UI.Surface {
     readonly property bool liveSwitchState: inlineControl.checked
     readonly property string effectiveIconName: inlineControl.icon
     readonly property var effectiveIconColor: inlineControl.tint
+    readonly property string key: root.controller?.rowKey(root.result) || ""
+    readonly property var stripActions: root.key && root.controller.activeNodeKey === root.key ? root.controller.actions.strip : []
+    readonly property bool asked: !!root.key && root.controller.actions.question?.key === root.key
     readonly property bool rowHovered: hoverHandler.hovered
     readonly property bool shortcutHintsActive: root.selected || root.rowHovered
     readonly property var shortcutHints: {
@@ -104,7 +107,9 @@ UI.Surface {
             if (switchControl.contains(switchPoint))
                 return true;
         }
-        return false;
+        if (strip.visible && strip.contains(headerRow.mapToItem(strip, position.x, position.y)))
+            return true;
+        return root.asked;
     }
 
     HoverHandler {
@@ -286,8 +291,16 @@ UI.Surface {
                     group: SemanticRow.Compact
                     Layout.fillWidth: true
 
+                    Loader {
+                        active: root.asked
+                        visible: active
+                        Layout.fillWidth: true
+                        sourceComponent: RowQuestion { actions: root.controller.actions }
+                    }
+
                     Text {
                         id: resultTitle
+                        visible: !root.asked
                         text: root.calculatorPreview
                             ? root.buildCalculatorPreview(root.result.title, root.result.metadata.closingCount || 0)
                             : root.result.kind === "calculator-result"
@@ -350,9 +363,17 @@ UI.Surface {
                 }
             }
 
+            ActionStrip {
+                id: strip
+                actions: root.asked ? [] : root.stripActions
+                chosen: root.controller?.actions.stripIndex ?? 0
+                Layout.alignment: Qt.AlignVCenter
+                onTriggered: index => root.controller.actions.runStripAction(index)
+            }
+
             Item {
                 // A missing hint must not reserve a second trailing column.
-                visible: root.confirming || (hintLabel.text.length > 0 && !switchControl.visible && !sliderColumn.visible)
+                visible: root.confirming || (!root.stripActions.length && hintLabel.text.length > 0 && !switchControl.visible && !sliderColumn.visible)
                 Layout.preferredWidth: root.confirming
                     ? Math.max(72, confirmLabel.implicitWidth + Config.spacing.inlineGap * 2)
                     : Math.min(92, hintLabel.implicitWidth)
@@ -531,7 +552,6 @@ UI.Surface {
                         TableModelColumn { display: "executable" }
                         TableModelColumn { display: "key" }
                         TableModelColumn { display: "filterable" }
-                        TableModelColumn { display: "lazy" }
                         TableModelColumn { display: "control" }
                         TableModelColumn { display: "alwaysExpanded" }
                         TableModelColumn { display: "presentation" }
@@ -700,7 +720,7 @@ UI.Surface {
                 var idx = childTreeView.index(row, 0);
                 if (!idx.valid || childTreeView.isExpanded(row))
                     continue;
-                var policyIdx = childTreeView.index(row, 13);
+                var policyIdx = childTreeView.index(row, 12);
                 if (!policyIdx.valid)
                     continue;
                 if (treeModel.data(policyIdx, "display") && treeModel.hasChildren(idx)) {
@@ -713,7 +733,8 @@ UI.Surface {
 
     function defaultActionLabelFor(row) {
         if (!row || !row.actions) return "";
-        if (row.metadata?.actionHint) return row.metadata.actionHint;
+        const hint = row.metadata?.statusHint || row.metadata?.actionHint;
+        if (hint) return hint;
         return defaultActionFor(row)?.label || "";
     }
 
@@ -739,7 +760,6 @@ UI.Surface {
                 executable: !!child.executable,
                 key: child.id || child.nodeId || String(i),
                 filterable: !!child.filterable,
-                lazy: !!child.lazy,
                 control: null,
                 alwaysExpanded: child.alwaysExpanded === true,
                 presentation: child.presentation || null,
@@ -749,8 +769,6 @@ UI.Surface {
                 treeRow.control = child.control;
             if (child.children && child.children.length > 0)
                 treeRow.rows = root.buildTreeRows(child.children);
-            else if (child.lazy)
-                treeRow.rows = [];
             out.push(treeRow);
         }
         return out;

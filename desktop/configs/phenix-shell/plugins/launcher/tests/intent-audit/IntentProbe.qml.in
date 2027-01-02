@@ -231,6 +231,162 @@ TestCase {
         }
     }
 
+    function test_prefix_without_text() {
+        for (const text of ["@file", "@file ", "@files", "@files "])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["files", "Type a file name, or ~/ to browse", false]]);
+        for (const text of ["@calc", "@calc ", "@calculator", "@calculator ", "="])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["calculator", "Type a calculation", false]]);
+        for (const text of ["@app", "@app ", "@apps"])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["desktop", "Type the name of an app", false]]);
+        for (const text of ["@web", "@web "])
+            compare(search(text).rows.map(row => [row.source, row.title, row.selectable]),
+                [["web", "Type something to search the web for", false]]);
+    }
+
+    function test_colon_lists_groups_that_open() {
+        const rows = search(":").rows;
+        for (const title of ["Audio", "Brightness", "Dashboard", "Networking", "Phenix", "Power Mode", "Session"]) {
+            const row = rows.find(item => item.title === title);
+            verify(row && row.selectable, title);
+            const query = row.metadata.replaceQuery;
+            compare(query, ":" + title.toLowerCase() + " ");
+            verify(search(query).rows.some(item => item.title === title), query);
+        }
+    }
+
+    // CommandExecutor gives payloads with a service to that service, and only
+    // the others to the backend, which runs these.
+    function test_phenix_actions_reach_the_backend() {
+        const payloads = [];
+        const collect = node => {
+            payloads.push(...[node.action].concat(Object.values(node.switchActions || {}))
+                .map(action => action?.payload ?? action).filter(Boolean));
+            (node.children || []).forEach(collect);
+        };
+        actions.phenixActions.roots({}).forEach(collect);
+        verify(payloads.length >= 5);
+        for (const action of payloads) {
+            compare(action.service, undefined, JSON.stringify(action));
+            verify(["exec", "terminal", "devmode"].includes(action.op), JSON.stringify(action));
+        }
+    }
+
+    Audio.AudioModels { id: audioModels }
+    function test_playing_and_recording_streams() {
+        const node = (id, isSink, isStream) => ({ id, isSink, isStream, audio: {} });
+        const nodes = [node("speakers", true, false), node("microphone", false, false),
+            node("player", true, true), node("recorder", false, true)];
+        const ids = name => audioModels[name](nodes).map(item => item.id);
+        compare(ids("audioSinks"), ["speakers"]);
+        compare(ids("audioSources"), ["microphone"]);
+        compare(ids("outputStreams"), ["player"]);
+        compare(ids("inputStreams"), ["recorder"]);
+    }
+
+    function test_mute_outputs_and_unmute() {
+        commandRecorder.calls = [];
+        const titles = ["mute", "unmute", "mute usb headset", "unmute firefox"].map(text => {
+            verify(runSystem(text, false).success, text);
+            return search(text).rows[0].title;
+        });
+        compare(titles, ["Mute Built-in Speakers", "Unmute Built-in Speakers", "Mute USB Headset", "Unmute Firefox"]);
+        compare(commandRecorder.calls, [
+            { service: "audio", op: "setMuted", nodeId: "speakers", muted: true },
+            { service: "audio", op: "setMuted", nodeId: "speakers", muted: false },
+            { service: "audio", op: "setMuted", nodeId: "usb", muted: true },
+            { service: "audio", op: "setApplicationMuted", applicationKey: "id:org.mozilla.firefox", muted: false }
+        ]);
+    }
+
+    function test_audio_lists_outputs_and_apps() {
+        const group = search(":audio ").rows.find(row => (row.children || []).length);
+        compare(group.children.map(row => row.title).sort(), ["Built-in Speakers", "Firefox", "USB Headset"]);
+    }
+
+    function browse(query, names, complete = true) {
+        files.stopListing();
+        verify(files.listFolder(query, () => {}));
+        for (const name of names) files.listing.add(name);
+        if (complete) files.listing.finish(names.length > 0);
+        return search(query).rows[0];
+    }
+
+    function test_browse_folder() {
+        try {
+            const names = ["b.txt", "Photos/", "linked", ".git/", "a.txt", "/linked", "/.git"];
+            const folder = browse("~/", names);
+            compare(folder.children.map(row => row.title), ["linked", "Photos", "a.txt", "b.txt"]);
+            compare(folder.actions[0].payload.path, files.searchRoot + "/");
+            compare(folder.children[1].metadata.completion, "~/Photos/");
+            const recipe = (row, slot) => L.RecipeResolver.effectiveRecipe(row, slot, {}).map(step => step.kind);
+            for (const row of [folder.children[1], folder.children[2]]) {
+                compare(recipe(row, "activate"), ["activate", "close"]);
+                compare(recipe(row, "complete"), ["edit-query"]);
+            }
+
+            // An exact name comes first, then a prefix, then a part of a name.
+            compare(browse("/x/no", ["piano", "notes/", "no", ".no"]).children.map(row => row.title), ["no", "notes", "piano"]);
+            compare(browse("/x/.g", [".git/", "ag"]).children.map(row => row.title), [".git"]);
+            // Enter belongs to the first match.
+            compare(browse("/x/no", ["no"]).actions.length, 0);
+
+            compare(browse("/x/zz", ["a"]).children[0].title, "Nothing here matches “zz”");
+            compare(browse("/x/", []).children[0].title, "This folder can't be read");
+            compare(browse("/x/", [".a"]).children[0].title, "Only hidden files. Type a dot to see them.");
+        } finally { files.stopListing(); files.lastListed = null; }
+    }
+
+    function test_browse_streams_and_grows() {
+        try {
+            const names = Array.from({ length: 1000 }, (_, index) => "f" + String(999 - index).padStart(3, "0"));
+            const partial = browse("/x/", names, false);
+            compare(partial.children.length, files.pageSize);
+            verify(partial.metadata.partial);
+            files.listing.finish(true);
+            const complete = search("/x/").rows[0];
+            const more = complete.children[files.pageSize];
+            compare(more.title, (1000 - files.pageSize) + " more");
+            compare(more.actions[0].dismiss, "keep");
+            files.shownEntries += 1;
+            const grown = search("/x/").rows[0].children[files.pageSize];
+            compare(grown.title, "f012");
+            compare(grown.nodeId, more.nodeId);
+        } finally { files.stopListing(); files.lastListed = null; }
+    }
+
+    function test_file_actions() {
+        const strip = row => row.actions.filter(action => action.strip).map(action => action.label);
+        try {
+            const folder = browse("~/", ["Photos/", "a.tar.gz", ".git/"]);
+            compare(strip(folder), ["Open", "Paste", "New folder", "Details"]);
+            const [photos, archive] = folder.children;
+            for (const row of [photos, archive])
+                compare(strip(row), ["Open", "Copy", "Cut", "Rename", "Delete", "Details"]);
+            // Only the name is selected, not the ending. A folder has none.
+            compare(archive.actions.find(action => action.label === "Rename").ask, { text:"a.tar.gz", selected:5 });
+            compare(photos.actions.find(action => action.label === "Rename").ask, { text:"Photos", selected:6 });
+            // Only opening closes the launcher.
+            for (const action of archive.actions.filter(action => action.strip)) {
+                const steps = L.RecipeResolver.actionRecipe(archive, action).map(step => step.kind);
+                compare(steps.includes("close"), action.id === "open", action.label);
+            }
+            const deleted = files.searchRoot + "/a.tar.gz";
+            files.notes = { [deleted]: { text:"In the trash", undo:["restore", "record", deleted] } };
+            const row = search("~/").rows[0].children[1];
+            compare(strip(row), ["Undo"]);
+            compare(row.subtitle, "In the trash");
+            compare(files.uri("/a b/100%#?.txt"), "file:///a%20b/100%25%23%3F.txt");
+
+            // A file that was just made shows although the folder is long.
+            const names = Array.from({ length: 40 }, (_, index) => "f" + String(index).padStart(2, "0"));
+            files.revealed = "/x/f39";
+            compare(browse("/x/", names).children[files.pageSize - 1].title, "f39");
+        } finally { files.stopListing(); files.lastListed = null; files.notes = {}; files.revealed = ""; }
+    }
+
     function test_web_cue_is_not_scope_and_address_opens() {
         const blended = search("web firefox").rows;
         compare(blended.map(row => row.source).sort(), ["desktop", "web"]);
@@ -293,6 +449,12 @@ TestCase {
         const row = search("power off").rows[0];
         compare(row.title, "Shut Down");
         compare(row.risk.activation, "confirm-and-explicit-prefix");
+        compare(row.metadata.statusHint, "Type : first");
+        compare(search("reboot").rows[0].metadata.statusHint, "Type : first");
+        compare(search("session ").rows[0].children.filter(child => child.metadata.statusHint).map(child => child.title).sort(),
+            ["Hibernate", "Log Out", "Reboot", "Shut Down"]);
+        compare(search(":shut down").rows[0].title, "Shut Down");
+        compare(search(":shut down").rows[0].metadata.statusHint, undefined);
         verify(!runSystem("power off", false).success);
         verify(!runSystem("power off", true).success);
         verify(!runSystem(":power off", false).success);
@@ -832,7 +994,7 @@ TestCase {
             compare(rows[0].actions[0].payload.entryId, "firefox.desktop", q);
             compare(rows[0].children.length, q.endsWith(" ") ? 2 : 0, q);
         }
-        const mute = search("firefox mute").rows[0].children[0];
+        const mute = search("firefox mute").rows[0];
         compare(mute.title, "Mute Firefox");
         compare(mute.defaultAction.id, "on");
         compare(mute.actions.find(action => action.id === "on").payload.nodeId, "firefox");

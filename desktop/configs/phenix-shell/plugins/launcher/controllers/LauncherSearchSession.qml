@@ -514,8 +514,10 @@ Item {
         }
 
         tracer.info("receiveAsyncBackendResults", function() { return { key: key, text: text, generation: requestGeneration, updateCount: (update || []).length }; });
-        state.pending = "";
-        state.ready = text;
+        // A partial update is shown while the backend keeps searching.
+        const partial = !!update && update.partial === true;
+        state.pending = partial ? text : "";
+        state.ready = partial ? "" : text;
         state.backend = backend;
         state.generation = requestGeneration;
         asyncBackendQueries[key] = state;

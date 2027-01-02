@@ -23,6 +23,47 @@ Item {
 
     signal dismissRequested()
 
+    // The selected row's actions that have a place in its strip, and the chosen one.
+    readonly property var strip: {
+        root.controller?.results;
+        const target = root.controller?.activeNodeKey ? targetResolver.targetForKey(root.controller.activeNodeKey) : null;
+        return (target?.actions || []).filter(action => action.strip);
+    }
+    readonly property int stripIndex: Math.min(root.controller?.selectedActionIndex ?? 0, Math.max(0, root.strip.length - 1))
+
+    // An action that needs a text first: { key, actionId, text, selected, hint }.
+    // The row shows a field for it.
+    property var question: null
+
+    function moveInStrip(delta) {
+        if (!root.strip.length)
+            return false;
+        root.controller.selectedActionIndex = Math.max(0, Math.min(root.strip.length - 1, root.stripIndex + delta));
+        return true;
+    }
+
+    function runStripAction(index) {
+        const action = root.strip[index];
+        const target = root.selectedActionTarget();
+        if (!action || !target)
+            return root.outcome(false, false, "missing-action");
+        // The row may offer something else afterwards, so nothing stays chosen.
+        root.controller.selectedActionIndex = 0;
+        return root._activateResultAction(target, action.id);
+    }
+
+    function answer(text) {
+        const asked = root.question;
+        root.question = null;
+        const target = asked ? root.targetForKey(asked.key) : null;
+        if (!target || !text.trim())
+            return root.outcome(false, false, "missing-answer");
+        const actions = target.actions.map(action => action.id !== asked.actionId ? action
+            : Object.assign({}, action, { ask: null, payload: Object.assign({}, action.payload, { answer: text }) }));
+        const answered = Object.assign({}, target, { actions });
+        return root.dispatchBinding(answered, root.bindingForAction(answered, asked.actionId, {}));
+    }
+
     readonly property var actionMenuSections: {
         root.interactionRevision;
         root.actionMenuMode;
@@ -42,8 +83,10 @@ Item {
 
     Connections {
         target: root.controller
-        function onQueryRevisionChanged() { confirmHandler.clear(); root.closeActionMenu(); }
+        function onQueryRevisionChanged() { confirmHandler.clear(); root.closeActionMenu(); root.question = null; }
         function onActiveNodeKeyChanged() {
+            if (root.question && root.controller.activeNodeKey && root.question.key !== root.controller.activeNodeKey)
+                root.question = null;
             if (root.actionMenuOpen && root.actionMenuTargetKey
                     && root.actionMenuTargetKey !== root.controller.activeNodeKey)
                 root.closeActionMenu();
@@ -52,6 +95,7 @@ Item {
             if (!root.controller.acceptsActions) {
                 confirmHandler.clear();
                 root.closeActionMenu();
+                root.question = null;
             }
         }
     }
@@ -227,6 +271,12 @@ Item {
         if (binding.kind === "ui")
             return root.handleUiBinding(target, binding);
 
+        const ask = root.actionById(target, binding.actionId)?.ask;
+        if (ask) {
+            root.question = Object.assign({ key: root.controller.rowKey(target), actionId: binding.actionId }, ask);
+            return root.outcome(true, false, "", binding, { record: false });
+        }
+
         var recipe = binding.recipe || [];
         if (!recipe.length)
             return root.outcome(false, false, "missing-recipe", binding);
@@ -330,6 +380,8 @@ Item {
         tracer.info("activateSelected", function() {
             return { shiftPressed: shiftPressed, inTree: root.controller ? root.controller.isInTree() : false };
         });
+        if (!shiftPressed && root.stripIndex > 0)
+            return root.runStripAction(root.stripIndex);
         var target = root.selectedActionTarget();
         return root.activateTarget(target, !!shiftPressed);
     }
@@ -642,6 +694,8 @@ Item {
         var target = root.selectedActionTarget();
         if (!target)
             return root.outcome(true, false, "");
+        if (!backward && target.metadata?.completion)
+            return root.runRecipe(RecipeResolver.effectiveRecipe(target, "complete", {}), target);
         if (root.controller && root.controller.navigation) {
             if (backward) {
                 if (root.controller.navigation.isInTree()) {
@@ -666,6 +720,12 @@ Item {
                 root.controller.navigation.moveSelection(1);
                 return root.outcome(true, false, "");
             }
+        }
+
+        // A section that stays open has nothing to expand: go to its first row.
+        if (target.alwaysExpanded && target.children && target.children.length > 0 && root.controller?.navigation) {
+            root.controller.navigation.moveSelection(1);
+            return root.outcome(true, false, "");
         }
 
         var resolution = InteractionResolver.resolve(target, {});

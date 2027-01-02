@@ -118,6 +118,20 @@ QtObject {
         });
     }
 
+    // What to type after a prefix such as "@file", when nothing follows it yet.
+    function hintRoot(label, context) {
+        return root.backendRootDto([root.nodeDto({
+            id: root.backendId + ":hint", kind: "status", label, behavior: { selectable: false },
+            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
+            meta: { discovery: { request: context.directive.raw, score: 0.99 } }
+        })], { behavior: { providerDiscovery: true } });
+    }
+
+    function isEmptyScope(query, context) {
+        return context?.directive?.active === true && (context.directive.backendIds || []).includes(root.backendId)
+            && !query?.raw?.trim();
+    }
+
     function backendRootDto(children, options) {
         const opts = options || {};
         return Tokenize.makeNode(Object.assign({
