@@ -161,7 +161,7 @@ that do something now, and `?` lists all.
 A menu ignores every other key, also if you or a plugin mapped it, and what
 follows at once: `<leader>px` does not press `x`. Click outside a menu to close
 it. A question that comes by itself, such as a permission, waits until you stop
-typing. You can leave it open with `<C-w>` or the mouse and come back.
+typing, and starts on the answer that refuses. You can leave it open with `<C-w>` or the mouse and come back.
 
 `require("phenix_nvim").setup({ select = true })` uses the same menu for every
 `vim.ui.select`. Phenix Neovim does. To build a window of your own, see

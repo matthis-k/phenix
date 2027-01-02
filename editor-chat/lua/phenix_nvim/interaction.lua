@@ -229,6 +229,8 @@ function M.acp_permission(event, callback)
       title = event.session_title and ("Permission · " .. event.session_title) or "Permission",
       -- Every path and destination must be visible before any approval.
       text = title,
+      -- Enter alone never allows anything.
+      first = function(item) return item.kind == "reject_once" end,
       sudden = true,
     },
     format_item = function(item) return item.name or item.optionId end,

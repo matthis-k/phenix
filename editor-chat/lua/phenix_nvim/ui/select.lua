@@ -17,10 +17,12 @@ local TEXT_WIDTH = 78
 ---@field current? fun(item: any): boolean marks the answer in use, where the cursor starts
 ---@field text? string what the question is about, wrapped and never shortened
 ---@field title? string for the border, if `prompt` is not it
+---@field first? fun(item: any): boolean where the cursor starts, if no answer is in use
 ---@field sudden? boolean it comes without the user having asked
 
 ---@class phenix.Question
 ---@field close fun() answer nothing
+---@field focus fun() go to the question, and show it now if it still waits for a pause
 ---@field buffer? integer once the question shows
 
 local function label_of(item, options)
@@ -43,33 +45,35 @@ function M.select(items, options, callback)
     title, text = "Question", title
   end
 
-  local labels, start = {}, nil
+  local labels, start, first = {}, nil, nil
   for index, item in ipairs(items) do
     labels[index] = label_of(item, options)
     if more.current and more.current(item) then start = start or index end
+    if more.first and more.first(item) then first = first or index end
   end
   local numbered = #items <= 9
 
+  -- Nobody should answer what they cannot read, so this is all of it or nothing.
+  ---@return string[]? lines nil if the editor is too small
   local function body()
     if not text then return {} end
-    local _, lines = vim.o.columns, vim.o.lines - vim.o.cmdheight - 4
+    local lines = vim.o.lines - vim.o.cmdheight - 4
     for _, width in ipairs({ math.min(TEXT_WIDTH, vim.o.columns - 6), vim.o.columns - 6 }) do
       local wrapped = rows.wrap(text, width)
       if #wrapped + #items + 1 <= lines then return wrapped end
     end
   end
 
-  if text and not body() then
-    vim.notify("The question is too long to show completely, so it counts as not answered.",
-      vim.log.levels.WARN, { title = "Phenix" })
-    callback(nil, nil)
-    return { close = function() end }
-  end
-
   local function draw(self)
     local words = vim.split(self.query:lower(), "%s+", { trimempty = true })
     local result = {}
-    for _, line in ipairs(body() or rows.wrap(text, math.max(1, vim.o.columns - 6))) do
+    local about = body()
+    if not about then
+      return { rows = vim.tbl_map(function(line) return { { " " .. line .. " ", "DiagnosticWarn" } } end,
+        rows.wrap("The editor is too small to show the whole question. Make it larger to answer.",
+          math.max(1, vim.o.columns - 6))) }
+    end
+    for _, line in ipairs(about) do
       result[#result + 1] = { { " " .. line .. " " } }
     end
     if #result > 0 then result[#result + 1] = { { "" } } end
@@ -100,7 +104,7 @@ function M.select(items, options, callback)
       result[#result + 1] = row
     end
     if #found == 0 then result[#result + 1] = { { " nothing matches", colors.MUTED } } end
-    return { rows = result, start = start, page = self.query }
+    return { rows = result, start = start or first, page = self.query }
   end
 
   local settled = false
@@ -117,7 +121,7 @@ function M.select(items, options, callback)
   if numbered then
     for index = 1, #items do
       keys[#keys + 1] = { tostring(index), nil, function(self)
-        self.finish(function() settle(index) end)
+        if body() then self.finish(function() settle(index) end) end
       end }
     end
   end
@@ -129,12 +133,21 @@ function M.select(items, options, callback)
       settle(nil)
     end
   end
-  local function open()
-    if settled then return end
+  ---@param asked? boolean the user came for it
+  local function open(asked)
+    if settled or opened then return end
     opened = view.open({ title = title, draw = draw, keys = keys, filetype = "phenix-select",
-      digits = numbered, filter = true, leave = "cancel", sudden = more.sudden, modal = not more.sudden,
+      digits = numbered, filter = true, leave = "cancel", sudden = more.sudden, asked = asked, modal = not more.sudden,
       on_close = function() settle(nil) end })
     question.buffer = opened.buffer
+  end
+  function question.focus()
+    if not opened then
+      if cancel then cancel() end
+      open(true)
+    elseif opened.valid() then
+      vim.api.nvim_set_current_win(opened.win)
+    end
   end
   if more.sudden then cancel = view.when_free(open) else open() end
   return question

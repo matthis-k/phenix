@@ -35,7 +35,8 @@ return scenario("go through what needs me", {
   -- The most urgent first, then the next one.
   keys("<Space>pj"),
   wait_for({ type = "window", filetype = "phenix-select", current = true }),
-  keys("<CR>"),
+  -- The cursor is on "Deny", so that Enter alone allows nothing.
+  keys("1"),
   wait_for("Deployed."),
   keys("<Esc><Space>pj"),
   wait_for("Rewrite everything"),

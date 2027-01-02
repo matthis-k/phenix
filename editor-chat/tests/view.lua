@@ -130,6 +130,62 @@ menu = ui.select({ "allow" }, { phenix = { sudden = true } }, function() answers
 menu.close()
 vim.wait(900)
 assert(menu.buffer == nil and answers == 1)
+
+-- One question at a time: a second one would take the answer for the first. Enter refuses.
+local said = {}
+local function permission(name, lines)
+  return ui.select({ { name = "Allow", kind = "allow_once" }, { name = "Deny", kind = "reject_once" } }, {
+    format_item = function(item) return item.name end,
+    phenix = { title = "Permission", text = name .. ("\nline"):rep(lines or 0), sudden = true,
+      first = function(item) return item.kind == "reject_once" end },
+  }, function(item) said[#said + 1] = name .. " " .. (item and item.name or "cancelled") end)
+end
+local one, two, three = permission("one"), permission("two"), permission("three")
+assert(vim.wait(2000, function() return one.buffer ~= nil end, 10))
+pause()
+vim.wait(300)
+assert(two.buffer == nil and three.buffer == nil, "it covered the first question")
+keys("<CR>")
+assert(vim.wait(2000, function() return two.buffer ~= nil or three.buffer ~= nil end, 10))
+-- The user can go to a question that still waits.
+local shown_one, waits = two, three
+if three.buffer then shown_one, waits = three, two end
+waits.focus()
+assert(waits.buffer == vim.api.nvim_get_current_buf())
+keys("1")
+pause()
+shown_one.focus()
+keys("<CR>")
+table.sort(said)
+local allowed = waits == two and "two" or "three"
+local denied = waits == two and "three" or "two"
+local wanted = { "one Deny", allowed .. " Allow", denied .. " Deny" }
+table.sort(wanted)
+assert(vim.deep_equal(said, wanted), vim.inspect(said))
+
+-- What does not fit cannot be allowed, until it fits.
+said = {}
+vim.o.lines = 12
+local long = permission("long", 20)
+vim.wait(2000, function() return long.buffer ~= nil end, 10)
+pause()
+keys("1<CR>")
+assert(#said == 0 and vim.api.nvim_buf_is_valid(long.buffer))
+assert(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false)):find("too small"))
+vim.o.lines = 40
+vim.api.nvim_exec_autocmds("VimResized", {})
+keys("1")
+assert(said[1] == "long Allow", vim.inspect(said))
+
+-- A window that closed without a word still ends.
+ask({ "one" })
+vim.o.eventignore = "all"
+vim.api.nvim_win_close(0, true)
+vim.o.eventignore = ""
+ask({ "two" })
+vim.api.nvim_exec_autocmds("WinEnter", {})
+assert(answers == 1, "the lost one counts as cancelled")
+keys("q")
 print("A question ends once, filters, and waits for a pause in typing")
 
 -- The selection follows its row, and a broken window does not stay.

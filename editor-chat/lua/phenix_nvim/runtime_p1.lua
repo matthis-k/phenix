@@ -880,10 +880,8 @@ end
 ---@return boolean whether there is one
 function M.focus_permission(session_id)
   for _, entry in pairs(state.permissions) do
-    local buffer = entry.session == session_id and entry.dialog and entry.dialog.buffer
-    local win = buffer and vim.fn.win_findbuf(buffer)[1]
-    if win ~= nil then
-      vim.api.nvim_set_current_win(win)
+    if entry.session == session_id and entry.dialog and entry.dialog.focus then
+      entry.dialog.focus()
       return true
     end
   end

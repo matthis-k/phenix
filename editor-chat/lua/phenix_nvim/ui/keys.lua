@@ -5,6 +5,7 @@ local M = {}
 -- Nvim's own names for keys that are not one printable character.
 local NAMED = { "<Space>", "<Tab>", "<S-Tab>", "<BS>", "<Del>", "<Insert>", "<Home>", "<End>", "<PageUp>",
   "<PageDown>", "<Up>", "<Down>", "<Left>", "<Right>", "<CR>", "<Esc>", "<S-CR>", "<C-CR>", "<C-]>", "<C-^>",
+  "<kEnter>", "<Undo>", "<Help>",
   "<LeftMouse>", "<LeftDrag>", "<LeftRelease>", "<2-LeftMouse>", "<3-LeftMouse>", "<4-LeftMouse>",
   "<RightMouse>", "<RightDrag>", "<RightRelease>", "<MiddleMouse>", "<MiddleDrag>", "<MiddleRelease>",
   "<S-LeftMouse>", "<C-LeftMouse>", "<A-LeftMouse>" }
@@ -19,14 +20,19 @@ local SELECTION_EDITS = vim.split("c C d D s S x X r R p P J K u U ~ < > = ! I A
 -- Neovim takes <A-j> without a mapping for <Esc> and j, which would close a window.
 local function with_alt()
   local keys = {}
+  for _, letter in ipairs({ "ä", "ö", "ü", "ß", "Ä", "Ö", "Ü" }) do keys[#keys + 1] = "<A-" .. letter .. ">" end
   for byte = 33, 126 do
     local key = string.char(byte)
     keys[#keys + 1] = "<A-" .. (({ ["<"] = "lt", ["|"] = "Bar", ["\\"] = "Bslash" })[key] or key) .. ">"
   end
   for letter in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do keys[#keys + 1] = "<C-A-" .. letter .. ">" end
-  for _, key in ipairs(NAMED) do
-    if not key:find("[-]") and not key:find("Mouse") then keys[#keys + 1] = "<A-" .. key:sub(2) end
+  local function named(key)
+    for _, modifier in ipairs({ "A-", "S-A-", "C-A-" }) do keys[#keys + 1] = "<" .. modifier .. key:sub(2) end
   end
+  for _, key in ipairs(NAMED) do
+    if not key:find("[-]") and not key:find("Mouse") then named(key) end
+  end
+  for number = 1, 12 do named("<F" .. number .. ">") end
   return keys
 end
 
@@ -37,7 +43,13 @@ local function every_key()
   for byte = 33, 126 do all[#all + 1] = string.char(byte) end
   -- <C-l> draws the screen again and <C-z> suspends Neovim. Both are useful anywhere.
   for letter in ("abcdefghjknopqrstuvwxy"):gmatch(".") do all[#all + 1] = "<C-" .. letter .. ">" end
-  for number = 1, 12 do all[#all + 1] = "<F" .. number .. ">" end
+  for letter in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
+    vim.list_extend(all, { "<C-S-" .. letter .. ">", "<D-" .. letter .. ">" })
+  end
+  for number = 1, 12 do
+    vim.list_extend(all, { "<F" .. number .. ">", "<S-F" .. number .. ">", "<C-F" .. number .. ">" })
+  end
+  for number = 0, 9 do all[#all + 1] = "<k" .. number .. ">" end
   return vim.list_extend(all, with_alt())
 end
 

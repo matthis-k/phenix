@@ -24,7 +24,7 @@ function M.pending(title, on_cancel)
     title = title or "Phenix auth",
     filetype = "phenix-auth",
     modal = false,
-    keys = { { { "q", "<Esc>", "<C-c>" }, "cancel the sign-in", function(self) self.close() end } },
+    leave = "cancel the sign-in",
     draw = function()
       return { rows = {
         { { " ● ", "DiagnosticInfo" }, { "Waiting for your browser" } },

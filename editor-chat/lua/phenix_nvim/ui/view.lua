@@ -32,6 +32,7 @@ local QUIET = 300
 local INTERVAL = 100
 local MIN_WIDTH = 24
 -- Keys as they stand on a keyboard.
+local HELP = { [false] = "?", [true] = "g?" }
 local NAMES = { ["<CR>"] = "Enter", ["<Esc>"] = "Esc", ["<BS>"] = "Backspace", ["<Left>"] = "←", ["<Right>"] = "→",
   ["<Up>"] = "↑", ["<Down>"] = "↓", ["<Home>"] = "Home", ["<End>"] = "End" }
 -- A window is not made wider than this only to show its keys.
@@ -63,6 +64,7 @@ local MAX_FOR_HINTS = 60
 ---@field reading? boolean for text: the cursor moves, searches and copies as in any buffer
 ---@field modal? boolean false lets the user work in other windows meanwhile
 ---@field sudden? boolean it opens without the user having asked, so what they type now is not for it
+---@field asked? boolean a sudden one that the user came for, so it listens at once
 ---@field tail? boolean start at the last row and stay there
 ---@field filter? boolean "/" filters; `draw` reads `view.query`
 ---@field digits? boolean the keys include 1 to 9, which count otherwise
@@ -116,10 +118,11 @@ local function layer()
 end
 
 local function top()
-  for index = #stack, 1, -1 do
-    if stack[index].valid() then return stack[index] end
-    table.remove(stack, index)
+  for _, view in ipairs(vim.list_slice(stack)) do
+    -- An autocommand can close a window without telling anybody.
+    if not view.valid() then view.close() end
   end
+  return stack[#stack]
 end
 
 local function in_command_window()
@@ -144,7 +147,7 @@ local function accept_paste()
   M.pasting = true
   local paste = vim.paste
   vim.paste = function(lines, phase)
-    local view = current()
+    local view = vim.api.nvim_get_mode().mode:sub(1, 1) ~= "c" and current()
     if not view then return paste(lines, phase) end
     if view.filtering then view.set_query(view.query .. table.concat(lines, " ")) end
     return true
@@ -155,10 +158,12 @@ end
 ---@return phenix.View
 function M.open(options)
   local origin, mode = vim.api.nvim_get_current_win(), vim.api.nvim_get_mode().mode
-  local typing = mode:sub(1, 1) == "i" and vim.api.nvim_win_get_cursor(origin) or nil
-  local at_end = typing and typing[2] >= #vim.api.nvim_get_current_line()
+  local kind, cursor = mode:sub(1, 1), vim.api.nvim_win_get_cursor(origin)
   local modal = options.modal ~= false and not options.reading
   local view = { query = "", filtering = false }
+  -- Where the cursor goes at the end, and whether the user was writing there.
+  view.back = { win = origin, cursor = kind == "i" and cursor or nil, writing = kind == "i" or kind == "t",
+    at_end = kind == "i" and cursor[2] >= #vim.api.nvim_get_current_line() }
   local rows, placed, page = {}, nil, nil
   -- The row that the user selected, by page.
   local selected = {}
@@ -189,21 +194,25 @@ function M.open(options)
     for index, other in ipairs(stack) do
       if other == view then table.remove(stack, index) break end
     end
+    local back = view.back
+    for _, other in ipairs(stack) do
+      if other.back.win == view.win then other.back = back end
+    end
     local function close_window()
       if not vim.api.nvim_win_is_valid(view.win) then return end
       local focused = vim.api.nvim_get_current_win() == view.win
       local before = restoring
-      restoring = origin
+      restoring = back.win
       pcall(vim.api.nvim_win_close, view.win, true)
       -- Only a view that had the cursor gives it back.
-      if focused and vim.api.nvim_win_is_valid(origin) then
-        pcall(vim.api.nvim_set_current_win, origin)
-        if typing and vim.api.nvim_get_current_win() == origin then
-          pcall(vim.api.nvim_win_set_cursor, origin, typing)
+      if focused and vim.api.nvim_win_is_valid(back.win) then
+        pcall(vim.api.nvim_set_current_win, back.win)
+        if back.writing and vim.api.nvim_get_current_win() == back.win then
+          if back.cursor then pcall(vim.api.nvim_win_set_cursor, back.win, back.cursor) end
           -- What follows may open another view, which would get the insert mode.
           vim.schedule(function()
-            if vim.api.nvim_get_current_win() == origin and vim.api.nvim_get_mode().mode == "n" then
-              vim.cmd.startinsert({ bang = at_end })
+            if vim.api.nvim_get_current_win() == back.win and vim.api.nvim_get_mode().mode:find("^nt?$") then
+              vim.cmd.startinsert({ bang = back.at_end })
             end
           end)
         end
@@ -304,14 +313,13 @@ function M.open(options)
 
   -- The frame ----------------------------------------------------------------
 
-  ---@return phenix.Chunk[] hints, integer wanted how wide all of them are
+  ---@return phenix.Chunk[]|string hints, integer wanted how wide all of them are
   local function footer(width)
     local row = placed and row_at(placed) or nil
-    local hints, used, left_out, wanted = {}, 1, false, 1
+    local hints, used, wanted = {}, 1, 1
     local function add(key, word)
       local cells = vim.fn.strdisplaywidth(key .. word) + 4
-      wanted = wanted + cells
-      if used + cells > width then left_out = true return end
+      if used + cells > width then return end
       used = used + cells
       vim.list_extend(hints, { { " " .. key .. " ", "Special" }, { word .. "  ", colors.MUTED } })
     end
@@ -320,22 +328,26 @@ function M.open(options)
       add("↑↓", "move")
       add("Esc", "clear filter")
     else
-      local last = { { "q", options.leave or "close" } }
+      local first, last = {}, { { "q", options.leave or "close" } }
       if options.filter and #rows > 9 then table.insert(last, 1, { "/", "filter" }) end
-      local reserve = 0
-      for _, hint in ipairs(last) do reserve = reserve + #hint[1] + #hint[2] + 4 end
-      width = width - reserve
       for _, key in ipairs(ordered) do
         if key[2] and (key.when == nil or key.when(view, row)) then
           local lhs = type(key[1]) == "table" and key[1][1] or key[1]
-          add(NAMES[lhs] or lhs, key[2])
+          first[#first + 1] = { NAMES[lhs] or lhs, key[2] }
         end
       end
-      width = width + reserve
-      if left_out then add("?", "keys") end
-      for _, hint in ipairs(last) do add(hint[1], hint[2]) end
+      local function total(list)
+        local cells = 1
+        for _, hint in ipairs(list) do cells = cells + vim.fn.strdisplaywidth(hint[1] .. hint[2]) + 4 end
+        return cells
+      end
+      wanted = total(first) + total(last) - 1
+      if wanted > width then table.insert(last, 1, { HELP[options.reading or false], "keys" }) end
+      -- The last ones matter more: how to leave, and how to see the others.
+      while #first > 0 and total(first) + total(last) - 1 > width do table.remove(first) end
+      for _, hint in ipairs(vim.list_extend(first, last)) do add(hint[1], hint[2]) end
     end
-    return hints, wanted
+    return #hints > 0 and hints or "", wanted
   end
 
   local function arrange(frame)
@@ -361,7 +373,7 @@ function M.open(options)
       col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
       title = " " .. rows_of.truncate(frame.title or options.title, math.max(1, width - 2)) .. " ",
       title_pos = "left",
-      footer = (footer(width)),
+      footer = footer(width),
       footer_pos = "left",
     }
     if not vim.deep_equal(config, shown) then
@@ -399,6 +411,7 @@ function M.open(options)
     local value = #bar == 0 and "" or " " .. table.concat(vim.tbl_map(function(part)
       return part[1] == "" and "" or "%#" .. (part[2] or "Normal") .. "#" .. escape(part[1])
     end, bar))
+    if shown.height < 2 then value = "" end
     if vim.wo[view.win].winbar ~= value then vim.wo[view.win].winbar = value end
 
     local wanted = selected[page] or not new_page and options.reading and old and old.key or nil
@@ -417,7 +430,7 @@ function M.open(options)
   end
 
   function view.refresh()
-    if not view.valid() then return end
+    if not view.valid() then return view.close() end
     local ok, problem = xpcall(draw, debug.traceback)
     if not ok then
       -- A window that cannot be drawn must not stay and hold the keys.
@@ -486,7 +499,7 @@ function M.open(options)
     { { "G", "<End>" }, nil, function() move(#rows) end, help = "last", calm = true },
   }
   local leave = {
-    { { "?" }, nil, help, help = "these keys" },
+    { HELP[options.reading or false], nil, help, help = "these keys" },
     { { "<Esc>", "<C-c>" }, nil, function() view.close() end, help = options.leave or "close", calm = true },
     { "q", nil, function() view.close() end, help = options.leave or "close" },
   }
@@ -503,7 +516,7 @@ function M.open(options)
     end
   end
   learn(options.keys or {})
-  learn(options.reading and { leave[#leave - 1], leave[#leave] } or vim.list_extend(own, leave))
+  learn(options.reading and leave or vim.list_extend(own, leave))
 
   local function click(double)
     local mouse = vim.fn.getmousepos()
@@ -543,6 +556,7 @@ function M.open(options)
   ---@param key string as `keytrans` names it
   local function press(key)
     if not view.valid() then return end
+    key = key == "<kEnter>" and "<CR>" or key:match("^<k(%d)>$") or key
     local time = now()
     local heard, previous = time >= deaf, last
     last = key
@@ -565,9 +579,9 @@ function M.open(options)
       if key == "g" then deaf = previous == "g" and 0 or time + QUIET end
       run(action)
     elseif key == ":" then
-      vim.api.nvim_feedkeys(":", "n", false)
+      vim.api.nvim_feedkeys(":", "ni", false)
     elseif key == "<C-W>" and not modal then
-      vim.api.nvim_feedkeys(vim.keycode("<C-w>"), "n", false)
+      vim.api.nvim_feedkeys(vim.keycode("<C-w>"), "ni", false)
     elseif not action then
       -- It belongs to something else, and so does what follows at once:
       -- <leader>px must not press "x" here.
@@ -577,7 +591,7 @@ function M.open(options)
 
   -- The window ---------------------------------------------------------------
 
-  if mode:sub(1, 1) == "i" or mode:sub(1, 1) == "t" then
+  if kind == "i" or kind == "t" or kind == "R" then
     vim.cmd.stopinsert()
   elseif mode:find("^[vV\22sS\19]") then
     vim.cmd.normal({ "\27", bang = true })
@@ -597,7 +611,7 @@ function M.open(options)
     vim.wo[view.win][0][name] = value
   end
   stack[#stack + 1] = view
-  view.modal, view.tab = modal, vim.api.nvim_win_get_tabpage(view.win)
+  view.modal, view.sudden, view.tab = modal, options.sudden, vim.api.nvim_win_get_tabpage(view.win)
   accept_paste()
   if options.reading then
     local named = {}
@@ -606,7 +620,7 @@ function M.open(options)
   else
     capture.capture(view.buffer, press)
   end
-  if options.sudden then deaf, all_deaf = now() + QUIET, true end
+  if options.sudden and not options.asked then deaf, all_deaf = now() + QUIET, true end
 
   vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = view.buffer, callback = function()
     if view.valid() then view.refresh_selection() end
@@ -679,7 +693,14 @@ vim.on_key(function(_, typed)
   if typed and typed ~= "" then last_key = vim.uv.now() end
 end, vim.api.nvim_create_namespace("phenix-view-typing"))
 
----Call this when the user neither types nor is in the middle of a command.
+-- What the user reads now must not be covered, or the answer goes to the wrong question.
+local function occupied()
+  top()
+  return vim.iter(stack):any(function(view) return view.modal or view.sudden end)
+end
+
+---Call this when the user neither types, nor is in the middle of a command, nor
+---has a menu or another sudden question.
 ---@return fun() cancel
 function M.when_free(callback)
   local cancelled = false
@@ -687,7 +708,7 @@ function M.when_free(callback)
     if cancelled then return end
     local mode = vim.api.nvim_get_mode()
     local busy = mode.blocking or mode.mode:find("^[cr!]") or mode.mode:find("^no") or in_command_window()
-    if busy or vim.uv.now() - last_key < 2 * QUIET then
+    if busy or occupied() or vim.uv.now() - last_key < 2 * QUIET then
       vim.defer_fn(try, INTERVAL)
     else
       callback()
