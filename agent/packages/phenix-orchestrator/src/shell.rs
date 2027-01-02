@@ -64,6 +64,12 @@ fn is_secret(name: &str) -> bool {
     !name.starts_with("GIT_CONFIG_KEY_") && SECRET.iter().any(|part| name.contains(part))
 }
 
+/// Tells files of this process apart.
+fn number() -> u64 {
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The first of these that is installed. `phenix-agent-shell` is bash with the
 /// project's development shell, in which Nix fetches missing programs. Models
 /// write for bash, but other systems than NixOS may have only `sh`.
@@ -199,8 +205,7 @@ impl Terminal {
         directory: &Path,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(Output, Permissions, PathBuf), String> {
-        static NUMBER: AtomicU64 = AtomicU64::new(0);
-        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let number = number();
         let log = self
             .logs
             .join(format!("shell-{}-{number}.log", self.session));
@@ -362,7 +367,7 @@ impl SessionPlugin for Shell {
             outputs: std::env::temp_dir().join(format!(
                 "phenix-output-{}-{}",
                 std::process::id(),
-                session.id
+                number()
             )),
             place,
         };
