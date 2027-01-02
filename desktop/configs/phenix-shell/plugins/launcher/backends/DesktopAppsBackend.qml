@@ -99,6 +99,7 @@ ModelTreeBackendBase {
 
     function scopedAppRoot(query, context) {
         if (!query) return null;
+        if (root.isEmptyScope(query, context)) return root.hintRoot(qsTr("Type the name of an app"), context);
         const candidates = provider.interpret({ text: query.raw, browse: query.lastTokenEmpty,
             tokens: (query.tokens || []).map(token => token.normalized) });
         if (!candidates) return provider.snapshot?.tree || null;

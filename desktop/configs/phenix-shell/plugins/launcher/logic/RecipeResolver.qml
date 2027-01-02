@@ -105,6 +105,10 @@ Singleton {
         if (target.recipes && target.recipes.complete)
             return normalizeRecipeArray(target.recipes.complete);
 
+        // Tab writes this text, while Enter still runs the row's action.
+        if (target.metadata && target.metadata.completion)
+            return normalizeRecipeArray([["edit-query", { mode: "replace", from: "metadata.completion" }]]);
+
         if (hasReplaceQuery(target))
             return normalizeRecipeArray([["edit-query", { mode: "replace", from: "metadata.replaceQuery" }]]);
 

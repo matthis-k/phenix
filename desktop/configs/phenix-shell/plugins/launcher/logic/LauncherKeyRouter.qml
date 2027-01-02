@@ -191,6 +191,7 @@ QtObject {
             nav.moveSelection(-1);
             return true;
         case Qt.Key_H:
+            if (router.actions()?.moveInStrip(-1)) return true;
             if (nav.isInTree()) {
                 if (typeof nav.treeCollapseSelected === "function")
                     nav.treeCollapseSelected();
@@ -201,6 +202,7 @@ QtObject {
             }
             return true;
         case Qt.Key_L:
+            if (router.actions()?.moveInStrip(1)) return true;
             if (nav.isInTree()) {
                 if (typeof nav.treeExpandSelected === "function")
                     nav.treeExpandSelected();

@@ -39,11 +39,10 @@ Rectangle {
     readonly property bool hasSwitchActions: !!cell(6)
     readonly property string defaultActionLabel: cell(7) || ""
     readonly property string key: cell(9) || ""
-    readonly property bool lazy: !!cell(11)
-    readonly property var control: cell(12) || null
-    readonly property bool alwaysExpanded: !!cell(13)
-    readonly property var labelMatches: cell(15) || []
-    readonly property var subtitleMatches: cell(16) || []
+    readonly property var control: cell(11) || null
+    readonly property bool alwaysExpanded: !!cell(12)
+    readonly property var labelMatches: cell(14) || []
+    readonly property var subtitleMatches: cell(15) || []
     State.LauncherControlPresentation {
         id: inlineControl
         extensions: root.extensions
@@ -61,6 +60,8 @@ Rectangle {
     readonly property var effectiveIconColor: inlineControl.tint
 
     readonly property bool active: root.controller && root.controller.activeNodeKey === root.key
+    readonly property var stripActions: root.active ? root.controller.actions.strip : []
+    readonly property bool asked: root.active && root.controller.actions.question?.key === root.key
     readonly property bool rowHovered: hoverHandler.hovered
     readonly property bool shortcutHintsActive: root.active || root.rowHovered
     readonly property var shortcutHints: {
@@ -91,7 +92,9 @@ Rectangle {
         if (switchControl.visible &&
                 switchControl.contains(root.mapToItem(switchControl, position.x, position.y)))
             return true;
-        return false;
+        if (strip.visible && strip.contains(root.mapToItem(strip, position.x, position.y)))
+            return true;
+        return question.active;
     }
 
     HoverHandler {
@@ -136,8 +139,9 @@ Rectangle {
     }
 
     onCurrentChanged: {
+        // Read the key again: after a change of the rows the old one may still be here.
         if (root.current)
-            root.controller?.navigation.noteTreeCurrent(root.parentResultIndex, root.treeView, root.row, root.key);
+            root.controller?.navigation.noteTreeCurrent(root.parentResultIndex, root.treeView, root.row, root.cell(9) || "");
     }
     color: "transparent"
     border.width: 0
@@ -195,15 +199,10 @@ Rectangle {
                         if (!root.hasChildren)
                             return;
                         root.selectThisRow();
-                        if (root.lazy && !root.expanded) {
-                            if (root.controller)
-                                root.controller.loadLazyChildren(root.key);
-                        } else {
-                            if (root.treeView && typeof root.treeView.toggleExpandedAnimated === "function")
-                                root.treeView.toggleExpandedAnimated(root.row);
-                            else
-                                root.treeView.toggleExpanded(root.row);
-                        }
+                        if (root.treeView && typeof root.treeView.toggleExpandedAnimated === "function")
+                            root.treeView.toggleExpandedAnimated(root.row);
+                        else
+                            root.treeView.toggleExpanded(root.row);
                     }
                 }
             }
@@ -211,7 +210,7 @@ Rectangle {
             Icon {
                 objectName: "launcherTreeRowIcon"
                 visible: !!root.effectiveIconName && root.effectiveIconName !== "system-search"
-                useBuiltInGlyph: root.cell(17) !== false
+                useBuiltInGlyph: root.cell(16) !== false
                 iconName: root.effectiveIconName
                 fallbackIconName: "system-search"
                 color: root.effectiveIconColor
@@ -229,8 +228,17 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
 
+                Loader {
+                    id: question
+                    active: root.asked
+                    visible: active
+                    Layout.fillWidth: true
+                    sourceComponent: RowQuestion { actions: root.controller.actions }
+                }
+
                 MarqueeLabel {
                     id: treeTitle
+                    visible: !root.asked
                     text: root.buildHighlightedText(root.title, root.labelMatches)
                     color: Config.styling.text0
                     font.pixelSize: 13
@@ -253,7 +261,7 @@ Rectangle {
                     role: SemanticLabel.Caption
                     id: treeSubtitle
                     text: root.buildHighlightedText(root.subtitle, root.subtitleMatches)
-                    visible: !!root.subtitle
+                    visible: !!root.subtitle && !root.asked
                     textFormat: root.subtitleMatches.length > 0 ? Text.StyledText : Text.PlainText
                     elide: Text.ElideRight
                     maximumLineCount: 1
@@ -284,11 +292,19 @@ Rectangle {
                 }
             }
 
+            ActionStrip {
+                id: strip
+                actions: root.asked ? [] : root.stripActions
+                chosen: root.controller?.actions.stripIndex ?? 0
+                Layout.alignment: Qt.AlignVCenter
+                onTriggered: index => root.controller.actions.runStripAction(index)
+            }
+
             SemanticLabel {
                 role: SemanticLabel.Supporting
                 text: root.defaultActionLabel
-                readonly property bool hintVisible: root.hasActions && text.length > 0 && !switchControl.visible && !sliderColumn.visible
-                visible: hintVisible || opacity > 0
+                readonly property bool hintVisible: root.hasActions && text.length > 0 && !root.stripActions.length && !switchControl.visible && !sliderColumn.visible
+                visible: hintVisible || (opacity > 0 && !root.stripActions.length)
                 opacity: hintVisible ? 1 : 0
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignRight

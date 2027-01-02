@@ -62,6 +62,9 @@ pub struct Passed {
 pub struct Reply {
     pub session: String,
     pub intro: String,
+    /// Replaces `intro` after a restart, if the work cannot go on then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<String>,
 }
 
 impl Change {
@@ -148,7 +151,8 @@ pub fn restore(service: &Service) {
         else {
             continue;
         };
-        if change.project != project.path {
+        // Each plugin that publishes changes restores them, but only one has to.
+        if change.project != project.path || !service.published(session).is_empty() {
             continue;
         }
         if !crate::git::is_open(&project.path, &change.branch) {
@@ -159,9 +163,10 @@ pub fn restore(service: &Service) {
         if std::mem::take(&mut change.running) {
             change.outcome = Some("stopped".into());
         }
-        if service.published(session).is_empty() {
-            service.publish(session, KEY, json!(change));
+        if let Some(intro) = change.reply.restarted.take() {
+            change.reply.intro = intro;
         }
+        service.publish(session, KEY, json!(change));
     }
 }
 

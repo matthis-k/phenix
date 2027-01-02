@@ -44,13 +44,6 @@ Item {
         controller: root.controller
     }
 
-    LazyRowLoader {
-        id: lazyLoader
-        controller: root.controller
-        navigationTargets: targets
-        expandedNodeIds: collapseState.expandedNodeIds
-    }
-
     function rowKey(row) {
         return targets.rowKey(row);
     }
@@ -84,7 +77,6 @@ Item {
             || row.executable
             || row.switchActions
             || row.control
-            || row.lazy
             || row.filterable);
     }
 
@@ -203,12 +195,21 @@ Item {
         tracer.info("setResults", function() { return { count: (newResults || []).length, query: sourceQuery, prevCount: results.length, sameQuery: (sourceQuery || "") === (resultsQuery || "") }; });
         var sameQuery = (sourceQuery || "") === (resultsQuery || "");
         var previousActiveKey = sameQuery ? (activeNodeKey || pendingSelectionKey) : "";
+        var previousAction = selectedActionIndex;
         var oldResults = results;
 
         for (var previousIndex = 0; previousIndex < oldResults.length; previousIndex += 1) {
             var previousKey = targets.rowKey(oldResults[previousIndex]);
             if (!previousActiveKey && sameQuery && previousIndex === selectedIndex)
                 previousActiveKey = previousKey;
+        }
+
+        // While results still arrive, the selection stays on the best one
+        // unless the user has moved it.
+        if (previousActiveKey && oldResults[0]?.metadata?.partial) {
+            var oldTargets = targets.flatten(oldResults, collapseState.collapsedResultIndices, root.isRowSelectable);
+            if (oldTargets[0]?.key === previousActiveKey)
+                previousActiveKey = "";
         }
 
         resultTreeViews = {};
@@ -238,6 +239,15 @@ Item {
             selectedTarget = firstTarget;
         tracer.debug("setResults", function() { return { flatTargets: flatTargets.length, selectedKey: (selectedTarget || {}).key, prevActiveKey: previousActiveKey }; });
         root.applyNavigationTarget(selectedTarget || null);
+        // Results that still arrive do not move the chosen action.
+        if (previousActiveKey && activeNodeKey === previousActiveKey)
+            selectedActionIndex = previousAction;
+    }
+
+    // Select a row that comes with the next results of this query.
+    function expectSelection(key) {
+        root.applyNavigationTarget(null);
+        pendingSelectionKey = key;
     }
 
     readonly property var setResults: prof.fn("setResults", _setResults)
@@ -278,20 +288,21 @@ Item {
         if (!target) {
             tracer.debug("applyNavigationTarget", function() { return { action: "clear", reason: "null target" }; });
             selectedIndex = -1;
-            activeNodeKey = "";
             treeAdapter.clear();
+            activeNodeKey = "";
             return;
         }
         var isTree = target.isTreeChild || target.depth > 0 || target.treeDepth > 0;
         tracer.trace("applyNavigationTarget", function() { return { key: target.key, parentIndex: target.parentIndex, depth: target.depth || target.treeDepth, isTree: isTree }; });
         selectedIndex = target.parentIndex;
         selectedActionIndex = 0;
-        activeNodeKey = target.key;
-        if (isTree) {
-            treeAdapter.syncSelection(target.parentIndex, target.key);
-        } else {
+        // A row that becomes active restores the tree's selection, so leave the
+        // tree first.
+        if (!isTree)
             treeAdapter.clear();
-        }
+        activeNodeKey = target.key;
+        if (isTree)
+            treeAdapter.syncSelection(target.parentIndex, target.key);
     }
 
     readonly property var applyNavigationTarget: prof.fn("applyNavigationTarget", _applyNavigationTarget)
@@ -300,6 +311,8 @@ Item {
         if (!key || parentIndex < 0 || !view || visualRow < 0 || !root.canSelectTreeRow(parentIndex, key))
             return false;
         selectedIndex = parentIndex;
+        if (activeNodeKey !== key)
+            selectedActionIndex = 0;
         activeNodeKey = key;
         treeAdapter.currentTreeView = view;
         treeAdapter.currentTreeKey = key;
@@ -363,7 +376,4 @@ Item {
         return key ? targets.findRowByKey(results, key) : null;
     }
 
-    function loadLazyChildren(key) {
-        lazyLoader.loadLazyChildren(key);
-    }
 }

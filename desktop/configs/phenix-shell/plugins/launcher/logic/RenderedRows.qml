@@ -2,6 +2,7 @@ pragma Singleton
 import QtQml
 import Quickshell
 import qs.services
+import "ActivationGate.qml"
 import "Tokenize.qml"
 import "Evidence.qml"
 import "Evaluate.qml"
@@ -234,7 +235,6 @@ Singleton {
             filterChildren: !!(node.behavior && (node.behavior.filterChildren || node.behavior.filterable)),
             selectable: !(node.behavior && node.behavior.selectable === false),
             explicitBrowseChild: !!(options && options.explicitBrowseChild),
-            lazy: !!node.lazy,
             alwaysExpanded: !lockedSlot && (hasExplicitAlwaysExpanded(node)
                 ? node.behavior.alwaysExpanded !== false
                 : hasExplicitExpandPolicy(node)
@@ -252,6 +252,10 @@ Singleton {
             interactions: node.interactions || null
         };
 
+        // Enter does nothing without the prefix, so say how to run it.
+        if (hasAction && ActivationGate.activationModeForNode(node).includes("explicit-prefix")
+                && ctx.directive?.prefix !== ":")
+            row.metadata.statusHint = qsTr("Type : first");
         if (hasReplaceQuery) {
             row.recipes = { activate: [["edit-query", { mode: "replace", from: "metadata.replaceQuery" }]] };
         } else if (row.control && row.control.kind === "slider") {
@@ -446,6 +450,9 @@ Singleton {
             dismiss: a.dismiss !== undefined ? a.dismiss : a.dismissal,
             keepOpen: a.keepOpen,
             indicator: a.indicator,
+            strip: !!a.strip,
+            destructive: !!a.destructive,
+            ask: a.ask || null,
             recipe: a.recipe ? a.recipe.map(function(command) { return copyPayload(command); }) : null
         };
     }
