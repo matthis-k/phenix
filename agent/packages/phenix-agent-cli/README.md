@@ -215,6 +215,21 @@ Run it with `phenix-agent example --name you`. Two plugins cannot provide the
 same command or alias. `run`, `provider`, `credential` and `recovery` are
 added this way by the `command.*` plugins.
 
+### Add skills
+
+A skill is a folder with a `SKILL.md` in the
+[Agent Skills](https://agentskills.io/specification) format. `session.skills` tells the
+model of each chat and agent which skills there are, and gives it a tool to load one.
+Skills with `disable-model-invocation: true` are the user's: the model only
+proposes them, until the user agrees or writes a line that begins with `/name`.
+
+- The user adds skills in the folders that the options of `session.skills` name.
+- A plugin adds them by contributing a `phenix_skills::Collection`, from files compiled into it
+  or from a directory. `skills.mattpocock` is such a directory, which the Nix build adds.
+
+`phenix-agent skills` lists them, and `phenix-agent skills NAME` shows what the
+model gets. `session.log` records each use, and whether the user had named the skill.
+
 ### Add a front end
 
 `run --frontend NAME` uses the front end that a plugin contributes under that

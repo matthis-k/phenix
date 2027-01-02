@@ -69,6 +69,10 @@ impl Parts {
 }
 
 pub trait SessionPlugin: Send + Sync {
+    /// Called when the host collects the session plugins. Take here what other
+    /// plugins contributed for this one.
+    fn loaded(&self, _plugins: &PluginSet) {}
+
     /// Called once, before the first session.
     fn start(&self, _service: &Service) -> Result<(), CallbackError> {
         Ok(())
@@ -122,6 +126,7 @@ pub fn plugins(set: &PluginSet) -> Vec<Arc<dyn SessionPlugin>> {
             if kind == SessionExtension::KIND
                 && let Some(extension) = snapshot.get::<SessionExtension>(id)
             {
+                extension.plugin.loaded(set);
                 found.push((id.to_owned(), extension.plugin.clone()));
             }
         }

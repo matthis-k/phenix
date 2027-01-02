@@ -22,6 +22,11 @@ account:
 echo hello | nix run .#phenix-agent -- run --frontend terminal --provider fake --database :memory:
 ```
 
+It comes with [Matt Pocock's skills](https://github.com/mattpocock/skills) and uses
+them where they fit. `phenix-agent skills` lists them. A folder
+`~/.config/phenix/skills/<name>` with a `SKILL.md` adds one, or replaces the one
+with that name.
+
 ## Program names
 
 A program that Phenix configures is `phenix#<program>`, and it is also the plain

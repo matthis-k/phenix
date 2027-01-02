@@ -15,7 +15,7 @@ let
   pluginList = import ./plugin-list.nix inputs.nixpkgs.lib;
   programs = {
     agent = load ../agent {
-      inherit (inputs) nix-index-database;
+      inherit (inputs) nix-index-database skills-mattpocock;
       inherit pluginList;
     };
 

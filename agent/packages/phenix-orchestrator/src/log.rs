@@ -1,5 +1,6 @@
 //! Records what sessions do, and shows where work was done twice. The log has
-//! no messages except the task-related texts that a review records: findings.
+//! no messages except the task-related texts that a review records: findings. Other
+//! plugins add their own records, such as each use of a skill.
 use phenix_kernel::CallbackError;
 use phenix_launcher::{Command, Error, clap};
 use phenix_sessions::{Event, Info, Listener, Next, Origin, Outcome, Service, SessionPlugin, now};
