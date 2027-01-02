@@ -985,7 +985,7 @@ public:
         if(!m_open||m_pages.value("restorable").toInt()==0)return;
         // This runs on a timer. It changes no page, so the stroke or pinch
         // in progress and a running export go on.
-        if(canvas_notebook_page_action(payload({{"action","forget_deleted_pages"}}).constData()))m_pages["restorable"]=0;
+        if(canvas_notebook_page_action(payload(QVariantMap{{"action","forget_deleted_pages"}}).constData()))m_pages["restorable"]=0;
     }
     Q_INVOKABLE bool setNotebookPagesHidden(const QStringList &ids,bool hidden){
         return changeNotebookPage({{"action","hide_pages"},{"ids",ids},{"hidden",hidden}});
