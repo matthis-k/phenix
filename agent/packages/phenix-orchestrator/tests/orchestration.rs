@@ -14,8 +14,8 @@ use phenix_graph::{Failure, ResourceGrant, ValidatedResourceSet};
 use phenix_plugin::PluginInstance;
 use phenix_provider_json::{Codecs, text, workspace};
 use phenix_sessions::{
-    Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
-    NewSession, Origin, Outcome, Parts, Project, Route, Service, Setup, State, Timed,
+    Access, Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
+    NewSession, Origin, Outcome, Parts, Project, Route, Sandboxes, Service, Setup, State, Timed,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use serde_json::{Value, json};
@@ -340,6 +340,30 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Commands cannot open one file, and checks cannot change the project.
+fn permissions(root: &Path) -> Sandboxes {
+    let project = root.canonicalize().unwrap().join("project");
+    let mut sandboxes = Sandboxes::OPEN;
+    let Sandboxes {
+        chats,
+        agents,
+        checks,
+    } = &mut sandboxes;
+    for permissions in [chats, agents, &mut *checks] {
+        permissions
+            .files
+            .insert(project.join("notes"), Access::None);
+        permissions
+            .files
+            .insert(project.join("sub/deep"), Access::None);
+    }
+    // Only the chat could pass this on.
+    checks.files.insert(project.join(".env"), Access::Read);
+    checks.files.insert(project, Access::Read);
+    checks.network = false;
+    sandboxes
+}
+
 /// Load the plugins, as every start of the program does.
 fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command): (&str, &str)) {
     let mut catalog = phenix_plugin::PluginCatalog::new();
@@ -357,6 +381,7 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
     let loaded = [
         load("agents", Box::new(agents)),
         load("review", Box::new(review)),
+        load("shell", Box::new(phenix_orchestrator::shell().unwrap())),
         load("log", Box::new(phenix_orchestrator::log().unwrap())),
         load("map", Box::new(phenix_orchestrator::project_map().unwrap())),
         load(
@@ -377,6 +402,8 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
                 path: root.join("project"),
                 checks: BTreeMap::from([(check.into(), command)]),
             }),
+            shell: Some(root.join("project")),
+            permissions: Some(permissions(root)),
             directory: root.into(),
         })
         .unwrap();
@@ -1074,7 +1101,14 @@ fn models_receive_exactly_what_the_other_one_sent() {
         assert!(!seen.instructions.contains("You can start agents"));
         assert_eq!(
             seen.tools,
-            ["code-search", "code-size", "run-check", CREATE, REMOVE]
+            [
+                "code-search",
+                "code-size",
+                "run-check",
+                "shell",
+                CREATE,
+                REMOVE
+            ]
         );
         assert!(!format!("{exchange:?}").contains("private goal"));
     }
@@ -1403,8 +1437,13 @@ fn work_of_an_interrupted_writer_is_checked_and_reviewed() {
 
 #[test]
 fn checks_that_a_stop_interrupted_run_again() {
-    let check = "echo >> ../ran; if [ -e ../slow ]; then sleep 60; fi; true";
-    let test = Test::with_check("recheck", ("good", check), |session, input| {
+    let shared = std::env::temp_dir().join(format!("phenix-recheck-{}", std::process::id()));
+    fs::create_dir_all(&shared).unwrap();
+    let check = format!(
+        "cd {}; echo >> ran; if [ -e slow ]; then sleep 60; fi; true",
+        shared.display()
+    );
+    let test = Test::with_check("recheck", ("good", &check), |session, input| {
         match (session, input) {
             (MAIN, "go") => review("again"),
             (MAIN, "again") => Act::Call("review-continue", json!({"name": "again", "rounds": 1})),
@@ -1422,15 +1461,13 @@ fn checks_that_a_stop_interrupted_run_again() {
             _ => say("noted"),
         }
     });
-    let trees = test.root.join("worktrees");
-    fs::create_dir_all(&trees).unwrap();
-    fs::write(trees.join("slow"), "").unwrap();
-    let ran = || fs::read(trees.join("ran")).map_or(0, |ran| ran.len());
+    fs::write(shared.join("slow"), "").unwrap();
+    let ran = || fs::read(shared.join("ran")).map_or(0, |ran| ran.len());
     test.write("go");
     test.turn();
     test.wait(|| ran() == 1);
     test.service.stop(&test.child("again-1-one").id);
-    fs::remove_file(trees.join("slow")).unwrap();
+    fs::remove_file(shared.join("slow")).unwrap();
     test.wait(|| {
         test.write("what happened");
         let (messages, _) = test.turn();
@@ -1443,6 +1480,7 @@ fn checks_that_a_stop_interrupted_run_again() {
     assert!(report.contains("both approve commit"), "{report}");
     assert!(report.contains("Check good passed"), "{report}");
     assert_eq!(ran(), 2);
+    fs::remove_dir_all(shared).unwrap();
 }
 
 #[test]
@@ -1942,4 +1980,153 @@ fn a_review_that_cannot_start_leaves_no_session_open() {
     }
     let trees = fs::read_dir(test.root.join("worktrees")).unwrap();
     assert_eq!(trees.count(), 0);
+}
+
+#[test]
+fn chats_and_writing_agents_run_commands_where_they_work() {
+    let test = Test::new("shell", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call("shell", json!("pwd; stat -c %a . ; exit 3")),
+        (MAIN, text) if text.contains("status: 3") => Act::Call(
+            "agent-start",
+            json!({"name": "writer", "task": "write", "files": "write"}),
+        ),
+        ("writer", text) if text.starts_with("write") => Act::Call(
+            "shell",
+            json!(
+                "echo hi > made && git add . && git switch -qc mine && \
+                   git -c user.name=a -c user.email=a@b commit -qm mine; sleep 60 & exit 0"
+            ),
+        ),
+        (_, text) => Act::Say(text.into()),
+    });
+    let began = Instant::now();
+    test.write("go");
+    test.turn();
+    let (_, report) = test.turn();
+    // What runs in the background does not hold up the command.
+    assert!(began.elapsed() < Duration::from_secs(30));
+    let sent = |session: &str| -> String {
+        let exchanges = test.exchanges.lock().unwrap();
+        let own = exchanges.iter().filter(|one| one.session == session);
+        own.map(|one| format!("{}\n", one.received)).collect()
+    };
+    let project = test.root.join("project");
+    assert!(
+        sent(MAIN).contains(project.to_str().unwrap()),
+        "{}",
+        sent(MAIN)
+    );
+    assert!(
+        sent("writer").contains("moved HEAD back"),
+        "{}",
+        sent("writer")
+    );
+    // The agent's own commit does not keep its work from the branch.
+    assert!(!project.join("made").exists());
+    let branches = git(
+        &project,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/phenix",
+        ],
+    );
+    let branch = branches.trim();
+    assert!(
+        !branch.contains('\n') && report.contains(branch),
+        "{report}"
+    );
+    assert_eq!(git(&project, &["show", &format!("{branch}:made")]), "hi\n");
+    // Nothing of the output stays.
+    let logs = fs::read_dir(&test.root).unwrap();
+    let logs = logs.filter(|entry| entry.as_ref().unwrap().path().extension().is_some());
+    assert_eq!(logs.count(), 0);
+}
+
+#[test]
+fn commands_and_checks_cannot_open_secrets() {
+    let look = "cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\"; \
+                cat .env notes ../private /proc/$PPID/environ; echo; \
+                cat plain; touch made 2>&-; echo touch=$?; mv sub moved 2>&-; echo move=$?; \
+                cat */deep/key; readlink /proc/self/ns/net";
+    let test = Test::with_check("secrets", ("look", look), move |session, input| {
+        match (session, input) {
+            (MAIN, "go") => Act::Call("shell", json!(look)),
+            (MAIN, text) if text.contains("status: 0") => Act::Call(
+                "agent-start",
+                json!({"name": "writer", "task": "write", "files": "write"}),
+            ),
+            ("writer", text) if text.starts_with("write") => {
+                Act::Call("run-check", json!({"name": "look"}))
+            }
+            (_, text) => Act::Say(text.into()),
+        }
+    });
+    let project = test.root.join("project");
+    fs::create_dir_all(project.join("sub/deep")).unwrap();
+    for (name, text) in [
+        ("project/sub/deep/key", "HIDDEN"),
+        ("project/.env", "HIDDEN"),
+        ("project/notes", "HIDDEN"),
+        ("private", "HIDDEN"),
+        ("project/plain", "readable"),
+    ] {
+        fs::write(test.root.join(name), text).unwrap();
+    }
+    test.write("go");
+    test.turn();
+    test.turn();
+    let network = fs::read_link("/proc/self/ns/net").unwrap();
+    let exchanges = test.exchanges.lock().unwrap();
+    let told = |one: &&Exchange| one.received.contains("Hidden from commands");
+    assert!(exchanges.iter().any(|one| told(&one)));
+    for (session, open) in [(MAIN, true), ("writer", false)] {
+        let own = exchanges.iter().filter(|one| one.session == session);
+        let text: String = own.map(|one| one.received.as_str()).collect();
+        assert!(!text.contains("HIDDEN"), "{text}");
+        assert!(text.contains("readable"), "{text}");
+        // Or the next command would find the key.
+        assert!(!text.contains("move=0"), "{text}");
+        assert_eq!(text.contains("touch=0"), open, "{text}");
+        assert_eq!(text.contains(network.to_str().unwrap()), open, "{text}");
+    }
+    assert!(project.join("made").exists());
+    assert_eq!(fs::read_to_string(project.join(".env")).unwrap(), "HIDDEN");
+}
+
+#[test]
+fn a_command_can_read_the_long_output_of_the_last_one() {
+    let test = Test::new("long", |_, input| match input {
+        "go" => Act::Call("shell", json!("seq 9000")),
+        text if text.contains("bytes left out") => {
+            let path = text.rsplit_once("output is in ").unwrap().1;
+            let path = path.trim_end_matches(']');
+            Act::Call("shell", json!(format!("sed -n 5000p {path}")))
+        }
+        text => Act::Say(text.into()),
+    });
+    test.write("go");
+    let (_, reply) = test.turn();
+    assert!(reply.ends_with("\n5000"), "{reply}");
+}
+
+#[test]
+fn an_agent_that_only_reads_has_no_shell() {
+    let test = Test::new("no-shell", |session, input| match (session, input) {
+        (MAIN, "go") => Act::Call(
+            "agent-start",
+            json!({"name": "reader", "task": "look", "files": "read"}),
+        ),
+        _ => Act::Say("done".into()),
+    });
+    test.write("go");
+    test.turn();
+    test.turn();
+    let exchanges = test.exchanges.lock().unwrap();
+    let tools = |session: &str| {
+        let mut own = exchanges.iter().filter(|one| one.session == session);
+        own.find_map(|one| one.context.clone()).unwrap().tools
+    };
+    assert!(tools(MAIN).contains(&"shell".into()));
+    assert!(!tools("reader").contains(&"shell".into()));
 }

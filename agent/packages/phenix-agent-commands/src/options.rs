@@ -57,6 +57,14 @@ pub struct RunArgs {
     /// Ask before every project read in a chat, also in a Git project.
     #[arg(long)]
     pub ask_every_read: bool,
+    /// Let chats, and agents that write, run any command with your permissions.
+    /// Nothing asks you first. Files with keys and passwords are hidden; this needs
+    /// bubblewrap.
+    #[arg(long, requires = "session_root")]
+    pub shell: bool,
+    /// JSON file with what chats, agents and checks may read and write.
+    #[arg(long, value_name = "FILE", requires = "session_root")]
+    pub permissions: Option<PathBuf>,
     #[command(flatten)]
     pub identity: SessionIdentityArgs,
     #[command(flatten)]

@@ -1,8 +1,8 @@
 //! The open sessions of one process, their queues and their limits.
 use crate::{
     Account, Agent, Answer, Composed, Context, Event, Feed, Finished, Limited, Next, Outcome,
-    Parts, Problem, ProblemKind, Question, SessionPlugin, Timed, TurnResult, now, summary,
-    turn::tokens,
+    Parts, Problem, ProblemKind, Question, Sandboxes, SessionPlugin, Timed, TurnResult, now,
+    summary, turn::tokens,
 };
 use phenix_agent::{
     UserPrompt,
@@ -411,6 +411,11 @@ pub struct Setup {
     pub factory: Box<dyn Factory>,
     pub plugins: Vec<Arc<dyn SessionPlugin>>,
     pub project: Option<Project>,
+    /// Sessions may run any command with the user's permissions. The user's chats
+    /// run them here, others in their worktree.
+    pub shell: Option<PathBuf>,
+    /// The user's rules for commands and file tools.
+    pub permissions: Option<Sandboxes>,
     /// Private directory for plugin data.
     pub directory: PathBuf,
 }
@@ -730,6 +735,25 @@ impl Service {
 
     pub fn project(&self) -> Option<&Project> {
         self.setup()?.project.as_ref()
+    }
+
+    /// Where the user's chats run commands; see [`Setup::shell`].
+    pub fn shell(&self) -> Option<&PathBuf> {
+        self.setup()?.shell.as_ref()
+    }
+
+    /// The user's rules for what each kind of sandbox may do.
+    pub fn permissions(&self) -> &Sandboxes {
+        static OPEN: Sandboxes = Sandboxes::OPEN;
+        let permissions = self.setup().and_then(|setup| setup.permissions.as_ref());
+        permissions.unwrap_or(&OPEN)
+    }
+
+    /// Whether commands that sessions cause run in a sandbox. Only the user's own
+    /// checks do without.
+    pub fn is_confined(&self) -> bool {
+        self.setup()
+            .is_some_and(|setup| setup.shell.is_some() || setup.permissions.is_some())
     }
 
     pub fn directory(&self) -> Option<&PathBuf> {

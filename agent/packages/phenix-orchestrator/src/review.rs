@@ -480,7 +480,13 @@ impl Run {
             return Ok(());
         }
         self.enter("the checks run".into());
-        let checks = checks::run(&self.project, &self.tree, &self.checks, &|| self.stopped());
+        let checks = checks::run(
+            &self.service,
+            &self.project,
+            &self.tree,
+            &self.checks,
+            &|| self.stopped(),
+        );
         if self.stopped() {
             // A check that was interrupted says nothing. Continuing runs them.
             return Err(End::Stopped);

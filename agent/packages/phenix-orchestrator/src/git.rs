@@ -104,6 +104,24 @@ const SECRETS: [&str; 43] = [
     "secrets.yml",
 ];
 
+/// Files that suggest a secret and are not in Git, in a directory of a repository.
+/// What Git has is in every clone anyway, and hiding it would look like a change.
+pub fn untracked_secrets(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    if !directory.ancestors().any(|path| path.join(".git").exists()) {
+        return Ok(Vec::new());
+    }
+    let top = run(git(directory).args(["rev-parse", "--show-toplevel"]), None)?;
+    let top = Path::new(top.trim_end_matches('\n'));
+    let names = run(
+        git(top)
+            .args(["ls-files", "--others", "-z", "--"])
+            .args(SECRETS.map(|name| format!(":(icase,glob)**/{name}"))),
+        None,
+    )?;
+    let names = names.split_terminator('\0');
+    Ok(names.map(|name| top.join(name)).collect())
+}
+
 /// The files that Git knows or would add, in the project or in a worktree of it.
 pub enum Files {
     Project(PathBuf),
@@ -125,6 +143,13 @@ impl Files {
         }
     }
 
+    fn project(&self) -> &Path {
+        match self {
+            Self::Project(path) => path,
+            Self::Worktree(tree) => &tree.project,
+        }
+    }
+
     fn git(&self) -> Command {
         let mut command = match self {
             Self::Project(path) => git(path),
@@ -141,11 +166,12 @@ impl Files {
         Ok(names.split_terminator('\0').map(Into::into).collect())
     }
 
-    /// Matching lines up to `limit` bytes, and whether there are more.
+    /// Matching lines outside of `hidden`, up to `limit` bytes, and whether there are more.
     pub fn search(
         &self,
         pattern: &str,
         path: &str,
+        hidden: &[PathBuf],
         limit: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(String, bool), String> {
@@ -161,6 +187,10 @@ impl Files {
             // The path from the model is a path and no pattern.
             .args(["-e", pattern, "--", &format!(":(literal){path}")])
             .args(SECRETS.map(|name| format!(":(exclude,icase,glob)**/{name}")))
+            .args(hidden.iter().filter_map(|path| {
+                let path = path.strip_prefix(self.project()).ok()?;
+                Some(format!(":(exclude,top,literal){}", path.display()))
+            }))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -364,6 +394,17 @@ impl Worktree {
         ];
         let names = run(self.git().arg("ls-files").args(options), None)?;
         Ok(names.split_terminator('\0').map(Into::into).collect())
+    }
+
+    /// Let `HEAD` name this commit again and no branch, without touching files.
+    /// Whether it did not.
+    pub fn detach(&self, commit: &str) -> Result<bool, String> {
+        let attached = run(self.git().args(["symbolic-ref", "--quiet", "HEAD"]), None).is_ok();
+        if !attached && self.head()? == commit {
+            return Ok(false);
+        }
+        let options = ["update-ref", "--no-deref", "HEAD", commit];
+        run(self.git().args(options), None).map(|_| true)
     }
 
     pub fn head(&self) -> Result<String, String> {

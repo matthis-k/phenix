@@ -1354,7 +1354,13 @@ fn agent_files(
         // The option may be absent when a stored session is opened again.
         (_, None) => Err(io::Error::other("no project was granted").into()),
         (StartedFiles::Project, Some(project)) => {
-            FileTools::find(plugins)?.add(tools, &open_grant(project, true)?, FileAccess::Read)
+            // Nobody is there to ask.
+            let (service, root) = (sessions.service.clone(), project.clone());
+            let rules = service.permissions().of_agents();
+            let access = FileAccess::ReadUnless(Box::new(move |path| {
+                project::is_protected(&root, path, &rules)
+            }));
+            FileTools::find(plugins)?.add(tools, &open_grant(project, true)?, access)
         }
         (StartedFiles::Worktree(path), Some(_)) => {
             let worktrees = sessions.root.join(WORKTREES);

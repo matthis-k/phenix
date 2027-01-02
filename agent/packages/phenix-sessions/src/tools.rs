@@ -117,6 +117,8 @@ impl Grants {
 /// How a session may use the files in a directory.
 pub enum FileAccess {
     Read,
+    /// Read, except what the check refuses. It receives the argument of a call.
+    ReadUnless(Box<dyn Fn(&str) -> bool + Send + Sync>),
     /// Each read or listing needs the consent that the approval describes.
     ApprovedRead(ToolApproval),
     /// Read, create and edit files.

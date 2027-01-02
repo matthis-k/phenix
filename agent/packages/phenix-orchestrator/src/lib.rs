@@ -8,6 +8,8 @@
 //!   then each checks the findings of the others.
 //! - [`log`] records what the sessions do, and adds a command that shows where
 //!   work was done twice.
+//! - [`shell`] lets the user's chats and agents with a worktree run any command,
+//!   if the user allows it.
 //! - [`project_map`] tells sessions what is where in the project.
 //! - [`chat_search`] lets the user's own chat search the project.
 //!
@@ -18,11 +20,14 @@ mod ask;
 mod changes;
 mod checks;
 mod code;
+mod command;
 mod git;
 mod joint;
 mod log;
 mod map;
 mod review;
+mod sandbox;
+mod shell;
 mod tools;
 
 use phenix_launcher::Error;
@@ -54,6 +59,10 @@ impl PluginInstance for LogPlugin {
 
 pub fn log() -> Result<impl PluginInstance, Error> {
     Ok(LogPlugin(SessionExtension::new("log", log::Log)))
+}
+
+pub fn shell() -> Result<impl PluginInstance, Error> {
+    Ok(SessionExtension::new(shell::SHELL, shell::Shell))
 }
 
 pub fn project_map() -> Result<impl PluginInstance, Error> {

@@ -10,13 +10,18 @@ let
   system = "x86_64-linux";
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  inherit (phenix-ai.packages.${system}) phenix-agent;
+  inherit (phenix-ai.packages.${system}) phenix-agent phenix-agent-shell;
   source = lib.cleanSource ./.;
   revision = phenix-ai.rev or "dirty";
 
   # The editor forwards ACP. It owns no provider sign-in, model or permission.
   launcher = pkgs.writeShellApplication {
     name = "phenix-nvim-agent";
+    # The agent looks for them on PATH.
+    runtimeInputs = [
+      phenix-agent-shell
+      pkgs.bubblewrap
+    ];
     text = ''
       umask 077
       # The name is older than this launcher. Sign-ins and chats are here.
@@ -33,11 +38,15 @@ let
       fi
       limits=()
       [ -z "''${PHENIX_MAX_TOOL_CALLS:-}" ] || limits=(--max-tool-calls "$PHENIX_MAX_TOOL_CALLS")
+      shell=()
+      [ -z "''${PHENIX_SHELL:-}" ] || shell=(--shell)
+      permissions="''${XDG_CONFIG_HOME:-$HOME/.config}/phenix/permissions.json"
+      [ ! -e "$permissions" ] || shell+=(--permissions "$permissions")
       reads=()
       [ -z "''${PHENIX_ASK_EVERY_READ:-}" ] || reads=(--ask-every-read)
       exec ${phenix-agent}/bin/phenix-agent run \
         --frontend acp --workspace "$(pwd -P)" "''${limits[@]}" \
-        --credential-store auto "''${agents[@]}" "''${reads[@]}" \
+        --credential-store auto "''${agents[@]}" "''${reads[@]}" "''${shell[@]}" \
         --grant-provider openrouter/api --grant-provider openai/api \
         --grant-provider openai/chatgpt --grant-provider opencode-go/api \
         --grant-provider anthropic/api \

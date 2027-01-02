@@ -146,8 +146,8 @@ starts with \"Attached by Phenix\". If a message speaks of a report or a file th
 not have, say so instead of guessing what it says.";
 
 const COMMITTED: &str = "\n\nThe project is a private copy. After each of your turns \
-your changes are committed for you. You cannot run commands other than the checks you \
-have a tool for.";
+your changes are committed for you.";
+const NO_SHELL: &str = " You cannot run commands other than the checks you have a tool for.";
 
 #[derive(ContractValue, Serialize, Deserialize)]
 #[contract(schema = "agent.session.start")]
@@ -325,10 +325,14 @@ fn abilities(service: &Service) -> String {
         true => format!("write files. {checks}"),
         false => format!("write files and {checks}"),
     };
+    let commands = match service.shell() {
+        Some(_) => "With \"write\" they may also have a tool to run any other command.",
+        None => "They cannot run other commands.",
+    };
     format!(
         "Your agents work on the project {}. With files \"none\" they have no files, with \
          \"read\" they can list, read, search and measure files, and with \"write\" they can also {writers}. \
-         They cannot run other commands.",
+         {commands}",
         project.path.display()
     )
 }
@@ -459,7 +463,7 @@ fn commit(context: &Context, path: &Path, turn: &Finished) -> Result<String, Str
     change.checks.clear();
     if turn.result.outcome == Outcome::Complete {
         let names: Vec<_> = project.checks.keys().cloned().collect();
-        let checks = checks::run(project, &tree, &names, turn.cancelled);
+        let checks = checks::run(context.service, project, &tree, &names, turn.cancelled);
         for check in &checks {
             text.push('\n');
             text.push_str(&check.describe());
@@ -499,6 +503,9 @@ impl SessionPlugin for Agents {
                 // Nobody else uses its worktree.
                 context.service.set_writer(&id, true);
                 instructions.push_str(COMMITTED);
+                if context.service.shell().is_none() {
+                    instructions.push_str(NO_SHELL);
+                }
                 parts = checks::offer_checks(context, parts)?;
             }
             parts = code::offer_code(context, parts)?;

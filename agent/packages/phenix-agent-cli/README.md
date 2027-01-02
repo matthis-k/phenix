@@ -758,6 +758,7 @@ You talk to the chat you opened, and it reports what the agents found.
 | --- | --- |
 | `session.agents` | Tools to start agents on any model you granted, write to them, stop and list them. Also `diff-explain` and `diff-review` |
 | `session.review` | Tools to let two models work on one change until both approve it, and to let several models review the project together |
+| `session.shell` | With `--shell`, a tool to run any command |
 | `session.log` | A log of turns and reviews, and `phenix-agent churn` |
 | `session.project-map` | A map of the `--agent-project`: its folders, their size, what they are and use. Only in `phenix-agent-full` |
 | `session.chat-search` | The agents' tools `code-search` and `code-size` in the chat itself, for the `--agent-project`. Only in `phenix-agent-full` |
@@ -811,6 +812,80 @@ phenix-agent run --frontend acp --session-root /private/session-root \
   after 30 minutes. Afterwards the host undoes its changes, except in files that Git
   ignores, and ends the processes it started. If a model wrote an ignored file, the
   report says that no commit has it.
+
+`--shell` gives chats a `shell` tool in the directory where you started, and agents that
+write one in their worktree. It works without `--agent-project` too. Agents that only read
+get none.
+
+- Every command runs **with your permissions and without asking you**. It can read, change
+  and send everything that is not hidden. Text that a model reads, such as a web page, can
+  mislead it into running something.
+- Secrets are hidden with bubblewrap, which must be on `PATH`: keys, sign-ins, browser
+  profiles and shell histories in your home directory, `/run/secrets`, this program's own
+  data, and files in the project that are not in Git and look like secrets, such as
+  `.env`. The list is in [`sandbox.rs`](../phenix-orchestrator/src/sandbox.rs).
+- `--permissions FILE` changes what is hidden and what can be written; see below.
+- `sudo`, the keyring, the desktop and Docker are out of reach too, because each of them
+  leads to the secrets. So is `git push` with an SSH key.
+- **The Nix daemon is not out of reach. If you are in its `trusted-users`, a command can become
+  root through it.** A command can also change a file that you run later, such as `~/.bashrc` or
+  a Git hook. This protects from accidents, not from a program made to break out.
+- Each command is a new shell without input. It ends after 10 minutes, together with what
+  it left in the background.
+- The middle of a long output is left out. All of it is in a private file in `/tmp` until the next
+  long output or the end of the session.
+- If a command names a hidden file, or writes where it can only read, the result says so.
+- Variables whose names suggest secrets, such as `OPENAI_API_KEY`, are not passed on.
+- If an agent commits or switches branches in its worktree, Phenix moves `HEAD` back and
+  keeps the files, because it commits them itself.
+
+`--permissions` takes a JSON file, in the editor
+`~/.config/phenix/permissions.json`. It works like the permissions of a user, for each kind
+of sandbox:
+
+```json
+{
+  "all": { "files": { "~": "read", "~/.cache": "write", "~/notes": "none" } },
+  "chats": { "files": { "~/.ssh": "read" } },
+  "agents": { "network": false },
+  "checks": { "files": { "~/.cache": "read" } }
+}
+```
+
+- `none` hides a path, `read` allows only reading, `write` allows everything. The closest rule
+  above a file applies. Without a rule a file can be written, unless it is one of the secrets
+  above. A rule for exactly that path, or for one below it, opens a secret again.
+- `all` applies to every sandbox that has no rule of its own for the same path. The directory in
+  which a command runs can always be written, unless a rule names that directory itself.
+- The kernel applies the rules, so they hold for every program that a command starts, such as
+  `cat`, `sed` or a script, and cannot be undone from inside.
+- What a chat starts can do no more than the chat: agents also have the rules of `chats`, and
+  checks also those of `agents`, because agents can run them.
+- Rules only take away from your own permissions. They apply from the next start, and a path that
+  does not exist is an error.
+- `"network": false` also cuts off `localhost`. Nix can still fetch, because its daemon runs
+  outside. Close that with `"/nix/var/nix/daemon-socket": "none"`.
+- The file tools follow `none` too: agents cannot read such a file, and a chat asks you first. It
+  also works without `--shell`, for checks. A file that Git tracks stays readable in
+  worktrees and in Git's history.
+
+If `phenix-agent-shell` is on `PATH`, Nix provides the tools. The editor always includes it;
+elsewhere install `phenix#phenix-agent-shell`. Then:
+
+- A command has the project's development shell: the `.envrc` if you allowed it with
+  `direnv`, or else the default shell of the closest `flake.nix`. **Its `shellHook` runs with
+  the first command, also in a project that you only wanted to look at.** The shell is
+  evaluated again only when a tracked `.nix` or lock file changes. If a flake has only
+  named shells, the model is told their names and chooses one with
+  `phenix-agent-shell --dev-shell NAME`. That stays chosen for the project and its worktrees;
+  you can run the command yourself too.
+- A missing command is fetched from the nixpkgs that Phenix was built with, and then runs.
+  If several packages have it and none is the obvious one, the model gets the list.
+- What `make`, `xargs`, an `sh` script or Python does not find is fetched after the command, and
+  the model is told to run it again.
+- Libraries come from `nix-shell -p`. Nothing is installed in your profile. Links to fetched
+  programs and the kept development shells are in `~/.cache/phenix/agent-shell`.
+- Programs that are not in nixpkgs or are unfree, and services, are not provided.
 
 Agents with files can also search them (`code-search`) and measure lines and nesting
 (`code-size`). Both leave out files that Git ignores.

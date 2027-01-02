@@ -1,6 +1,7 @@
 {
   self,
   nixpkgs,
+  nix-index-database,
   pluginList,
   ...
 }:
@@ -159,8 +160,9 @@ let
       '';
       nativeBuildInputs = [
         pkgs.clippy
-        # Tests of worktrees.
+        # Tests of worktrees and of the sandbox.
         pkgs.gitMinimal
+        pkgs.bubblewrap
       ]
       ++ lib.optional (hasCurl || hasSqlite) pkgs.pkg-config;
       buildInputs =
@@ -229,9 +231,22 @@ let
     '';
     meta.mainProgram = "phenix-ai-inspect";
   };
+  agent-shell = pkgs.writeShellApplication {
+    name = "phenix-agent-shell";
+    # Nix itself comes from the system, so that it fits the system's daemon.
+    text = ''
+      export AGENT_SHELL_NIXPKGS=${nixpkgs}
+      export AGENT_SHELL_PICK=${./shell/pick.nix}
+      export AGENT_SHELL_LOCATE=${
+        nix-index-database.packages.${system}.nix-index-with-small-db
+      }/bin/nix-locate
+    ''
+    + builtins.readFile ./shell/agent-shell.sh;
+  };
 in
 {
   packages.${system} = {
+    phenix-agent-shell = agent-shell;
     kernel-smoke = mkRust {
       name = "kernel-smoke";
       packages = [ "phenix-kernel" ];
@@ -260,6 +275,44 @@ in
       python3 ${./ci/check-doc-links.py} ${docSource}
       touch $out
     '';
+    # Without a Nix daemon nothing can be fetched here, only chosen.
+    agent-shell =
+      let
+        pick =
+          command: candidates:
+          (import ./shell/pick.nix {
+            inherit
+              nixpkgs
+              system
+              command
+              candidates
+              ;
+          }).choice;
+      in
+      assert pick "jq" [ "gojq" ] == "jq";
+      assert pick "rg" [ "ripgrep" ] == "ripgrep";
+      assert
+        pick "magick" [
+          "imagemagick"
+          "imagemagickBig"
+        ] == "imagemagick";
+      assert
+        pick "latexmk" [
+          "texliveFull"
+          "texliveMedium"
+        ] == null;
+      pkgs.runCommand "phenix-agent-shell-check" { nativeBuildInputs = [ agent-shell ]; } ''
+        export HOME="$TMPDIR" SOME_TOKEN=secret
+        test "$(phenix-agent-shell -c 'echo "a$SOME_TOKEN"')" = a
+        status=0
+        phenix-agent-shell -c 'exit 7' || status=$?
+        test "$status" = 7
+        status=0
+        phenix-agent-shell -c 'no-such-program' 2> errors || status=$?
+        test "$status" = 127
+        grep "no-such-program: command not found" errors
+        touch $out
+      '';
     kernel-smoke = self.packages.${system}.kernel-smoke;
     agent-cli =
       pkgs.runCommand "phenix-agent-smoke"
@@ -377,7 +430,7 @@ in
           cp ${./Cargo.toml} source/Cargo.toml
           cd source
           cargo fmt --all --check
-          nixfmt --check ${./outputs.nix} ${./nix}/*.nix
+          nixfmt --check ${./outputs.nix} ${./nix}/*.nix ${./shell}/*.nix
           touch $out
         '';
     clippy = mkRust {
@@ -415,7 +468,21 @@ in
         cargo test --locked --offline -p phenix-graph --no-default-features --doc
       '';
     };
-    integration = test "integration" ([ "phenix-kernel" ] ++ integrationPackages) "--all-targets";
+    integration =
+      let
+        packages = [ "phenix-kernel" ] ++ integrationPackages;
+      in
+      mkRust {
+        name = "integration";
+        inherit packages;
+        command = ''
+          cargo test --locked --offline ${lib.concatMapStringsSep " " (p: "-p ${p}") packages} --all-targets
+          # The same commands through the shell that the editor's chat uses.
+          PATH=${agent-shell}/bin:$PATH PHENIX_SHELL_STATE=$TMPDIR/agent-shell \
+            cargo test --locked --offline -p phenix-orchestrator --test orchestration commands
+          test -d "$TMPDIR/agent-shell/bin"
+        '';
+      };
   };
   devShells.${system}.default = pkgs.mkShell {
     packages = [
@@ -428,6 +495,7 @@ in
       pkgs.zlib
       pkgs.binutils
       pkgs.lld
+      pkgs.bubblewrap
     ];
   };
   formatter.${system} = pkgs.nixfmt;
