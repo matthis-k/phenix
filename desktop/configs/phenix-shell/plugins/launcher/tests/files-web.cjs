@@ -14,6 +14,15 @@ test("directory filters cannot escape the requested anchor or turn a query into 
     assert.ok(files.exactFilename("/home/m/Notes.pdf", "notes"));
     assert.equal(files.exactFilename("/home/m/Notes old.pdf", "notes"), false);
 });
+test("only text that starts like a path browses, and going deeper extends what was typed", () => {
+    const home = "/home/m";
+    assert.deepEqual(files.browse("~/", home), { typed:"~/", folder:"/home/m/", filter:"" });
+    assert.deepEqual(files.browse("~/My Documents/pl", home), { typed:"~/My Documents/", folder:"/home/m/My Documents/", filter:"pl" });
+    assert.deepEqual(files.browse("/etc", home), { typed:"/", folder:"/", filter:"etc" });
+    assert.equal(files.request("~/My Documents/pl", home, []), null);
+    for (const text of ["", "~", "notes", "a/b", "file:///etc", "https://a.com/b", "/a\nb"])
+        assert.equal(files.browse(text, home), null, text);
+});
 test("address intents only open valid HTTP(S) addresses; scopes and fallback preserve intent", () => {
     assert.equal(web.launchUrl(web.interpret("example.com")), "https://example.com");
     assert.equal(web.interpret("example.com", true).mode, "search");

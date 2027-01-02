@@ -136,11 +136,13 @@
           test "launcher-results"
             [
               pkgs.bash
+              pkgs.nodejs
               pkgs.kdePackages.qtdeclarative
               pkgs.python3
             ]
             ''
               export QML_IMPORT_PATH="${qtQml}:$QML_IMPORT_PATH"
+              node --test configs/phenix-shell/plugins/launcher/tests/files-web.cjs
               bash configs/phenix-shell/plugins/launcher/tests/run-wifi-connect-tests.sh
               bash configs/phenix-shell/plugins/launcher/tests/run-intent-audit.sh
             '';

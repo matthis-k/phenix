@@ -44,13 +44,6 @@ Item {
         controller: root.controller
     }
 
-    LazyRowLoader {
-        id: lazyLoader
-        controller: root.controller
-        navigationTargets: targets
-        expandedNodeIds: collapseState.expandedNodeIds
-    }
-
     function rowKey(row) {
         return targets.rowKey(row);
     }
@@ -84,7 +77,6 @@ Item {
             || row.executable
             || row.switchActions
             || row.control
-            || row.lazy
             || row.filterable);
     }
 
@@ -209,6 +201,14 @@ Item {
             var previousKey = targets.rowKey(oldResults[previousIndex]);
             if (!previousActiveKey && sameQuery && previousIndex === selectedIndex)
                 previousActiveKey = previousKey;
+        }
+
+        // While results still arrive, the selection stays on the best one
+        // unless the user has moved it.
+        if (previousActiveKey && oldResults[0]?.metadata?.partial) {
+            var oldTargets = targets.flatten(oldResults, collapseState.collapsedResultIndices, root.isRowSelectable);
+            if (oldTargets[0]?.key === previousActiveKey)
+                previousActiveKey = "";
         }
 
         resultTreeViews = {};
@@ -363,7 +363,4 @@ Item {
         return key ? targets.findRowByKey(results, key) : null;
     }
 
-    function loadLazyChildren(key) {
-        lazyLoader.loadLazyChildren(key);
-    }
 }

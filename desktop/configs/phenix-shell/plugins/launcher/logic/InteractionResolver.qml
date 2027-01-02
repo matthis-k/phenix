@@ -310,7 +310,7 @@ Singleton {
         if (completeRecipe && completeRecipe.length > 0) {
             var completeBinding = {
                 id: "secondary",
-                label: "Complete",
+                label: target.metadata?.completionHint || "Complete",
                 description: "",
                 shortcut: "Shift+Enter",
                 chord: { key: "return", alt: false, ctrl: false, shift: true },

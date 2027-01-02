@@ -231,6 +231,57 @@ TestCase {
         }
     }
 
+    function browse(query, names, complete = true) {
+        files.stopListing();
+        verify(files.listFolder(query, () => {}));
+        for (const name of names) files.listing.add(name);
+        if (complete) files.listing.finish(names.length > 0);
+        return search(query).rows[0];
+    }
+
+    function test_browse_folder() {
+        try {
+            const names = ["b.txt", "Photos/", "linked", ".git/", "a.txt", "/linked", "/.git"];
+            const folder = browse("~/", names);
+            compare(folder.children.map(row => row.title), ["linked", "Photos", "a.txt", "b.txt"]);
+            compare(folder.actions[0].payload.path, files.searchRoot + "/");
+            compare(folder.children[1].metadata.completion, "~/Photos/");
+            const recipe = (row, slot) => L.RecipeResolver.effectiveRecipe(row, slot, {}).map(step => step.kind);
+            for (const row of [folder.children[1], folder.children[2]]) {
+                compare(recipe(row, "activate"), ["activate", "close"]);
+                compare(recipe(row, "complete"), ["edit-query"]);
+            }
+
+            // An exact name comes first, then a prefix, then a part of a name.
+            compare(browse("/x/no", ["piano", "notes/", "no", ".no"]).children.map(row => row.title), ["no", "notes", "piano"]);
+            compare(browse("/x/.g", [".git/", "ag"]).children.map(row => row.title), [".git"]);
+            // Enter belongs to the first match.
+            compare(browse("/x/no", ["no"]).actions.length, 0);
+
+            compare(browse("/x/zz", ["a"]).children[0].title, "Nothing here matches “zz”");
+            compare(browse("/x/", []).children[0].title, "This folder can't be read");
+            compare(browse("/x/", [".a"]).children[0].title, "Only hidden files. Type a dot to see them.");
+        } finally { files.stopListing(); files.lastListed = null; }
+    }
+
+    function test_browse_streams_and_grows() {
+        try {
+            const names = Array.from({ length: 1000 }, (_, index) => "f" + String(999 - index).padStart(3, "0"));
+            const partial = browse("/x/", names, false);
+            compare(partial.children.length, files.pageSize);
+            verify(partial.metadata.partial);
+            files.listing.finish(true);
+            const complete = search("/x/").rows[0];
+            const more = complete.children[files.pageSize];
+            compare(more.title, (1000 - files.pageSize) + " more");
+            compare(more.actions[0].dismiss, "keep");
+            files.shownEntries += 1;
+            const grown = search("/x/").rows[0].children[files.pageSize];
+            compare(grown.title, "f012");
+            compare(grown.nodeId, more.nodeId);
+        } finally { files.stopListing(); files.lastListed = null; }
+    }
+
     function test_web_cue_is_not_scope_and_address_opens() {
         const blended = search("web firefox").rows;
         compare(blended.map(row => row.source).sort(), ["desktop", "web"]);

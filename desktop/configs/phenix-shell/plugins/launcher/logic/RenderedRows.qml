@@ -234,7 +234,6 @@ Singleton {
             filterChildren: !!(node.behavior && (node.behavior.filterChildren || node.behavior.filterable)),
             selectable: !(node.behavior && node.behavior.selectable === false),
             explicitBrowseChild: !!(options && options.explicitBrowseChild),
-            lazy: !!node.lazy,
             alwaysExpanded: !lockedSlot && (hasExplicitAlwaysExpanded(node)
                 ? node.behavior.alwaysExpanded !== false
                 : hasExplicitExpandPolicy(node)

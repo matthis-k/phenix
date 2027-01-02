@@ -39,11 +39,10 @@ Rectangle {
     readonly property bool hasSwitchActions: !!cell(6)
     readonly property string defaultActionLabel: cell(7) || ""
     readonly property string key: cell(9) || ""
-    readonly property bool lazy: !!cell(11)
-    readonly property var control: cell(12) || null
-    readonly property bool alwaysExpanded: !!cell(13)
-    readonly property var labelMatches: cell(15) || []
-    readonly property var subtitleMatches: cell(16) || []
+    readonly property var control: cell(11) || null
+    readonly property bool alwaysExpanded: !!cell(12)
+    readonly property var labelMatches: cell(14) || []
+    readonly property var subtitleMatches: cell(15) || []
     State.LauncherControlPresentation {
         id: inlineControl
         extensions: root.extensions
@@ -195,15 +194,10 @@ Rectangle {
                         if (!root.hasChildren)
                             return;
                         root.selectThisRow();
-                        if (root.lazy && !root.expanded) {
-                            if (root.controller)
-                                root.controller.loadLazyChildren(root.key);
-                        } else {
-                            if (root.treeView && typeof root.treeView.toggleExpandedAnimated === "function")
-                                root.treeView.toggleExpandedAnimated(root.row);
-                            else
-                                root.treeView.toggleExpanded(root.row);
-                        }
+                        if (root.treeView && typeof root.treeView.toggleExpandedAnimated === "function")
+                            root.treeView.toggleExpandedAnimated(root.row);
+                        else
+                            root.treeView.toggleExpanded(root.row);
                     }
                 }
             }
@@ -211,7 +205,7 @@ Rectangle {
             Icon {
                 objectName: "launcherTreeRowIcon"
                 visible: !!root.effectiveIconName && root.effectiveIconName !== "system-search"
-                useBuiltInGlyph: root.cell(17) !== false
+                useBuiltInGlyph: root.cell(16) !== false
                 iconName: root.effectiveIconName
                 fallbackIconName: "system-search"
                 color: root.effectiveIconColor

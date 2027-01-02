@@ -642,6 +642,8 @@ Item {
         var target = root.selectedActionTarget();
         if (!target)
             return root.outcome(true, false, "");
+        if (!backward && target.metadata?.completion)
+            return root.runRecipe(RecipeResolver.effectiveRecipe(target, "complete", {}), target);
         if (root.controller && root.controller.navigation) {
             if (backward) {
                 if (root.controller.navigation.isInTree()) {
@@ -666,6 +668,12 @@ Item {
                 root.controller.navigation.moveSelection(1);
                 return root.outcome(true, false, "");
             }
+        }
+
+        // A section that stays open has nothing to expand: go to its first row.
+        if (target.alwaysExpanded && target.children && target.children.length > 0 && root.controller?.navigation) {
+            root.controller.navigation.moveSelection(1);
+            return root.outcome(true, false, "");
         }
 
         var resolution = InteractionResolver.resolve(target, {});

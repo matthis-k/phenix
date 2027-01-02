@@ -9,7 +9,12 @@ StreamingBackendBase {
     property var worker: null
     property int processTimeoutMs: 1800
 
-    function cancelSearch(query, generation) {
+    // A backend with a second way to search overrides these two and uses
+    // stopCommand() and runCommand() for the first.
+    function cancelSearch(query, generation) { root.stopCommand(); }
+    function resultsAsync(query, callback) { root.runCommand(query, callback); }
+
+    function stopCommand() {
         const old = root.worker;
         root.worker = null;
         if (old) old.stop();
@@ -20,8 +25,8 @@ StreamingBackendBase {
     function buildCommand(queryText) { return []; }
     function parseOutput(text, queryText) { return []; }
 
-    function resultsAsync(query, callback) {
-        if (root.worker) root.cancelSearch(root.activeQuery, root.activeGeneration);
+    function runCommand(query, callback) {
+        if (root.worker) root.stopCommand();
         const text = root.queryText(query);
         const command = text ? root.buildCommand(text) : [];
         if (!command.length) {
