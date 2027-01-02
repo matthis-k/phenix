@@ -6,6 +6,7 @@
 //! steps are fixed here; the orchestrator only names the areas and writes the
 //! result.
 use crate::{
+    NO_PROJECT,
     ask::{self, Broke},
     code,
     tools::{offer, pick_effort, pick_model, shorten, text, texts, valid_name},
@@ -712,7 +713,7 @@ fn start(
         return Err(format!("name 1 to {AREAS} areas"));
     }
     if service.project().is_none() {
-        return Err("the user did not give agents a project".into());
+        return Err(NO_PROJECT.into());
     }
     if !REVIEWERS.contains(&arguments.models.len()) {
         let (least, most) = (REVIEWERS.start(), REVIEWERS.end());

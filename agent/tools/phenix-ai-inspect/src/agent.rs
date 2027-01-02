@@ -36,6 +36,8 @@ pub enum Permission {
     #[default]
     Deny,
     Allow,
+    /// Allow this and later reads of the chat.
+    AllowChat,
     /// Cancel the turn while it waits for the answer.
     Cancel,
 }
@@ -94,6 +96,7 @@ fn decide(
     }));
     let wanted = match decision {
         Permission::Allow => PermissionOptionKind::AllowOnce,
+        Permission::AllowChat => PermissionOptionKind::AllowAlways,
         Permission::Deny => PermissionOptionKind::RejectOnce,
         Permission::Cancel => {
             connection.send_notification(CancelNotification::new(request.session_id))?;

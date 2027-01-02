@@ -4,6 +4,7 @@ use acp::schema::v1::{
     ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol as acp;
+use phenix_sessions::{Answer, Question};
 use std::{
     future::Future,
     task::{Context, Poll},
@@ -15,34 +16,61 @@ use std::{
 pub(super) fn ask(
     peer: &acp::ConnectionTo<acp::Client>,
     session: &str,
-    id: &str,
-    title: &str,
+    question: &Question,
     cancelled: impl Fn() -> bool,
-) -> bool {
+) -> Answer {
     if cancelled() {
-        return false;
+        return Answer::Deny;
+    }
+    let mut choices = vec![
+        (
+            "deny",
+            "Deny",
+            PermissionOptionKind::RejectOnce,
+            Answer::Deny,
+        ),
+        (
+            "allow",
+            "Allow once",
+            PermissionOptionKind::AllowOnce,
+            Answer::AllowOnce,
+        ),
+    ];
+    if question.offer_chat {
+        choices.push((
+            "allow-chat",
+            "Allow reads in this chat",
+            PermissionOptionKind::AllowAlways,
+            Answer::AllowInChat,
+        ));
     }
     let request = RequestPermissionRequest::new(
         session.to_owned(),
         ToolCallUpdate::new(
-            id.to_owned(),
-            ToolCallUpdateFields::new().title(title.to_owned()),
+            question.id.to_owned(),
+            ToolCallUpdateFields::new().title(question.title.to_owned()),
         ),
-        vec![
-            PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
-            PermissionOption::new("allow", "Allow once", PermissionOptionKind::AllowOnce),
-        ],
+        choices
+            .iter()
+            .map(|(id, name, kind, _)| PermissionOption::new(*id, *name, *kind))
+            .collect(),
     );
     let mut response = std::pin::pin!(peer.send_request(request).block_task());
     let mut cx = Context::from_waker(futures::task::noop_waker_ref());
     let start = Instant::now();
     while !cancelled() && start.elapsed() < Duration::from_secs(120) {
         if let Poll::Ready(result) = response.as_mut().poll(&mut cx) {
-            return !cancelled() && result.is_ok_and(|reply| matches!(
-                reply.outcome, RequestPermissionOutcome::Selected(choice) if choice.option_id.to_string() == "allow"
-            ));
+            let Ok(RequestPermissionOutcome::Selected(choice)) = result.map(|reply| reply.outcome)
+            else {
+                return Answer::Deny;
+            };
+            let chosen = choice.option_id.to_string();
+            return choices
+                .iter()
+                .find(|(id, ..)| *id == chosen && !cancelled())
+                .map_or(Answer::Deny, |(.., answer)| *answer);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    false
+    Answer::Deny
 }

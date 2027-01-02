@@ -71,11 +71,12 @@ key, its chats ask for another model when you open them.
 Start Neovim in the directory you want the model to work with, choose a model
 that supports tools, and ask it to read a file.
 
-Review the provider, root and relative path. Choose **Allow once** to send
-one listing or file to the provider and store it in plaintext chat history.
-Enter defaults to **Deny**. The model can search earlier messages in this
-chat. It receives the latest 12 completed turns and reviewed interruptions.
-A turn has up to eight tool calls, and none that write files or run commands.
+In a Git project, the model reads files without asking, except likely secrets such as
+`.env`. Elsewhere it asks; see [Project files](../editor-chat/README.md#project-files).
+What it reads goes to the provider and into plaintext chat history. The model can
+search earlier messages in this chat. It receives the latest 12 completed turns and reviewed interruptions.
+A turn goes on until the model is done or you stop it. It has no tools that write
+files or run commands.
 
 Use `:Phenix usage` to see tool counts and the last token report. A question mark means the
 provider omitted a count.

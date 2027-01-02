@@ -21,12 +21,7 @@
     "requires": [
       "command.run"
     ],
-    "options": {
-      "sessions": 16,
-      "running": 4,
-      "turns": 60,
-      "tokens": 5000000
-    }
+    "options": {}
   },
   "session.review": {
     "package": "phenix-orchestrator",
@@ -34,9 +29,7 @@
     "requires": [
       "command.run"
     ],
-    "options": {
-      "rounds": 6
-    }
+    "options": {}
   },
   "session.log": {
     "package": "phenix-orchestrator",

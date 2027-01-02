@@ -241,12 +241,18 @@ they wrote with your permissions.
 Start Neovim in the project directory and choose a model that supports tools.
 Then ask it to read a specific file and summarize it.
 
-- Check the provider, root and file before choosing **Allow once**. Enter
-  defaults to **Deny**. Closing a request also declines it.
-- Approved file contents and listings go to the provider and remain in
-  plaintext chat history. Each new read needs a fresh decision.
-- The model sees 12 recent completed turns, can search this chat's older
-  messages and gets up to eight tool calls per turn. It has no write or
+- In a Git project, the model lists and reads files without asking. A repository
+  at your home directory or above does not count.
+- Elsewhere it asks. Check the provider, root and file. **Allow reads in this chat**
+  lasts until you close the chat, change its model or leave Neovim. Enter defaults
+  to **Deny**. Closing a request also declines it.
+- Files whose names suggest secrets, such as `.env` and private keys, always ask.
+  Secrets in other files are not recognized.
+- Set `PHENIX_ASK_EVERY_READ=1` before you start Neovim to be asked every time.
+- File contents and listings go to the provider and remain in plaintext chat history.
+- The model sees 12 recent completed turns and can search this chat's older
+  messages. It works until it is done or you stop it, unless you set
+  `PHENIX_MAX_TOOL_CALLS` to limit the tool calls of a turn. It has no write or
   command grant. Review interrupted reads before continuing.
 - Use `:Phenix usage` for the account's usage limits and the last completed live
   turn. Token counts are the last provider report, with `?` for missing values. Replay clears the turn.

@@ -18,7 +18,8 @@ local id = await(runtime.new_session).session_id
 local key, prompted, select = nil, 0, ui.select
 ui.select = function(items, opts, cb)
   assert(opts.title == "Phenix permission")
-  assert(items[1].optionId == "deny" and items[2].optionId == "allow")
+  assert(items[1].optionId == "deny" and items[2].optionId == "allow"
+    and items[3].optionId == "allow-chat" and #items == 3)
   opts.force_native = true
   local dialog = select(items, opts, cb)
   local lines = vim.api.nvim_buf_get_lines(dialog.buffer, 0, -1, false)
@@ -50,6 +51,10 @@ vim.notify = notify
 local recalled = send("recall")
 assert(recalled.turn.failed_tools == 0 and prompted == 3)
 assert(vim.inspect(runtime.session_state().sessions[id]):find("excerpt", 1, true))
+-- One decision covers later reads of the chat.
+key = "3"
+assert(send("read").turn.failed_tools == 0 and prompted == 4)
+assert(send("read").turn.failed_tools == 0 and prompted == 4)
 ui.select = select
 runtime.disconnect()
-print("PASSED Advanced permission, one-time read, denial, dismissal, recall and usage")
+print("PASSED Advanced permission, one-time and chat reads, denial, dismissal, recall and usage")

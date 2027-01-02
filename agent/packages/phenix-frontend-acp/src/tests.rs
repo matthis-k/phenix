@@ -155,7 +155,7 @@ use phenix_graph::{
     ComponentDef, ContractValue, Process, ProcessContext, ProcessEmission, Step,
     ValidatedResourceSet, Value,
 };
-use phenix_sessions::{Agent, Feed, Service, Source, ToolApproval};
+use phenix_sessions::{Agent, Answer, Consent, Feed, Service, Source, ToolApproval};
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use std::{
     collections::BTreeMap,
@@ -356,7 +356,7 @@ trait Prompt {
         request: PromptRequest,
         worker: &mut JobWorker,
         cancelled: impl Fn() -> bool,
-        ask: impl FnMut(&str, &str) -> bool,
+        ask: impl FnMut(&phenix_sessions::Question) -> Answer,
         notify: impl FnMut(SessionNotification) -> acp::Result<()>,
     ) -> acp::Result<PromptResponse>;
 }
@@ -367,7 +367,7 @@ impl Prompt for Agent {
         request: PromptRequest,
         worker: &mut JobWorker,
         cancelled: impl Fn() -> bool,
-        mut ask: impl FnMut(&str, &str) -> bool,
+        mut ask: impl FnMut(&phenix_sessions::Question) -> Answer,
         mut notify: impl FnMut(SessionNotification) -> acp::Result<()>,
     ) -> acp::Result<PromptResponse> {
         let (sender, events) = channel();
@@ -444,7 +444,7 @@ fn external_tool_wake_completes_and_persists_acp_turn() {
         prompt(),
         &mut JobWorker::new().unwrap(),
         || Instant::now() >= deadline,
-        |_, _| false,
+        |_| Answer::Deny,
         |notice| {
             notices.push(notice);
             Ok(())
@@ -509,7 +509,7 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
         prompt(),
         &mut worker,
         || cancelled.load(Ordering::Acquire) || Instant::now() >= deadline,
-        |_, _| false,
+        |_| Answer::Deny,
         |_| Ok(()),
     );
     let waiting = cancellation.join().unwrap();
@@ -518,7 +518,13 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
     assert!(!stale_wake.wake());
     assert!(
         session
-            .prompt(prompt(), &mut worker, || false, |_, _| false, |_| Ok(()))
+            .prompt(
+                prompt(),
+                &mut worker,
+                || false,
+                |_| Answer::Deny,
+                |_| Ok(())
+            )
             .is_err()
     );
     let recovery = session.history().recoveries().unwrap().remove(0);
@@ -539,7 +545,10 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
             .unwrap()
             .contains("UNKNOWN")
     );
-    let mut session = session.with_read_only_approval(ToolApproval::new("project", "fixture"));
+    let mut session =
+        session.with_read_only_approval(ToolApproval::new("project", "fixture", |_| {
+            Consent::EachCall
+        }));
     let mut asked = false;
     assert!(
         session
@@ -547,11 +556,13 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
                 prompt(),
                 &mut worker,
                 || false,
-                |id, title| {
-                    assert_eq!(id, format!("review-{}", recovery.index));
+                |question| {
+                    assert_eq!(question.id, format!("review-{}", recovery.index));
+                    let title = question.title;
                     assert!(title.contains("deferred") && title.contains("unknown"));
+                    assert!(!question.offer_chat);
                     asked = true;
-                    false
+                    Answer::Deny
                 },
                 |_| Ok(())
             )
@@ -571,7 +582,10 @@ fn waiting_turn_cancels_rejects_stale_wake_and_restarts_after_recovery_review() 
         prompt(),
         &mut worker,
         || Instant::now() >= deadline,
-        |id, _| id.starts_with("review-"),
+        |question| {
+            assert!(question.id.starts_with("review-"));
+            Answer::AllowOnce
+        },
         |_| Ok(()),
     );
     assert!(notifier.join().unwrap());
@@ -673,7 +687,7 @@ fn same_output_settles_across_chunking_observers_and_both_frontends() {
                     prompt(),
                     &mut JobWorker::new().unwrap(),
                     || false,
-                    |_, _| false,
+                    |_| Answer::Deny,
                     |notice| {
                         if let SessionUpdate::AgentMessageChunk(chunk) = notice.update
                             && let ContentBlock::Text(text) = chunk.content
@@ -730,7 +744,7 @@ fn byte_and_stalled_work_limits_remain_effective_with_observers() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
-                |_, _| false,
+                |_| Answer::Deny,
                 |_| Ok(()),
             )
             .unwrap_err();
@@ -773,7 +787,7 @@ fn acp_reports_typed_graph_limits_and_redacts_other_provider_errors() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
-                |_, _| false,
+                |_| Answer::Deny,
                 |_| Ok(()),
             )
             .unwrap_err();
@@ -793,7 +807,7 @@ fn acp_shows_a_model_problem_to_the_user() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
-                |_, _| false,
+                |_| Answer::Deny,
                 |_| Ok(()),
             )
             .unwrap_err();
@@ -827,7 +841,7 @@ fn default_acp_turn_persists_large_output_and_survives_long_quiet_streams() {
                 prompt(),
                 &mut JobWorker::new().unwrap(),
                 || false,
-                |_, _| false,
+                |_| Answer::Deny,
                 |_| Ok(()),
             )
             .unwrap();

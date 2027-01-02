@@ -117,7 +117,7 @@ impl Grants {
 /// How a session may use the files in a directory.
 pub enum FileAccess {
     Read,
-    /// The user approves each time that a file is read or a directory listed.
+    /// Each read or listing needs the consent that the approval describes.
     ApprovedRead(ToolApproval),
     /// Read, create and edit files.
     Write,
@@ -129,7 +129,7 @@ pub enum FileAccess {
 type AddFiles = fn(Environment, &File, FileAccess) -> Result<Environment, CallbackError>;
 
 /// The tools for files in a directory. `run` uses them for sessions that work
-/// on their own and for chats that ask before each read.
+/// on their own and for chats that may ask before a read.
 #[derive(Clone, Copy)]
 pub struct FileTools {
     add: AddFiles,

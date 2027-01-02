@@ -54,6 +54,9 @@ pub struct RunArgs {
     /// Ephemeral fixture storage instead of a session root.
     #[arg(long)]
     pub ephemeral: bool,
+    /// Ask before every project read in a chat, also in a Git project.
+    #[arg(long)]
+    pub ask_every_read: bool,
     #[command(flatten)]
     pub identity: SessionIdentityArgs,
     #[command(flatten)]

@@ -31,9 +31,13 @@ let
           [ -z "$check" ] || agents+=(--agent-check "$check")
         done <<< "''${PHENIX_AGENT_CHECKS:-}"
       fi
+      limits=()
+      [ -z "''${PHENIX_MAX_TOOL_CALLS:-}" ] || limits=(--max-tool-calls "$PHENIX_MAX_TOOL_CALLS")
+      reads=()
+      [ -z "''${PHENIX_ASK_EVERY_READ:-}" ] || reads=(--ask-every-read)
       exec ${phenix-agent}/bin/phenix-agent run \
-        --frontend acp --workspace "$(pwd -P)" --max-tool-calls 8 \
-        --credential-store auto "''${agents[@]}" \
+        --frontend acp --workspace "$(pwd -P)" "''${limits[@]}" \
+        --credential-store auto "''${agents[@]}" "''${reads[@]}" \
         --grant-provider openrouter/api --grant-provider openai/api \
         --grant-provider openai/chatgpt --grant-provider opencode-go/api \
         --grant-provider anthropic/api \

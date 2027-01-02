@@ -332,7 +332,7 @@ impl Agent {
     pub fn answer(&mut self, question: Message, cancelled: &dyn Fn() -> bool) -> Option<String> {
         let mut worker = JobWorker::new().ok()?;
         let feed = Feed::new(|_| {});
-        let deny: approval::Ask = &mut |_, _| false;
+        let deny: approval::Ask = &mut |_| approval::Answer::Deny;
         let result = self.turn(vec![question], &mut worker, &feed, cancelled, deny);
         let complete = result.outcome == Outcome::Complete && !result.answer.is_empty();
         complete.then_some(result.answer)

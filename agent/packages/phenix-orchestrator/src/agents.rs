@@ -1,5 +1,6 @@
 //! Tools that let a session the user opened start others and direct them.
 use crate::{
+    NO_PROJECT,
     changes::{self, Change, Reply},
     checks, code,
     git::{self, Worktree},
@@ -37,10 +38,10 @@ const LISTED_MODELS: usize = 100;
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
-    sessions: usize,
-    running: usize,
-    turns: usize,
-    tokens: u64,
+    sessions: Option<usize>,
+    running: Option<usize>,
+    turns: Option<usize>,
+    tokens: Option<u64>,
     #[serde(default)]
     start: Starts,
 }
@@ -354,7 +355,7 @@ fn start(
     let attached = Attachments::collect(service, reports, parent, &arguments.attach)?;
     let project = service
         .project()
-        .ok_or("the user did not give agents a project; start it without files");
+        .ok_or_else(|| format!("{NO_PROJECT}. An agent can also start without files"));
     let mut notes = Vec::new();
     let mut tree = None;
     let files = match arguments.files.as_str() {

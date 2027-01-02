@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "project-permission",
-  "description": "Project files are read only with permission, one call at a time",
+  "description": "Outside a Git project, files are read only with permission, for one call or for the chat",
   "start": {"files": {"sample.txt": "unique-project-bytes"}},
   "steps": [
     {"do": "prompt", "text": "read", "permission": "deny"},
@@ -9,10 +9,14 @@
     {"do": "prompt", "text": "read", "permission": "allow"},
     {"do": "expect", "note": "an allowed read returns the file", "state": {"tools.0.status": "completed", "answer": {"contains": "unique-project-bytes"}}},
     {"do": "prompt", "text": "read", "permission": "deny"},
-    {"do": "expect", "note": "permission is not remembered", "state": {"permissions.0.decision": "deny", "tools.0.status": "failed"}},
+    {"do": "expect", "note": "permission for one call is not remembered", "state": {"permissions.0.decision": "deny", "tools.0.status": "failed"}},
     {"do": "prompt", "text": "read", "permission": "cancel"},
     {"do": "expect", "note": "cancelling while it waits ends the turn", "state": {"stop": "cancelled", "answer": {"not": {"contains": "unique-project-bytes"}}}},
     {"do": "prompt", "text": "recall"},
-    {"do": "expect", "note": "the session works after a cancelled turn", "state": {"stop": "end_turn", "permissions": []}}
+    {"do": "expect", "note": "the session works after a cancelled turn", "state": {"stop": "end_turn", "permissions": []}},
+    {"do": "prompt", "text": "read", "permission": "allow_chat"},
+    {"do": "expect", "note": "the chat can be allowed", "state": {"permissions.0.decision": "allow_chat", "tools.0.status": "completed"}},
+    {"do": "prompt", "text": "read", "permission": "deny"},
+    {"do": "expect", "note": "later reads of the chat do not ask", "state": {"permissions": [], "answer": {"contains": "unique-project-bytes"}}}
   ]
 }

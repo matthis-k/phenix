@@ -3,9 +3,10 @@
 //! Both first assess the task without seeing each other, then criticize the
 //! other assessment once. After that one writes and the other reviews, and they
 //! swap after every round. The run ends when both approve the same commit and
-//! its checks pass, or at a round limit. This program passes everything on and
+//! its checks pass, or at a round limit if there is one. This program passes everything on and
 //! decides when it is over; no model can.
 use crate::{
+    NO_PROJECT,
     agents::WORKTREES,
     ask::{self, Answer, Broke},
     changes::{self, Change, Reply},
@@ -39,8 +40,8 @@ const ASSESSMENT: usize = 16 * 1024;
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
-    /// Rounds before the run ends without an agreement.
-    rounds: usize,
+    /// Rounds before a run that names no limit ends without an agreement.
+    rounds: Option<usize>,
 }
 
 type Runs = Arc<Mutex<BTreeMap<String, Arc<Run>>>>;
@@ -83,7 +84,7 @@ struct Progress {
     phase: String,
     running: bool,
     round: usize,
-    limit: usize,
+    limit: Option<usize>,
     findings: Vec<Finding>,
     /// The model whose turn runs now. Only its verdict counts.
     asked: Option<usize>,
@@ -611,7 +612,7 @@ impl Run {
             loop {
                 let round = {
                     let mut progress = self.progress();
-                    if progress.round >= progress.limit {
+                    if progress.limit.is_some_and(|limit| progress.round >= limit) {
                         return Ok(End::Undecided);
                     }
                     progress.round += 1;
@@ -740,10 +741,10 @@ impl Run {
     }
 }
 
-fn round_limit(asked: i64, default: usize) -> Result<usize, String> {
+fn round_limit(asked: i64, default: Option<usize>) -> Result<Option<usize>, String> {
     match asked {
         0 => Ok(default),
-        1..=50 => Ok(asked as usize),
+        1..=50 => Ok(Some(asked as usize)),
         _ => Err("rounds is between 1 and 50".into()),
     }
 }
@@ -771,7 +772,7 @@ fn start(
     service: &Service,
     runs: &Runs,
     parent: &str,
-    rounds: usize,
+    rounds: Option<usize>,
     arguments: Start,
 ) -> Result<Value, String> {
     valid_name(&arguments.name)?;
@@ -783,9 +784,7 @@ fn start(
     if lock(runs).contains_key(&key) {
         return Err("a review with this name exists; use another name".into());
     }
-    let project = service
-        .project()
-        .ok_or("the user did not give agents a project")?;
+    let project = service.project().ok_or(NO_PROJECT)?;
     let [first, second] = arguments.models.as_slice() else {
         return Err("a review needs exactly two models".into());
     };
@@ -962,7 +961,7 @@ impl SessionPlugin for Reviews {
         // Without a project there is nothing to review, but a stored
         // conversation may still contain these calls.
         let name = || ("name", text("Name of the review"), true);
-        let count = json!({"type": "integer", "description": "Round limit. 0: the default"});
+        let count = json!({"type": "integer", "description": "Rounds before the user decides open points. 0: the default, or no limit"});
         let (service, rounds) = (context.service.clone(), self.options.rounds);
         parts = offer(
             parts,
@@ -1046,7 +1045,7 @@ impl SessionPlugin for Reviews {
                         return Err("this review is running".into());
                     }
                     progress.running = true;
-                    progress.limit = progress.round + more;
+                    progress.limit = more.map(|more| progress.round + more);
                 }
                 let decision = Some(arguments.decision).filter(|text| !text.trim().is_empty());
                 run.record("continue", json!({"decided": decision.is_some()}));
@@ -1082,7 +1081,7 @@ mod tests {
             phase: String::new(),
             running: true,
             round: 1,
-            limit: 1,
+            limit: Some(1),
             findings: Vec::new(),
             asked: None,
             verdict: None,

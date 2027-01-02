@@ -39,7 +39,7 @@ local profile = method.profile_id
 local caps, caperr = await(runtime.capabilities)
 assert(caps and not caperr and caps.management.managed_session_selection == true)
 assert(caps.session_operations.list and caps.session_operations.load)
-assert(caps.management.project_reads_ask)
+assert(caps.management.project_reads == "ask")
 assert(not caps.last_turn)
 local anonymous = caps.management.anonymous_models
 assert(#anonymous == 4 and anonymous[1].provider_id == "ovhcloud-anonymous")

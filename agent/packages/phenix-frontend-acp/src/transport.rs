@@ -18,7 +18,7 @@ use agent_client_protocol as acp;
 use futures::SinkExt;
 use phenix_kernel::CallbackError;
 use phenix_sessions::{
-    Agent, Compose, Info, Management, Service, SessionAction, Source, Workspace,
+    Agent, Compose, Consent, Info, Management, Service, SessionAction, Source, Workspace,
 };
 use std::{
     collections::BTreeMap,
@@ -655,8 +655,12 @@ fn capabilities(
                     meta.insert(key.into(), true.into());
                 }
             }
-            if host.asks_for_project() {
-                meta.insert(key!("projectReads").into(), "ask".into());
+            if let Some(consent) = host.project_reads() {
+                let reads = match consent {
+                    Consent::Given => "allow",
+                    Consent::Chat | Consent::EachCall => "ask",
+                };
+                meta.insert(key!("projectReads").into(), reads.into());
             }
             let models = host.anonymous_models();
             if !models.is_empty() {
