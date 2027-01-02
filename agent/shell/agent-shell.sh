@@ -5,7 +5,14 @@
 [ "${1-}" = -c ] && [ $# = 2 ] || { echo "usage: agent-shell -c COMMAND" >&2; exit 2; }
 agent_shell_script=$2
 agent_shell_state=${PHENIX_SHELL_STATE:-${XDG_CACHE_HOME:-$HOME/.cache}/phenix/agent-shell}
-mkdir -p "$agent_shell_state/bin"
+mkdir -p "$agent_shell_state/bin" 2>/dev/null || true
+if [ ! -w "$agent_shell_state/bin" ]; then
+  # The user may let commands only read the home directory.
+  agent_shell_state=/tmp/phenix-agent-shell-$UID
+  [ -d "$agent_shell_state" ] || mkdir -m 700 "$agent_shell_state"
+  [ -O "$agent_shell_state" ] || { echo "$agent_shell_state belongs to somebody else" >&2; exit 2; }
+  mkdir -p "$agent_shell_state/bin"
+fi
 export AGENT_SHELL_BIN=$agent_shell_state/bin
 export NIX_PATH=nixpkgs=$AGENT_SHELL_NIXPKGS
 NIX_CONFIG=${NIX_CONFIG:+$NIX_CONFIG$'\n'}"extra-experimental-features = nix-command flakes"

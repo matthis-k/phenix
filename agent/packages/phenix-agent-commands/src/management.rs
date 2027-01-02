@@ -1357,7 +1357,7 @@ fn agent_files(
             // Nobody is there to ask.
             let (service, root) = (sessions.service.clone(), project.clone());
             let access = FileAccess::ReadUnless(Box::new(move |path| {
-                project::is_protected(&root, path, service.protected())
+                project::is_protected(&root, path, &service.permissions().agents)
             }));
             FileTools::find(plugins)?.add(tools, &open_grant(project, true)?, access)
         }

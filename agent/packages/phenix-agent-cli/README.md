@@ -822,9 +822,7 @@ get none.
   profiles and shell histories in your home directory, `/run/secrets`, this program's own
   data, and files in the project that are not in Git and look like secrets, such as
   `.env`. The list is in [`sandbox.rs`](../phenix-orchestrator/src/sandbox.rs).
-- `--protect PATH` hides more. It also works without `--shell`: the project's checks cannot
-  open the file, agents cannot read it, and a chat asks you first. A file that Git tracks
-  stays readable in worktrees and in Git's history.
+- `--permissions FILE` changes what is hidden and what can be written; see below.
 - `sudo`, the keyring, the desktop and Docker are out of reach too, because each of them
   leads to the secrets. So is `git push` with an SSH key.
 - **The Nix daemon is not out of reach. If you are in its `trusted-users`, a command can become
@@ -835,6 +833,32 @@ get none.
 - Variables whose names suggest secrets, such as `OPENAI_API_KEY`, are not passed on.
 - If an agent commits or switches branches in its worktree, Phenix moves `HEAD` back and
   keeps the files, because it commits them itself.
+
+`--permissions` takes a JSON file, in the editor
+`~/.config/phenix/permissions.json`. It works like the permissions of a user, for each kind
+of sandbox:
+
+```json
+{
+  "all": { "files": { "~": "read", "~/.cache": "write", "~/notes": "none" } },
+  "chats": { "files": { "~/.ssh": "read" } },
+  "agents": { "network": false },
+  "checks": { "files": { "~/notes": "read" } }
+}
+```
+
+- `none` hides a path, `read` allows only reading, `write` allows everything. The closest rule
+  above a file applies. Without a rule a file can be written, unless it is one of the secrets
+  above. A rule for exactly that path, or for one below it, opens a secret again.
+- `all` applies to every sandbox that has no rule of its own for the same path. The directory in
+  which a command runs can always be written, unless a rule names that directory itself.
+- Rules only take away from your own permissions. They apply from the next start, and a path that
+  does not exist is an error.
+- `"network": false` also cuts off `localhost`. Nix can still fetch, because its daemon runs
+  outside. Close that with `"/nix/var/nix/daemon-socket": "none"`.
+- The file tools follow `none` too: agents cannot read such a file, and a chat asks you first. It
+  also works without `--shell`, for checks. A file that Git tracks stays readable in
+  worktrees and in Git's history.
 
 If `phenix-agent-shell` is on `PATH`, Nix provides the tools. The editor always includes it;
 elsewhere install `phenix#phenix-agent-shell`. Then:

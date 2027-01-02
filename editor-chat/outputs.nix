@@ -40,11 +40,8 @@ let
       [ -z "''${PHENIX_MAX_TOOL_CALLS:-}" ] || limits=(--max-tool-calls "$PHENIX_MAX_TOOL_CALLS")
       shell=()
       [ -z "''${PHENIX_SHELL:-}" ] || shell=(--shell)
-      # Separated by colons, as in PATH.
-      if [ -n "''${PHENIX_PROTECT:-}" ]; then
-        IFS=: read -ra protected <<< "$PHENIX_PROTECT"
-        for path in "''${protected[@]}"; do shell+=(--protect "$path"); done
-      fi
+      permissions="''${XDG_CONFIG_HOME:-$HOME/.config}/phenix/permissions.json"
+      [ ! -e "$permissions" ] || shell+=(--permissions "$permissions")
       reads=()
       [ -z "''${PHENIX_ASK_EVERY_READ:-}" ] || reads=(--ask-every-read)
       exec ${phenix-agent}/bin/phenix-agent run \

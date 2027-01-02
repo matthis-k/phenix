@@ -240,7 +240,9 @@ Set `PHENIX_SHELL=1` to let chats and writing agents run any command **with your
 permissions and without asking**; read
 [what that means](../agent/packages/phenix-agent-cli/README.md#agents-and-reviews) first.
 Nix fetches the programs that a command needs. Keys, sign-ins and `.env` files are hidden
-from commands. `PHENIX_PROTECT=/a/file:/a/directory` hides more.
+from commands. `~/.config/phenix/permissions.json` decides what
+[chats, agents and checks](../agent/packages/phenix-agent-cli/README.md#agents-and-reviews)
+may read and write.
 
 ### Project files
 

@@ -3,12 +3,12 @@
 //! files that probably hold secrets, the user is asked.
 use phenix_agent::harness::Environment;
 use phenix_plugin::PluginSet;
-use phenix_sessions::{Consent, FileAccess, FileTools, Grants, ToolApproval};
+use phenix_sessions::{Consent, FileAccess, FileTools, Grants, Permissions, ToolApproval};
 use std::{
     error::Error,
     fs::File,
     io,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 /// The environment of the tools that read it.
@@ -19,8 +19,8 @@ pub struct ProjectDirectory {
     root: File,
     /// Consent for files that do not look like secrets.
     pub reads: Consent,
-    /// Always ask before these, as for files that look like secrets.
-    pub protected: Vec<PathBuf>,
+    /// Always ask before what these hide, as for files that look like secrets.
+    pub permissions: Permissions,
 }
 
 /// The project directory that the options grant. `ask_every_read` asks also in
@@ -38,7 +38,7 @@ pub fn directory(grants: &Grants, ask_every_read: bool) -> io::Result<ProjectDir
     Ok(ProjectDirectory {
         root,
         reads,
-        protected: Vec::new(),
+        permissions: Permissions::OPEN,
     })
 }
 
@@ -53,7 +53,7 @@ fn in_git_project(directory: &Path, home: Option<&Path>) -> bool {
 
 /// Whether the argument of a read leads to a protected file below `root`, or to one
 /// that looks like a secret.
-pub fn is_protected(root: &Path, argument: &str, protected: &[PathBuf]) -> bool {
+pub fn is_protected(root: &Path, argument: &str, permissions: &Permissions) -> bool {
     if looks_secret(argument) {
         return true;
     }
@@ -65,7 +65,7 @@ pub fn is_protected(root: &Path, argument: &str, protected: &[PathBuf]) -> bool 
     };
     let root = root.canonicalize().unwrap_or_else(|_| root.into());
     let below = path.strip_prefix(&root).unwrap_or(&path);
-    below.to_str().is_none_or(looks_secret) || protected.iter().any(|one| path.starts_with(one))
+    below.to_str().is_none_or(looks_secret) || permissions.hides(&path)
 }
 
 /// Whether the name of a file or of a directory above it suggests a secret.
@@ -162,12 +162,12 @@ pub fn tools(
     destination: &str,
 ) -> Result<(Environment, ToolApproval), Box<dyn Error + Send + Sync>> {
     let path = std::env::current_dir()?;
-    let (reads, root, protected) = (project.reads, path.clone(), project.protected.clone());
+    let (reads, root, permissions) = (project.reads, path.clone(), project.permissions.clone());
     let approval = ToolApproval::new(
         PROJECT,
         format!("{destination} · root {path:?}"),
         move |path| {
-            if is_protected(&root, path, &protected) {
+            if is_protected(&root, path, &permissions) {
                 Consent::EachCall
             } else {
                 reads
@@ -272,7 +272,9 @@ fn links_lead_to_the_file_that_is_protected() {
     for (name, target) in [("a", ".env"), ("b", "notes")] {
         let _ = std::os::unix::fs::symlink(target, root.join(name));
     }
-    let protected = [root.join("notes").canonicalize().unwrap()];
+    let mut protected = Permissions::OPEN;
+    let notes = root.join("notes").canonicalize().unwrap();
+    protected.files.insert(notes, phenix_sessions::Access::None);
     for name in [".env", "notes", "notes:1-2", "a", "b", "b:1"] {
         assert!(is_protected(&root, name, &protected), "{name}");
     }

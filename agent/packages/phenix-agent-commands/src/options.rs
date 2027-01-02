@@ -62,9 +62,9 @@ pub struct RunArgs {
     /// bubblewrap.
     #[arg(long, requires = "session_root")]
     pub shell: bool,
-    /// Hide this file or directory as well from chats and agents (repeatable).
-    #[arg(long, value_name = "PATH", requires = "session_root")]
-    pub protect: Vec<PathBuf>,
+    /// JSON file with what chats, agents and checks may read and write.
+    #[arg(long, value_name = "FILE", requires = "session_root")]
+    pub permissions: Option<PathBuf>,
     #[command(flatten)]
     pub identity: SessionIdentityArgs,
     #[command(flatten)]

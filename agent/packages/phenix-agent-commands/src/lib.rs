@@ -10,6 +10,7 @@ mod credentials;
 mod management;
 mod offline;
 mod options;
+mod permissions;
 mod project;
 mod providers;
 mod recovery;
@@ -116,15 +117,6 @@ enum Ownership {
     Shared,
 }
 
-/// A wrong path would protect nothing, so it is an error.
-fn protected(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
-    let resolve = |path: &PathBuf| {
-        path.canonicalize()
-            .map_err(|error| io::Error::other(format!("--protect {}: {error}", path.display())))
-    };
-    paths.iter().map(resolve).collect()
-}
-
 /// Commands need it, so say at the start if it does not work here.
 fn check_sandbox() -> io::Result<()> {
     let output = std::process::Command::new("bwrap")
@@ -137,7 +129,7 @@ fn check_sandbox() -> io::Result<()> {
         Err(error) => error.to_string(),
     };
     Err(io::Error::other(format!(
-        "--shell and --protect need bubblewrap to hide files: {problem}"
+        "--shell and --permissions need bubblewrap: {problem}"
     )))
 }
 
@@ -474,8 +466,9 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
         let Run::Hosting(serve) = frontend else {
             return Err(format!("the front end {:?} requires --provider", args.frontend).into());
         };
-        let protected = protected(&args.protect)?;
-        if args.shell || !protected.is_empty() {
+        let permissions = args.permissions.as_deref().map(permissions::read);
+        let permissions = permissions.transpose()?;
+        if args.shell || permissions.is_some() {
             check_sandbox()?;
         }
         let project = if grants.is_empty() {
@@ -487,7 +480,9 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
             .into());
         } else {
             let mut project = project::directory(&grants, args.ask_every_read)?;
-            project.protected.clone_from(&protected);
+            if let Some(permissions) = &permissions {
+                project.permissions = permissions.chats.clone();
+            }
             Some(project)
         };
         let mut accounts = args.grant_account;
@@ -565,7 +560,7 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
                 factory: Box::new(management::Starter(management.clone())),
                 plugins: phenix_sessions::plugins(plugins),
                 project: agents,
-                protected,
+                permissions,
                 shell: args.shell.then(std::env::current_dir).transpose()?,
                 directory: root.canonicalize()?,
             })?;
@@ -575,8 +570,8 @@ fn run_agent(plugins: Plugins, matches: &ArgMatches) -> Result<(), Box<dyn Error
     if !args.agents.is_empty() {
         return Err(io::Error::other("agent options do not go with --provider").into());
     }
-    if !args.protect.is_empty() {
-        return Err(io::Error::other("--protect does not go with --provider").into());
+    if args.permissions.is_some() {
+        return Err(io::Error::other("--permissions does not go with --provider").into());
     }
     if args.shell {
         return Err(io::Error::other("--shell does not go with --provider").into());

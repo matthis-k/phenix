@@ -6,7 +6,7 @@ use crate::{
 };
 use phenix_graph::ContractValue;
 use phenix_kernel::CallbackError;
-use phenix_sessions::{Context, Files, Parts, SessionPlugin};
+use phenix_sessions::{Access, Context, Files, Parts, SessionPlugin};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
@@ -186,7 +186,14 @@ fn offer_in(
         return Ok(parts);
     };
     let project = project.path.clone();
-    let hidden = context.service.protected().to_vec();
+    let permissions = context.service.permissions();
+    let permissions = match context.session.parent {
+        None => &permissions.chats,
+        Some(_) => &permissions.agents,
+    };
+    let rules = permissions.files.iter();
+    let rules = rules.filter(|(_, access)| **access == Access::None);
+    let hidden: Vec<PathBuf> = rules.map(|(path, _)| path.clone()).collect();
     let files = move || git::Files::of(&project, root.as_deref());
     let path = || {
         (

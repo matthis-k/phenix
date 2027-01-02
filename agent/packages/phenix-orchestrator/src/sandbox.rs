@@ -1,13 +1,12 @@
-//! Hides secrets and the files that the user protects from commands. Nothing else
-//! is limited: a command still has the network, Nix and every other file.
+//! Hides secrets from commands and applies the user's rules. Without rules nothing
+//! else is limited: a command has the network, Nix and every other file.
 //!
 //! This stops accidents and simple attempts. It does not contain a program that
 //! is made to break out: that could, for example, change a file that the user
 //! runs later.
 use crate::git;
-use phenix_sessions::Service;
+use phenix_sessions::{Access, Permissions, Service};
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -71,8 +70,8 @@ const SYSTEM: [&str; 7] = [
     "/tmp/.X11-unix",
 ];
 
-/// What no command of this program may open. Paths that do not exist are left out.
-fn hidden(service: &Service, projects: &[&Path]) -> Result<BTreeSet<PathBuf>, String> {
+/// What no command may open, unless the user has a rule for that path. Paths that do not exist are left out.
+fn hidden(service: &Service, projects: &[&Path]) -> Result<Vec<PathBuf>, String> {
     let home = std::env::home_dir().unwrap_or_default();
     let mut paths: Vec<PathBuf> = HOME.iter().map(|name| home.join(name)).collect();
     paths.extend(SYSTEM.map(PathBuf::from));
@@ -92,50 +91,73 @@ fn hidden(service: &Service, projects: &[&Path]) -> Result<BTreeSet<PathBuf>, St
         paths.extend(git::untracked_secrets(project)?);
     }
     paths.extend(service.directory().cloned());
-    paths.extend(service.protected().iter().cloned());
     let found = paths.iter().filter(|path| !path.as_os_str().is_empty());
-    let found: BTreeSet<_> = found.filter_map(|path| path.canonicalize().ok()).collect();
-    Ok(found)
+    Ok(found.filter_map(|path| path.canonicalize().ok()).collect())
 }
 
 /// The start of a command in `directory`. The caller adds the program.
-pub fn command(service: &Service, directory: &Path) -> Result<Command, String> {
+pub fn command(
+    service: &Service,
+    permissions: &Permissions,
+    directory: &Path,
+) -> Result<Command, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", directory.display());
     let directory = directory.canonicalize().map_err(failed)?;
     let project = service.project().map(|project| project.path.as_path());
-    let projects: BTreeSet<&Path> = project.into_iter().chain([directory.as_path()]).collect();
-    let projects = Vec::from_iter(projects);
+    let mut projects = vec![directory.as_path()];
+    projects.extend(project.filter(|path| *path != directory));
     let hidden = hidden(service, &projects)?;
-    let mut command = Command::new("bwrap");
-    command
-        // Without a view of its own, `/proc` leads to every file of other processes.
-        .args(["--unshare-pid", "--new-session", "--die-with-parent"])
-        .args(["--dev-bind", "/", "/", "--proc", "/proc"]);
-    // Worktrees are next to the chats and sign-ins of this program. So hide that
-    // directory, or a hidden one above it, and then show the worktree again.
+
+    let mut rules = permissions.clone();
+    for path in hidden {
+        rules.files.entry(path).or_insert(Access::None);
+    }
+    // Chats and sign-ins of this program are next to the worktrees.
     let private = service
         .directory()
         .and_then(|path| path.canonicalize().ok());
     let private = private.unwrap_or_default();
-    let (above, hidden): (Vec<_>, Vec<_>) =
-        hidden.iter().partition(|path| private.starts_with(path));
-    for path in above {
-        command.arg("--tmpfs").arg(path);
+    let below_private = |path: &Path| path.starts_with(&private) && path != private;
+    // Git in a worktree also writes to the project.
+    let git = project.map(|path| path.join(".git"));
+    let git = git.filter(|path| path.exists() && !directory.starts_with(path.parent().unwrap()));
+    for path in [Some(directory.clone()), git].into_iter().flatten() {
+        // A rule for the directory itself is the user's choice.
+        match rules.rule(&path) {
+            None | Some((_, Access::Write)) => continue,
+            Some((above, Access::Read)) if above == path => continue,
+            Some((above, Access::None))
+                if !(private.starts_with(above) && below_private(&path)) =>
+            {
+                return Err(format!("{} is hidden from commands", path.display()));
+            }
+            Some(_) => {}
+        }
+        rules.files.insert(path, Access::Write);
     }
-    for path in projects {
-        if path == private || hidden.iter().any(|above| path.starts_with(above)) {
-            return Err(format!("{} is protected", path.display()));
-        }
-        if path.starts_with(&private) {
-            command.arg("--bind").args([path, path]);
-        }
+
+    let mut command = Command::new("bwrap");
+    command
+        // Without a view of its own, `/proc` leads to every file of other processes.
+        .args(["--unshare-pid", "--new-session", "--die-with-parent"]);
+    if !rules.network {
+        command.arg("--unshare-net");
     }
-    for path in hidden {
-        if path.is_dir() {
-            command.arg("--tmpfs").arg(path);
-        } else {
-            command.args(["--ro-bind", "/dev/null"]).arg(path);
-        }
+    if rules.files.remove(Path::new("/")) == Some(Access::Read) {
+        command.args(["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]);
+    } else {
+        command.args(["--dev-bind", "/", "/"]);
+    }
+    command.args(["--proc", "/proc"]);
+    // In the order of the paths, so a directory comes before what is in it.
+    // bubblewrap would create a file that is gone by now.
+    for (path, access) in rules.files.iter().filter(|(path, _)| path.exists()) {
+        match access {
+            Access::None if path.is_dir() => command.arg("--tmpfs").arg(path),
+            Access::None => command.args(["--ro-bind", "/dev/null"]).arg(path),
+            Access::Read => command.arg("--ro-bind").args([path, path]),
+            Access::Write => command.arg("--bind").args([path, path]),
+        };
     }
     command.arg("--chdir").arg(&directory).arg("--");
     command.current_dir(&directory);

@@ -1,8 +1,8 @@
 //! The open sessions of one process, their queues and their limits.
 use crate::{
     Account, Agent, Answer, Composed, Context, Event, Feed, Finished, Limited, Next, Outcome,
-    Parts, Problem, ProblemKind, Question, SessionPlugin, Timed, TurnResult, now, summary,
-    turn::tokens,
+    Parts, Problem, ProblemKind, Question, Sandboxes, SessionPlugin, Timed, TurnResult, now,
+    summary, turn::tokens,
 };
 use phenix_agent::{
     UserPrompt,
@@ -414,9 +414,8 @@ pub struct Setup {
     /// Sessions may run any command with the user's permissions. The user's chats
     /// run them here, others in their worktree.
     pub shell: Option<PathBuf>,
-    /// Canonical paths that no tool of a session may open without asking, in
-    /// addition to those that look like secrets.
-    pub protected: Vec<PathBuf>,
+    /// The user's rules for commands and file tools.
+    pub permissions: Option<Sandboxes>,
     /// Private directory for plugin data.
     pub directory: PathBuf,
 }
@@ -743,15 +742,18 @@ impl Service {
         self.setup()?.shell.as_ref()
     }
 
-    /// See [`Setup::protected`].
-    pub fn protected(&self) -> &[PathBuf] {
-        self.setup().map_or(&[], |setup| &setup.protected)
+    /// The user's rules for what each kind of sandbox may do.
+    pub fn permissions(&self) -> &Sandboxes {
+        static OPEN: Sandboxes = Sandboxes::OPEN;
+        let permissions = self.setup().and_then(|setup| setup.permissions.as_ref());
+        permissions.unwrap_or(&OPEN)
     }
 
-    /// Whether commands that sessions cause run where secrets are hidden. Only the
-    /// user's own checks do without.
+    /// Whether commands that sessions cause run in a sandbox. Only the user's own
+    /// checks do without.
     pub fn is_confined(&self) -> bool {
-        self.shell().is_some() || !self.protected().is_empty()
+        self.setup()
+            .is_some_and(|setup| setup.shell.is_some() || setup.permissions.is_some())
     }
 
     pub fn directory(&self) -> Option<&PathBuf> {

@@ -88,6 +88,9 @@ jobs:
           restore-prefixes-first-match: store-${{ matrix.group }}-
           gc-max-store-size-linux: 1G
           save: ${{ github.event_name == 'push' }}
+      # Ubuntu forbids it. Tests of the agent's sandbox start bubblewrap.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build and run the checks
         run: python3 ci/checks.py run "$GROUP"
         env:

@@ -10,6 +10,7 @@
 mod approval;
 mod frontend;
 mod host;
+mod permissions;
 mod plugin;
 mod service;
 mod summary;
@@ -22,6 +23,7 @@ pub use host::{
     Account, AccountSelector, Compose, Composed, Management, Refusal, RefusalKind, SessionAction,
     SharedManagement, Source, StoredSessions, UsageQuery, Workspace,
 };
+pub use permissions::{Access, Permissions, Sandboxes};
 pub use plugin::{Context, Finished, Parts, SessionExtension, SessionPlugin, plugins};
 pub use service::{
     Block, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo, NewSession, Origin,

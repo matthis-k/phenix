@@ -127,7 +127,7 @@ fn execute(
 ) -> Result<(bool, String), String> {
     let mut command = if service.is_confined() {
         // Otherwise an agent could use a check to read what its shell cannot.
-        let mut command = sandbox::command(service, &tree.path)?;
+        let mut command = sandbox::command(service, &service.permissions().checks, &tree.path)?;
         command.arg(&argv[0]);
         command
     } else {

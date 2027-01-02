@@ -14,8 +14,8 @@ use phenix_graph::{Failure, ResourceGrant, ValidatedResourceSet};
 use phenix_plugin::PluginInstance;
 use phenix_provider_json::{Codecs, text, workspace};
 use phenix_sessions::{
-    Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
-    NewSession, Origin, Outcome, Parts, Project, Route, Service, Setup, State, Timed,
+    Access, Agent, Block, Event, Factory, Files, Info, Last, Limits, Listener, Message, ModelInfo,
+    NewSession, Origin, Outcome, Parts, Project, Route, Sandboxes, Service, Setup, State, Timed,
 };
 use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 use serde_json::{Value, json};
@@ -340,6 +340,25 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Commands cannot open one file, and checks cannot change the project.
+fn permissions(root: &Path) -> Sandboxes {
+    let project = root.canonicalize().unwrap().join("project");
+    let mut sandboxes = Sandboxes::OPEN;
+    let Sandboxes {
+        chats,
+        agents,
+        checks,
+    } = &mut sandboxes;
+    for permissions in [chats, agents, &mut *checks] {
+        permissions
+            .files
+            .insert(project.join("notes"), Access::None);
+    }
+    checks.files.insert(project, Access::Read);
+    checks.network = false;
+    sandboxes
+}
+
 /// Load the plugins, as every start of the program does.
 fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command): (&str, &str)) {
     let mut catalog = phenix_plugin::PluginCatalog::new();
@@ -379,7 +398,7 @@ fn configure(service: &Service, host: &Arc<Host>, root: &Path, (check, command):
                 checks: BTreeMap::from([(check.into(), command)]),
             }),
             shell: Some(root.join("project")),
-            protected: vec![root.join("project/notes")],
+            permissions: Some(permissions(root)),
             directory: root.into(),
         })
         .unwrap();
@@ -2011,7 +2030,7 @@ fn chats_and_writing_agents_run_commands_where_they_work() {
 fn commands_and_checks_cannot_open_secrets() {
     let look = "cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\"; \
                 cat .env notes ../private /proc/$PPID/environ; echo; \
-                cat plain; : > made; readlink /proc/self/ns/net";
+                cat plain; touch made 2>&-; echo touch=$?; readlink /proc/self/ns/net";
     let test = Test::with_check("secrets", ("look", look), move |session, input| {
         match (session, input) {
             (MAIN, "go") => Act::Call("shell", json!(look)),
@@ -2039,12 +2058,13 @@ fn commands_and_checks_cannot_open_secrets() {
     test.turn();
     let network = fs::read_link("/proc/self/ns/net").unwrap();
     let exchanges = test.exchanges.lock().unwrap();
-    for session in [MAIN, "writer"] {
+    for (session, open) in [(MAIN, true), ("writer", false)] {
         let own = exchanges.iter().filter(|one| one.session == session);
         let text: String = own.map(|one| one.received.as_str()).collect();
         assert!(!text.contains("HIDDEN"), "{text}");
         assert!(text.contains("readable"), "{text}");
-        assert!(text.contains(network.to_str().unwrap()), "{text}");
+        assert_eq!(text.contains("touch=0"), open, "{text}");
+        assert_eq!(text.contains(network.to_str().unwrap()), open, "{text}");
     }
     assert!(project.join("made").exists());
     assert_eq!(fs::read_to_string(project.join(".env")).unwrap(), "HIDDEN");

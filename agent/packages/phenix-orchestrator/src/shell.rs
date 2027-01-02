@@ -74,7 +74,14 @@ impl Terminal {
         let log = self
             .logs
             .join(format!("shell-{}-{number}.log", self.session));
-        let mut command = sandbox::command(&self.service, directory)?;
+        let mut command = {
+            let permissions = self.service.permissions();
+            let permissions = match &self.place {
+                Place::Chat(_) => &permissions.chats,
+                Place::Worktree(..) => &permissions.agents,
+            };
+            sandbox::command(&self.service, permissions, directory)?
+        };
         command
             .arg("sh")
             // Phenix keeps its own files private. Files of the project are not.
