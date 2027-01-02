@@ -58,7 +58,14 @@ Popup {
         surface.clearPatternPreview()
     }
     onSectionChanged:clearPreviews()
-    onAboutToHide:clearPreviews()
+    // The press outside that closes an editor may be on the tile that opened
+    // it. The tile reads this to not open it again on release.
+    property string justClosed:""
+    onAboutToHide:{
+        clearPreviews()
+        justClosed=direct?section:""
+        Qt.callLater(()=>{justClosed=""})
+    }
     onClosed:{section="";direct=false}
 
     function present(id,anchor) {
@@ -81,7 +88,7 @@ Popup {
     }
     function edit(action) {
         if(!editable)return
-        if(section===action){section="";return}
+        if(section===action){if(!direct)section="";return}
         // Editors change the page in view, so bring the right one there.
         if(pageId!==surface.notebookPages.active&&!surface.selectNotebookPage(pageId))return
         section=action
@@ -392,7 +399,7 @@ Popup {
                         tickGroup:"page-menu"
                         Layout.fillWidth:true;Layout.preferredHeight:menu.services.touchTarget
                         onPreviewed:style=>menu.surface.previewPaperStyle(style)
-                        onCommitted:style=>{menu.services.applyPaperStyle(style,false);menu.surface.clearPatternPreview()}
+                        onCommitted:style=>{if(menu.opened)menu.services.applyPaperStyle(style,false);menu.surface.clearPatternPreview()}
                     }
                     // Grids and dots may be uneven.
                     RowLayout {

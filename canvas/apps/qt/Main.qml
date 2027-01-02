@@ -2736,13 +2736,14 @@ ApplicationWindow {
         parent:Overlay.overlay
         closePolicy:Popup.NoAutoClose
         property int count:0
-        function show(pages){count=pages;open();undoTimeout.restart()}
+        property string notebookId:""
+        function show(pages){count=pages;notebookId=canvas.notebookPages.id;open();undoTimeout.restart()}
         onClosed:{undoTimeout.stop();canvas.forgetDeletedNotebookPages()}
         x:(root.guidanceLeft+root.guidanceRight-width)/2
         y:parent?parent.height-root.safeBottomMargin-height-12:0
         padding:4;leftPadding:16
         Timer{id:undoTimeout;interval:8000;onTriggered:pageUndo.close()}
-        Connections{target:canvas;function onNotebookChanged(){pageUndo.close()}}
+        Connections{target:canvas;function onNotebookChanged(){if(canvas.notebookPages.id!==pageUndo.notebookId)pageUndo.close()}}
         background:Style.Surface {tones:notebookTones;color:root.uiContainer;border.color:root.uiOutline;border.width:1}
         contentItem:RowLayout {
             spacing:8
@@ -2799,7 +2800,10 @@ ApplicationWindow {
                 palette.buttonText:"#b3261e";onClicked:deletePagesDialog.accept()
             }
         }
-        onAccepted:if(notebookId===canvas.notebookPages.id&&canvas.deleteNotebookPagesForever(ids))pagePicker.clearSelection()
+        onAccepted:if(notebookId===canvas.notebookPages.id&&canvas.deleteNotebookPagesForever(ids)){
+            // It also gave up the copy of an earlier deletion.
+            pageUndo.close();pagePicker.clearSelection()
+        }
     }
 
     DockUtilityPanel {
@@ -3036,7 +3040,7 @@ ApplicationWindow {
                 function clearSelection(){selectedIds=[]}
                 function deletePages(ids){
                     if(canvas.deleteNotebookPages(ids)){clearSelection();pageUndo.show(ids.length)}
-                    else deletePagesDialog.begin(ids)
+                    else if(canvas.notebookDeletionTooLarge())deletePagesDialog.begin(ids)
                 }
                 // The change just made must not hide behind a filter.
                 function showActivePage(){
@@ -3329,6 +3333,7 @@ ApplicationWindow {
                     count:pagePicker.pages.length
                     editable:pagePicker.canManage
                     activeSection:pageActions.opened&&pageActions.direct?pageActions.section:""
+                    justClosed:pageActions.justClosed
                     onEditRequested:(section,anchor)=>pageActions.toggleEditor(section,anchor)
                     onSpacingPreviewed:style=>canvas.previewPaperStyle(style)
                     onSpacingCommitted:style=>{root.applyPaperStyle(style,false);canvas.clearPatternPreview()}

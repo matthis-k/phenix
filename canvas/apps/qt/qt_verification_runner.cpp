@@ -4509,7 +4509,9 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                                       !visible("pageContextPattern")&&!visible("pageAppearanceBack")&&
                                       penClick("pagePatternChoice-4")&&canvas->pagePaperStyle().value("pattern").toInt()==4&&
                                       penClick("pagePatternChoice-2")&&canvas->pagePaperStyle().value("pattern").toInt()==2&&
-                                      inkCount()==0&&click("quickNotebook-pattern")&&!visible("pagePatternChoices"),
+                                      inkCount()==0&&click("quickNotebook-pattern")&&!visible("pagePatternChoices")&&
+                                      !findUi("notebookPageActions")->property("opened").toBool()&&click("quickNotebook-pattern")&&visible("pagePatternChoices")&&
+                                      click("quickNotebook-pattern")&&!findUi("notebookPageActions")->property("opened").toBool(),
                                       "a quick tile opens one editor, pen choices apply at once and the tile closes it")||
                                !check(resizeTo("expandedWidth")&&panel->property("expanded").toBool()&&
                                       visible("notebookPageList"),"the same grip restores management"))return 8;

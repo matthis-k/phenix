@@ -20,6 +20,8 @@ ColumnLayout {
     required property bool editable
     // The editor that is open beside the strip, if any.
     property string activeSection:""
+    // The editor that the current press has just closed.
+    property string justClosed:""
     signal editRequested(string section, Item anchor)
     signal spacingPreviewed(var style)
     signal spacingCommitted(var style)
@@ -64,11 +66,14 @@ ColumnLayout {
             }
         }
         padding:0
-        onClicked:strip.editRequested(section,tile)
+        property bool closes:false
+        onPressed:closes=strip.justClosed===section
+        onClicked:if(!closes)strip.editRequested(section,tile)
         TapHandler {
             acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
             acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
             gesturePolicy:TapHandler.DragThreshold
+            onPressedChanged:if(pressed)tile.closes=strip.justClosed===tile.section
             onTapped:tile.click()
         }
     }
