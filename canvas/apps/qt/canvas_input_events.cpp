@@ -229,16 +229,21 @@ void CanvasItem::handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPo
     m_navSampleTime=timestamp;m_navLastSpan=span;m_navLastAngle=angle;m_navLastCenter=center;
     // A pinch always twists a little. The page turns only after a clear
     // twist and starts from its current angle, without catching up.
-    if(count==2&&m_rotationEnabled&&!m_navRotationAcquired&&std::abs(m_navRawRotation)>canvas_zoom::twistThreshold){
+    if(tap==1)m_navTwistOffset=m_navRawRotation; // Withheld until the tap is ruled out.
+    else if(count==2&&m_rotationEnabled&&!m_navRotationAcquired&&std::abs(m_navRawRotation)>canvas_zoom::twistThreshold){
         m_navRotationAcquired=true;
-        m_navTwistOffset=std::copysign(canvas_zoom::twistThreshold,m_navRawRotation);
+        const double withheld=m_navTwistOffset*m_navRawRotation>0.?std::abs(m_navTwistOffset):0.;
+        m_navTwistOffset=std::copysign(std::min(std::abs(m_navRawRotation),std::max(canvas_zoom::twistThreshold,withheld)),m_navRawRotation);
+        // The stop where the page rests must not catch the turn that leaves it.
+        const auto base=m_navBase.value("rotation").toDouble();
+        const auto rest=std::round(base/canvas_zoom::rotationStep)*canvas_zoom::rotationStep;
+        m_rotationMagnet.leave(rest,base);
     }
     const bool turning=count==2&&m_rotationEnabled&&m_navRotationAcquired;
     double rotation=turning?m_navRawRotation-m_navTwistOffset:0.;
     if(turning&&tap!=1&&!terminal){
         const auto baseRotation=m_navBase.value("rotation").toDouble();
         rotation=magneticRotation(baseRotation+rotation,rotationSpeed)-baseRotation;
-        showRotationGesture(center,baseRotation);
     }
     // Small stationary movements must not pan/zoom before a tap
     // resolves. Once disqualified, use the original navigation anchor.
@@ -252,8 +257,11 @@ void CanvasItem::handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPo
             // real pinch motion, including a return to the start scale.
             if(std::abs(std::log(factor))>=.012)m_navZoomAcquired=true;
             factor=m_zoomMagnet.apply(raw,zoomSnapAllowed()&&m_navZoomAcquired,zoomSpeed)/start;
-            if(navigate(m_navBase,m_navCenter,touchPanTarget(center,factor,rotation,panSpeed),factor,true,rotation))
-                showZoomGesture(center,m_navSpan/2.*viewScale()/start,m_navZoomAcquired);
+            // The guide stays with the page while its position is held.
+            const auto target=touchPanTarget(center,factor,rotation,panSpeed);
+            if(turning)showRotationGesture(target,m_navBase.value("rotation").toDouble());
+            if(navigate(m_navBase,m_navCenter,target,factor,true,rotation))
+                showZoomGesture(target,m_navSpan/2.*viewScale()/start,m_navZoomAcquired);
         }else navigate(m_navBase,m_navCenter,touchPanTarget(center,factor,rotation,panSpeed),factor,true,rotation);
     }else if(count==2&&!terminal){
         // The tap recognizer can withhold camera motion on small drags.
@@ -441,7 +449,11 @@ bool CanvasItem::handleTablet(QTabletEvent *e,NativePenContact native){
     canvas_detail::tabletTilt(*e,s);
     if (tipDown) {
         m_penHoverValid=false;
-        if (m_touchContacts){m_touchBlocked=true;m_pageSwipe.reset();}
+        if (m_touchContacts){
+            // The pen takes over from a pinch, which shows nothing from here on.
+            m_touchBlocked=true;m_pageSwipe.reset();
+            endRotationGesture();endZoomGesture();endPanGesture();
+        }
         if (m_touchDrawing) cancel();
         if (m_drawing) {e->accept();return true;}
         inputPrecision(1.);

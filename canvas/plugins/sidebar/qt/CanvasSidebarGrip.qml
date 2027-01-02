@@ -128,7 +128,8 @@ MouseArea {
                 const x=point.x-fingers.pageSide
                 if(point.y<0||point.y>grip.height)return false
                 if(x>=0&&x<=grip.width)return true
-                return x>=-fingers.pageSide&&x<=fingers.width-fingers.pageSide&&
+                // Beside the pill, a hand on the page or a second finger comes first.
+                return !grip.adaptive.canvasHasContact?.()&&x>=-fingers.pageSide&&x<=fingers.width-fingers.pageSide&&
                     Math.abs(point.y-grip.height/2)<=grip.fingerReachHeight/2
             }
         }

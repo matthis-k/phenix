@@ -2471,6 +2471,20 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
             cancel();
         }
 
+        for(const double start:{0.,4.}){
+            if(!prepare(start))return 8;
+            frame(State::Pressed,0.,1.,pivot,35);
+            double turned=start;
+            bool forward=true;
+            for(double i=.5;i<=12.;i+=.5){
+                frame(State::Updated,i,1.,pivot,60);
+                const auto now=canvas->viewRotation()/canvas_zoom::degree;
+                forward=forward&&now>=turned-1.e-6;
+                turned=now;
+            }
+            if(!check(forward&&nearAngle(start+12.-twist,.6),"a slow twist leaves the angle it starts at without a catch or a jump back"))return 8;
+            cancel();
+        }
         canvas->setSnapViewRotation(false);
         if(!prepare(0.))return 8;
         auto *guide=window->findChild<QObject*>("viewportGuide");

@@ -21,8 +21,13 @@ Item {
     }
     readonly property real activeRadius: followsZoom ? surface.viewGuideRadius : 44
     readonly property real currentZoom: surface.viewScale
-    readonly property bool zoomHeld: surface.viewZoomSnapLatched
-    readonly property bool angleHeld: surface.viewRotationSnapLatched
+    // 0 idle, 1 moving, 2 held. What was held stays so while it fades out.
+    readonly property int zoomState: !zooming ? 0 : surface.viewZoomSnapLatched ? 2 : 1
+    readonly property int angleState: !rotating ? 0 : surface.viewRotationSnapLatched ? 2 : 1
+    property bool zoomHeld: false
+    property bool angleHeld: false
+    onZoomStateChanged: if (zoomState) zoomHeld = zoomState === 2
+    onAngleStateChanged: if (angleState) angleHeld = angleState === 2
     readonly property real pageAngle: surface.viewRotation
     readonly property real below: surface.viewZoomGuides.filter(stop => stop < currentZoom * (1 - 1e-8)).pop() ?? 0
     readonly property real above: surface.viewZoomGuides.find(stop => stop > currentZoom * (1 + 1e-8)) ?? 0
@@ -31,7 +36,11 @@ Item {
     enabled: false // Navigation keeps ownership of its contacts.
     visible: circle.opacity > 0 || angleScale.opacity > 0
 
-    onZoomingChanged: if (zooming) followsZoom = true
+    onZoomingChanged: if (zooming) {
+        followsZoom = true;
+        if (!rotating)
+            angleScale.drop(); // Marks of the last twist would jump here.
+    }
     onRotatingChanged: if (rotating && !zooming) followsZoom = false
 
     function ringRadius(stop) { return activeRadius * stop / currentZoom; }
@@ -62,6 +71,10 @@ Item {
                 opacity = 1;
             else
                 fade.start();
+        }
+        function drop() {
+            fade.stop();
+            opacity = 0;
         }
         NumberAnimation { id: fade; target: part; property: "opacity"; to: 0; duration: 200 }
     }
@@ -203,9 +216,11 @@ Item {
             }
         }
         // Later labels give way to earlier ones, so the 45 degree labels go first.
+        readonly property var steps: [0, 4, -2, 2, -1, 1, -3, 3]
+        readonly property bool heldIsNamed: marks.some(mark => mark.held && mark.labelled)
         readonly property var marks: {
             const seen = [], result = [];
-            for (const step of [0, 4, -2, 2, -1, 1, -3, 3]) {
+            for (const step of steps) {
                 const angle = guide.pageAngle + step * Math.PI / 4;
                 const edge = guide.edgeDistance(angle);
                 const x = guide.pivot.x + Math.cos(angle) * (edge - 34);
@@ -214,12 +229,13 @@ Item {
                 if (labelled)
                     seen.push({x: x, y: y});
                 result.push({angle: angle, edge: edge, x: x, y: y, labelled: labelled,
-                    held: guide.angleHeld && Math.abs(Math.sin(angle)) < 1e-4});
+                    // The end that reads the page angle, not the opposite one.
+                    held: guide.angleHeld && Math.cos(angle) > 0 && Math.abs(Math.sin(angle)) < 1e-4});
             }
             return result;
         }
         Repeater {
-            model: [0, 4, -2, 2, -1, 1, -3, 3]
+            model: angleScale.steps
             delegate: Item {
                 id: mark
                 required property int index
@@ -249,7 +265,7 @@ Item {
         // A held mark already names the angle at the end of the line.
         Tag {
             objectName: "viewportAngleValue"
-            visible: !guide.angleHeld
+            visible: !angleScale.heldIsNamed
             strong: true
             text: guide.degreeText(guide.signedDegrees(guide.pageAngle))
             centerX: guide.pivot.x + Math.max(guide.activeRadius + 44,

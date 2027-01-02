@@ -922,6 +922,7 @@ public:
         refreshPages();
         return true;
     }
+    Q_INVOKABLE bool hasContact()const{return m_drawing||m_touchContacts;}
     Q_INVOKABLE bool setNotebookPageSize(QVariantMap options){
         options["action"]="layout";
         const bool wasInfinite=m_sheet.isEmpty();
