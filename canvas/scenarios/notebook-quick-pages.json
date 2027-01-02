@@ -223,17 +223,12 @@
     },
     {
       "do": "click",
-      "control": "colorMode-wheel",
+      "control": "colorMode-rgb",
       "with": "touch"
     },
     {
       "do": "screenshot",
       "name": "notebook-page-custom-color"
-    },
-    {
-      "do": "click",
-      "control": "colorMode-palette",
-      "with": "mouse"
     },
     {
       "do": "click",

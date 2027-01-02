@@ -3949,6 +3949,22 @@ ApplicationWindow {
                 values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
                 previewEnabled:quickPopup.opened
             }
+            Button {
+                id:customColorButton
+                objectName:"customColorButton"
+                visible:quickPopup.kind.type==="color"
+                Layout.fillWidth:true
+                text:"Custom color…"
+                onClicked:{
+                    advancedColor.anchorBox=root.anchorRect(quickPopup)
+                    advancedColor.targetTool=quickPopup.toolId
+                    advancedColor.targetKey=quickPopup.parameter.key
+                    if(quickPopup.current && quickPopup.current.length===3){
+                        root.loadColor(quickPopup.current)
+                        advancedColor.open()
+                    }
+                }
+            }
             RowLayout {
                 visible:quickPopup.kind.type==="color"
                 Layout.fillWidth:true
@@ -4086,22 +4102,6 @@ ApplicationWindow {
                         Accessible.name:root.hex(modelData)
                         background:Rectangle{radius:22;color:root.rgb(recentSwatch.modelData);border.color:root.uiOutline}
                         onClicked:quickPopup.choose(modelData)
-                    }
-                }
-            }
-            Button {
-                id:customColorButton
-                objectName:"customColorButton"
-                visible:quickPopup.kind.type==="color"
-                Layout.fillWidth:true
-                text:"Custom color…"
-                onClicked:{
-                    advancedColor.anchorBox=root.anchorRect(quickPopup)
-                    advancedColor.targetTool=quickPopup.toolId
-                    advancedColor.targetKey=quickPopup.parameter.key
-                    if(quickPopup.current && quickPopup.current.length===3){
-                        root.loadColor(quickPopup.current)
-                        advancedColor.open()
                     }
                 }
             }
@@ -4557,7 +4557,7 @@ ApplicationWindow {
         property alias brightness:brushColorDraft.brightness
         readonly property color selected:brushColorDraft.color
         function loadRgb(v){brushColorDraft.loadRgb(v)}
-        width:Math.min(root.width-24,320)
+        width:Math.min(root.width-24,360)
         x:root.popupX(anchorBox,width,height,true)
         y:root.popupY(anchorBox,width,height,true)
         z:40;modal:false;focus:true
@@ -4569,48 +4569,33 @@ ApplicationWindow {
         }
         onClosed:if(quickPopup.opened)quickPopup.contentItem.forceActiveFocus();else canvas.forceActiveFocus()
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
-        contentItem:ColumnLayout {
-            spacing:SettingGap.related
-            Rectangle {
-                id:svPlane
-                Layout.fillWidth:true;implicitHeight:150;radius:8;clip:true
-                gradient:Gradient{orientation:Gradient.Horizontal;GradientStop{position:0;color:"white"} GradientStop{position:1;color:Qt.hsva(advancedColor.hue,1,1,1)}}
-                Rectangle{anchors.fill:parent;gradient:Gradient{GradientStop{position:0;color:"transparent"} GradientStop{position:1;color:"black"}}}
-                Rectangle{x:advancedColor.saturation*parent.width-width/2;y:(1-advancedColor.brightness)*parent.height-height/2;width:16;height:16;radius:8;color:"transparent";border.color:"white";border.width:2}
-                MouseArea{
-                    anchors.fill:parent
-                    function updateColor(px,py){advancedColor.saturation=Math.max(0,Math.min(1,px/width));advancedColor.brightness=1-Math.max(0,Math.min(1,py/height))}
-                    onPressed:mouse=>updateColor(mouse.x,mouse.y)
-                    onPositionChanged:mouse=>{if(pressed)updateColor(mouse.x,mouse.y)}
+        height:Math.min(root.height-24,implicitHeight)
+        contentItem:CanvasScrollView {
+            id:mixerScroll
+            contentWidth:availableWidth
+            implicitHeight:mixer.implicitHeight
+            ColumnLayout {
+                id:mixer
+                width:mixerScroll.availableWidth
+                spacing:SettingGap.related
+                RowLayout {
+                    Layout.fillWidth:true
+                    Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:root.rgb(quickPopup.current);border.color:root.uiOutline}
+                    ToolGlyph{svg:glyphs.arrowRight}
+                    Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:advancedColor.selected;border.color:root.uiOutline}
                 }
-            }
-            Slider {
-                id:hueControl
-                Layout.fillWidth:true;from:0;to:1;value:advancedColor.hue;onMoved:advancedColor.hue=value
-                Accessible.name:"Hue"
-                background:Rectangle {
-                    x:hueControl.leftPadding;y:hueControl.height/2-height/2;width:hueControl.availableWidth;height:14;radius:7
-                    gradient:Gradient{orientation:Gradient.Horizontal;GradientStop{position:0;color:"red"} GradientStop{position:1/6;color:"yellow"} GradientStop{position:2/6;color:"lime"} GradientStop{position:3/6;color:"cyan"} GradientStop{position:4/6;color:"blue"} GradientStop{position:5/6;color:"magenta"} GradientStop{position:1;color:"red"}}
-                }
-            }
-            RowLayout{
-                Layout.fillWidth:true
-                Layout.topMargin:SettingGap.setting
-                Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:root.rgb(quickPopup.current);border.color:root.uiOutline}
-                ToolGlyph{svg:glyphs.arrowRight}
-                Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:advancedColor.selected;border.color:root.uiOutline}
-            }
-            SettingField{
-                Layout.alignment:Qt.AlignHCenter
-                widthSample:"#WWWWWW"
-                Layout.minimumWidth:implicitWidth
-                maximumLength:7
-                objectName:"customHexField"
-                text:"#"+[advancedColor.selected.r,advancedColor.selected.g,advancedColor.selected.b].map(v=>Math.round(v*255).toString(16).padStart(2,"0")).join("")
-                Accessible.name:"Hex color"
-                onAccepted:if(/^#?[0-9a-fA-F]{6}$/.test(text)){
-                    let s=text.replace("#","")
-                    root.loadColor([parseInt(s.slice(0,2),16),parseInt(s.slice(2,4),16),parseInt(s.slice(4,6),16)])
+                Style.ColorEditorPanel {
+                    objectName:"customColorEditor"
+                    Layout.fillWidth:true
+                    draft:brushColorDraft
+                    tones:notebookTones
+                    touchTarget:root.touchTarget
+                    swatchPrefix:"customColorSwatch-"
+                    swatches:advancedColor.opened?root.paletteEntries(quickPopup.parameter):[]
+                    palettes:root.paletteChoices
+                    paletteKey:root.activePaletteName
+                    onPalettePicked:key=>root.selectSwatchPalette(key)
+                    onSwatchPicked:rgb=>root.loadColor(rgb)
                 }
             }
         }

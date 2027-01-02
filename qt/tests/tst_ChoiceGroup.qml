@@ -37,6 +37,9 @@ Item {
             // Rows are as even as the column count allows.
             compare(cell(0).mapToItem(group, 0, 0).y, cell(2).mapToItem(group, 0, 0).y);
             verify(cell(3).mapToItem(group, 0, 0).y > cell(0).mapToItem(group, 0, 0).y);
+            // A short last row is not stretched.
+            fuzzyCompare(cell(3).width, cell(0).width, 1);
+            fuzzyCompare(cell(4).mapToItem(group, 0, 0).x, cell(1).mapToItem(group, 0, 0).x, 1);
             mouseClick(cell(3));
             compare(activated.count, 1);
             compare(activated.signalArguments[0][0], 3);

@@ -13,7 +13,7 @@ ColumnLayout {
     property var swatches: []
     property var palettes: []
     property string paletteKey: ""
-    property var modes: ["palette", "wheel", "rgb", "hsl", "hsv"]
+    property var modes: ["wheel", "rgb", "hsl", "hsv"]
     property string swatchPrefix: "colorSwatch-"
     property Tones tones: Metrics.tones
     property real touchTarget: 48
@@ -33,7 +33,7 @@ ColumnLayout {
     }
     readonly property string activeMode: fullPopup.opened?editor.mode:inlineEditor.mode
     function selectMode(next) {if(fullPopup.opened)editor.chooseMode(next);else inlineEditor.chooseMode(next)}
-    function resetMode() {if(model.start)cancel();inlineEditor.mode=variant==="full"?modes[0]:"palette";reload()}
+    function resetMode() {if(model.start)cancel();inlineEditor.mode=variant==="full"?modes[0]:"";reload()}
     onCurrentChanged: if (!model.start) model.load(current)
     onVariantChanged: resetMode()
     Component.onCompleted: resetMode()
@@ -55,7 +55,7 @@ ColumnLayout {
         visible:root.variant!=="compact"
         Layout.fillWidth:true
         draft:model;tones:root.tones
-        modes:root.variant==="full"?root.modes:["palette"]
+        modes:root.variant==="full"?root.modes:[]
         swatches:root.swatches;selectedSwatch:root.markCurrent?[Math.round(root.current.r*255),Math.round(root.current.g*255),Math.round(root.current.b*255)]:null
         palettes:root.palettes;paletteKey:root.paletteKey
         swatchPrefix:root.swatchPrefix;touchTarget:root.touchTarget
@@ -84,7 +84,7 @@ ColumnLayout {
             root.reload()
             const at=root.mapToItem(parent,0,0)
             anchorBounds=Qt.rect(at.x,at.y,root.width,root.touchTarget)
-            editor.mode=root.modes.includes("wheel")?"wheel":root.modes[0]
+            editor.mode=root.modes[0]
         }
         onAboutToHide:root.cancel()
         contentItem:ScrollView {

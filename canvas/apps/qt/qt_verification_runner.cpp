@@ -5670,8 +5670,8 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                    !invoke("quickSettingsPopup","close"))return 8;
                 if(!canvas->shellParameterStroke()||!capture("qt-adjusted-stroke"))return 8;
                 if(!invoke("quick-color","clicked")||!capture("qt-quick-color")||!invoke("customColorButton","clicked"))return 8;
-                auto *hex=findUi("customHexField");
-                if(!hex||!hex->setProperty("text","#36965c")||!invoke("customHexField","accepted")||!invoke("advancedColorPopup","accept")||!checkValue("color",QVariantList{54,150,92}))return 8;
+                auto *hex=qobject_cast<QObject*>(findUi("customColorEditor"))->findChild<QObject*>("colorHex");
+                if(!hex||!hex->setProperty("text","#36965c")||!QMetaObject::invokeMethod(hex,"accepted")||!invoke("advancedColorPopup","accept")||!checkValue("color",QVariantList{54,150,92}))return 8;
                 if(!invoke("quickSettingsPopup","close")||!capture("qt-applied-custom-color"))return 8;
                 // Exercise the real popup and pointer dispatch, including
                 // crossing the sector boundary after a slider is latched.

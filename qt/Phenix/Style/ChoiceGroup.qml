@@ -50,10 +50,14 @@ ColumnLayout {
             id: row
             required property int index
             Layout.fillWidth: true; Layout.fillHeight: false
+            // A short last row keeps the cell width of the rows above it.
+            readonly property int cells: Math.max(0, Math.min(root.perRow, root.count - index * root.perRow))
+            Layout.maximumWidth: cells >= root.perRow ? Infinity
+                : cells * (root.width + columnSpacing) / root.perRow - columnSpacing
             joinMode: "joined"
             outerRadius: 12
             Repeater {
-                model: Math.max(0, Math.min(root.perRow, root.count - row.index * root.perRow))
+                model: row.cells
                 delegate: Button {
                     id: cell
                     required property int index

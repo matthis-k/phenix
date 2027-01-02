@@ -6,8 +6,9 @@ ColumnLayout {
     id: root
     required property ColorDraft draft
     property Tones tones: Metrics.tones
-    property var modes: ["palette", "wheel", "rgb", "hsl", "hsv"]
-    property string mode: modes[0] || "wheel"
+    // Ways to mix a color. None leaves the palette alone.
+    property var modes: ["wheel", "rgb", "hsl", "hsv"]
+    property string mode: modes[0] || ""
     property var swatches: []
     property var selectedSwatch: null
     property var palettes: [] // {key, label}
@@ -96,7 +97,7 @@ ColumnLayout {
                 implicitHeight: root.touchTarget
                 objectName: "colorMode-" + modelData
                 readonly property bool selected: root.mode === modelData
-                text: ({palette:qsTr("Palette"),wheel:qsTr("Wheel"),rgb:"RGB",hsl:"HSL",hsv:"HSV"})[modelData]
+                text: ({wheel:qsTr("Wheel"),rgb:"RGB",hsl:"HSL",hsv:"HSV"})[modelData]
                 Accessible.checkable: true
                 Accessible.checked: selected
                 background: Surface {
@@ -117,80 +118,11 @@ ColumnLayout {
     ComboBox {
         visible:root.modes.length>1&&root.width<root.modes.length*60
         Layout.fillWidth:true;implicitHeight:root.touchTarget
-        model:root.modes.map(key=>({key,label:({palette:qsTr("Palette"),wheel:qsTr("Wheel"),rgb:"RGB",hsl:"HSL",hsv:"HSV"})[key]}))
+        model:root.modes.map(key=>({key,label:({wheel:qsTr("Wheel"),rgb:"RGB",hsl:"HSL",hsv:"HSV"})[key]}))
         textRole:"label";valueRole:"key"
         currentIndex:root.modes.indexOf(root.mode)
         Accessible.name:qsTr("Color editing mode")
         onActivated:index=>root.chooseMode(valueAt(index))
-    }
-    ComboBox {
-        visible: root.mode === "palette" && root.palettes.length > 0
-        Layout.fillWidth: true
-        implicitHeight: root.touchTarget
-        model: root.palettes
-        textRole: "label"; valueRole: "key"
-        currentIndex: root.palettes.findIndex(p => p.key === root.paletteKey)
-        Accessible.name: qsTr("Color palette")
-        onActivated: index => root.palettePicked(valueAt(index))
-    }
-    ColorSwatches {
-        visible: root.mode === "palette"
-        Layout.fillWidth: true
-        Layout.preferredHeight: implicitHeight
-        entries: root.swatches
-        selected: root.selectedSwatch
-        tones: root.tones
-        objectNamePrefix: root.swatchPrefix
-        targetSize: root.touchTarget
-        onPicked: rgb => root.swatchPicked(rgb)
-    }
-    Canvas {
-        id: wheel
-        objectName: "colorHueWheel"
-        visible: root.mode === "wheel"
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredWidth: Math.min(180, root.width)
-        Layout.preferredHeight: width
-        property real hue: root.draft.hue
-        onHueChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        onVisibleChanged: if (visible) requestPaint()
-        onPaint: {
-            const c=getContext("2d"), r=width*.39
-            c.clearRect(0,0,width,height)
-            c.lineWidth=width*.16
-            for(let i=0;i<180;i++){
-                c.strokeStyle=Qt.hsva(i/180,1,1,1).toString()
-                c.beginPath();c.arc(width/2,height/2,r,i*Math.PI/90,(i+1.15)*Math.PI/90);c.stroke()
-            }
-            const a=hue*Math.PI*2
-            c.beginPath();c.arc(width/2+r*Math.cos(a),height/2+r*Math.sin(a),6,0,2*Math.PI)
-            c.lineWidth=2;c.strokeStyle="white";c.stroke()
-            c.lineWidth=1;c.strokeStyle="black";c.stroke()
-        }
-        Rectangle {
-            anchors.centerIn: parent
-            width: parent.width*.53; height: width; radius: width/2
-            color: root.draft.color; border.color: root.tones.border
-        }
-        MouseArea {
-            anchors.fill: parent; preventStealing: true
-            function sample(x,y) {
-                const dx=x-width/2,dy=y-height/2
-                if (Math.abs(dx)+Math.abs(dy)<2) return
-                root.draft.hue=(Math.atan2(dy,dx)/(2*Math.PI)+1)%1
-                root.preview()
-            }
-            onPressed: m => {
-                const r=Math.hypot(m.x-width/2,m.y-height/2)
-                if(r<width*.28||r>width*.49){m.accepted=false;return}
-                root.draft.begin();sample(m.x,m.y)
-            }
-            onPositionChanged: m => {if(pressed && root.draft.start)sample(m.x,m.y)}
-            onReleased: if(root.draft.start)root.finish()
-            onCanceled: root.cancel()
-        }
     }
     ChannelTrack {
         objectName: "colorHsvHue"
@@ -202,30 +134,86 @@ ColumnLayout {
         Accessible.name: qsTr("Hue")
         onSampled:v=>root.draft.setHsvChannel(0,Math.round(v*359))
     }
-    Rectangle {
-        id: plane
-        objectName: "colorShadePlane"
+    // Beside each other where they fit, so that the palette needs no scrolling.
+    GridLayout {
+        id: shades
         visible: root.mode === "wheel" || root.mode === "hsv"
-        Layout.fillWidth: true; Layout.preferredHeight: 104
-        radius: 6; clip: true
-        gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position:0; color:"white" } GradientStop { position:1; color:Qt.hsva(root.draft.hue,1,1,1) } }
-        Rectangle { anchors.fill: parent; gradient: Gradient { GradientStop { position:0;color:"transparent" } GradientStop { position:1;color:"black" } } }
-        Rectangle {
-            width: 14; height: width; radius: width/2; color:"transparent"; border.color:"white"; border.width:2
-            x: Math.max(0, Math.min(parent.width-width,root.draft.saturation*parent.width-width/2))
-            y: Math.max(0, Math.min(parent.height-height,(1-root.draft.brightness)*parent.height-height/2))
-        }
-        MouseArea {
-            anchors.fill:parent; preventStealing:true
-            function sample(x,y){
-                root.draft.saturation=root.draft.clamp(x/width)
-                root.draft.brightness=1-root.draft.clamp(y/height)
-                root.preview()
+        Layout.fillWidth: true
+        columns: root.width >= 290 ? 2 : 1
+        columnSpacing: 8; rowSpacing: 4
+        Canvas {
+            id: wheel
+            objectName: "colorHueWheel"
+            visible: root.mode === "wheel"
+            Layout.alignment: Qt.AlignHCenter
+            Layout.preferredWidth: Math.min(168, root.width)
+            Layout.preferredHeight: width
+            property real hue: root.draft.hue
+            onHueChanged: requestPaint()
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onPaint: {
+                const c=getContext("2d"), r=width*.39
+                c.clearRect(0,0,width,height)
+                c.lineWidth=width*.16
+                for(let i=0;i<180;i++){
+                    c.strokeStyle=Qt.hsva(i/180,1,1,1).toString()
+                    c.beginPath();c.arc(width/2,height/2,r,i*Math.PI/90,(i+1.15)*Math.PI/90);c.stroke()
+                }
+                const a=hue*Math.PI*2
+                c.beginPath();c.arc(width/2+r*Math.cos(a),height/2+r*Math.sin(a),6,0,2*Math.PI)
+                c.lineWidth=2;c.strokeStyle="white";c.stroke()
+                c.lineWidth=1;c.strokeStyle="black";c.stroke()
             }
-            onPressed:m=>{root.draft.begin();sample(m.x,m.y)}
-            onPositionChanged:m=>{if(pressed && root.draft.start)sample(m.x,m.y)}
-            onReleased:if(root.draft.start)root.finish()
-            onCanceled:root.cancel()
+            Rectangle {
+                anchors.centerIn: parent
+                width: parent.width*.53; height: width; radius: width/2
+                color: root.draft.color; border.color: root.tones.border
+            }
+            MouseArea {
+                anchors.fill: parent; preventStealing: true
+                function sample(x,y) {
+                    const dx=x-width/2,dy=y-height/2
+                    if (Math.abs(dx)+Math.abs(dy)<2) return
+                    root.draft.hue=(Math.atan2(dy,dx)/(2*Math.PI)+1)%1
+                    root.preview()
+                }
+                onPressed: m => {
+                    const r=Math.hypot(m.x-width/2,m.y-height/2)
+                    if(r<width*.28||r>width*.49){m.accepted=false;return}
+                    root.draft.begin();sample(m.x,m.y)
+                }
+                onPositionChanged: m => {if(pressed && root.draft.start)sample(m.x,m.y)}
+                onReleased: if(root.draft.start)root.finish()
+                onCanceled: root.cancel()
+            }
+        }
+        Rectangle {
+            id: plane
+            objectName: "colorShadePlane"
+            visible: root.mode === "wheel" || root.mode === "hsv"
+            Layout.fillWidth: true; Layout.preferredHeight: root.mode === "wheel" && shades.columns > 1 ? 156 : 104
+            radius: 6; clip: true
+            gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position:0; color:"white" } GradientStop { position:1; color:Qt.hsva(root.draft.hue,1,1,1) } }
+            Rectangle { anchors.fill: parent; gradient: Gradient { GradientStop { position:0;color:"transparent" } GradientStop { position:1;color:"black" } } }
+            Rectangle {
+                width: 14; height: width; radius: width/2; color:"transparent"; border.color:"white"; border.width:2
+                x: Math.max(0, Math.min(parent.width-width,root.draft.saturation*parent.width-width/2))
+                y: Math.max(0, Math.min(parent.height-height,(1-root.draft.brightness)*parent.height-height/2))
+            }
+            MouseArea {
+                anchors.fill:parent; preventStealing:true
+                function sample(x,y){
+                    root.draft.saturation=root.draft.clamp(x/width)
+                    root.draft.brightness=1-root.draft.clamp(y/height)
+                    root.preview()
+                }
+                onPressed:m=>{root.draft.begin();sample(m.x,m.y)}
+                onPositionChanged:m=>{if(pressed && root.draft.start)sample(m.x,m.y)}
+                onReleased:if(root.draft.start)root.finish()
+                onCanceled:root.cancel()
+            }
         }
     }
     // HSL: polar hue and saturation at a reference lightness of 50%.
@@ -337,7 +325,7 @@ ColumnLayout {
         }
     }
     RowLayout {
-        visible:root.mode!=="palette"
+        visible:root.mode!==""
         Layout.fillWidth:true
         Rectangle { Layout.preferredWidth:root.touchTarget; Layout.preferredHeight:root.touchTarget; radius:6;color:root.draft.color;border.color:root.tones.border }
         PlainTextField {
@@ -355,9 +343,26 @@ ColumnLayout {
             }
         }
     }
-    Label {
-        visible:root.mode!=="palette"
-        Layout.fillWidth:true; color:root.tones.mutedText; wrapMode:Text.WordWrap
-        text:qsTr("RGB %1 · %2 · %3   HSL %4° · %5% · %6%").arg(root.draft.rgb[0]).arg(root.draft.rgb[1]).arg(root.draft.rgb[2]).arg(root.draft.hsl[0]).arg(root.draft.hsl[1]).arg(root.draft.hsl[2])
+    // The palette stays in reach below every way to mix a color.
+    ComboBox {
+        visible: root.palettes.length > 0
+        Layout.fillWidth: true
+        implicitHeight: root.touchTarget
+        model: root.palettes
+        textRole: "label"; valueRole: "key"
+        currentIndex: root.palettes.findIndex(p => p.key === root.paletteKey)
+        Accessible.name: qsTr("Color palette")
+        onActivated: index => root.palettePicked(valueAt(index))
+    }
+    ColorSwatches {
+        visible: root.swatches.length > 0
+        Layout.fillWidth: true
+        Layout.preferredHeight: implicitHeight
+        entries: root.swatches
+        selected: root.selectedSwatch
+        tones: root.tones
+        objectNamePrefix: root.swatchPrefix
+        targetSize: root.touchTarget
+        onPicked: rgb => root.swatchPicked(rgb)
     }
 }
