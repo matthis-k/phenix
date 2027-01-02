@@ -75,7 +75,13 @@ Beside these it can contribute:
 - a `ToolCatalog`: the order of its tools, which are pinned or not ready,
   their families, input modes, default bindings and short labels;
 - `PluginRequest`s: named questions that its own Qt files ask, which the
-  application passes on without knowing them.
+  application passes on without knowing them;
+- `PagePattern`s: paper to choose for a page. A pattern declares its settings,
+  in the order and groups it wants, and combines plain, ruled, grid, hex and
+  dot lattices from their values. Controls, previews, storage, undo, export and
+  snapping are shared, and the built-in patterns use the same description.
+  Settings with the same key (`spacing`, `rule`) keep their value when the
+  pattern changes. [Two-tone](../plugins/two-tone/src/lib.rs) is a complete one.
 
 **Qt part** (`qt/plugin.cmake`, optional): QML and C++ files, and which
 [slots](slots.md) they fill. The arguments are at the top of
@@ -112,9 +118,10 @@ size, a toolbar group or the number of buttons is no reason for another one.
 | layers | Layer commands, panel rows and live viewports | The document owns layer state. |
 | text, diagram, wireframe, table | One kind of content each | Diagram and wireframe build on text. |
 | media | Images, PDF, audio and video, and the resource list | Decoding and system permissions stay in its adapters. |
+| two-tone | One page pattern with fine and bold lines | An experiment, in the development and tablet review compositions only. |
 | wheel, sidebar | The tool popup and the anchored sidebar | Both read shared tool descriptions and settings. |
 | control | The server that canvas-mcp talks to | Not in the shipped application. |
 
-Paper patterns, document colors and replay are shared mechanisms of the
+The basic paper lattices, document colors and replay are shared mechanisms of the
 kernel. Tool order, pins and default bindings belong to the plugin that owns
 the tools.

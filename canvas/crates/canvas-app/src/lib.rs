@@ -406,6 +406,7 @@ pub unsafe extern "C" fn canvas_plugin_request(id:*const c_char,input:*const c_c
     })
 }
 mod page_output;
+mod page_pattern;
 mod saved_views;
 mod notebook_resources;
 // Keep composition policy out of geometry and object identity. The
@@ -654,6 +655,18 @@ fn save_page_snapshot(path:&std::path::Path,label:&NotebookLabel,page:PageId,doc
     else {Err("invalid first page".into())}
 }
 
+impl Session{
+    fn set_layout(&mut self,notebook:&Notebook,layout:PageLayout)->Result<()>{
+        notebook.set_active_layout(self.page.id,layout)?;
+        if layout!=self.page.layout{self.mark_recording_partial("notebook page layout changed during recording");}
+        self.page.layout=layout;
+        self.live=None;
+        self.invocation=None;
+        self.editor.set_paper_grid(layout.capture_grid());
+        Ok(())
+    }
+}
+
 fn page_wire(page:PageInfo)->Value{
     let grid=page.layout.paper.grid();
     let [x,y]=grid.spacing();
@@ -682,11 +695,12 @@ fn page_layout(input:&Value,base:PageLayout)->Result<PageLayout>{
 #[no_mangle]
 pub extern "C" fn canvas_notebook_pages()->*mut c_char{
     result_string(|| {
-        let (book, label, active, clipboard, deleted, too_large) = session(|s| Ok((s.notebook.clone(), s.label.clone(), s.page,
+        let (book, label, active, active_pattern, clipboard, deleted, too_large) = session(|s| Ok((s.notebook.clone(), s.label.clone(), s.page,
+            s.editor.document().paint_catalog().page_pattern.as_ref().map(|p| p.id.clone()),
             s.page_clipboard.as_ref().map(PageClipboard::wire), s.deleted_pages.as_ref().map(DeletedPages::len), s.delete_too_large)))?;
         let pages = match book {
             Some(book) => book.catalog()?.pages,
-            None => vec![PageEntry{id:active.id,layout:active.layout,title:String::new(),bookmarked:false,hidden:false}],
+            None => vec![PageEntry{id:active.id,layout:active.layout,title:String::new(),bookmarked:false,hidden:false,pattern:None}],
         };
         Ok(json!({"id":label.id,"title":label.title,"active":active.id.get().to_string(),"clipboard":clipboard,"restorable":deleted.unwrap_or(0),"delete_too_large":too_large,
             "pages":pages.into_iter().map(|page|{
@@ -694,6 +708,8 @@ pub extern "C" fn canvas_notebook_pages()->*mut c_char{
                 wire["title"]=page.title.into();
                 wire["bookmarked"]=page.bookmarked.into();
                 wire["hidden"]=page.hidden.into();
+                // The open page may have unsaved changes.
+                wire["page_pattern"]=if page.id==active.id{active_pattern.clone()}else{page.pattern}.into();
                 wire
             }).collect::<Vec<_>>()}))
     })
@@ -773,13 +789,7 @@ pub unsafe extern "C" fn canvas_notebook_page_action(input:*const c_char)->bool{
             if s.awaiting_first_save{s.save()?;}
             let notebook=s.notebook.clone().ok_or("notebook has not been saved")?;
             if action=="layout"{
-                let layout=layout.unwrap();
-                notebook.set_active_layout(s.page.id,layout)?;
-                if layout!=s.page.layout{s.mark_recording_partial("notebook page layout changed during recording");}
-                s.page.layout=layout;
-                s.live=None;
-                s.invocation=None;
-                s.editor.set_paper_grid(layout.capture_grid());
+                s.set_layout(&notebook,layout.unwrap())?;
                 return Ok(true)
             }
             if let Some(to)=move_to{

@@ -67,6 +67,9 @@ pub enum ParameterKind {
     NumberList{min:f64,max:f64,max_count:usize},
     Color{choices:Vec<(&'static str,[u8;3])>},
     NamedColorSlot,
+    /// A paint of the page: null mixes it from the paper, this much towards
+    /// the opposite tone. Otherwise a fixed color or a document color.
+    PagePaint{contrast:f64},
     Choice{choices:Vec<(&'static str,Value)>},
     /// The same choice semantics, with contributed compact presentation.
     /// Older clients can still consume the ordinary label/value pairs.
@@ -132,6 +135,11 @@ impl Parameter{
         parameter.kind=ParameterKind::NamedColorSlot;
         parameter
     }
+    pub fn page_paint(key:&'static str,label:&'static str,contrast:f64)->Self{
+        let mut parameter=Self::choice(key,label,Value::Null,vec![]).quick("");
+        parameter.kind=ParameterKind::PagePaint{contrast};
+        parameter
+    }
     pub fn number(key:&'static str,label:&'static str,default:f64,min:f64,max:f64,choices:&[f64])->Self{
         Self{key,label,description:None,compact:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],snap_marks:false,advanced:false,visible_when:None}
     }
@@ -150,6 +158,10 @@ impl Parameter{
     pub fn quick(mut self,icon:&'static str)->Self{self.quick=true;self.icon=Some(icon);self}
     pub fn compact_caption(mut self,label:&'static str,unit:&'static str)->Self{
         self.compact=Some(CompactParameter{label:Some(label),unit:Some(unit),choices:vec![]});
+        self
+    }
+    pub fn unit(mut self,unit:&'static str)->Self{
+        self.compact.get_or_insert(CompactParameter{label:None,unit:None,choices:vec![]}).unit=Some(unit);
         self
     }
     pub fn compact_choices(mut self,choices:&[&'static str])->Self{
@@ -178,12 +190,15 @@ impl Parameter{
     }
     pub fn advanced(mut self)->Self{self.advanced=true;self}
     pub fn integer(mut self)->Self{self.integer=true;self}
+    pub(crate) fn accepts(&self,value:&Value)->bool{self.valid(value)}
     fn valid(&self,v:&Value)->bool{
         match &self.kind{
             ParameterKind::Number{min,max,..}=>v.as_f64().is_some_and(|n|n.is_finite()&&n>=*min&&n<=*max&&(!self.integer||n.fract()==0.)),
             ParameterKind::Range{min,max}=>serde_json::from_value::<[f64;2]>(v.clone()).is_ok_and(|[a,b]|a.is_finite()&&b.is_finite()&&a>=*min&&b<=*max&&a<=b),
             ParameterKind::NumberList{min,max,max_count}=>v.as_array().is_some_and(|values|values.len()<=*max_count&&values.iter().all(|v|v.as_f64().is_some_and(|n|n.is_finite()&&n>=*min&&n<=*max))),
             ParameterKind::NamedColorSlot=>v.as_str().is_some_and(|key|key.is_empty()||validate_named_color_key(key).is_ok()),
+            ParameterKind::PagePaint{..}=>v.is_null()||serde_json::from_value::<PaperPaint>(v.clone())
+                .is_ok_and(|paint|paint.slot.is_none_or(|key|validate_named_color_key(&key).is_ok())),
             ParameterKind::Color{..}=>serde_json::from_value::<[u8;3]>(v.clone()).is_ok(),
             ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().any(|(_,x)|x==v),
         }
@@ -191,7 +206,7 @@ impl Parameter{
     fn choices(&self)->Vec<(String,Value)>{
         match &self.kind{
             ParameterKind::Number{choices,..}=>choices.iter().map(|n|(n.to_string(),json!(n))).collect(),
-            ParameterKind::Range{..}|ParameterKind::NumberList{..}|ParameterKind::NamedColorSlot=>vec![],
+            ParameterKind::Range{..}|ParameterKind::NumberList{..}|ParameterKind::NamedColorSlot|ParameterKind::PagePaint{..}=>vec![],
             ParameterKind::Color{choices}=>choices.iter().map(|(l,c)|(l.to_string(),json!(c))).collect(),
             ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().map(|(l,v)|(l.to_string(),v.clone())).collect(),
         }

@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "name": "two-tone-pattern",
+  "description": "Use a page pattern from a plugin in the quick strip and the pattern editor. Its settings, colors and undo work like those of a built-in pattern.",
+  "window": [
+    1280,
+    800
+  ],
+  "steps": [
+    {
+      "do": "tool",
+      "tool": "phenix.ink.pen"
+    },
+    {
+      "do": "click",
+      "control": "notebooksActionsButton",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "sidebarWidthGrip",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-pattern",
+      "with": "pen"
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-2",
+      "with": "touch"
+    },
+    {
+      "do": "expect",
+      "note": "a built-in pattern",
+      "state": {
+        "paper.id": "grid"
+      }
+    },
+    {
+      "do": "screenshot",
+      "name": "grid-editor"
+    },
+    {
+      "do": "click",
+      "control": "pagePatternChoice-5",
+      "with": "pen"
+    },
+    {
+      "do": "expect",
+      "note": "the plugin's pattern takes over the spacing",
+      "state": {
+        "paper.id": "phenix.two-tone",
+        "paper.layers": 2,
+        "drawing": false
+      }
+    },
+    {
+      "do": "screenshot",
+      "name": "two-tone-editor"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-pattern",
+      "with": "mouse"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-rule",
+      "with": "pen"
+    },
+    {
+      "do": "click",
+      "control": "pageColorSwatch-20",
+      "with": "pen"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-bold",
+      "with": "touch"
+    },
+    {
+      "do": "click",
+      "control": "pageColorSwatch-12",
+      "with": "touch"
+    },
+    {
+      "do": "screenshot",
+      "name": "two-tone-color"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-bold",
+      "with": "touch"
+    },
+    {
+      "do": "click",
+      "control": "quickNotebook-every",
+      "with": "pen"
+    },
+    {
+      "do": "screenshot",
+      "name": "two-tone-strip"
+    },
+    {
+      "do": "click",
+      "control": "pagePatternSetting-bold",
+      "with": "mouse"
+    },
+    {
+      "do": "screenshot",
+      "name": "two-tone-from-editor"
+    },
+    {
+      "do": "key",
+      "key": "Escape"
+    },
+    {
+      "do": "key",
+      "key": "Ctrl+Z"
+    },
+    {
+      "do": "key",
+      "key": "Ctrl+Z"
+    },
+    {
+      "do": "key",
+      "key": "Ctrl+Z"
+    },
+    {
+      "do": "expect",
+      "note": "undo returns to the built-in pattern",
+      "state": {
+        "paper.id": "grid",
+        "paper.layers": 1,
+        "objects.count": 0
+      }
+    }
+  ]
+}

@@ -117,7 +117,7 @@ pub unsafe extern "C" fn canvas_page_output_scene(snapshot: *mut CanvasPageOutpu
         packet["page"] = page_wire(snapshot.info);
         let catalog = doc.paint_catalog();
         packet["paper_rgb"] = json!(catalog.paper.as_ref().map(|p| p.resolve(doc.named_palette())));
-        packet["pattern_rgb"] = json!(catalog.pattern.as_ref().map(|p| p.resolve(doc.named_palette())));
+        packet["pattern_layers"] = crate::page_pattern::painted_layers(&editor, &snapshot.info.layout);
         geometry_packet(packet, geometry)
     })
 }

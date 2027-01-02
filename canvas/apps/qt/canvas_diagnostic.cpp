@@ -132,7 +132,7 @@ QJsonObject CanvasItem::visibleState()const{
         {"view",QJsonObject{{"scale",viewScale()},{"rotation",viewRotation()},{"offset",m_view.value(QStringLiteral("offset"))}}},
         {"page",QJsonObject{{"active",m_pages.value(QStringLiteral("active")).toString()},{"count",pages.size()},
             {"visible_count",int(visiblePages)}}},
-        {"paper",QJsonObject{{"pattern",pagePaperStyle().value("pattern").toInt()},
+        {"paper",QJsonObject{{"id",m_pagePattern.value("active").toString()},{"layers",displayPaper().layers().size()},{"pattern",pagePaperStyle().value("pattern").toInt()},
             {"color",effectivePaperColor().name()},
             {"authored",!documentPaint().value("catalog").toMap().value("paper").toMap().isEmpty()}}},
         {"interaction",QJsonArray::fromStringList(m_interaction.keys())},

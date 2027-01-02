@@ -184,9 +184,12 @@ pub(super) fn read_catalog(db: &Connection) -> Result<PageCatalog> {
     let hidden = if has_hidden_column(db)? { "hidden" } else { "0" };
     let mut query = db.prepare(&format!(
         "SELECT id, CASE WHEN octet_length(layout)<=?1 THEN layout END,
-                CASE WHEN octet_length(title)<=?2 THEN title END, bookmarked, {hidden}
+                CASE WHEN octet_length(title)<=?2 THEN title END, bookmarked, {hidden},
+                CASE WHEN octet_length(data)<=?4 AND json_valid(data)
+                     AND json_type(data,'$.paint_catalog.page_pattern.id')='text'
+                     THEN json_extract(data,'$.paint_catalog.page_pattern.id') END
          FROM page ORDER BY position,id LIMIT ?3"))?;
-    let mut rows = query.query(params![MAX_LAYOUT, MAX_TITLE * 4, MAX_PAGES + 1])?;
+    let mut rows = query.query(params![MAX_LAYOUT, MAX_TITLE * 4, MAX_PAGES + 1, MAX_ROW])?;
     let mut pages = Vec::new();
     while let Some(row) = rows.next()? {
         if pages.len() == MAX_PAGES {
@@ -198,6 +201,7 @@ pub(super) fn read_catalog(db: &Connection) -> Result<PageCatalog> {
             title: row.get(2)?,
             bookmarked: row.get(3)?,
             hidden: row.get(4)?,
+            pattern: row.get::<_, Option<String>>(5)?.filter(|id| id.len() <= 128),
         });
     }
     if !pages.iter().any(|page| page.id == active && !page.hidden) {

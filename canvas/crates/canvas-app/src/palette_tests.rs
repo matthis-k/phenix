@@ -122,7 +122,7 @@ fn named_active_preset_switch_reverses_paper_and_preview_without_changing_author
                 ("Day".into(),palette(&[("A","Ink",RED),("C","Paper",[250,240,208])])?),
                 ("Night".into(),palette(&[("A","Ink",GREEN),("C","Paper",[36,56,91])])?),
             ])),
-            active:Some(active.into()),paper:Some(canvas_core::PaperPaint{slot:Some("C".into()),fallback:[255;3]}),pattern:None,
+            active:Some(active.into()),paper:Some(canvas_core::PaperPaint{slot:Some("C".into()),fallback:[255;3]}),pattern:None,page_pattern:None,
         })
     };
     let samples=[PointerSample::new(Point::new(10.,20.),0.7),PointerSample::new(Point::new(60.,27.),0.8)];

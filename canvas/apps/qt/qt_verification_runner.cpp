@@ -5185,7 +5185,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                     // rotated/panned view, including negative coordinates.
                     const auto view=QTransform::fromTranslate(90,60).rotate(27).scale(1.5,1.5);
                     const QRectF sampleBounds(0,0,200,180);
-                    Style probe;probe.pattern=Pattern::Dots;probe.x=24.;probe.y=16.;
+                    Layer probe;probe.pattern=Pattern::Dots;probe.x=24.;probe.y=16.;
                     int dotted=0,lined=0;
                     bool expectedMark=false;
                     auto inspectDot=[&](QPointF p){
@@ -5249,7 +5249,7 @@ std::optional<int> runCanvasVerification(const QStringList &args, SystemAppearan
                                                                -frame.width()/3,-frame.height()/3);
                         const auto applied=canvas_paper::Style::fromPreferences(style.toVariantMap());
                         if(applied.color!=QColor("#384c6a"))return 8;
-                        const int delta=applied.mark().red()-applied.color.red();
+                        const int delta=canvas_paper::Layer{}.on(applied.color).red()-applied.color.red();
                         int marks=0,base=0;
                         for(int y=region.top();y<=region.bottom();++y)
                             for(int x=region.left();x<=region.right();++x)

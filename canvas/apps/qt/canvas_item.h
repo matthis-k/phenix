@@ -278,8 +278,9 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QVariantMap pagePaperStyle READ pagePaperStyle NOTIFY paperStyleChanged)
     Q_PROPERTY(qreal systemBottomInset READ systemBottomInset NOTIFY systemBottomInsetChanged)
     Q_PROPERTY(QColor effectivePaperColor READ effectivePaperColor NOTIFY paperAppearanceChanged)
-    Q_PROPERTY(QColor automaticPatternColor READ automaticPatternColor NOTIFY paperAppearanceChanged)
-    Q_PROPERTY(QColor patternColor READ patternColor NOTIFY paperAppearanceChanged)
+    // The patterns on offer with their settings, the one on this page, its
+    // values and the lattices they give.
+    Q_PROPERTY(QVariantMap pagePattern READ pagePattern NOTIFY pagePatternChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
@@ -448,8 +449,7 @@ public:
         return {{"paper",m_defaultPaper.name()},{"pencil",m_defaultPencil.name()},{"pasteboard",pageDeskColor().name()}};
     }
     QColor effectivePaperColor() const {return effectivePaper().color;}
-    QColor automaticPatternColor() const {return effectivePaper().automaticMark();}
-    QColor patternColor() const {return effectivePaper().mark();}
+    QVariantMap pagePattern() const {return m_pagePattern;}
     // Ephemeral display-only paper. Never change document paint, palette
     // policy, page thumbnails, undo history, or autosave during a drag.
     Q_INVOKABLE void previewPaperColor(const QColor &color){
@@ -464,22 +464,37 @@ public:
         setFillColor(m_sheet.isEmpty()?displayPaper().color:pageDeskColor());
         repaintDocumentPaint();
     }
-    Q_INVOKABLE void previewPatternColor(const QColor &color){
-        if(!m_open||!color.isValid()||color.alpha()!=255||m_previewRule==color)return;
-        m_previewRule=color;
-        repaintDocumentPaint();
+    // A pattern with some settings changed: its values and lattices.
+    Q_INVOKABLE QVariantMap pagePatternWith(const QString &id,const QVariantMap &settings) const {
+        return m_open?object(canvas_page_pattern_preview(id.toUtf8().constData(),payload(settings).constData())).toVariantMap():QVariantMap();
     }
     // Same contract as the color preview: shown, never stored.
-    Q_INVOKABLE void previewPaperStyle(const QVariantMap &values){
-        const auto next=canvas_paper::Style::fromPreferences(values);
-        if(!m_open||(m_previewGrid&&*m_previewGrid==next))return;
-        m_previewGrid=next;
+    Q_INVOKABLE void previewPagePattern(const QString &id,const QVariantMap &settings){
+        const auto shown=pagePatternWith(id,settings);
+        if(!shown.contains("layers"))return;
+        const auto layers=canvas_paper::Layer::list(QJsonArray::fromVariantList(shown.value("layers").toList()));
+        if(m_previewLayers&&*m_previewLayers==layers)return;
+        m_previewLayers=layers;
         repaintDocumentPaint();
     }
     Q_INVOKABLE void clearPatternPreview(){
-        if(!m_previewGrid&&!m_previewRule.isValid())return;
-        m_previewGrid.reset();m_previewRule=QColor();
+        if(!m_previewLayers)return;
+        m_previewLayers.reset();
         repaintDocumentPaint();
+    }
+    Q_INVOKABLE bool setPagePattern(const QString &id,const QVariantMap &settings){
+        if(!m_open)return false;
+        if(m_pageExportBusy)return fail(tr("Wait for the export before changing pages."));
+        cancel();
+        if(!canvas_set_page_pattern(id.toUtf8().constData(),payload(settings).constData()))
+            return fail(nativeGestureError("Could not change the page pattern","Invalid pattern settings"));
+        m_hover={};
+        refreshPages();
+        refreshDocumentPaint();
+        changed();
+        repaintDocumentPaint();
+        emit toolSettingsChanged();
+        return true;
     }
     void setPaletteDrawingDefaults(const QVariantMap &values) {
         const QColor paper(values.value("paper").toString()),pencil(values.value("pencil").toString());
@@ -1010,7 +1025,14 @@ public:
         if(next==m_paper&&custom==m_customDevicePaper)return true;
         const auto oldDevice=devicePaperColor();
         const bool changedGrid=next.pattern!=m_paper.pattern||next.x!=m_paper.x||next.y!=m_paper.y;
-        if(m_open&&changedGrid&&!applyPageAction({{"action","layout"},{"pattern",int(next.pattern)},{"x",next.x},{"y",next.y}}))return false;
+        if(m_open&&changedGrid){
+            const auto id=m_pagePattern.value("patterns").toList().value(int(next.pattern)).toMap().value("id").toString();
+            QVariantMap settings;
+            if(next.pattern==canvas_paper::Pattern::Ruled)settings["spacing"]=next.y/UnitsPerMillimetre;
+            else if(next.pattern==canvas_paper::Pattern::Hex)settings["spacing"]=next.x/UnitsPerMillimetre;
+            else if(next.pattern!=canvas_paper::Pattern::Plain)settings={{"width",next.x/UnitsPerMillimetre},{"height",next.y/UnitsPerMillimetre}};
+            if(!setPagePattern(id,settings))return false;
+        }
         m_paper=next;m_customDevicePaper=custom;
         invalidatePagePreview();
         refreshDevicePaper(oldDevice);
@@ -1372,7 +1394,7 @@ public:
             p->setClipPath(sheet,Qt::IntersectClip);
             p->fillPath(sheet,displayPaper().color);
         }
-        if(const auto shown=displayPaper();shown.pattern!=canvas_paper::Pattern::Plain && !m_hybrid)
+        if(const auto shown=displayPaper();!shown.layers().isEmpty() && !m_hybrid)
             canvas_paper::paint(p,shown,view,boundingRect());
         p->setWorldTransform(view, true);
         QSet<QString> hidden;
@@ -1449,6 +1471,7 @@ signals:
     void documentPaintChanged();
     void paperAppearanceChanged();
     void paperStyleChanged();
+    void pagePatternChanged();
     void devicePaperChanged();
     void notebookPagesChanged();
     void documentToItemChanged();
@@ -1867,6 +1890,7 @@ private:
             m_paper.y=page.value("y").toDouble();
             break;
         }
+        refreshPagePattern();
         syncPaperFill();
         emit paperStyleChanged();
         emit notebookPagesChanged();
@@ -2020,16 +2044,13 @@ private:
     canvas_paper::Style effectivePaper() const {
         auto style=m_paper;
         style.color=m_documentPaper.isValid()?m_documentPaper:devicePaperColor();
-        style.rule=m_documentRule;
+        style.contributed=m_patternLayers;
         return style;
     }
     canvas_paper::Style displayPaper() const {
         auto style=effectivePaper();
         if(m_previewPaper.isValid())style.color=m_previewPaper;
-        if(m_previewRule.isValid())style.rule=m_previewRule;
-        if(m_previewGrid){
-            style.pattern=m_previewGrid->pattern;style.x=m_previewGrid->x;style.y=m_previewGrid->y;
-        }
+        if(m_previewLayers)style.contributed=m_previewLayers;
         return style;
     }
     // Request a complete item paint after the new background and scene
@@ -2038,15 +2059,28 @@ private:
         update(boundingRect().toAlignedRect());
         if(window())window()->update();
     }
+    void refreshPagePattern(){
+        const auto next=object(canvas_page_pattern());
+        const auto values=next.toVariantMap();
+        if(values==m_pagePattern)return;
+        m_pagePattern=values;
+        m_patternLayers.reset();
+        if(next.contains("layers"))m_patternLayers=canvas_paper::Layer::list(next.value("layers").toArray());
+        if(!m_pages.isEmpty()&&m_pages.value("active").isValid()){
+            // The page list names the pattern of each page.
+            const auto pages=object(canvas_notebook_pages()).toVariantMap();
+            if(!pages.isEmpty()&&pages!=m_pages){m_pages=pages;emit notebookPagesChanged();}
+        }
+        emit pagePatternChanged();
+    }
     bool refreshDocumentPaint(){
         const auto data=object(canvas_document_paint());
         const auto next=data.toVariantMap();
         if(next==m_documentPaint)return false;
         const auto rgb=data.value("paper_rgb").toArray();
         m_documentPaper=rgb.size()==3?QColor(rgb[0].toInt(),rgb[1].toInt(),rgb[2].toInt()):QColor();
-        const auto rule=data.value("pattern_rgb").toArray();
-        m_documentRule=rule.size()==3?QColor(rule[0].toInt(),rule[1].toInt(),rule[2].toInt()):QColor();
         m_documentPaint=next;
+        refreshPagePattern();
         queuePaletteForeground();
         syncPaperFill();
         update();
@@ -3597,7 +3631,7 @@ private:
         };
         auto *paper=static_cast<QSGSimpleRectNode*>(retain("paper",[&]{return new QSGSimpleRectNode;}));
         paper->setRect(boundingRect());paper->setColor(displayPaper().color);
-        if(const auto shown=displayPaper();shown.pattern!=canvas_paper::Pattern::Plain) {
+        if(const auto shown=displayPaper();!shown.layers().isEmpty()) {
             auto *marks=static_cast<canvas_paper::SceneMarks*>(retain("paper-marks",[]{return new canvas_paper::SceneMarks;}));
             marks->sync(shown,view,boundingRect());
         }
@@ -4106,8 +4140,8 @@ private:
     canvas_paper::Style m_paper;
     QVariantMap m_documentPaint;
     QColor m_previewPaper;
-    std::optional<canvas_paper::Style> m_previewGrid;
-    QColor m_previewRule,m_documentRule;
+    QVariantMap m_pagePattern;
+    std::optional<QList<canvas_paper::Layer>> m_patternLayers,m_previewLayers;
     QColor m_documentPaper,m_defaultPaper,m_defaultPencil,m_pageDesk=QColor("#666b75");
     bool m_customDevicePaper=false;
     quint64 m_paperAppearanceRevision=0;

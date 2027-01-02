@@ -2619,6 +2619,7 @@ ApplicationWindow {
                         width:inkThumbnail.paintedWidth;height:inkThumbnail.paintedHeight
                         color:"transparent";border.width:1;border.color:root.uiIndicator
                     }
+                    // The sheet until its picture is ready. The label names the pattern.
                     Canvas {
                         visible:inkThumbnail.status!==Image.Ready
                         id:paperIcon
@@ -2627,33 +2628,11 @@ ApplicationWindow {
                         readonly property real ar:finite?modelData.width_mm/modelData.height_mm:1.28
                         width:Math.min(parent.width,parent.height*ar)
                         height:Math.min(parent.height,parent.width/ar)
-                        property int pattern:modelData.pattern||0
-                        onPatternChanged:requestPaint()
                         onPaint:{
                             const c=getContext("2d")
                             c.clearRect(0,0,width,height)
                             c.fillStyle=root.uiSurface
                             c.fillRect(1,1,width-2,height-2)
-                            c.strokeStyle=root.uiOutline
-                            c.fillStyle=root.uiIndicator
-                            c.save()
-                            c.beginPath();c.rect(4,4,width-8,height-8);c.clip()
-                            if(pattern===4){
-                                for(let y=7;y<height;y+=7)for(let x=7;x<width;x+=7)c.fillRect(x,y,1,1)
-                            }else if(pattern===3){
-                                c.beginPath()
-                                for(let y=6;y<height+6;y+=6)for(let x=3;x<width+6;x+=12){
-                                    const dx=(Math.floor(y/6)%2)*6
-                                    c.moveTo(x+dx,y);c.lineTo(x+dx+3,y-3);c.lineTo(x+dx+8,y-3);c.lineTo(x+dx+11,y)
-                                }
-                                c.stroke()
-                            }else if(pattern>0){
-                                c.beginPath()
-                                for(let y=7;y<height;y+=7){c.moveTo(4,y);c.lineTo(width-4,y)}
-                                if(pattern===2)for(let x=7;x<width;x+=7){c.moveTo(x,4);c.lineTo(x,height-4)}
-                                c.stroke()
-                            }
-                            c.restore()
                             c.strokeStyle=root.uiIndicator
                             if(!finite)c.setLineDash([3,3])
                             c.strokeRect(1,1,width-2,height-2)
@@ -2716,6 +2695,7 @@ ApplicationWindow {
             onTapped:{pageFilters.close();filterEntry.triggered()}
         }
     }
+    PagePatternModel {id:pagePatternModel;services:root;surface:canvas}
     NotebookPageMenu {
         id:pageActions
         objectName:"notebookPageActions"
@@ -2723,6 +2703,7 @@ ApplicationWindow {
         services:root
         surface:canvas
         book:pagePicker
+        patternSource:pagePatternModel
         tones:notebookTones
         rightDock:root.dockX>0.5
         onRenameRequested:id=>renamePage.begin(false,id)
@@ -3143,7 +3124,8 @@ ApplicationWindow {
                     })
                 }
                 function patternLabel(page){
-                    return [qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")][page.pattern||0]||qsTr("Plain")
+                    const patterns=pagePatternModel.patterns
+                    return (patterns.find(p=>p.id===page.page_pattern)||patterns[page.pattern||0])?.label||""
                 }
                 function compactSheetLabel(page){
                     if(!(page.width_mm>0))return qsTr("Infinite")
@@ -3325,9 +3307,8 @@ ApplicationWindow {
                     visible:fileMenu.quick
                     Layout.fillWidth:true;Layout.fillHeight:true
                     services:root
-                    paperStyle:root.paperStyle
+                    patternSource:pagePatternModel
                     paper:canvas.effectivePaperColor
-                    rule:canvas.patternColor
                     page:pagePicker.pages[pagePicker.index]
                     sizeLabel:page?pagePicker.compactSheetLabel(page).replace("DIN ","DIN\n"):""
                     position:pagePicker.index+1
@@ -3336,8 +3317,6 @@ ApplicationWindow {
                     activeSection:pageActions.opened&&pageActions.direct?pageActions.section:""
                     justClosed:pageActions.justClosed
                     onEditRequested:(section,anchor)=>pageActions.toggleEditor(section,anchor)
-                    onSpacingPreviewed:style=>canvas.previewPaperStyle(style)
-                    onSpacingCommitted:style=>{root.applyPaperStyle(style,false);canvas.clearPatternPreview()}
                     onAddRequested:pagePicker.addPage()
                     onAddSizeRequested:anchor=>pagePicker.addPageAndChooseSize(anchor)
                     onPagesRequested:root.requestSidebar("notebook-expanded")
@@ -5019,19 +4998,34 @@ ApplicationWindow {
         property string slot:""
         property real originalX:32
         property real originalY:32
+        readonly property var patternId:pagePatternModel.patterns[paperPattern.currentIndex]?.id||""
+        // Plugin patterns have their settings in the page menu only.
+        readonly property bool spaced:["ruled","grid","hex","dots"].includes(patternId)
+        readonly property bool uneven:patternId==="grid"||patternId==="dots"
+        function toUnits(mm){return Math.round((mm??32*25.4/96)*96/25.4)}
+        // Only what was edited, in the pattern's own terms.
+        function spacingPatch(){
+            const mm=box=>box.value*25.4/96
+            if(!spaced)return {}
+            if(!uneven){
+                const box=patternId==="ruled"?paperY:paperX
+                return box.value===(box===paperX?originalX:originalY)?{}:{spacing:mm(box)}
+            }
+            return Object.assign({},paperX.value===originalX?{}:{width:mm(paperX)},paperY.value===originalY?{}:{height:mm(paperY)})
+        }
         function begin(colorOnly=false){
             returnToNotebook=pagePicker.opened
             returnNotebookMode=root.sidebarPresentation.mode
             pageColorOnly=!!colorOnly
-            originalX=root.paperStyle.x;originalY=root.paperStyle.y
-            paperPattern.currentIndex=root.paperStyle.pattern
+            paperPattern.currentIndex=pagePatternModel.index
             customPaper.checked=root.paperStyle.customColor
             const authored=canvas.documentPaint.catalog?.paper
             slot=authored&&authored.slot?authored.slot:""
             documentColor=!!authored
             paperColor.text=authored?root.hex(authored.fallback):root.paperStyle.color
-            paperX.value=Math.round(root.paperStyle.x)
-            paperY.value=Math.round(root.paperStyle.y)
+            const at=pagePatternModel.values
+            paperX.value=toUnits(at.width??at.spacing);paperY.value=toUnits(at.height??at.spacing)
+            originalX=paperX.value;originalY=paperY.value
             open()
         }
         desiredWidth:380
@@ -5059,29 +5053,29 @@ ApplicationWindow {
                     visible:!paperSettings.pageColorOnly
                     Accessible.name:"Paper pattern"
                     columns:3
-                    model:[qsTr("Plain"),qsTr("Ruled"),qsTr("Grid"),qsTr("Hex"),qsTr("Dots")]
+                    model:pagePatternModel.patterns.map(p=>p.label)
                 }
                 GridLayout {
                     columns:2
-                    visible:!paperSettings.pageColorOnly&&paperPattern.currentIndex>0
+                    visible:!paperSettings.pageColorOnly&&paperSettings.spaced
                     Label {
                         visible:paperX.visible
-                        text:paperPattern.currentIndex===3?"Hex side length":"Horizontal spacing"
+                        text:paperSettings.patternId==="hex"?"Hex side length":"Horizontal spacing"
                     }
                     SpinBox {
                         id:paperX
                         objectName:"paperX"
-                        Accessible.name:paperPattern.currentIndex===3?"Hex side length":"Horizontal spacing"
-                        visible:paperPattern.currentIndex>1
-                        editable:true;from:8;to:512
+                        Accessible.name:paperSettings.patternId==="hex"?"Hex side length":"Horizontal spacing"
+                        visible:paperSettings.patternId!=="ruled"
+                        editable:true;from:paperSettings.uneven?8:12;to:paperSettings.uneven?512:151
                     }
-                    Label{visible:paperY.visible;text:paperPattern.currentIndex===1?"Line spacing":"Vertical spacing"}
+                    Label{visible:paperY.visible;text:paperSettings.patternId==="ruled"?"Line spacing":"Vertical spacing"}
                     SpinBox {
                         id:paperY
                         objectName:"paperY"
-                        Accessible.name:paperPattern.currentIndex===1?"Line spacing":"Vertical spacing"
-                        visible:paperPattern.currentIndex!==3
-                        editable:true;from:8;to:512
+                        Accessible.name:paperSettings.patternId==="ruled"?"Line spacing":"Vertical spacing"
+                        visible:paperSettings.patternId!=="hex"
+                        editable:true;from:paperSettings.uneven?8:12;to:paperSettings.uneven?512:151
                     }
                 }
                 UtilitySection {text:qsTr("PAPER COLOR");Layout.leftMargin:0}
@@ -5135,11 +5129,12 @@ ApplicationWindow {
                                 draft.paper=paper
                                 if(!canvas.setDocumentPaint(draft))return
                             }
-                            if(!paperSettings.pageColorOnly&&!root.applyPaperStyle({pattern:paperPattern.currentIndex,
+                            const spacing=paperSettings.spacingPatch()
+                            if(!paperSettings.pageColorOnly&&(paperSettings.patternId!==pagePatternModel.activeId||Object.keys(spacing).length>0)&&
+                                !canvas.setPagePattern(paperSettings.patternId,spacing))return
+                            if(!paperSettings.pageColorOnly&&!root.applyPaperStyle(Object.assign({},root.paperStyle,{
                                 customColor:paperSettings.documentColor?root.paperStyle.customColor:customPaper.checked,
-                                color:paperSettings.documentColor?root.paperStyle.color:paperColor.text,
-                                x:paperX.value===Math.round(paperSettings.originalX)?paperSettings.originalX:paperX.value,
-                                y:paperY.value===Math.round(paperSettings.originalY)?paperSettings.originalY:paperY.value},true))return
+                                color:paperSettings.documentColor?root.paperStyle.color:paperColor.text}),true))return
                             paperSettings.close()
                         }
                     }
