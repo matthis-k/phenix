@@ -2,7 +2,7 @@
 use crate::{Collection, skill::Skill};
 use phenix_plugin::{Contribution, PluginSet};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -112,17 +112,6 @@ impl Library {
     /// The others, which the user starts.
     pub fn of_user(&self) -> String {
         lines(self.skills.values().filter(|skill| skill.only_user))
-    }
-
-    /// The skills that the user started in a message: a line begins with `/`
-    /// and the name.
-    pub fn started(&self, text: &str) -> BTreeSet<String> {
-        text.lines()
-            .filter_map(|line| line.trim_start().strip_prefix('/'))
-            .filter_map(|line| line.split_whitespace().next())
-            .filter(|name| self.skills.contains_key(*name))
-            .map(str::to_owned)
-            .collect()
     }
 }
 

@@ -368,10 +368,6 @@ fn test_skills() -> phenix_skills::Collection {
     const PLAN: &str = "---\nname: plan\ndescription: Plan it\ndisable-model-invocation: true\n\
                         ---\nCall the Skill tool with \"ask\".";
     const ASK: &str = "---\nname: ask\ndescription: Use when unsure\n---\nAsk one question.";
-    let skills = &[
-        ("plan", &[("SKILL.md", PLAN)][..]),
-        ("ask", &[("SKILL.md", ASK)]),
-    ];
     const ALL: &[(&str, phenix_skills::Files)] = &[
         ("plan", &[("SKILL.md", PLAN)]),
         ("ask", &[("SKILL.md", ASK)]),
@@ -2165,10 +2161,5 @@ fn a_chat_loads_the_skill_that_the_user_started_and_the_ones_that_it_names() {
     let named = |index: usize| (&uses[index]["skill"], &uses[index]["named_by_user"]);
     assert_eq!(named(0), (&json!("plan"), &json!(true)));
     assert_eq!(named(1), (&json!("ask"), &json!(false)));
-    assert!(
-        uses[2]["problem"]
-            .as_str()
-            .unwrap()
-            .contains("only the user")
-    );
+    assert_eq!(uses[2]["loaded"], false);
 }

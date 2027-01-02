@@ -95,10 +95,15 @@ impl Folder {
             Self::Embedded(_, files) => found.extend(files.iter().map(|(name, _)| (*name).into())),
             Self::Directory(path) => walk(path, Path::new(""), &mut found),
         }
-        found.retain(|name: &String| name != SKILL && name != "agents/openai.yaml");
+        found.retain(|name: &String| !is_known(name));
         found.sort();
         found
     }
+}
+
+/// The skill itself, and what only Codex reads.
+fn is_known(file: &str) -> bool {
+    [SKILL, "agents/openai.yaml"].contains(&file)
 }
 
 /// Links to directories are not followed, so this ends.
@@ -111,7 +116,7 @@ fn walk(root: &Path, below: &Path, found: &mut Vec<String>) {
         let path = below.join(entry.file_name());
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             walk(root, &path, found);
-        } else if let Some(path) = path.to_str() {
+        } else if let Some(path) = path.to_str().filter(|path| !is_known(path)) {
             found.push(path.to_owned());
         }
         if found.len() > MAX_LISTED {
@@ -135,20 +140,47 @@ fn split(text: &str) -> Option<(&str, &str)> {
     None
 }
 
-pub fn valid_name(name: &str) -> bool {
-    let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-    !name.is_empty() && name.len() <= 64 && name.bytes().all(allowed)
+fn in_name(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
+}
+
+/// What may be skills that a message starts: a line begins with `/` and the name.
+pub fn started(text: &str) -> impl Iterator<Item = &str> {
+    let lines = text.lines();
+    lines.filter_map(|line| {
+        let line = line.trim_start().strip_prefix('/')?;
+        let end = line.find(|c| !in_name(c)).unwrap_or(line.len());
+        // Not a path or another word.
+        let word = line[end..].starts_with(|c: char| c == '/' || c == '_' || c.is_alphanumeric());
+        (end > 0 && !word).then(|| &line[..end])
+    })
+}
+
+/// Many published skills have a description with an unquoted `: `, which is no
+/// valid YAML. Other programs accept it, so take such lines as they are.
+fn header(text: &str) -> Result<Header, serde_yaml_ng::Error> {
+    serde_yaml_ng::from_str(text).or_else(|error| {
+        let quoted = text.lines().map(|line| match line.split_once(": ") {
+            Some((key, value)) if key.chars().all(in_name) && value.contains(": ") => {
+                format!("{key}: {}\n", serde_json::Value::from(value.trim()))
+            }
+            _ => format!("{line}\n"),
+        });
+        serde_yaml_ng::from_str(&quoted.collect::<String>()).map_err(|_| error)
+    })
 }
 
 impl Skill {
     pub fn read(folder: Folder) -> Result<Self, String> {
         let failed = |problem: String| format!("{}: {problem}", folder.place());
         let text = folder.read(SKILL).map_err(failed)?;
-        let (header, instructions) =
+        let (front, instructions) =
             split(&text).ok_or_else(|| failed(format!("{SKILL} has no front matter")))?;
-        let header: Header =
-            serde_yaml_ng::from_str(header).map_err(|error| failed(error.to_string()))?;
-        if !valid_name(&header.name) || header.name != folder.name() {
+        let header = header(front).map_err(|error| failed(error.to_string()))?;
+        if header.name.is_empty()
+            || !header.name.chars().all(in_name)
+            || header.name != folder.name()
+        {
             let problem =
                 "the name has lowercase letters, digits and -, and is also that of the folder";
             return Err(failed(problem.into()));
@@ -265,6 +297,14 @@ mod tests {
         let folded = read("---\nname: a-skill\ndescription: >\n  One\n  two.\n---\nx").unwrap();
         assert_eq!(folded.description, "One two.");
         assert!(!folded.only_user);
+        let loose = read("---\nname: a-skill\ndescription: Use when: x\n---\nx").unwrap();
+        assert_eq!(loose.description, "Use when: x");
+    }
+
+    #[test]
+    fn a_line_of_a_message_starts_a_skill() {
+        let text = "/one, now\n see /two\n  /three\n/four/five\n/six_x\n/Seven\n/";
+        assert_eq!(started(text).collect::<Vec<_>>(), ["one", "three"]);
     }
 
     #[test]
@@ -317,6 +357,10 @@ mod tests {
         ] {
             assert!(skill.file(file).is_err(), "{file}");
         }
+        for index in 0..MAX_LISTED {
+            fs::write(root.join(format!("a-skill/sub/{index}")), "").unwrap();
+        }
+        assert!(skill.load().unwrap().contains(" and more"));
         fs::remove_dir_all(root).unwrap();
     }
 }

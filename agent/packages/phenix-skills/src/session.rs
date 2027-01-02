@@ -1,5 +1,5 @@
 //! The tool that loads skills, and what a model knows about them before.
-use crate::{Collection, Options, library, library::Library};
+use crate::{Collection, Options, library, library::Library, skill};
 use phenix_agent::{
     UserPrompt, conversation::Conversation, model::context::Skill as Instructions, tools::Tool,
 };
@@ -68,17 +68,10 @@ impl Shelf {
 
     fn note(&self, session: &str, messages: &[Message]) {
         let user = messages.iter().filter(|m| m.origin == Origin::User);
-        let texts: Vec<_> = user
-            .map(|message| &*message.prompt.text)
-            .filter(|text| text.contains('/'))
-            .collect();
-        if texts.is_empty() {
-            return;
-        }
-        let Ok(library) = self.library() else { return };
-        let names = texts.iter().flat_map(|text| library.started(text));
+        let names = user.flat_map(|message| skill::started(&message.prompt.text));
         let mut started = lock(&self.started);
-        started.entry(session.into()).or_default().extend(names);
+        let started = started.entry(session.into()).or_default();
+        started.extend(names.map(str::to_owned));
     }
 
     fn named(&self, session: &str, skill: &str) -> bool {
@@ -179,11 +172,16 @@ impl SessionPlugin for Skills {
         let tool = Tool::new(SKILL, move |mut load: Load| {
             load.name = load.name.trim().trim_start_matches('/').to_owned();
             let loaded = shelf.load(&session, &load);
-            // Without the text, so the log stays free of what skills say.
+            // The model may write anything as a name, and the log has no messages.
+            let known = shelf
+                .library()
+                .is_ok_and(|all| all.find(&load.name).is_ok());
+            let name = known.then_some(&load.name);
+            let file = loaded.is_ok().then_some(&load.file);
             service.record(&json!({
-                "type": "skill", "session": session.id, "skill": load.name, "file": load.file,
+                "type": "skill", "session": session.id, "skill": name, "file": file,
                 "named_by_user": shelf.named(&session.id, &load.name),
-                "problem": loaded.as_ref().err(),
+                "loaded": loaded.is_ok(),
             }));
             loaded
         })
