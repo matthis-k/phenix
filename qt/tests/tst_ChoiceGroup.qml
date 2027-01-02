@@ -21,6 +21,7 @@ Item {
         ChoiceGroup { id: inLayout; model: ["One", "Two"]; touchTarget: 48; Layout.fillWidth: true }
         Item { Layout.fillHeight: true }
     }
+    SignalSpy { id: hovered; target: group; signalName: "hoveredChoice" }
     SignalSpy { id: activated; target: group; signalName: "activated" }
 
     TestCase {
@@ -48,6 +49,16 @@ Item {
             group.currentIndex = 3;
             compare(group.currentValue, "d");
             verify(cell(3).selected && !cell(1).selected);
+        }
+        function test_hoverFollowsTheCell() {
+            for (const index of [0, 1])
+                cell(index).hoverEnabled = true;
+            mouseMove(cell(0));
+            mouseMove(cell(1));
+            compare(hovered.signalArguments.map(a => a[0]).filter(i => i >= 0), [0, 1]);
+            compare(group.hoveredIndex, 1);
+            mouseMove(group, group.width - 2, group.height - 2);
+            compare(group.hoveredIndex, -1);
         }
         function test_keepsItsHeightInATallLayout() {
             compare(inLayout.height, inLayout.implicitHeight);

@@ -100,26 +100,26 @@ ColumnLayout {
                         id:box
                         readonly property var setting:cell.modelData
                         // Whole numbers inside, one decimal outside.
-                        readonly property int scale:setting.integer?1:10
+                        readonly property int steps:setting.integer?1:10
                         objectName:"pagePatternSetting-"+setting.key
                         Accessible.name:setting.compact?.unit?qsTr("%1 in %2").arg(setting.label).arg(setting.compact.unit):setting.label
                         enabled:panel.editable
                         Layout.fillWidth:true;Layout.minimumWidth:0
                         implicitHeight:panel.services.touchTarget
-                        from:Math.ceil(setting.kind.min*scale);to:Math.floor(setting.kind.max*scale)
+                        from:Math.ceil(setting.kind.min*steps);to:Math.floor(setting.kind.max*steps)
                         stepSize:setting.integer?1:5;editable:true
-                        value:Math.round(panel.source.values[setting.key]*scale)
-                        textFromValue:(value,locale)=>Number(value/scale).toLocaleString(locale,"f",setting.integer?0:1)
+                        value:Math.round(panel.source.values[setting.key]*steps)
+                        textFromValue:(value,locale)=>Number(value/steps).toLocaleString(locale,"f",setting.integer?0:1)
                         valueFromText:(text,locale)=>{
-                            try{return Math.round(Number.fromLocaleString(locale,text.trim())*scale)}catch(e){return box.value}
+                            try{return Math.round(Number.fromLocaleString(locale,text.trim())*steps)}catch(e){return box.value}
                         }
                         validator:DoubleValidator{
                             bottom:box.setting.kind.min;top:box.setting.kind.max
                             decimals:box.setting.integer?0:1;notation:DoubleValidator.StandardNotation
                         }
                         onValueModified:{
-                            panel.source.store({[setting.key]:value/scale})
-                            value=Qt.binding(()=>Math.round(panel.source.values[setting.key]*scale))
+                            panel.source.store({[setting.key]:value/steps})
+                            value=Qt.binding(()=>Math.round(panel.source.values[setting.key]*steps))
                         }
                     }
                 }

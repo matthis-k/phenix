@@ -48,6 +48,48 @@ fn a_contributed_pattern_is_undoable_and_refuses_foreign_settings() -> Result<()
     assert_eq!(current(&s).0.id, "ruled");
     s.editor.redo();
     assert_eq!(current(&s).0.id, TWO_TONE);
+    // The same number in another form is no edit.
+    s.dirty = false;
+    set(&mut s, TWO_TONE, &json!({"every": 4}))?;
+    assert!(!s.dirty);
+    Ok(())
+}
+
+#[test]
+fn undo_returns_through_every_pattern_to_the_first() -> Result<()> {
+    let mut s = open("way-back")?;
+    ruled(&mut s)?;
+    set(&mut s, TWO_TONE, &json!({"spacing": 10.}))?;
+    set(&mut s, "dots", &json!({}))?;
+    set(&mut s, "dots", &json!({"height": 20.}))?;
+    let sides = |s: &Session| { let v = current(s).1; [v["width"].as_f64().unwrap().round(), v["height"].as_f64().unwrap().round()] };
+    assert_eq!((current(&s).0.id, sides(&s)), ("dots", [10., 20.]));
+    set(&mut s, "plain", &json!({}))?;
+    assert_eq!(s.editor.read("phenix.geometry.construct.line").paper_lattice().configuration().0, PaperPattern::Plain as u32);
+    for expected in ["dots", "dots", TWO_TONE, "ruled"] {
+        s.editor.undo();
+        assert_eq!(current(&s).0.id, expected);
+    }
+    assert!((current(&s).1["spacing"].as_f64().unwrap() - 7.).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn saved_values_of_another_version_are_fitted_and_exported() -> Result<()> {
+    let mut s = open("version")?;
+    ruled(&mut s)?;
+    let bold = json!({"slot": null, "fallback": [20, 20, 200]});
+    let mut catalog = s.editor.document().paint_catalog().clone();
+    catalog.page_pattern = Some(StoredPattern { id: TWO_TONE.into(), values: json!({"every": 40, "bold": bold, "glow": 1}) });
+    s.editor.set_paint_catalog(catalog)?;
+    s.dirty = true;
+    s.save()?;
+    let page = s.notebook.as_ref().unwrap().active_page()?;
+    let editor = Editor::new(page.document, canvas_standard::contributions()?)?;
+    let (pattern, values) = shown(&editor, &page.info.layout);
+    assert_eq!((pattern.id, &values["every"], &values["bold"]), (TWO_TONE, &json!(10.), &bold));
+    let layers = painted_layers(&editor, &page.info.layout);
+    assert_eq!((layers.as_array().unwrap().len(), &layers[1]["rgb"]), (2, &json!([20, 20, 200])));
     Ok(())
 }
 
@@ -92,6 +134,8 @@ fn a_missing_plugin_leaves_its_pattern_in_the_page() -> Result<()> {
     assert_eq!(saved.active_page()?.document.paint_catalog().page_pattern, Some(stored));
     assert_eq!(saved.catalog()?.pages[0].pattern.as_deref(), Some("someone.else"));
     set(&mut s, "dots", &json!({}))?;
-    assert!(s.editor.document().paint_catalog().page_pattern.is_none(), "choosing another pattern replaces it");
+    assert_eq!(current(&s).0.id, "dots", "choosing another pattern replaces it");
+    s.editor.undo();
+    assert_eq!(s.editor.document().paint_catalog().page_pattern.as_ref().unwrap().id, "someone.else");
     Ok(())
 }

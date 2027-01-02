@@ -270,6 +270,8 @@ let
         source=${pluginSource.sourceFor reviewPlugins}
         suffix="-review"
         export PHENIX_ANDROID_ISOLATED_REVIEW=ON
+        export PHENIX_ANDROID_REVIEW_PACKAGE=dev.phenix.canvas.tabletreview
+        export PHENIX_ANDROID_REVIEW_LABEL="Phenix Canvas Review"
       fi
       export PHENIX_QT_ANDROID_BUILD_DIR="$PWD/build/qt-android-$abi$suffix"
       export PHENIX_QT_ANDROID_DIST_DIR="$PWD/dist$suffix"

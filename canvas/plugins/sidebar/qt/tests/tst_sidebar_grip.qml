@@ -13,6 +13,8 @@ Item {
         property int dockX: 0
         property int sidebarCapacity: 480
         property bool sidebarResizing: false
+        property bool canvasTouched: false
+        function canvasHasContact() { return canvasTouched }
         property bool sidebarUtility: false
         property real sidebarExtent: 0
         property real previewStop: 0
@@ -57,6 +59,7 @@ Item {
             api.sidebarCapacity=480
             api.sidebarUtility=false
             api.dockX=0
+            api.canvasTouched=false
         }
         function test_tapStepsAndReturnsToQuick() {
             for(const side of [0,1]){
@@ -101,6 +104,9 @@ Item {
                 compare(api.sidebarExtent,68,"the mouse keeps the narrow strip")
                 compare(tap(side?45:-25,240),68,"nothing extra over the sidebar")
                 compare(tap(beside,340),68,"only next to the pill")
+                api.canvasTouched=true
+                compare(tap(beside,240),68,"a hand on the page keeps the page")
+                api.canvasTouched=false
                 compare(tap(beside,240),120,"a finger may land beside the pill")
                 const sign=side?-1:1
                 touchEvent(grip).press(0,grip,beside,240).commit()

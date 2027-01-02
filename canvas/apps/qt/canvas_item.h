@@ -985,6 +985,10 @@ public:
     Q_INVOKABLE bool deleteNotebookPages(const QStringList &ids){
         return changeNotebookPage({{"action","delete_pages"},{"ids",ids}});
     }
+    // Why the last deletion failed: only then is a final one worth offering.
+    Q_INVOKABLE bool notebookDeletionTooLarge()const{
+        return object(canvas_notebook_pages()).value("delete_too_large").toBool();
+    }
     // For pages that are too large to keep for an undo.
     Q_INVOKABLE bool deleteNotebookPagesForever(const QStringList &ids){
         return changeNotebookPage({{"action","delete_pages"},{"ids",ids},{"permanent",true}});
@@ -994,7 +998,9 @@ public:
     }
     Q_INVOKABLE void forgetDeletedNotebookPages(){
         if(!m_open||m_pages.value("restorable").toInt()==0)return;
-        if(applyPageAction({{"action","forget_deleted_pages"}}))m_pages["restorable"]=0;
+        // This runs on a timer. It changes no page, so the stroke or pinch
+        // in progress and a running export go on.
+        if(canvas_notebook_page_action(payload(QVariantMap{{"action","forget_deleted_pages"}}).constData()))m_pages["restorable"]=0;
     }
     Q_INVOKABLE bool setNotebookPagesHidden(const QStringList &ids,bool hidden){
         return changeNotebookPage({{"action","hide_pages"},{"ids",ids},{"hidden",hidden}});
@@ -1002,6 +1008,7 @@ public:
     Q_INVOKABLE bool clearNotebookPageClipboard(){
         return changeNotebookPage({{"action","clear_page_clipboard"}});
     }
+    Q_INVOKABLE bool hasContact()const{return m_drawing||m_touchContacts;}
     Q_INVOKABLE bool setNotebookPageSize(QVariantMap options){
         options["action"]="layout";
         const bool wasInfinite=m_sheet.isEmpty();
@@ -1018,10 +1025,13 @@ public:
         if(next==m_paper&&custom==m_customDevicePaper)return true;
         const auto oldDevice=devicePaperColor();
         const bool changedGrid=next.pattern!=m_paper.pattern||next.x!=m_paper.x||next.y!=m_paper.y;
-        if(m_open&&changedGrid&&!applyPageAction({{"action","layout"},{"pattern",int(next.pattern)},{"x",next.x},{"y",next.y}}))return false;
         if(m_open&&changedGrid){
-            auto catalog=m_documentPaint.value("catalog").toMap();
-            if(catalog.remove("page_pattern")&&!setDocumentPaint(catalog))return false;
+            const auto id=m_pagePattern.value("patterns").toList().value(int(next.pattern)).toMap().value("id").toString();
+            QVariantMap settings;
+            if(next.pattern==canvas_paper::Pattern::Ruled)settings["spacing"]=next.y/UnitsPerMillimetre;
+            else if(next.pattern==canvas_paper::Pattern::Hex)settings["spacing"]=next.x/UnitsPerMillimetre;
+            else if(next.pattern!=canvas_paper::Pattern::Plain)settings={{"width",next.x/UnitsPerMillimetre},{"height",next.y/UnitsPerMillimetre}};
+            if(!setPagePattern(id,settings))return false;
         }
         m_paper=next;m_customDevicePaper=custom;
         invalidatePagePreview();

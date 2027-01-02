@@ -1,7 +1,7 @@
 //! Notebook page clipboard and management orchestration. Storage and ordering
 //! rules belong to canvas-core; the session owns transient clipboard state.
 use super::*;
-use canvas_core::notebook::PageCopies;
+use canvas_core::notebook::{CopyTooLarge, PageCopies};
 
 #[derive(Debug)]
 pub(super) enum PageClipboard {
@@ -75,10 +75,15 @@ pub(super) fn apply(s: &mut Session, action: &str, input: &Value) -> Result<bool
     }
     let contributions = canvas_standard::contributions()?;
     let prepare = |page: Page| Ok((page.info, Editor::new(page.document, contributions)?));
+    let mut deletion = None;
     if action == "delete_pages" {
+        s.delete_too_large = false;
         // Without a copy the deletion is final, which the caller must ask for.
-        let copy = book.pages_to_delete(active, outgoing, &ids);
-        s.deleted_pages = if input["permanent"] == true { copy.ok() } else { Some(copy?) };
+        if input["permanent"] != true {
+            let copy = book.pages_to_delete(active, outgoing, &ids);
+            s.delete_too_large = copy.as_ref().is_err_and(|error| error.is::<CopyTooLarge>());
+            deletion = Some(copy?);
+        }
     }
     let replacement = match action {
         "hide_pages" => book.set_pages_hidden_prepared(active, outgoing, &ids, hidden.unwrap(), prepare)?,
@@ -96,10 +101,59 @@ pub(super) fn apply(s: &mut Session, action: &str, input: &Value) -> Result<bool
     if let Some((page, editor)) = replacement { s.install_page(page, editor); }
     if action == "restore_pages" { s.deleted_pages = None; }
     if action == "delete_pages" {
+        // A failed deletion leaves the previous one undoable.
+        s.deleted_pages = deletion;
         s.page_history.entries.retain(|(page, _, _)| !ids.contains(page));
         if matches!(s.page_clipboard.as_ref(), Some(PageClipboard::Cut(cut)) if cut.iter().any(|id| ids.contains(id))) {
             s.page_clipboard = None;
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deletion_can_be_undone_until_another_one_succeeds() -> Result<()> {
+        let file = std::env::temp_dir().join(format!("canvas-delete-undo-{}.canvas", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut s = Session::open(file.clone())?;
+        s.save()?;
+        let book = s.notebook.clone().unwrap();
+        let (first, mut ids) = (s.page.id, Vec::new());
+        for _ in 0..3 {
+            let page = book.append_page(s.page.id, None, PageLayout::default())?;
+            ids.push(page.info.id);
+            let editor = Editor::new(page.document, canvas_standard::contributions()?)?;
+            s.install_page(page.info, editor);
+        }
+        let wire = |ids: &[PageId]| json!({"ids": ids.iter().map(|id| id.get().to_string()).collect::<Vec<_>>()});
+        let order = || -> Result<Vec<PageId>> { Ok(book.catalog()?.pages.iter().map(|page| page.id).collect()) };
+        let all = order()?;
+        apply(&mut s, "delete_pages", &wire(&ids[..1]))?;
+        // Every page cannot go. The refusal keeps the earlier copy.
+        let everything = order()?;
+        assert!(apply(&mut s, "delete_pages", &wire(&everything)).is_err());
+        assert!(!s.delete_too_large);
+        apply(&mut s, "restore_pages", &json!({}))?;
+        assert_eq!(order()?, all);
+        assert!(apply(&mut s, "restore_pages", &json!({})).is_err());
+
+        // Only the last deletion comes back, and a final one not at all.
+        apply(&mut s, "delete_pages", &wire(&ids[..1]))?;
+        apply(&mut s, "delete_pages", &wire(&ids[1..2]))?;
+        apply(&mut s, "restore_pages", &json!({}))?;
+        assert_eq!(order()?, [first, ids[1], ids[2]]);
+        let mut last = wire(&ids[1..2]);
+        last["permanent"] = true.into();
+        apply(&mut s, "delete_pages", &last)?;
+        assert!(s.deleted_pages.is_none());
+        apply(&mut s, "delete_pages", &wire(&ids[2..]))?;
+        apply(&mut s, "forget_deleted_pages", &json!({}))?;
+        assert!(apply(&mut s, "restore_pages", &json!({})).is_err());
+        let _ = std::fs::remove_file(&file);
+        Ok(())
+    }
 }

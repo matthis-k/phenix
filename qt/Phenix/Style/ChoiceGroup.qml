@@ -24,6 +24,9 @@ ColumnLayout {
     readonly property var currentValue: valueAt(currentIndex)
     signal activated(int index)
     signal hoveredChoice(int index)
+    // Entering a cell can be reported before leaving the previous one.
+    property int hoveredIndex: -1
+    onHoveredIndexChanged: hoveredChoice(hoveredIndex)
 
     readonly property int count: model?.length ?? 0
     readonly property int perRow: {
@@ -103,7 +106,7 @@ ColumnLayout {
                         }
                     }
                     onClicked: root.activated(choiceIndex)
-                    onHoveredChanged: root.hoveredChoice(hovered ? choiceIndex : -1)
+                    onHoveredChanged: if (hovered) root.hoveredIndex = choiceIndex; else if (root.hoveredIndex === choiceIndex) root.hoveredIndex = -1
                     TapHandler {
                         acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
                         acceptedPointerTypes: PointerDevice.Pen | PointerDevice.Eraser

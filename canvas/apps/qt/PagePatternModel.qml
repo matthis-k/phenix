@@ -24,6 +24,9 @@ QtObject {
     readonly property var layers:shown.layers||[]
 
     onStateChanged:refresh()
+    // A draft belongs to the pattern and page it began on.
+    readonly property string subject:activeId+"/"+(surface.notebookPages.active||"")
+    onSubjectChanged:if(drafting)clear()
     Component.onCompleted:refresh()
     function refresh() {
         const next=state.patterns||[]
@@ -69,10 +72,10 @@ QtObject {
     function layerColor(layer,paper) {
         return layer.rgb?Qt.rgba(layer.rgb[0]/255,layer.rgb[1]/255,layer.rgb[2]/255,1):mixed(paper,layer.contrast)
     }
-    function text(setting,value) {
+    function text(setting,value,withUnit=true) {
         if(setting.kind.type==="choice")return setting.kind.choices.find(c=>c[1]===value)?.[0]||""
         const digits=setting.integer||value%1<.05||value%1>.95?0:1
         const number=Number(Number(value).toFixed(1)).toLocaleString(Qt.locale(),"f",digits)
-        return setting.compact?.unit?qsTr("%1 %2").arg(number).arg(setting.compact.unit):number
+        return withUnit&&setting.compact?.unit?qsTr("%1 %2").arg(number).arg(setting.compact.unit):number
     }
 }

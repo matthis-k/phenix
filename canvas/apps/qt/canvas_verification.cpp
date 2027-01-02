@@ -1055,6 +1055,18 @@ bool CanvasItem::inputScenario(const QString &name,const QString &path,const QSt
         handleTouch(QEvent::TouchCancel,{},{},turnTimestamp+10,Qt::NoModifier);
         ok &= check(!viewRotationGestureActive()&&!viewRotationSnapLatched()&&resetViewRotation()&&viewRotation()==0.,
             "ending a touch twist clears the level and keeps reset available");
+        // Fingers close together can twist far before the tap is ruled out.
+        handleTouch(QEvent::TouchBegin,{start,end},{},turnTimestamp+=500,Qt::NoModifier,pair(start,end,false));
+        double turnedBefore=0.,largestStep=0.;
+        for(double degrees=2.;degrees<=40.;degrees+=2.){
+            const auto [a,b]=makeTouchPair(degrees);
+            handleTouch(QEvent::TouchUpdate,{a,b},{},turnTimestamp+=8,Qt::NoModifier,pair(a,b,false));
+            largestStep=std::max(largestStep,std::abs(viewRotation()-turnedBefore));turnedBefore=viewRotation();
+        }
+        handleTouch(QEvent::TouchCancel,{},{},turnTimestamp+10,Qt::NoModifier);
+        ok &= check(turnedBefore>.1&&largestStep<2.5*canvas_zoom::degree,"the page starts to turn without a jump");
+        ok &= resetViewRotation();
+        canvas_view(R"({"offset":{"x":0,"y":0},"scale":1})");reload();
         setSnapViewRotation(false);
         const auto savedZoomPreference=snapViewZoom();
         setSnapViewZoom(true);

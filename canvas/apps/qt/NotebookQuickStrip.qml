@@ -20,6 +20,8 @@ ColumnLayout {
     required property bool editable
     // The editor that is open beside the strip, if any.
     property string activeSection:""
+    // The editor that the current press has just closed.
+    property string justClosed:""
     signal editRequested(string section, Item anchor)
     signal addRequested()
     signal addSizeRequested(Item anchor)
@@ -69,11 +71,14 @@ ColumnLayout {
             }
         }
         padding:0
-        onClicked:strip.editRequested(section,tile)
+        property bool closes:false
+        onPressed:closes=strip.justClosed===section
+        onClicked:if(!closes)strip.editRequested(section,tile)
         TapHandler {
             acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
             acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
             gesturePolicy:TapHandler.DragThreshold
+            onPressedChanged:if(pressed)tile.closes=strip.justClosed===tile.section
             onTapped:tile.click()
         }
     }
@@ -140,11 +145,15 @@ ColumnLayout {
                 visible:active
                 Layout.fillWidth:true;Layout.topMargin:4
                 sourceComponent:ColumnLayout {
+                    id:quickNumber
+                    // Outlives the last number for a moment when the pattern has none.
+                    property var setting
+                    Binding on setting {value:strip.slider;when:!!strip.slider;restoreMode:Binding.RestoreNone}
                     spacing:SettingGap.related
                     Label {
                         objectName:"quickNotebookSpacingValue"
                         Layout.fillWidth:true
-                        text:strip.slider.label+"\n"+numberSlider.shownText
+                        text:quickNumber.setting.label+"\n"+numberSlider.shownText
                         horizontalAlignment:Text.AlignHCenter
                         font.pixelSize:12;color:strip.services.uiOnSurface
                     }
@@ -153,7 +162,7 @@ ColumnLayout {
                         objectName:"quickNotebookSpacing"
                         services:strip.services
                         source:strip.patternSource
-                        setting:strip.slider
+                        setting:quickNumber.setting
                         editable:strip.editable
                         Layout.alignment:Qt.AlignHCenter
                         Layout.preferredWidth:strip.services.touchTarget;Layout.preferredHeight:116
@@ -173,8 +182,8 @@ ColumnLayout {
                     previewHeight:30
                     Label {
                         anchors.fill:parent
-                        text:valueTile.value.split(" ")[0]
-                        horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter
+                        text:strip.patternSource.text(valueTile.modelData,strip.patternSource.values[valueTile.modelData.key]??valueTile.modelData.default,false)
+                        horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight
                         font.pixelSize:18;color:strip.services.uiOnSurface
                     }
                 }

@@ -1,7 +1,8 @@
 //! Page patterns for the interface: what each one offers, the values of the
 //! open page, previews and changes. Built-in and contributed patterns look the
-//! same from here on. Only their storage differs: the page layout holds the
-//! built-in lattice, the document paint holds a contributed pattern.
+//! same from here on. Only their storage differs: the page layout holds a
+//! built-in lattice until the page gets a contributed pattern. From then on
+//! the document paint holds every choice, so that undo finds the way back.
 use super::*;
 use canvas_core::{built_in_patterns, edit_lattice, lattice_values, PagePattern, StoredPattern};
 
@@ -18,27 +19,36 @@ fn shown<'a>(editor: &'a Editor, layout: &PageLayout) -> (&'a PagePattern, Value
 }
 
 /// A pattern with edited values. Settings with the same key keep their value
-/// when the pattern changes. A built-in pattern also returns its lattice.
+/// when the pattern changes. An edit that belongs to the page layout also
+/// returns its lattice.
 fn edited<'a>(s: &'a Session, id: &str, patch: &Value) -> Result<(&'a PagePattern, Value, Option<PaperGrid>)> {
     let pattern = s.editor.contributions().page_pattern(id).ok_or("unknown page pattern")?;
     let patch = patch.as_object().ok_or("invalid pattern settings")?;
     pattern.resolve(&json!(patch))?;
     let (shown, mut values) = current(s);
     let Some(index) = built_in_patterns().iter().position(|p| p.id == id) else {
-        if shown.id != id { values = pattern.carry_over(&values); }
+        if shown.id != id { values = pattern.fit(&values); }
         values.as_object_mut().ok_or("invalid pattern settings")?.extend(patch.clone());
         return Ok((pattern, pattern.resolve(&values)?, None));
     };
+    let in_layout = match &s.editor.document().paint_catalog().page_pattern {
+        None => true,
+        // The layout stands in for a missing plugin. Its own settings can
+        // change, and choosing another pattern replaces the stored one.
+        Some(stored) => s.editor.contributions().page_pattern(&stored.id).is_none() && shown.id == id,
+    };
     let layout = s.page.layout.paper.grid();
+    let built_in = built_in_patterns().iter().any(|p| p.id == shown.id);
+    let from = if built_in { shown.first_lattice(&values).unwrap_or(layout) } else { layout };
     let mut change = json!(patch);
-    if built_in_patterns().iter().all(|p| p.id != shown.id) && !patch.contains_key("spacing") {
+    if !built_in && !patch.contains_key("spacing") {
         change["spacing"] = values["spacing"].clone();
     }
     let kind = PaperGrid::new(index as u32, 32., 32.).ok_or("invalid grid")?.pattern;
-    let grid = edit_lattice(layout, kind, &change).ok_or("invalid paper spacing")?;
+    let grid = edit_lattice(from, kind, &change).ok_or("invalid paper spacing")?;
     let mut next = lattice_values(grid);
     next["rule"] = patch.get("rule").or(values.get("rule")).cloned().unwrap_or_default();
-    Ok((pattern, next, Some(grid)))
+    if in_layout { Ok((pattern, next, Some(grid))) } else { Ok((pattern, pattern.resolve(&pattern.fit(&next))?, None)) }
 }
 
 pub(crate) fn painted_layers(editor: &Editor, layout: &PageLayout) -> Value {
@@ -91,9 +101,6 @@ fn set(s: &mut Session, id: &str, patch: &Value) -> Result<()> {
     let (_, values, grid) = edited(s, id, patch)?;
     let mut catalog = s.editor.document().paint_catalog().clone();
     if let Some(grid) = grid {
-        // A pattern whose plugin is missing stays until another one is chosen.
-        let replaced = current(s).0.id != id || s.editor.contributions().stored_pattern(s.editor.document()).is_some();
-        if replaced { catalog.page_pattern = None; }
         catalog.pattern = serde_json::from_value(values["rule"].clone())?;
         let layout = PageLayout { paper: PagePaper::new(grid, s.page.layout.paper.snap()), ..s.page.layout };
         if layout != s.page.layout {

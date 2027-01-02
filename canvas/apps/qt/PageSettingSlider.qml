@@ -26,9 +26,11 @@ CanvasStylusSlider {
     function commit() {
         if(!Number.isFinite(draft))return
         const value=draft
-        source.store({[setting.key]:value})
         draft=NaN
+        // A closed menu, another pattern or another page has dropped the draft.
+        if(source.drafting)source.store({[setting.key]:value})
     }
+    Component.onDestruction:if(Number.isFinite(draft))source.clear()
     enabled:editable
     padding:0;penInset:10
     focusPolicy:Qt.TabFocus

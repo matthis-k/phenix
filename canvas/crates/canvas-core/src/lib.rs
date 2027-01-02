@@ -910,8 +910,7 @@ impl Contributions {
                     PagePattern::KIND => {
                         let handle = snapshot.get::<PagePattern>(id).ok_or("invalid page pattern")?;
                         if result.page_pattern(id).is_some() { return Err(format!("ambiguous page pattern {id}").into()); }
-                        // Defaults must satisfy the pattern's own limits.
-                        handle.resolve(&Value::Null)?;
+                        handle.validate()?;
                         result.page_patterns.push(handle);
                     }
                     ToolCatalog::KIND => {
