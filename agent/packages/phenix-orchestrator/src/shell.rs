@@ -321,11 +321,10 @@ impl Terminal {
         let mut text = self.execute(script, &tree.path, &ends)?;
         // The host commits after the turn, and follows its own commits only.
         if tree.detach(&head)? {
-            text += &format!(
-                "\n\n[Phenix moved HEAD back and kept the files. It commits them to {} after your \
-                 turn, so do not commit or switch branches. A branch that you made does not get \
-                 your work: do not name it in your report.]",
-                tree.branch()
+            text.push_str(
+                "\n\n[Phenix moved HEAD back and kept the files. It commits them after your turn to \
+                 a branch of its own, so do not commit or switch branches. A branch that you made \
+                 does not get your work: do not name it in your report.]",
             );
         }
         if let Err(error) = saved {
@@ -351,8 +350,8 @@ impl SessionPlugin for Shell {
                 "It starts in your copy of the project, and works only while you are the one who \
                  writes. After your turn Phenix commits all files to a branch of its own, so do \
                  not commit, stash or switch branches. Phenix also saves the files before each \
-                 command. If one lost something, find the step with `git log --oneline -20 \
-                 worktree/saved` and get a file back with `git restore --source=COMMIT FILE`. \
+                 command, except ignored, secret and large ones. If one lost \
+                 something, find the step with `git log --oneline -40 worktree/saved` and get a file back with `git restore --source=COMMIT FILE`. \
                  `git restore FILE` alone drops everything you did to it in this turn."
                     .into(),
             ),

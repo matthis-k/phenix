@@ -2016,7 +2016,6 @@ fn chats_and_writing_agents_run_commands_where_they_work() {
     );
     assert_eq!(git(&project, &["show", &format!("{branch}:made")]), "hi\n");
     assert!(sent("writer").contains("restored"), "{}", sent("writer"));
-    assert!(sent("writer").contains(branch), "{}", sent("writer"));
     // Nothing of the output stays.
     let logs = fs::read_dir(&test.root).unwrap();
     let logs = logs.filter(|entry| entry.as_ref().unwrap().path().extension().is_some());

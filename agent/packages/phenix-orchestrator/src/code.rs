@@ -193,7 +193,11 @@ fn offer_in(
     };
     let rules = permissions.files.iter();
     let rules = rules.filter(|(_, access)| **access == Access::None);
-    let hidden: Vec<PathBuf> = rules.map(|(path, _)| path.clone()).collect();
+    let mut hidden: Vec<PathBuf> = rules.map(|(path, _)| path.clone()).collect();
+    if permissions.hides(&project) {
+        // The rule may be for a folder above it.
+        hidden.push(project.clone());
+    }
     let files = move || git::Files::of(&project, root.as_deref());
     let path = || {
         (
@@ -202,7 +206,7 @@ fn offer_in(
             false,
         )
     };
-    let searched = files.clone();
+    let (searched, unseen) = (files.clone(), hidden.clone());
     let parts = offer(
         parts,
         "code-search",
@@ -217,7 +221,7 @@ fn offer_in(
                 return Err("give a pattern".into());
             }
             let (found, more) =
-                searched()?.search(&pattern, below(&path)?, &hidden, FOUND, cancelled)?;
+                searched()?.search(&pattern, below(&path)?, &unseen, FOUND, cancelled)?;
             Ok(search(&found, more).into())
         },
     )?;
@@ -225,11 +229,12 @@ fn offer_in(
         parts,
         "code-size",
         "Measure the project's files: lines and nesting, the most nested files first. Shows \
-         where complex code may be.",
+         where complex code may be. Files that look like secrets are left out.",
         &[path()],
         move |Size { path }, cancelled| {
             let files = files()?;
-            Ok(size(files.root(), &files.list(below(&path)?)?, cancelled).into())
+            let listed = files.list(below(&path)?, &hidden)?;
+            Ok(size(files.root(), &listed, cancelled).into())
         },
     )
 }
@@ -281,7 +286,23 @@ mod tests {
         fs::write(path.join("credentials.rs"), "password\n").unwrap();
         assert_eq!(find("password", 99).0, "credentials.rs:1:password\n");
         assert!(files.search("(", ".", &[], 99, &|| false).is_err());
-        let text = size(&path, &files.list(".").unwrap(), &|| false);
+        let listed = files.list(".", &[path.join("credentials.rs")]).unwrap();
+        // Neither secrets nor what the user hides.
+        assert_eq!(listed, [".gitignore", "link", "new.rs", "file"]);
+        // A project can be a folder in a repository.
+        let folder = git::Files::of(&path.join("deep"), None).unwrap();
+        fs::write(path.join("deep/a"), "password\n").unwrap();
+        let unseen = |hidden: &str| {
+            let hidden = [path.join(hidden)];
+            let found = folder.search("password", ".", &hidden, 99, &|| false);
+            assert_eq!(
+                folder.list(".", &hidden).unwrap().is_empty(),
+                found.as_ref().unwrap().0.is_empty()
+            );
+            found.unwrap().0.is_empty()
+        };
+        assert!(unseen("deep/a") && unseen("deep") && !unseen("a"));
+        let text = size(&path, &listed, &|| false);
         assert!(text.contains("1      3  1 (2)  new.rs"), "{text}");
         assert!(
             !text.contains("link") && !text.contains("ignored\n"),

@@ -839,7 +839,8 @@ get none.
   keeps the files, because it commits them itself.
 - Before each command of an agent, Phenix saves the files of its worktree as a commit on
   `worktree/saved`, a ref that only this worktree has. The agent can get back what a
-  command of its own lost. Files that Git ignores are not saved.
+  command of its own lost. Not saved are files that Git ignores, and new ones that are
+  larger than 10 MB, have a name that suggests a secret or are in a repository of their own.
 
 `--permissions` takes a JSON file, in the editor
 `~/.config/phenix/permissions.json`. It works like the permissions of a user, for each kind
@@ -890,7 +891,8 @@ elsewhere install `phenix#phenix-agent-shell`. Then:
 - Programs that are not in nixpkgs or are unfree, and services, are not provided.
 
 Agents with files can also search them (`code-search`) and measure lines and nesting
-(`code-size`). Both leave out files that Git ignores.
+(`code-size`). Both leave out files that Git ignores, files whose names suggest secrets and
+what `--permissions` hides.
 
 A review that changes the project goes like this:
 
