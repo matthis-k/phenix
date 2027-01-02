@@ -76,7 +76,6 @@ function M.open(root)
   local function go(self, session_id)
     self.finish(function() agents.open(session_id) end)
   end
-  local function on_agent(_, row) return row ~= nil and row.session ~= nil end
   view.open({
     title = "Subagents",
     filetype = "phenix-agents",
@@ -89,13 +88,12 @@ function M.open(root)
       return { rows = shown }
     end,
     keys = {
-      { "<CR>", "open", function(self, row) if row and row.session then go(self, row.session) end end,
-        when = on_agent },
+      { "<CR>", "open", function(self, row) if row and row.session then go(self, row.session) end end },
       { "x", "stop", function(_, row)
         if not (row and row.session) then return end
         if waiting.waits(runtime.agent(row.session)) then waiting.choose(row.session)
         else runtime.cancel(row.session) end
-      end, when = on_agent },
+      end },
       { "o", "orchestrator", function(self) go(self, root) end },
       { "t", "timeline", function(self)
         self.finish(function() require("phenix_nvim.timeline").open(root) end)

@@ -254,15 +254,12 @@ function M.open(options)
     on_close = options.on_cancel,
     keys = {
       { "<CR>", "choose", choose },
-      { { "l", "<Right>" }, "open", go_in, help = "open, without choosing",
-        when = function(_, row) return row ~= nil and row.item.folder ~= nil end },
-      { { "l", "<Right>" }, options.variants, go_in, help = false,
-        when = function(_, row) return row ~= nil and row.item.entry ~= nil and row.item.entry.variants ~= nil end },
-      { { "h", "<Left>", "<BS>", "-" }, "back", back, when = function() return folder ~= nil end },
+      { { "l", "<Right>" }, "open, without choosing", go_in },
+      { { "h", "<Left>", "<BS>", "-" }, "back", back },
       { "x", options.remove and options.remove.label, function(_, row)
         local target = removable(row)
         if target then options.remove.run(target) end
-      end, when = function(_, row) return removable(row) ~= nil end },
+      end },
       { "r", "reload", function()
         if options.on_reload then options.on_reload(folder and folder.parent or folder) end
       end },

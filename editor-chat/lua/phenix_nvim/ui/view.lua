@@ -2,7 +2,7 @@
 --
 -- The caller owns plain state and says how it looks (`draw`) and what the keys
 -- do. The view owns the rest: size and place, which row is selected, the filter,
--- the hints, and that it ends exactly once. It knows nothing about chats.
+-- the list of keys, and that it ends exactly once. It knows nothing about chats.
 --
 --   local picked = {}
 --   view.open({
@@ -35,8 +35,6 @@ local MIN_WIDTH = 24
 local HELP = { [false] = "?", [true] = "g?" }
 local NAMES = { ["<CR>"] = "Enter", ["<Esc>"] = "Esc", ["<BS>"] = "Backspace", ["<Left>"] = "←", ["<Right>"] = "→",
   ["<Up>"] = "↑", ["<Down>"] = "↓", ["<Home>"] = "Home", ["<End>"] = "End" }
--- A window is not made wider than this only to show its keys.
-local MAX_FOR_HINTS = 60
 
 ---@class phenix.view.Frame
 ---@field rows phenix.Row[] with a `key` if the cursor can select them
@@ -45,13 +43,12 @@ local MAX_FOR_HINTS = 60
 ---@field page? string what these rows are; each page remembers its selected row
 ---@field start? string key of the row where a page starts, if the user selected none
 
----A key, its word for the footer if it deserves one, and what it does.
+---A key, its word in the list of keys, and what it does.
 ---@class phenix.view.Key
----@field [1] string|string[] the footer shows the first one
+---@field [1] string|string[]
 ---@field [2]? string
 ---@field [3] fun(view: phenix.View, row: phenix.Row?, count: integer)
----@field when? fun(view: phenix.View, row: phenix.Row?): boolean whether the footer shows it now
----@field help? string|false longer than the word in the footer; false if another entry explains the key
+---@field help? string instead of the word
 
 ---@class phenix.view.Options
 ---@field title string
@@ -313,43 +310,6 @@ function M.open(options)
 
   -- The frame ----------------------------------------------------------------
 
-  ---@return phenix.Chunk[]|string hints, integer wanted how wide all of them are
-  local function footer(width)
-    local row = placed and row_at(placed) or nil
-    local hints, used, wanted = {}, 1, 1
-    local function add(key, word)
-      local cells = vim.fn.strdisplaywidth(key .. word) + 4
-      if used + cells > width then return end
-      used = used + cells
-      vim.list_extend(hints, { { " " .. key .. " ", "Special" }, { word .. "  ", colors.MUTED } })
-    end
-    if view.filtering then
-      add("Enter", actions["<CR>"] and actions["<CR>"][2] or "keep")
-      add("↑↓", "move")
-      add("Esc", "clear filter")
-    else
-      local first, last = {}, { { "q", options.leave or "close" } }
-      if options.filter and #rows > 9 then table.insert(last, 1, { "/", "filter" }) end
-      for _, key in ipairs(ordered) do
-        if key[2] and (key.when == nil or key.when(view, row)) then
-          local lhs = type(key[1]) == "table" and key[1][1] or key[1]
-          first[#first + 1] = { NAMES[lhs] or lhs, key[2] }
-        end
-      end
-      local function total(list)
-        local cells = 1
-        for _, hint in ipairs(list) do cells = cells + vim.fn.strdisplaywidth(hint[1] .. hint[2]) + 4 end
-        return cells
-      end
-      wanted = total(first) + total(last) - 1
-      if wanted > width then table.insert(last, 1, { HELP[options.reading or false], "keys" }) end
-      -- The last ones matter more: how to leave, and how to see the others.
-      while #first > 0 and total(first) + total(last) - 1 > width do table.remove(first) end
-      for _, hint in ipairs(vim.list_extend(first, last)) do add(hint[1], hint[2]) end
-    end
-    return #hints > 0 and hints or "", wanted
-  end
-
   local function arrange(frame)
     local columns, lines = room()
     local bar = frame.bar and #frame.bar > 0 and 1 or 0
@@ -357,7 +317,6 @@ function M.open(options)
     if not width then
       width = math.max(MIN_WIDTH, size.width, vim.fn.strdisplaywidth(frame.title or options.title) + 4)
       for _, row in ipairs(rows) do width = math.max(width, rows_of.width(row) + 1) end
-      width = math.max(width, math.min(MAX_FOR_HINTS, (select(2, footer(math.huge)))))
     end
     -- It grows with its rows and never shrinks, or it would jump while filtering.
     if not height then height = math.max(1, size.height, #rows + bar) end
@@ -372,9 +331,7 @@ function M.open(options)
       row = math.max(0, math.floor((vim.o.lines - vim.o.cmdheight - tallest - 2) / 2)),
       col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
       title = " " .. rows_of.truncate(frame.title or options.title, math.max(1, width - 2)) .. " ",
-      title_pos = "left",
-      footer = footer(width),
-      footer_pos = "left",
+      title_pos = "center",
     }
     if not vim.deep_equal(config, shown) then
       shown = config
@@ -426,7 +383,6 @@ function M.open(options)
     if tail then target = near(#rows, -1) end
     placed = nil
     place(target or near(new_page and 1 or at, 1))
-    arrange({ title = frame.title, bar = bar })
   end
 
   function view.refresh()
@@ -473,7 +429,7 @@ function M.open(options)
   local function help()
     local listed, widest = {}, 0
     for _, key in ipairs(ordered) do
-      local words = key.help == nil and key[2] or key.help
+      local words = key.help or key[2]
       if words then
         local names = table.concat(vim.tbl_map(function(lhs) return NAMES[lhs] or lhs end,
           type(key[1]) == "table" and key[1] or { key[1] }), "  ")
@@ -623,21 +579,10 @@ function M.open(options)
   if options.sudden and not options.asked then deaf, all_deaf = now() + QUIET, true end
 
   vim.api.nvim_create_autocmd("CursorMoved", { group = group, buffer = view.buffer, callback = function()
-    if view.valid() then view.refresh_selection() end
+    if view.valid() then follow() end
   end })
   vim.api.nvim_create_autocmd("WinClosed", { group = group, pattern = tostring(view.win), once = true,
     callback = function() view.close() end })
-  function view.refresh_selection()
-    follow()
-    if shown then
-      local hints = footer(shown.width)
-      if not vim.deep_equal(hints, shown.footer) then
-        shown.footer = hints
-        vim.api.nvim_win_set_config(view.win, { footer = hints, footer_pos = "left" })
-      end
-    end
-  end
-
   function view.resized()
     if options.on_resize then options.on_resize(view) end
     view.refresh()

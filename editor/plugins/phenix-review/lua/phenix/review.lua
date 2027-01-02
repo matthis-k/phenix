@@ -778,7 +778,7 @@ local function help()
   -- The border is the user's 'winborder'; a title needs one.
   local bordered = vim.o.winborder ~= "" and vim.o.winborder ~= "none"
   local win = vim.api.nvim_open_win(buffer, true, { relative = "editor", style = "minimal",
-    title = bordered and " Review " or nil, width = width, height = #HELP, row = math.max(0, math.floor((vim.o.lines - #HELP - 3) / 2)),
+    title = bordered and " Review " or nil, title_pos = bordered and "center" or nil, width = width, height = #HELP, row = math.max(0, math.floor((vim.o.lines - #HELP - 3) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)) })
   vim.wo[win][0].winfixbuf = true
   for _, lhs in ipairs({ "q", "<Esc>", "g?" }) do

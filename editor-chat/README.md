@@ -148,8 +148,8 @@ in the chat, and you can send it again.
 
 ## Menus and questions
 
-All menus and questions have the same keys. The lower border names the ones
-that do something now, and `?` lists all.
+All menus and questions have the same keys. `?` lists them,
+with those that only this menu has. In the timeline, where `?` searches, it is `g?`.
 
 | Key | Action |
 | --- | --- |

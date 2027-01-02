@@ -37,7 +37,7 @@ return scenario("press the wrong keys in a menu", {
 
   -- It follows the size of the editor.
   resize(60, 16),
-  expect({ type = "text", text = "Enter choose", window = 0 }),
+  expect({ type = "text", text = "OpenCode Go ", window = 0 }),
   look(),
   resize(150, 40),
   keys("/glm", { interval_ms = 30 }),
