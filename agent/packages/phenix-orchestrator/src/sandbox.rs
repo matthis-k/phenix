@@ -7,6 +7,7 @@
 use crate::git;
 use phenix_sessions::{Access, Permissions, Service};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -95,6 +96,32 @@ fn hidden(service: &Service, projects: &[&Path]) -> Result<Vec<PathBuf>, String>
     Ok(found.filter_map(|path| path.canonicalize().ok()).collect())
 }
 
+/// A command could rename a directory above a hidden file, and the next command would
+/// find the file under a path without a rule. The kernel refuses to rename what
+/// is mounted, so mount these directories too.
+fn pin(rules: &mut Permissions) {
+    let limited = rules.files.iter();
+    let limited = limited.filter(|(path, access)| **access != Access::Write && path.exists());
+    let above: BTreeSet<PathBuf> = limited
+        .flat_map(|(path, _)| path.ancestors().skip(1))
+        .filter(|path| !matches!(rules.rule(path), Some((_, Access::None | Access::Read))))
+        .filter(|path| path.parent().is_some_and(can_change))
+        .map(Into::into)
+        .collect();
+    for path in above {
+        rules.files.entry(path).or_insert(Access::Write);
+    }
+}
+
+/// Whether this user may rename what is in a directory. In doubt, yes.
+fn can_change(directory: &Path) -> bool {
+    use rustix::fs::{Access, access};
+    !matches!(
+        access(directory, Access::WRITE_OK),
+        Err(rustix::io::Errno::ACCESS)
+    )
+}
+
 /// The start of a command in `directory`. The caller adds the program.
 pub fn command(
     service: &Service,
@@ -136,10 +163,13 @@ pub fn command(
         rules.files.insert(path, Access::Write);
     }
 
+    pin(&mut rules);
     let mut command = Command::new("bwrap");
     command
         // Without a view of its own, `/proc` leads to every file of other processes.
-        .args(["--unshare-pid", "--new-session", "--die-with-parent"]);
+        .args(["--unshare-pid", "--new-session", "--die-with-parent"])
+        // Root could otherwise undo the mounts.
+        .args(["--cap-drop", "ALL"]);
     if !rules.network {
         command.arg("--unshare-net");
     }

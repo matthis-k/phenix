@@ -353,6 +353,9 @@ fn permissions(root: &Path) -> Sandboxes {
         permissions
             .files
             .insert(project.join("notes"), Access::None);
+        permissions
+            .files
+            .insert(project.join("sub/deep"), Access::None);
     }
     checks.files.insert(project, Access::Read);
     checks.network = false;
@@ -2030,7 +2033,8 @@ fn chats_and_writing_agents_run_commands_where_they_work() {
 fn commands_and_checks_cannot_open_secrets() {
     let look = "cd \"$(git rev-parse --path-format=absolute --git-common-dir)/..\"; \
                 cat .env notes ../private /proc/$PPID/environ; echo; \
-                cat plain; touch made 2>&-; echo touch=$?; readlink /proc/self/ns/net";
+                cat plain; touch made 2>&-; echo touch=$?; mv sub moved 2>&-; echo move=$?; \
+                cat */deep/key; readlink /proc/self/ns/net";
     let test = Test::with_check("secrets", ("look", look), move |session, input| {
         match (session, input) {
             (MAIN, "go") => Act::Call("shell", json!(look)),
@@ -2045,7 +2049,9 @@ fn commands_and_checks_cannot_open_secrets() {
         }
     });
     let project = test.root.join("project");
+    fs::create_dir_all(project.join("sub/deep")).unwrap();
     for (name, text) in [
+        ("project/sub/deep/key", "HIDDEN"),
         ("project/.env", "HIDDEN"),
         ("project/notes", "HIDDEN"),
         ("private", "HIDDEN"),
@@ -2063,6 +2069,8 @@ fn commands_and_checks_cannot_open_secrets() {
         let text: String = own.map(|one| one.received.as_str()).collect();
         assert!(!text.contains("HIDDEN"), "{text}");
         assert!(text.contains("readable"), "{text}");
+        // Or the next command would find the key.
+        assert!(!text.contains("move=0"), "{text}");
         assert_eq!(text.contains("touch=0"), open, "{text}");
         assert_eq!(text.contains(network.to_str().unwrap()), open, "{text}");
     }
