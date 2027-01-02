@@ -13,6 +13,10 @@ use std::{
 };
 
 const PREFIX: &str = "phenix/";
+/// Only this worktree has it. Git also finds it as `worktree/saved`.
+const SAVED: &str = "refs/worktree/saved";
+/// Larger new files are not saved before each command.
+const SAVED_SIZE: u64 = 10 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 fn git(directory: &Path) -> Command {
@@ -104,6 +108,15 @@ const SECRETS: [&str; 43] = [
     "secrets.yml",
 ];
 
+/// Leaves out what looks like a secret, and these paths below the project.
+fn without(hidden: &[&Path]) -> Vec<String> {
+    let secrets = SECRETS.map(|name| format!(":(exclude,icase,glob)**/{name}"));
+    let hidden = hidden
+        .iter()
+        .map(|path| format!(":(exclude,literal){}", path.display()));
+    secrets.into_iter().chain(hidden).collect()
+}
+
 /// Files that suggest a secret and are not in Git, in a directory of a repository.
 /// What Git has is in every clone anyway, and hiding it would look like a change.
 pub fn untracked_secrets(directory: &Path) -> Result<Vec<PathBuf>, String> {
@@ -151,18 +164,29 @@ impl Files {
     }
 
     fn git(&self) -> Command {
-        let mut command = match self {
+        match self {
             Self::Project(path) => git(path),
             Self::Worktree(tree) => tree.git(),
-        };
-        // A path from a model is a path and no pattern.
-        command.arg("--literal-pathspecs");
-        command
+        }
     }
 
-    pub fn list(&self, path: &str) -> Result<Vec<String>, String> {
-        let options = ["--cached", "--others", "--exclude-standard", "-z", "--"];
-        let names = run(self.git().arg("ls-files").args(options).arg(path), None)?;
+    /// Arguments for a path, without secrets and what is below `hidden`. The path
+    /// from a model is a path and no pattern.
+    fn scope(&self, path: &str, hidden: &[PathBuf]) -> Vec<String> {
+        let hidden: Vec<_> = hidden
+            .iter()
+            .filter_map(|path| path.strip_prefix(self.project()).ok())
+            .collect();
+        let mut scope = vec!["--".into(), format!(":(literal){path}")];
+        scope.extend(without(&hidden));
+        scope
+    }
+
+    /// The files outside of `hidden`.
+    pub fn list(&self, path: &str, hidden: &[PathBuf]) -> Result<Vec<String>, String> {
+        let options = ["--cached", "--others", "--exclude-standard", "-z"];
+        let scope = self.scope(path, hidden);
+        let names = run(self.git().arg("ls-files").args(options).args(scope), None)?;
         Ok(names.split_terminator('\0').map(Into::into).collect())
     }
 
@@ -177,20 +201,12 @@ impl Files {
     ) -> Result<(String, bool), String> {
         let failed = |error: io::Error| format!("git: {error}");
         let options = ["-nIE", "--untracked", "--no-color", "--no-textconv"];
-        let mut command = match self {
-            Self::Project(path) => git(path),
-            Self::Worktree(tree) => tree.git(),
-        };
-        let mut child = command
+        let mut child = self
+            .git()
             .arg("grep")
             .args(options)
-            // The path from the model is a path and no pattern.
-            .args(["-e", pattern, "--", &format!(":(literal){path}")])
-            .args(SECRETS.map(|name| format!(":(exclude,icase,glob)**/{name}")))
-            .args(hidden.iter().filter_map(|path| {
-                let path = path.strip_prefix(self.project()).ok()?;
-                Some(format!(":(exclude,top,literal){}", path.display()))
-            }))
+            .args(["-e", pattern])
+            .args(self.scope(path, hidden))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -439,6 +455,79 @@ impl Worktree {
         let commit = self.head()?;
         self.advance(&before, &commit)?;
         Ok(Some(commit))
+    }
+
+    /// Remember the files as they are, without changing `HEAD`, a branch or what is
+    /// staged. Each call adds a commit, so the log names every step. Leaves out new
+    /// files that are large or look like a secret, and repositories in this one.
+    /// The caller makes sure that nothing else writes here.
+    pub fn save(&self, message: &str) -> Result<(), String> {
+        let index = self.git_directory.join("saved-index");
+        // A program that ended in the middle may have left them.
+        let _ = fs::remove_file(self.git_directory.join("saved-index.lock"));
+        let _ = fs::remove_file(&index);
+        let real = self.git_directory.join("index");
+        fs::copy(&real, &index)
+            .and_then(|_| fs::metadata(&real)?.modified())
+            // Git reads a file again if it changed when the index was written.
+            .and_then(|time| {
+                fs::File::options()
+                    .write(true)
+                    .open(&index)?
+                    .set_modified(time)
+            })
+            .map_err(|error| error.to_string())?;
+        let git = || {
+            let mut command = self.git();
+            command.env("GIT_INDEX_FILE", &index);
+            command
+        };
+        let names = run(
+            self.git()
+                .args([
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    ".",
+                ])
+                .args(without(&[])),
+            None,
+        )?;
+        let small = |name: &&str| {
+            let found = fs::symlink_metadata(self.path.join(name));
+            // Git ends the name of a repository with a slash.
+            !name.ends_with('/') && found.is_ok_and(|file| file.len() <= SAVED_SIZE)
+        };
+        let new: Vec<_> = names.split_terminator('\0').filter(small).collect();
+        run(git().args(["add", "--update", "--", "."]), None)?;
+        if !new.is_empty() {
+            run(
+                // `add` compares every name with every file.
+                git().args(["update-index", "--add", "--replace", "-z", "--stdin"]),
+                Some(&new.join("\0")),
+            )?;
+        }
+        let tree = run(git().arg("write-tree"), None)?;
+        let before = format!("{SAVED}^{{commit}}");
+        let before = ["rev-parse", "--verify", "--quiet", &before];
+        let before = run(self.git().args(before), None).or_else(|_| self.head())?;
+        let commit = run(
+            self.git()
+                .envs([
+                    ("GIT_AUTHOR_NAME", "Phenix"),
+                    ("GIT_COMMITTER_NAME", "Phenix"),
+                ])
+                .env("GIT_AUTHOR_EMAIL", "phenix-ai@localhost")
+                .env("GIT_COMMITTER_EMAIL", "phenix-ai@localhost")
+                .args(["commit-tree", "--no-gpg-sign", tree.trim(), "-p"])
+                .arg(before.trim()),
+            Some(message),
+        )?;
+        // A garbage collection in the project sees the log of this ref, not the ref.
+        let options = ["update-ref", "--no-deref", "--create-reflog", SAVED];
+        run(self.git().args(options).arg(commit.trim()), None).map(drop)
     }
 
     pub fn stage(&self) -> Result<(), String> {
@@ -735,6 +824,57 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(commit("4").0, format!("{first}-3"));
         assert_eq!(tree.tip(&second), Some(one));
+        fs::remove_dir_all(project.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn saved_files_come_back_and_nothing_else_changes() {
+        let (project, trees) = project("save");
+        let tree = Worktree::create(&project, &trees, "work", "HEAD").unwrap();
+        let write = |name: &str, text: &str| fs::write(tree.path.join(name), text).unwrap();
+        let saved = |name: &str| {
+            let name = format!("worktree/saved:{name}");
+            run(tree.git().args(["show", &name]), None)
+        };
+        let state = || {
+            let refs = run(git(&project).args(["for-each-ref"]), None).unwrap();
+            (
+                tree.head().unwrap(),
+                refs,
+                tree.patch("--cached", "HEAD").unwrap(),
+            )
+        };
+        let before = state();
+        // As long as before and in the same second.
+        write("file", "one\ntwo\nTHREE\n");
+        write("new", "new");
+        write(".env", "password");
+        let large = fs::File::create(tree.path.join("large")).unwrap();
+        large.set_len(SAVED_SIZE + 1).unwrap();
+        // Git cannot add a repository without a commit.
+        run(git(&tree.path).args(["init", "--quiet", "other"]), None).unwrap();
+        tree.save("first").unwrap();
+        assert_eq!(saved("file").unwrap(), "one\ntwo\nTHREE\n");
+        assert_eq!(saved("new").unwrap(), "new");
+        for name in [".env", "large", "other"] {
+            assert!(saved(name).is_err(), "{name}");
+        }
+        assert_eq!(state(), before);
+
+        fs::remove_file(tree.path.join("new")).unwrap();
+        fs::write(tree.git_directory.join("saved-index"), "damaged").unwrap();
+        fs::write(tree.git_directory.join("saved-index.lock"), "").unwrap();
+        run(git(&project).args(["gc", "--quiet", "--prune=now"]), None).unwrap();
+        tree.save("second").unwrap();
+        assert!(saved("new").is_err());
+        let first = run(tree.git().args(["show", "worktree/saved~1:new"]), None);
+        assert_eq!(first.unwrap(), "new");
+        // The user can also remove what only logs name.
+        let expire = ["reflog", "expire", "--expire=now", "--all"];
+        run(git(&project).args(expire), None).unwrap();
+        run(git(&project).args(["gc", "--quiet", "--prune=now"]), None).unwrap();
+        tree.save("third").unwrap();
+        assert_eq!(saved("file").unwrap(), "one\ntwo\nTHREE\n");
         fs::remove_dir_all(project.parent().unwrap()).unwrap();
     }
 

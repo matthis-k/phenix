@@ -1966,6 +1966,15 @@ fn chats_and_writing_agents_run_commands_where_they_work() {
                    git -c user.name=a -c user.email=a@b commit -qm mine; sleep 60 & exit 0"
             ),
         ),
+        // Loses the work of the first command, and gets it back.
+        ("writer", text) if text.contains("moved HEAD back") => Act::Call(
+            "shell",
+            json!("rm made; git reset -q; git log --format=%s -1 worktree/saved"),
+        ),
+        ("writer", text) if text.contains("Before: rm made") => Act::Call(
+            "shell",
+            json!("git restore --source=worktree/saved~1 made && echo restored"),
+        ),
         (_, text) => Act::Say(text.into()),
     });
     let began = Instant::now();
@@ -2006,6 +2015,7 @@ fn chats_and_writing_agents_run_commands_where_they_work() {
         "{report}"
     );
     assert_eq!(git(&project, &["show", &format!("{branch}:made")]), "hi\n");
+    assert!(sent("writer").contains("restored"), "{}", sent("writer"));
     // Nothing of the output stays.
     let logs = fs::read_dir(&test.root).unwrap();
     let logs = logs.filter(|entry| entry.as_ref().unwrap().path().extension().is_some());

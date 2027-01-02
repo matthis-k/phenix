@@ -74,7 +74,12 @@ in
       # Functions that build a program from a list of plugins.
       legacyPackages = flat "legacyPackages" system;
       checks = prefixed "checks" system;
-      devShells = prefixed "devShells" system;
+      devShells =
+        prefixed "devShells" system
+        // lib.optionalAttrs (agent.devShells ? ${system}) {
+          # For `nix develop` without a name, and for agents, which start with it.
+          default = agent.devShells.${system}.default;
+        };
       apps =
         flat "apps" system
         // lib.optionalAttrs (system == "x86_64-linux") {
