@@ -10,6 +10,9 @@ M.TRACKS = {
   DiagnosticError = "PhenixUsageReached",
 }
 
+-- What a model's name starts with, on the bar. A border takes only one group.
+M.ON_BAR = { Special = "PhenixBarModel", Title = "PhenixBarTitle" }
+
 local function mix(from, to, share)
   local mixed = 0
   for _, place in ipairs({ 65536, 256, 1 }) do
@@ -28,6 +31,11 @@ local function define()
   for group, track in pairs(M.TRACKS) do
     local color = vim.api.nvim_get_hl(0, { name = group, link = false }).fg or text
     vim.api.nvim_set_hl(0, track, { fg = mix(base, color, 0.25), ctermfg = 8 })
+  end
+  local bar = vim.api.nvim_get_hl(0, { name = "WinBar", link = false })
+  for group, combined in pairs(M.ON_BAR) do
+    vim.api.nvim_set_hl(0, combined,
+      vim.tbl_extend("force", bar, vim.api.nvim_get_hl(0, { name = group, link = false })))
   end
 end
 

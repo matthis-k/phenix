@@ -46,6 +46,13 @@ Only explicit approval from the product owner counts as viable. CI passing, prot
 | Image import | Work in progress | Verify actual Android file picker and screenshot placement |
 | PDF import, measurement frame and calibration | Deferred | Outside active app composition |
 
+The release baseline is ink (pen, highlighter, fineliner, graphite and eraser)
+with the sidebar and wheel. Inclusion in this baseline permits review; it is
+not approval of graphite, eraser or any other unapproved behavior. All other
+tool families remain in the development composition for isolated and
+cross-plugin tests. Review one family at a time; reject, refine and retest
+before enabling it in `plugins/release.json`. Preserve existing owner decisions.
+
 Do not promote another feature without explicit user acceptance. Record the approved scope and unresolved feedback in this register when updating the allowlist. A viable tool is not a declaration of production readiness for the entire application.
 
 Not implemented capabilities remain outside product acceptance.

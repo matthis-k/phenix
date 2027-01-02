@@ -120,6 +120,7 @@ fn fake_status(responses: u64) -> ProviderStatus {
             input_tokens: Some(10),
             output_tokens: Some(3),
             cached_input_tokens: Some(2),
+            cache_write_tokens: None,
             reasoning_tokens: None,
         }),
         windows: vec![

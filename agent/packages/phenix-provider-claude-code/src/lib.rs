@@ -1,13 +1,14 @@
 //! Claude through the user's own installed, unmodified Claude Code.
 //!
-//! Each turn runs `claude -p` once. Claude Code signs in, stores its
+//! `claude -p` answers a turn and then waits a while for the next one, so that
+//! nothing is sent twice. Claude Code signs in, stores its
 //! credentials and contacts Anthropic itself; this crate never reads, stores or
 //! forwards them. Sign in with `claude` in a terminal first. Anthropic does not
 //! permit third-party applications to offer that sign-in themselves:
 //! <https://code.claude.com/docs/en/legal-and-compliance>
 //!
 //! Phenix keeps the conversation. Claude Code gets no project settings and no
-//! session storage, so every run receives the whole history as text. Its own
+//! session storage, so every new process receives the whole history as text. Its own
 //! tools are off. It sees the selected Phenix tools through a private loopback
 //! MCP server, which only forwards each call to the ordinary agent loop. The
 //! process waits there while Phenix asks for approval and runs the tool.
@@ -20,7 +21,7 @@ use phenix_provider::{
     Anonymous, ConnectionDefinition, Endpoint, Limits, ModelBuild, ModelDiscovery, ModelProtocol,
     ProtocolDefinition, ProviderDefinition, valid_effort,
 };
-use phenix_provider_json::Codecs;
+use phenix_provider_json::{Carried, Codecs};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
@@ -61,7 +62,7 @@ pub fn definition() -> Result<ProviderDefinition, Failure> {
     )
 }
 
-/// Model protocol that starts one Claude Code process per response.
+/// Model protocol that answers through a Claude Code process.
 pub struct ClaudeCode {
     executable: PathBuf,
 }
@@ -103,6 +104,7 @@ impl ModelProtocol for ClaudeCode {
             return Err(fail("Claude Code cannot enforce a completion token limit"));
         }
         let executable = self.executable.clone();
+        let carried = Carried::default();
         Ok(Model::new(
             format!("{provider}-model"),
             ModelProfile::new(provider, model),
@@ -111,7 +113,10 @@ impl ModelProtocol for ClaudeCode {
                 effort: effort.clone(),
                 codecs: codecs.clone(),
                 limits,
-                paused: Paused::default(),
+                waiting: Waiting {
+                    carried: carried.clone(),
+                    ..Default::default()
+                },
             },
         ))
     }
@@ -129,6 +134,16 @@ fn valid_model(id: &str) -> bool {
 /// Dropping the backend during that wait stops the process.
 type Paused = Arc<Mutex<Option<Session>>>;
 
+/// The places where a process waits.
+#[derive(Clone, Default)]
+struct Waiting {
+    paused: Paused,
+    /// Between turns.
+    carried: Carried<Session>,
+    /// The prompt of the current turn.
+    prompt: Option<TurnPrompt>,
+}
+
 fn pause(paused: &Paused, session: Option<Session>) -> Option<Session> {
     std::mem::replace(
         &mut *paused.lock().unwrap_or_else(PoisonError::into_inner),
@@ -141,7 +156,7 @@ struct Backend {
     effort: Option<String>,
     codecs: Codecs,
     limits: Limits,
-    paused: Paused,
+    waiting: Waiting,
 }
 
 impl ModelBackend for Backend {
@@ -151,22 +166,32 @@ impl ModelBackend for Backend {
         profile: &ModelProfile,
         cancellation: Option<Cancellation>,
     ) -> Result<ModelStream, Failure> {
-        let paused = pause(&self.paused, None);
+        let paused = pause(&self.waiting.paused, None);
         let session = match input {
-            ModelInput::Prompt(TurnPrompt {
-                text,
-                images,
-                context,
-            }) => {
+            ModelInput::Prompt(prompt) => {
                 drop(paused);
-                Session::start(
-                    &self.executable,
-                    &profile.model,
-                    self.effort.as_deref(),
-                    prompt::render(&text, &images, &context, &self.codecs)?,
-                    self.codecs.bind(&context.tools)?,
-                    self.limits,
-                )?
+                let TurnPrompt {
+                    text,
+                    images,
+                    context,
+                } = &prompt;
+                let mut previous = self.waiting.carried.take(&prompt);
+                let session = match previous.take_if(|session| session.is_alive()) {
+                    Some(mut session) => {
+                        session.follow(text, images)?;
+                        session
+                    }
+                    None => Session::start(
+                        &self.executable,
+                        &profile.model,
+                        self.effort.as_deref(),
+                        prompt::render(text, images, context, &self.codecs)?,
+                        self.codecs.bind(&context.tools)?,
+                        self.limits,
+                    )?,
+                };
+                self.waiting.prompt = Some(prompt);
+                session
             }
             ModelInput::ToolResult(result) => {
                 let mut session =
@@ -175,7 +200,9 @@ impl ModelBackend for Backend {
                 session
             }
         };
-        Ok(Box::new(session.respond(self.paused.clone(), cancellation)))
+        Ok(Box::new(
+            session.respond(self.waiting.clone(), cancellation),
+        ))
     }
 }
 

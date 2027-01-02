@@ -21,6 +21,7 @@ use phenix_storage::{Address, Session};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 mod journal;
+mod leave_out;
 pub use journal::{
     ConversationCodec, ConversationHistory, PartsCodec, PromptPart, PromptParts, PromptSender,
     Recovery, TimesCodec, ToolAttempt, TurnAttempt, TurnTimes,
@@ -144,16 +145,25 @@ fn context_step(
     })
 }
 
+/// How many bytes of old tool results the model may see now. `None`: all.
+pub type ResultsLimit = Arc<dyn Fn() -> Option<usize> + Send + Sync>;
+
 struct RecentTurns {
     history: Conversation,
     keep: NonZeroUsize,
+    results: ResultsLimit,
 }
 impl PluginInstance for RecentTurns {
     fn contribute(&self, registrar: &mut Registrar) -> Result<(), phenix_plugin::Failure> {
-        let (history, keep) = (self.history.clone(), self.keep);
+        let (history, keep, results) = (self.history.clone(), self.keep, self.results.clone());
         Contribution::dynamic("main", move |context| {
             let model = MODEL.bind(context)?;
-            Ok(recent_patch(model.path(), history.clone(), keep))
+            Ok(recent_patch(
+                model.path(),
+                history.clone(),
+                keep,
+                results.clone(),
+            ))
         })
         .require(&MODEL)
         .after([Key::new(OWNER, "main")])
@@ -161,11 +171,20 @@ impl PluginInstance for RecentTurns {
     }
 }
 
-fn recent_patch(model: &str, history: Conversation, keep: NonZeroUsize) -> NetworkPatch {
+fn recent_patch(
+    model: &str,
+    history: Conversation,
+    keep: NonZeroUsize,
+    results: ResultsLimit,
+) -> NetworkPatch {
     let trim = context_step(move |context| {
         let skip = history
             .before_recent(keep)
             .map_err(|error| Failure::external("history load failed", error))?;
+        if let Some(limit) = results() {
+            // Before turns leave, because the notes count from the first one.
+            leave_out::leave_out(&mut context.history, limit);
+        }
         context.history.drain(..skip.min(context.history.len()));
         Ok(())
     });
@@ -315,14 +334,20 @@ impl Conversation {
         })
     }
 
-    /// Show the model only the newest `keep` completed turns that the user took
-    /// part in, and the turns between and after them. So reports of other
-    /// sessions never push the user's messages out. Requires
+    /// Show the model only the newest completed turns that the user took part in,
+    /// and the turns between and after them. So reports of other sessions never
+    /// push the user's messages out. At least `keep` turns stay, and `keep`
+    /// older ones leave at once: the start of the conversation then changes
+    /// rarely, and providers can cache it. If `results` gives a limit, long tool results
+    /// from before the latest turn also leave, together once they exceed that
+    /// many bytes. A note names each as `TURN.CALL`, both counted from 1 in the
+    /// stored history, so that the host can offer to show it again. Requires
     /// [`Conversation::extension`]; the stored history stays complete.
-    pub fn recent_turns(&self, keep: NonZeroUsize) -> Extension {
+    pub fn recent_turns(&self, keep: NonZeroUsize, results: ResultsLimit) -> Extension {
         let plugin = RecentTurns {
             history: self.clone(),
             keep,
+            results,
         };
         Extension::new(RECENT_OWNER, plugin, move |options, model| {
             let import = Key::new(RECENT_OWNER, "model");
@@ -337,22 +362,24 @@ impl Conversation {
         })
     }
 
-    /// How many completed turns precede the newest `keep` ones of the user.
+    /// How many completed turns the model no longer sees.
     fn before_recent(&self, keep: NonZeroUsize) -> phenix_storage::Result<usize> {
         // A prompt without recorded parts is entirely the user's.
         let by_user = |parts: &Vec<PromptPart>| {
             parts.is_empty() || parts.iter().any(|part| part.sender.is_none())
         };
         let parts = self.read_history()?.parts;
-        let by_user = parts
+        let by_user: Vec<_> = parts
             .iter()
             .enumerate()
-            .rev()
-            .filter(|(_, parts)| by_user(parts));
-        Ok(by_user
+            .filter(|(_, parts)| by_user(parts))
             .map(|(index, _)| index)
-            .nth(keep.get() - 1)
-            .unwrap_or(0))
+            .collect();
+        let extra = by_user.len().saturating_sub(keep.get());
+        // Whole groups only: the start must stay the same for as long as
+        // possible, because providers cache it.
+        let dropped = extra - extra % keep;
+        Ok(if dropped == 0 { 0 } else { by_user[dropped] })
     }
 
     /// Freeze completed history and reviewed interruption context

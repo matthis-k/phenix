@@ -1,9 +1,9 @@
 //! OpenAI function-name, argument-envelope and feedback adaptation.
 use crate::fail;
 use base64::prelude::{BASE64_STANDARD, Engine};
-use phenix_agent::{PromptImage, ToolCall, ToolResult, model::context::ModelContext};
+use phenix_agent::{PromptImage, ToolCall, ToolResult, TurnPrompt, model::context::ModelContext};
 use phenix_graph::Failure;
-use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, tool_name};
+use phenix_provider_json::{Calls, Codecs, Rejection, ToolRequest, failure, tool_name};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +47,8 @@ fn user(text: &str, images: &[PromptImage]) -> Value {
 pub(crate) struct Turn {
     pub messages: Vec<Value>,
     calls: Calls,
+    /// The model gave its final answer.
+    pub finished: bool,
 }
 
 impl Turn {
@@ -104,13 +106,37 @@ impl Turn {
                     arguments: json!({"value": arguments}).to_string(),
                 };
                 messages.push(request(text, std::slice::from_ref(&wire)));
-                messages.push(answer(&wire.id, codecs.outcome(&tool.call, &tool.outcome)?));
+                messages.push(answer(&wire.id, codecs.answer(&tool.call, &tool.outcome)?));
                 position = next;
             }
             messages.push(json!({"role": "assistant", "content": &turn.assistant[position..]}));
         }
         messages.push(user(prompt, images));
-        Ok(Self { messages, calls })
+        Ok(Self {
+            messages,
+            calls,
+            finished: false,
+        })
+    }
+
+    /// Append the next turn. Everything before it stays as it was sent, so the
+    /// provider can still have it cached.
+    pub(crate) fn follow(&mut self, prompt: &TurnPrompt, codecs: &Codecs) -> Result<(), Failure> {
+        self.calls = Calls::new(codecs.bind(&prompt.context.tools)?);
+        self.messages.push(user(&prompt.text, &prompt.images));
+        self.finished = false;
+        Ok(())
+    }
+
+    /// Record the final answer.
+    pub(crate) fn finish(&mut self, answer: Answer) {
+        self.messages.extend(answer.reasoning_items);
+        let mut message = json!({"role": "assistant", "content": answer.text});
+        if !answer.reasoning_text.is_empty() {
+            message[REASONING] = answer.reasoning_text.into();
+        }
+        self.messages.push(message);
+        self.finished = true;
     }
 
     pub(crate) fn declarations(&self) -> Vec<Value> {
@@ -162,7 +188,7 @@ impl Turn {
             }
         }
         let rejections = self.calls.accept(requests)?;
-        // Reasoning is valid only within this turn. Never persist it in the
+        // Reasoning is valid only for this model. Never persist it in the
         // provider-neutral journal.
         self.messages.extend(reasoning_items);
         let mut message = request(&text, &calls);
@@ -170,10 +196,11 @@ impl Turn {
             message[REASONING] = reasoning_text.into();
         }
         self.messages.push(message);
-        self.messages
-            .extend(rejections.into_iter().map(|Rejection { id, reason }| {
-                self::answer(&id, json!({"output": null, "failure": reason}))
-            }));
+        self.messages.extend(
+            rejections
+                .into_iter()
+                .map(|Rejection { id, reason }| self::answer(&id, failure(&reason))),
+        );
         Ok(self.calls.start_next())
     }
 
@@ -185,7 +212,7 @@ impl Turn {
     ) -> Result<Option<ToolCall>, Failure> {
         let (id, call) = self.calls.finish(result)?;
         self.messages
-            .push(answer(&id, codecs.outcome(&call, result.outcome())?));
+            .push(answer(&id, codecs.answer(&call, result.outcome())?));
         Ok(self.calls.start_next())
     }
 }
@@ -212,8 +239,8 @@ fn request(text: &str, calls: &[WireCall]) -> Value {
     json!({"role": "assistant", "content": text, "tool_calls": calls.collect::<Vec<_>>()})
 }
 
-fn answer(id: &str, outcome: Value) -> Value {
-    json!({"role": "tool", "tool_call_id": id, "content": outcome.to_string()})
+fn answer(id: &str, outcome: String) -> Value {
+    json!({"role": "tool", "tool_call_id": id, "content": outcome})
 }
 
 #[cfg(test)]
@@ -309,8 +336,24 @@ mod tests {
         assert_eq!(turn.feedback(&result, &codecs).unwrap(), None);
         assert_eq!(turn.messages[1]["tool_calls"][0]["id"], "call_1");
         assert_eq!(turn.messages[2]["tool_call_id"], "call_1");
-        assert_eq!(content(&turn.messages[2])["output"], 42);
+        assert_eq!(content(&turn.messages[2]), 42);
         assert!(turn.feedback(&result, &codecs).is_err());
+    }
+
+    #[test]
+    fn arguments_that_a_model_wrapped_twice_still_work() {
+        let (codecs, context) = fixture();
+        for (written, meant) in [
+            (json!({"value": "query"}).to_string(), "query"),
+            // Any other JSON may be what the tool needs.
+            (json!({"query": "a"}).to_string(), r#"{"query":"a"}"#),
+            (json!({"value": 1}).to_string(), r#"{"value":1}"#),
+        ] {
+            let mut turn = Turn::new("prompt", &[], &context, &codecs).unwrap();
+            let arguments = json!({"value": written}).to_string();
+            let call = accept(&mut turn, "tool_0", &arguments).unwrap();
+            assert_eq!(call.arguments.as_text(), Some(meant));
+        }
     }
 
     #[test]
@@ -498,9 +541,7 @@ mod tests {
         let function = &turn.messages[1]["tool_calls"][0]["function"];
         let args: Value = serde_json::from_str(function["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(args, json!({"value": {"archived_query": "query"}}));
-        let reply: Value =
-            serde_json::from_str(turn.messages[2]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(reply["output"], "archived-42");
+        assert_eq!(turn.messages[2]["content"], "archived-42");
         let historical_name = &function["name"].as_str().unwrap().to_owned();
         assert_eq!(
             accept(&mut turn, historical_name, r#"{"value":"query"}"#),

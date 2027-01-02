@@ -1,21 +1,28 @@
 //! Session plugins that decide how much of a long chat the model sees.
 //!
 //! - [`recent`] shows it only the newest turns. The stored chat stays complete.
-//!   Turns that only other sessions caused do not count.
+//!   Turns that only other sessions caused do not count. It can also leave out
+//!   old tool results, which the model can then ask for again.
 //! - [`search`] lets it look up older messages of the same chat.
 //!
 //! Each works without the other. Both apply to chats that the user opened, not
 //! to sessions that another session started.
-use phenix_agent::{conversation::Conversation, tools::Tool};
+use phenix_agent::{conversation::Conversation, model::status::Usage, tools::Tool};
 use phenix_kernel::CallbackError;
 use phenix_launcher::Error;
 use phenix_plugin::PluginInstance;
-use phenix_sessions::{Context, Parts, SessionExtension, SessionPlugin};
+use phenix_sessions::{Context, Finished, Parts, SessionExtension, SessionPlugin};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{convert::Infallible, num::NonZeroUsize};
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 const SEARCH: &str = "history-search";
+const RESULT: &str = "history-result";
 const HITS: usize = 6;
 const MAX_QUERY: usize = 256;
 
@@ -26,7 +33,10 @@ pub fn search() -> Result<impl PluginInstance, Infallible> {
 
 /// Plugin entry point: `session.recent-turns`.
 pub fn recent(options: &str) -> Result<impl PluginInstance + use<>, Error> {
-    let recent: Recent = serde_json::from_str(options)?;
+    let recent = Recent {
+        options: serde_json::from_str(options)?,
+        read: Default::default(),
+    };
     Ok(SessionExtension::new("recent-turns", recent))
 }
 
@@ -46,21 +56,102 @@ impl SessionPlugin for Search {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Recent {
+struct Options {
     /// Completed turns with a message from the user that the model sees.
     turns: NonZeroUsize,
+    /// Bytes of tool results from before the latest turn that may pile up until
+    /// they leave. Without it they stay as long as their turn.
+    results: Option<usize>,
+    /// The same for a chat whose provider turns out not to cache its input.
+    /// Old results then cost their full price with every request.
+    results_uncached: Option<usize>,
+}
+
+struct Recent {
+    options: Options,
+    /// What the model of each chat read since the program started.
+    read: Mutex<BTreeMap<String, Arc<Mutex<Read>>>>,
+}
+
+#[derive(Default)]
+struct Read {
+    input: u64,
+    cached: u64,
+    uncached: bool,
+}
+
+impl Read {
+    /// Less says little: the first request is never cached.
+    const ENOUGH: u64 = 50_000;
+
+    fn add(&mut self, usage: &Usage) {
+        // A provider that does not report cached input may still have some.
+        if let (Some(input), Some(cached)) = (usage.input_tokens, usage.cached_input_tokens) {
+            self.input += input;
+            self.cached += cached;
+        }
+        // It stays so. Going back and forth would change the start of the
+        // conversation, which is what caching needs to stay the same.
+        self.uncached |= self.input >= Self::ENOUGH && self.cached < self.input / 5;
+    }
+}
+
+impl Options {
+    fn limit(&self, read: &Read) -> Option<usize> {
+        let early = self.results_uncached.filter(|_| read.uncached);
+        early.or(self.results)
+    }
+}
+
+impl Recent {
+    fn read(&self, session: &str) -> Arc<Mutex<Read>> {
+        lock(&self.read).entry(session.into()).or_default().clone()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SessionPlugin for Recent {
     fn extend(&self, context: &Context, mut parts: Parts) -> Result<Parts, CallbackError> {
         if context.session.parent.is_none() {
-            let recent = context.history.recent_turns(self.turns);
+            let options = self.options;
+            let read = self.read(&context.session.id);
+            let limit = Arc::new(move || options.limit(&lock(&read)));
+            let recent = context.history.recent_turns(options.turns, limit);
             parts.extensions.push(recent);
+            if options.results.or(options.results_uncached).is_some() {
+                let history = context.history.clone();
+                let tool = Tool::new(RESULT, move |id: String| result(&history, &id)).description(
+                    "Show an old tool result of this session that was left out, by its ID. A \
+                     file may have changed since: to see it as it is now, read it instead.",
+                );
+                parts.tools = parts.tools.with_tool(tool);
+            }
         }
         Ok(parts)
     }
+
+    fn finished(&self, context: &Context, turn: &Finished) {
+        if context.session.parent.is_none() {
+            lock(&self.read(&context.session.id)).add(&turn.result.stats.usage);
+        }
+    }
+}
+
+fn result(history: &Conversation, id: &str) -> Result<String, String> {
+    let (turn, call) = id
+        .split_once('.')
+        .and_then(|(turn, call)| Some((turn.parse::<usize>().ok()?, call.parse::<usize>().ok()?)))
+        .ok_or("expected an ID such as 3.2")?;
+    let turns = history.load().map_err(|_| "history unavailable")?;
+    let tools = turn.checked_sub(1).and_then(|turn| turns.get(turn));
+    let tool = tools.and_then(|turn| turn.tools.get(call.checked_sub(1)?));
+    let output = tool.and_then(|tool| tool.outcome.output()?.as_text());
+    Ok(output.ok_or("there is no such result")?.to_owned())
 }
 
 fn find(history: &Conversation, query: &str) -> Result<String, String> {
@@ -87,7 +178,11 @@ fn find(history: &Conversation, query: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use phenix_agent::conversation::{ConversationCodec, TurnRecord};
+    use phenix_agent::{
+        ToolCall, ToolOutcome,
+        conversation::{ConversationCodec, ToolExchange, TurnRecord},
+        tools::ToolValue,
+    };
     use phenix_sessions::{Info, Service};
     use phenix_storage::{Address, Codec, Grant, Operation, Registry, Scope};
 
@@ -145,7 +240,17 @@ mod tests {
     fn only_chats_of_the_user_are_extended() {
         let (service, history) = (Service::new(), history(&[]));
         let turns = NonZeroUsize::new(2).unwrap();
-        let plugins: [&dyn SessionPlugin; 2] = [&Search, &Recent { turns }];
+        let plugins: [&dyn SessionPlugin; 2] = [
+            &Search,
+            &Recent {
+                options: Options {
+                    turns,
+                    results: Some(1),
+                    results_uncached: None,
+                },
+                read: Default::default(),
+            },
+        ];
         for parent in [None, Some("s-1".to_owned())] {
             let chat = parent.is_none();
             let mut session = Info::new("s-2");
@@ -165,8 +270,61 @@ mod tests {
     }
 
     #[test]
+    fn a_result_that_was_left_out_can_be_shown_again() {
+        let history = history(&[("a", "b")]);
+        let exchange = |output: ToolValue| ToolExchange {
+            position: 0,
+            call: ToolCall {
+                name: "read".into(),
+                arguments: ToolValue::new(&"file".to_owned()),
+                environment: "local".into(),
+            },
+            outcome: ToolOutcome::Succeeded { output },
+        };
+        let turn = TurnRecord {
+            prompt: "c".into(),
+            images: Vec::new(),
+            assistant: String::new(),
+            tools: ["one", "two"]
+                .map(|text| exchange(ToolValue::new(&text.to_owned())))
+                .into(),
+        };
+        history.append(1, &turn).unwrap();
+        assert_eq!(result(&history, "2.2").unwrap(), "two");
+        for id in ["", "2", "0.1", "1.1", "2.0", "2.3", "3.1", "-1.1"] {
+            assert!(result(&history, id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn results_leave_earlier_once_the_provider_turns_out_not_to_cache() {
+        let options: Options =
+            serde_json::from_str(r#"{"turns": 1, "results": 9, "results_uncached": 3}"#).unwrap();
+        let usage = |input, cached| Usage {
+            input_tokens: Some(input),
+            cached_input_tokens: cached,
+            ..Default::default()
+        };
+        let limit = |read: &Read| options.limit(read).unwrap();
+        let mut read = Read::default();
+        read.add(&usage(40_000, Some(0)));
+        // Too little to tell, and then a provider that does not say.
+        assert_eq!(limit(&read), 9);
+        read.add(&usage(400_000, None));
+        assert_eq!(limit(&read), 9);
+        read.add(&usage(20_000, Some(1000)));
+        assert_eq!(limit(&read), 3);
+        read.add(&usage(400_000, Some(400_000)));
+        assert_eq!(limit(&read), 3);
+        let mut cached = Read::default();
+        cached.add(&usage(100_000, Some(60_000)));
+        assert_eq!(limit(&cached), 9);
+    }
+
+    #[test]
     fn a_limit_of_no_turns_is_refused() {
         assert!(recent(r#"{"turns": 1}"#).is_ok());
+        assert!(recent(r#"{"turns": 1, "results": 9}"#).is_ok());
         for options in [r#"{"turns": 0}"#, "{}", r#"{"turns": 1, "x": 1}"#] {
             assert!(recent(options).is_err(), "{options}");
         }

@@ -122,6 +122,7 @@ fn backend(endpoint: String) -> Backend {
             ..Default::default()
         },
         codecs,
+        carried: Default::default(),
         turn: None,
     }
 }
@@ -175,6 +176,7 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
             ],
             "tool_use",
         ),
+        message(&[(last.clone(), &done)], "end_turn"),
         message(&[(last, &done)], "end_turn"),
     ]);
     let mut backend = backend(endpoint);
@@ -194,6 +196,13 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
         }],
         ..Default::default()
     };
+    let mut later = context.clone();
+    later.history.push(TurnRecord {
+        prompt: "next".into(),
+        images: Vec::new(),
+        assistant: "lookingdone".into(),
+        tools: Vec::new(),
+    });
     let output = respond(&mut backend, prompt(context));
     let [
         Ok(ModelOutput::Info),
@@ -212,6 +221,7 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
             input_tokens: Some(240),
             output_tokens: Some(7),
             cached_input_tokens: Some(200),
+            cache_write_tokens: Some(30),
             reasoning_tokens: Some(4),
         })
     );
@@ -221,13 +231,11 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
     });
     let output = respond(&mut backend, ModelInput::ToolResult(result));
     assert!(matches!(output.last(), Some(Ok(ModelOutput::Complete))));
+    let output = respond(&mut backend, prompt(later));
+    assert!(matches!(output.last(), Some(Ok(ModelOutput::Complete))));
 
     let requests = server.join().unwrap();
     let outcome = |value: Value| value.to_string();
-    assert_eq!(
-        requests[0]["tool_choice"],
-        json!({"type": "auto", "disable_parallel_tool_use": true})
-    );
     assert_eq!(requests[0]["tools"][0]["name"], "tool_0");
     assert_eq!(
         requests[0]["tools"][0]["input_schema"]["required"],
@@ -241,7 +249,7 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
             {"role": "assistant", "content": [{"type": "tool_use", "id": "history_0_0",
                 "name": "tool_0", "input": {"value": "earlier"}}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "history_0_0",
-                "content": outcome(json!({"output": "found", "failure": null})), "is_error": false}]},
+                "content": "found", "is_error": false}]},
             {"role": "user", "content": "next"},
         ])
     );
@@ -260,6 +268,11 @@ fn a_tool_call_returns_the_signed_answer_unchanged() {
         json!([{"type": "tool_result", "tool_use_id": "toolu_1",
             "content": outcome(json!({"output": null, "failure": "denied"})), "is_error": true}])
     );
+    // The next turn only appends, so the API still has the rest cached.
+    let next = requests[2]["messages"].as_array().unwrap();
+    assert_eq!(next[..6], sent[..]);
+    assert_eq!(next[6]["content"][0]["text"], "done");
+    assert_eq!(next[7], json!({"role": "user", "content": "next"}));
 }
 
 #[test]

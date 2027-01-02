@@ -116,7 +116,7 @@ local transcript_rows, room = heights(), text_rows()
 attach("a.png")
 assert(host.lines(0)[1]:find("[1]", 1, true))
 local above = assert(host.surface().attachments_win)
-assert(host.lines(above)[1]:find("^ %[1%] a%.png"), host.lines(above)[1])
+assert(host.lines(above)[1]:find("^%[1%] a%.png"), host.lines(above)[1])
 assert(only().height == 4)
 local function top_of(win) return vim.api.nvim_win_get_position(win)[1] end
 assert(only().row > top_of(above) and only().row + 3 <= top_of(host.surface().compose_win))
