@@ -1,3 +1,12 @@
+-- Hyprland reports every Wayland window as maximized so it draws no title bar.
+-- Kitty remembers that and asks to be maximized the next time it starts, which
+-- would keep directional focus from leaving it.
+hl.window_rule({
+    name = "ignore-maximize-requests",
+    match = { class = ".*" },
+    suppress_event = "maximize",
+})
+
 local function maybe_style_bitwarden_popup(win)
     if win.class ~= "zen-beta" or win.title == nil then
         return
