@@ -127,7 +127,7 @@ fn execute(
 ) -> Result<(bool, String), String> {
     let mut command = if service.is_confined() {
         // Otherwise an agent could use a check to read what its shell cannot.
-        let mut command = {
+        let (mut command, _) = {
             let rules = service.permissions();
             let rules = [&rules.checks, &rules.agents, &rules.chats];
             sandbox::command(service, &rules, &tree.path)?
@@ -144,7 +144,9 @@ fn execute(
         }
     }
     let log = tree.path.with_extension("check.log");
-    let output = command::execute(command, &log, (0, SHOWN), TIMEOUT, cancelled)?;
+    let output = command::execute(&log, command, (0, SHOWN), TIMEOUT, cancelled);
+    let _ = std::fs::remove_file(&log);
+    let output = output?;
     let status = output.status?;
     Ok((status.success(), format!("{status}\n{}", output.text)))
 }

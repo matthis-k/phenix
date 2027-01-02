@@ -1,7 +1,7 @@
 //! Starts every command that a session causes: the user's checks and the shell.
 //! Limits on what such commands may do belong here.
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
@@ -18,6 +18,8 @@ pub struct Output {
     pub status: Result<ExitStatus, String>,
     /// What it printed, without the middle if that is long.
     pub text: String,
+    /// Whether the middle is missing.
+    pub cut: bool,
 }
 
 /// End everything that a command started. What it started in a session of its
@@ -46,21 +48,9 @@ fn ended(child: &mut Child) -> std::io::Result<bool> {
     Ok(child.try_wait()?.is_some())
 }
 
-/// Run a command until it ends, and end what it left running. `log` holds its
-/// output meanwhile. `keep` is how many bytes of the start and the end to return.
+/// Run a command until it ends, and end what it left running. `log` receives its
+/// output. `keep` is how many bytes of the start and the end to return.
 pub fn execute(
-    command: Command,
-    log: &Path,
-    keep: (usize, usize),
-    timeout: Duration,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Output, String> {
-    let result = execute_into(log, command, keep, timeout, cancelled);
-    let _ = fs::remove_file(log);
-    result
-}
-
-fn execute_into(
     log: &Path,
     mut command: Command,
     keep: (usize, usize),
@@ -97,8 +87,9 @@ fn execute_into(
         stop(&mut child);
         break Err(reason);
     };
+    let cut = printed.metadata().map_err(failed)?.len() > (keep.0 + keep.1) as u64;
     let text = excerpt(printed, keep).map_err(failed)?;
-    Ok(Output { status, text })
+    Ok(Output { status, text, cut })
 }
 
 fn excerpt(mut file: File, (first, last): (usize, usize)) -> std::io::Result<String> {

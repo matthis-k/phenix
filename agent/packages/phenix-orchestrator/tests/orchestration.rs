@@ -2069,6 +2069,8 @@ fn commands_and_checks_cannot_open_secrets() {
     test.turn();
     let network = fs::read_link("/proc/self/ns/net").unwrap();
     let exchanges = test.exchanges.lock().unwrap();
+    let told = |one: &&Exchange| one.received.contains("Hidden from commands");
+    assert!(exchanges.iter().any(|one| told(&one)));
     for (session, open) in [(MAIN, true), ("writer", false)] {
         let own = exchanges.iter().filter(|one| one.session == session);
         let text: String = own.map(|one| one.received.as_str()).collect();
@@ -2081,6 +2083,22 @@ fn commands_and_checks_cannot_open_secrets() {
     }
     assert!(project.join("made").exists());
     assert_eq!(fs::read_to_string(project.join(".env")).unwrap(), "HIDDEN");
+}
+
+#[test]
+fn a_command_can_read_the_long_output_of_the_last_one() {
+    let test = Test::new("long", |_, input| match input {
+        "go" => Act::Call("shell", json!("seq 9000")),
+        text if text.contains("bytes left out") => {
+            let path = text.rsplit_once("output is in ").unwrap().1;
+            let path = path.trim_end_matches(']');
+            Act::Call("shell", json!(format!("sed -n 5000p {path}")))
+        }
+        text => Act::Say(text.into()),
+    });
+    test.write("go");
+    let (_, reply) = test.turn();
+    assert!(reply.ends_with("\n5000"), "{reply}");
 }
 
 #[test]

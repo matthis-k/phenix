@@ -122,12 +122,12 @@ fn can_change(directory: &Path) -> bool {
 }
 
 /// The start of a command in `directory`. It may do what all `permissions` allow: its
-/// own, and those of the sessions that can start it. The caller adds the program.
+/// own, and those of the sessions that can start it. Also returns the resulting rules. The caller adds the program.
 pub fn command(
     service: &Service,
     permissions: &[&Permissions],
     directory: &Path,
-) -> Result<Command, String> {
+) -> Result<(Command, Permissions), String> {
     let failed = |error: std::io::Error| format!("{}: {error}", directory.display());
     let directory = directory.canonicalize().map_err(failed)?;
     let project = service.project().map(|project| project.path.as_path());
@@ -196,5 +196,5 @@ pub fn command(
     }
     command.arg("--chdir").arg(&directory).arg("--");
     command.current_dir(&directory);
-    Ok(command)
+    Ok((command, rules))
 }

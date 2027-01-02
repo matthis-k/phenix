@@ -830,6 +830,9 @@ get none.
   a Git hook. This protects from accidents, not from a program made to break out.
 - Each command is a new shell without input. It ends after 10 minutes, together with what
   it left in the background.
+- The middle of a long output is left out. All of it is in a private file in `/tmp` until the next
+  long output or the end of the session.
+- If a command names a hidden file, or writes where it can only read, the result says so.
 - Variables whose names suggest secrets, such as `OPENAI_API_KEY`, are not passed on.
 - If an agent commits or switches branches in its worktree, Phenix moves `HEAD` back and
   keeps the files, because it commits them itself.
@@ -871,11 +874,13 @@ elsewhere install `phenix#phenix-agent-shell`. Then:
   `direnv`, or else the default shell of the closest `flake.nix`. **Its `shellHook` runs with
   the first command, also in a project that you only wanted to look at.** The shell is
   evaluated again only when a tracked `.nix` or lock file changes. If a flake has only
-  named shells, the model is told their names.
+  named shells, the model is told their names and chooses one with
+  `phenix-agent-shell --dev-shell NAME`. That stays chosen for the project and its worktrees;
+  you can run the command yourself too.
 - A missing command is fetched from the nixpkgs that Phenix was built with, and then runs.
   If several packages have it and none is the obvious one, the model gets the list.
-- Inside `make`, `xargs`, `sh` scripts or Python a missing command still fails the first time. The
-  model is told to call it once itself; from then on it is found there too.
+- What `make`, `xargs`, an `sh` script or Python does not find is fetched after the command, and
+  the model is told to run it again.
 - Libraries come from `nix-shell -p`. Nothing is installed in your profile. Links to fetched
   programs and the kept development shells are in `~/.cache/phenix/agent-shell`.
 - Programs that are not in nixpkgs or are unfree, and services, are not provided.
