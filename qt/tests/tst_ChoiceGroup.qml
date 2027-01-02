@@ -51,6 +51,8 @@ Item {
             verify(cell(3).selected && !cell(1).selected);
         }
         function test_hoverFollowsTheCell() {
+            for (const index of [0, 1])
+                cell(index).hoverEnabled = true;
             mouseMove(cell(0));
             mouseMove(cell(1));
             compare(hovered.signalArguments.map(a => a[0]).filter(i => i >= 0), [0, 1]);
