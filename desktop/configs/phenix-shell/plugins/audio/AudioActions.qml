@@ -36,17 +36,29 @@ QtObject {
         const term = host.queryText(query);
         if (term === "volume")
             return host.intentRoot([host.pageIntent("audio", qsTr("Audio"), "audio-volume-high-symbolic", "secondaryAccent")], query, context);
-        if (!term.startsWith("mute ")) return null;
-        const app = term.slice("mute ".length);
+        const match = term.match(/^(un)?mute(?: (.+))?$/);
+        if (!match) return null;
+        const muted = !match[1], app = match[2] ?? "";
+        const title = muted ? qsTr("Mute %1") : qsTr("Unmute %1");
+        const icon = muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic";
+        const accent = muted ? "critical" : "primaryAccent";
         const groups = (audio.applicationStreamGroups?.() ?? [])
             .filter(group => group.names.some(name => name.trim().toLowerCase().replace(/\s+/g, " ") === app));
-        return host.intentRoot(groups.map(group => ({
-            id: "audio.application:" + encodeURIComponent(group.key), title: qsTr("Mute %1").arg(group.label),
+        // Without a name it is the default output.
+        const outputs = groups.length ? [] : (audio.outputs?.entries ?? [])
+            .filter(output => app ? output.name.toLowerCase().includes(app) : output.default);
+        return host.intentRoot(outputs.map(output => ({
+            id: "audio.output:" + output.id, title: title.arg(output.name),
+            subtitle: output.default ? qsTr("Default output") : qsTr("Output"), icon, accent,
+            exactSystemIntent: true, explicitSelection: outputs.length > 1, actionLabel: title.arg(qsTr("output")),
+            payload: { service: "audio", op: "setMuted", nodeId: output.id, muted }
+        })).concat(groups.map(group => ({
+            id: "audio.application:" + encodeURIComponent(group.key), title: title.arg(group.label),
             subtitle: groups.length > 1 ? group.key : (group.count === 1 ? qsTr("1 playback stream") : qsTr("%1 playback streams").arg(group.count)),
-            icon: "audio-volume-muted-symbolic", accent: "critical", exactSystemIntent: true, explicitSelection: groups.length > 1,
-            actionLabel: qsTr("Mute application"),
-            payload: { service: "audio", op: "setApplicationMuted", applicationKey: group.key, muted: true }
-        })), query, context);
+            icon, accent, exactSystemIntent: true, explicitSelection: groups.length > 1,
+            actionLabel: title.arg(qsTr("application")),
+            payload: { service: "audio", op: "setApplicationMuted", applicationKey: group.key, muted }
+        }))), query, context);
     }
 
     function audioTree(host) {
@@ -63,8 +75,8 @@ QtObject {
             },
             template: "flat-action-group",
             behavior: { filterChildren: true, selectable: false },
-            children: audio.outputs.entries.map(function(entry) {
-                return {
+            children: [].concat(...audio.outputs.entries.map(function(entry) {
+                return [{
                     id: "sink-" + entry.id,
                     display: {
                         title: entry.name,
@@ -81,54 +93,37 @@ QtObject {
                     interactions: host.pageInteractions(qsTr("Audio Settings"), { service: "dashboard", tab: "audio" }),
                     switchState: entry.muted,
                     control: entry.control,
-                    switchActions: muteActions(entry.switchActions, entry.id, entry.name),
-                    children: streamChildren(host, entry.id)
-                };
-            })
+                    switchActions: muteActions(entry.switchActions, entry.id, entry.name)
+                }].concat(streamChildren(entry.id));
+            }))
         };
     }
 
-    function streamChildren(host, outputId) {
-        var streams = audio.streamEntriesForOutput(outputId);
-        return streams.length > 0 ? [{
-            id: "streams",
-            display: {
-                title: qsTr("Streams"),
-                subtitle: streams.length + " " + qsTr("active"),
-                icon: "audio-x-generic-symbolic",
-                iconColor: Config.styling.text1
-            },
-            match: {
-                aliases: ["streams", "apps", "applications"],
-                fields: { subtitle: false },
-                evaluationProfile: host.profiles.group()
-            },
-            template: "flat-action-group",
-            behavior: { filterChildren: true },
-            children: streams.map(function(stream) {
-                return {
-                    id: "stream-" + stream.id,
-                    display: {
-                        title: stream.name,
-                        subtitle: stream.volume + "%",
-                        icon: stream.iconName,
-                        iconColor: stream.iconColor
-                    },
-                    match: {
-                        aliases: ["stream", "volume", stream.name],
-                        fields: { subtitle: false }
-                    },
-                    // A stream name is also often an installed app name.
-                    // Expose its control only with audio context or in an
-                    // explicitly browsed group (empty residual query).
-                    behavior: { requiredSearchContext: ["audio", "sound", "volume", "mute", "unmute",
-                        "silence", "audible", "stream", "streams", "output", "sink", "speaker", "speakers"] },
-                    switchState: stream.muted,
-                    control: stream.control,
-                    switchActions: muteActions(stream.switchActions, stream.id, stream.name)
-                };
-            })
-        }] : [];
+    // The apps playing on an output, listed after it.
+    function streamChildren(outputId) {
+        return audio.streamEntriesForOutput(outputId).map(function(stream) {
+            return {
+                id: "stream-" + stream.id,
+                display: {
+                    title: stream.name,
+                    subtitle: stream.volume + "%",
+                    icon: stream.iconName,
+                    iconColor: stream.iconColor
+                },
+                match: {
+                    aliases: ["stream", "volume", stream.name],
+                    fields: { subtitle: false }
+                },
+                // A stream name is also often an installed app name.
+                // Expose its control only with audio context or in an
+                // explicitly browsed group (empty residual query).
+                behavior: { requiredSearchContext: ["audio", "sound", "volume", "mute", "unmute",
+                    "silence", "audible", "stream", "streams", "output", "sink", "speaker", "speakers"] },
+                switchState: stream.muted,
+                control: stream.control,
+                switchActions: muteActions(stream.switchActions, stream.id, stream.name)
+            };
+        });
     }
 
     function muteActions(source, nodeId, name) {

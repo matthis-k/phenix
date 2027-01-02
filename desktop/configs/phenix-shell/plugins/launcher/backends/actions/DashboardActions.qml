@@ -38,6 +38,7 @@ QtObject {
                         icon: navigation.navigationGlyph(tab),
                         iconColor: navigation.byRole[tab]?.accent ?? Config.styling.text0
                     },
+                    match: { aliases: [tab] },
                     action: tabAction(tab)
                 };
             })

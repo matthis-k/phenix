@@ -190,7 +190,7 @@ def seed_busy_devices(config):
         id: browser
         fixtureId: 610
         nickname: "Firefox — Meeting audio"
-        isSink: false
+        isSink: true
         isStream: true
         level: 0.74
         properties: ({ "application.icon-name": "applications-internet-symbolic" })
@@ -199,7 +199,7 @@ def seed_busy_devices(config):
         id: music
         fixtureId: 611
         nickname: "Music player"
-        isSink: false
+        isSink: true
         isStream: true
         level: 0.48
     }
@@ -207,7 +207,7 @@ def seed_busy_devices(config):
         id: chat
         fixtureId: 612
         nickname: "Voice chat — Studio room"
-        isSink: false
+        isSink: true
         isStream: true
         level: 0.36
         properties: ({ "application.icon-name": "audio-headset-symbolic" })

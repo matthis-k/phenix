@@ -20,7 +20,8 @@ LauncherBackendBase {
     priority: 100
     maxResults: 1
     routes: [
-        { pattern: "^@calc(ulator)?\\s+(.*)", priority: 100, combine: "exclusive", afterEmpty: "fallthrough" },
+        { prefix: "@calc", priority: 100, combine: "exclusive", afterEmpty: "fallthrough" },
+        { prefix: "@calculator", priority: 100, combine: "exclusive", afterEmpty: "fallthrough" },
         { prefix: "=", priority: 100, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
     ]
@@ -37,6 +38,7 @@ LauncherBackendBase {
     }
 
     function rootNode(query, context) {
+        if (root.isEmptyScope(query, context)) return root.hintRoot(qsTr("Type a calculation"), context);
         return root.backendRootDto(resultNodes(query, context), {
             behavior: { requestBoundResults: true, providerDiscovery: true }
         });
@@ -45,9 +47,9 @@ LauncherBackendBase {
     // Temporary compatibility adapter: keep legacy ranking, row IDs, and
     // action payloads intact until all providers share one arbiter.
     function resultNodes(query, context) {
-        if (!query) return [];
         const explicitlyScoped = !!(context && context.directive && context.directive.active
             && (context.directive.backendIds || []).includes(root.backendId));
+        if (!query) return [];
         const terms = (query.tokens || []).map(token => token.normalized).filter(Boolean);
         const candidates = provider.search({ text: query.raw, tokens: terms, explicitlyScoped: explicitlyScoped });
         return candidates.map(function(candidate) {

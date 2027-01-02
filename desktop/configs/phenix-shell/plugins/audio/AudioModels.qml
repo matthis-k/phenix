@@ -1,5 +1,4 @@
 import QtQml
-import Quickshell.Services.Pipewire
 import qs.services
 
 QtObject {
@@ -30,12 +29,13 @@ QtObject {
             && node.isStream !== true);
     }
 
+    // Quickshell calls a playing stream a sink, and a recording one not.
     function outputStreams(nodes) {
         root.tracer.trace("outputStreams", function() { return { count: (nodes || []).length } });
         return (nodes || []).filter(node => !!node
             && !!node.audio
             && node.isStream === true
-            && node.isSink !== true);
+            && node.isSink === true);
     }
 
     function inputStreams(nodes) {
@@ -43,7 +43,7 @@ QtObject {
         return (nodes || []).filter(node => !!node
             && !!node.audio
             && node.isStream === true
-            && node.isSink === true);
+            && node.isSink !== true);
     }
 
     function isStreamConnectedTo(stream, targetNode, linkGroups) {
