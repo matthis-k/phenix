@@ -381,13 +381,15 @@ private:
             where=found.first()->mapToScene(QPointF(found.first()->width()/2,found.first()->height()/2));
         }
         inside(where);
-        const QJsonArray here{QJsonArray{where.x(),where.y()}};
+        // Clang reads braces around one array as a copy, not as a list of one.
+        const auto listOf=[](const QJsonValue &item){QJsonArray list;list.append(item);return list;};
+        const auto here=listOf(QJsonArray{where.x(),where.y()});
         QJsonObject ignored;
         const auto with=command.value(QStringLiteral("with")).toString(QStringLiteral("mouse"));
         const auto hold=number(command,"hold_ms",0,0,maxDuration);
         if(with==QStringLiteral("mouse"))mouse({{"points",here},{"button",command.value(QStringLiteral("button")).toString(QStringLiteral("left"))},{"hold_ms",hold}},ignored);
         else if(with==QStringLiteral("pen"))pen({{"points",here},{"hold_ms",hold}},ignored);
-        else if(with==QStringLiteral("touch"))touch({{"fingers",QJsonArray{here}},{"hold_ms",hold}},ignored);
+        else if(with==QStringLiteral("touch"))touch({{"fingers",listOf(here)},{"hold_ms",hold}},ignored);
         else fail(QStringLiteral("`with` is mouse, pen or touch"));
     }
     QJsonArray controls()const{
@@ -438,7 +440,12 @@ private:
             const auto value=at(actual,it.key());
             if(!matches(value,it.value()))wrong<<QStringLiteral("%1 is %2, expected %3").arg(it.key(),shown(value),shown(it.value()));
         }
-        if(!wrong.isEmpty())fail(wrong.join(QStringLiteral("; ")));
+        if(wrong.isEmpty())return;
+        // A lost key usually went to another control, or to no active window.
+        const auto *focus=m_window->activeFocusItem();
+        fail(QStringLiteral("%1 (window %2, keys go to %3)").arg(wrong.join(QStringLiteral("; ")),
+            m_window->isActive()?QStringLiteral("active"):QStringLiteral("inactive"),
+            !focus?QStringLiteral("nothing"):focus->objectName().isEmpty()?QString::fromLatin1(focus->metaObject()->className()):focus->objectName()));
     }
 
     QTemporaryDir m_scratch;
