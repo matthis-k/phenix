@@ -84,6 +84,12 @@ Components.SemanticColumn {
         }
     }
 
+    Connections {
+        target: root.controller.actions
+        // A row took the keyboard for its text field.
+        function onQuestionChanged() { if (!root.controller.actions.question) input.forceActiveFocus(); }
+    }
+
     Item {
         id: resultsFrame
         readonly property real heightLimit: Math.max(root.rowHeight,
