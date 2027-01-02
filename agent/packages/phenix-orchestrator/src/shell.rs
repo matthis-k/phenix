@@ -120,6 +120,21 @@ fn missing(output: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Without what Nix says about a flake's settings on every call. A command cannot
+/// change that, and the lines hide what matters.
+fn without_settings(output: &str) -> String {
+    const NOISE: [&str; 4] = [
+        "Using saved setting for '",
+        "warning: ignoring untrusted flake configuration setting '",
+        "warning: ignoring the client-specified setting '",
+        "Pass '--accept-flake-config' to trust it",
+    ];
+    let lines = output.split_inclusive('\n');
+    lines
+        .filter(|line| !NOISE.iter().any(|start| line.starts_with(start)))
+        .collect()
+}
+
 /// Whether a text names a path, and not only the start of a longer name.
 fn names(text: &str, path: &str) -> bool {
     text.match_indices(path).any(|(start, _)| {
@@ -257,7 +272,7 @@ impl Terminal {
         let (output, rules, log) = self.start(&["-c", script], directory, cancelled)?;
         let whole = if output.cut { self.keep(&log) } else { None };
         let _ = fs::remove_file(&log);
-        let printed = output.text;
+        let printed = without_settings(&output.text);
         let failed = !matches!(&output.status, Ok(status) if status.success());
         let mut text = match output.status {
             Ok(status) => format!("{status}\n{printed}"),
@@ -300,13 +315,21 @@ impl Terminal {
             return Err("you only review now, so you cannot run commands".into());
         };
         let head = tree.head()?;
+        let first = script.trim().lines().next().unwrap_or_default();
+        let step: String = first.chars().take(100).collect();
+        let saved = tree.save(&format!("Before: {step}"));
         let mut text = self.execute(script, &tree.path, &ends)?;
         // The host commits after the turn, and follows its own commits only.
         if tree.detach(&head)? {
-            text.push_str(
-                "\n\n[Phenix moved HEAD back and kept the files. It commits them after your turn, \
-                 so do not commit or switch branches.]",
+            text += &format!(
+                "\n\n[Phenix moved HEAD back and kept the files. It commits them to {} after your \
+                 turn, so do not commit or switch branches. A branch that you made does not get \
+                 your work: do not name it in your report.]",
+                tree.branch()
             );
+        }
+        if let Err(error) = saved {
+            text += &format!("\n\n[Phenix could not save the files before this command: {error}]");
         }
         Ok(text)
     }
@@ -326,7 +349,11 @@ impl SessionPlugin for Shell {
             (Some(_), Files::Worktree(path), Some(project)) => (
                 Place::Worktree(project.clone(), path.clone()),
                 "It starts in your copy of the project, and works only while you are the one who \
-                 writes."
+                 writes. After your turn Phenix commits all files to a branch of its own, so do \
+                 not commit, stash or switch branches. Phenix also saves the files before each \
+                 command. If one lost something, find the step with `git log --oneline -20 \
+                 worktree/saved` and get a file back with `git restore --source=COMMIT FILE`. \
+                 `git restore FILE` alone drops everything you did to it in this turn."
                     .into(),
             ),
             // Agents that only read would work in the user's own files.
@@ -420,6 +447,17 @@ mod tests {
         assert!(missing(python).is_empty());
         let python = format!("  File \"/lib/subprocess.py\", line 1\n{python}");
         assert_eq!(Vec::from_iter(missing(&python)), ["dot"]);
+    }
+
+    #[test]
+    fn what_nix_says_about_settings_is_left_out() {
+        let output = "warning: ignoring untrusted flake configuration setting 'extra-substituters'.\n\
+                      Pass '--accept-flake-config' to trust it\n\
+                      warning: Git tree is dirty\nbuilt";
+        assert_eq!(
+            without_settings(output),
+            "warning: Git tree is dirty\nbuilt"
+        );
     }
 
     #[test]

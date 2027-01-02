@@ -11,7 +11,8 @@
 - Find the [owner](CONTRIBUTING.md#find-the-owner) of a rule and read that folder's `AGENTS.md`. Change shared code and its users in one PR.
 - Add an upstream input in the root `flake.nix` and hand it to a folder in `nix/programs.nix`. Folders have no flake or lock file.
 - [Try a visible change](CONTRIBUTING.md#try-the-change-first) through the program's MCP server before running checks or pushing.
-- Build the affected `checks.x86_64-linux.<folder>-*` while iterating. Run `nix run .#phenix-maintenance -- check` before review.
+- `nix develop` gives the Rust tools of `agent`. Other folders have their own shell, such as `nix develop .#canvas`.
+- Build the affected `checks.x86_64-linux.<folder>-*` while iterating. The check `x` in `<folder>/outputs.nix` is called `<folder>-x` there. Run `nix run .#phenix-maintenance -- check` before review.
 - Every build and test in the gate is a flake check. CI runs only the checks whose inputs changed since they last passed; `ci/checks.py` picks them.
 - Keep logs, result links, caches and generated diagnostics out of commits.
 

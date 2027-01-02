@@ -13,6 +13,8 @@ use std::{
 };
 
 const PREFIX: &str = "phenix/";
+/// Only this worktree has it. Git also finds it as `worktree/saved`.
+const SAVED: &str = "refs/worktree/saved";
 const KEEP: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 fn git(directory: &Path) -> Command {
@@ -439,6 +441,38 @@ impl Worktree {
         let commit = self.head()?;
         self.advance(&before, &commit)?;
         Ok(Some(commit))
+    }
+
+    /// Remember the files as they are, without changing `HEAD`, a branch or what is
+    /// staged. Each call adds a commit, so the log names every step.
+    pub fn save(&self, message: &str) -> Result<(), String> {
+        let index = self.git_directory.join("saved-index");
+        let git = || {
+            let mut command = self.git();
+            command.env("GIT_INDEX_FILE", &index);
+            command
+        };
+        if !index.exists() {
+            // Git then reads only files that changed. Without it, it reads all.
+            let _ = fs::copy(self.git_directory.join("index"), &index);
+        }
+        run(git().args(["add", "--all", "--", "."]), None)?;
+        let tree = run(git().arg("write-tree"), None)?;
+        let parent = ["rev-parse", "--verify", "--quiet", SAVED];
+        let parent = run(self.git().args(parent), None).or_else(|_| self.head())?;
+        let commit = run(
+            self.git()
+                .envs([
+                    ("GIT_AUTHOR_NAME", "Phenix"),
+                    ("GIT_COMMITTER_NAME", "Phenix"),
+                ])
+                .env("GIT_AUTHOR_EMAIL", "phenix-ai@localhost")
+                .env("GIT_COMMITTER_EMAIL", "phenix-ai@localhost")
+                .args(["commit-tree", "--no-gpg-sign", tree.trim(), "-p"])
+                .arg(parent.trim()),
+            Some(message),
+        )?;
+        run(self.git().args(["update-ref", SAVED, commit.trim()]), None).map(drop)
     }
 
     pub fn stage(&self) -> Result<(), String> {

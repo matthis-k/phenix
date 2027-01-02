@@ -146,7 +146,8 @@ starts with \"Attached by Phenix\". If a message speaks of a report or a file th
 not have, say so instead of guessing what it says.";
 
 const COMMITTED: &str = "\n\nThe project is a private copy. After each of your turns \
-your changes are committed for you.";
+your changes are committed for you, on a branch that Phenix makes and names to the \
+orchestrator. Do not make one yourself.";
 const NO_SHELL: &str = " You cannot run commands other than the checks you have a tool for.";
 
 #[derive(ContractValue, Serialize, Deserialize)]

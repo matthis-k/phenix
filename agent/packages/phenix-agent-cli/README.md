@@ -838,6 +838,9 @@ get none.
 - Variables whose names suggest secrets, such as `OPENAI_API_KEY`, are not passed on.
 - If an agent commits or switches branches in its worktree, Phenix moves `HEAD` back and
   keeps the files, because it commits them itself.
+- Before each command of an agent, Phenix saves the files of its worktree as a commit on
+  `worktree/saved`, a ref that only this worktree has. The agent can get back what a
+  command of its own lost. Files that Git ignores are not saved.
 
 `--permissions` takes a JSON file, in the editor
 `~/.config/phenix/permissions.json`. It works like the permissions of a user, for each kind
